@@ -50,6 +50,8 @@ RippleWindow::RippleWindow(Shell *shell, base::dbus::Connection *bus)
     , m_closeTimer(core::mainLoop())
 {
     m_window = std::make_unique<ShellWindow>(shell, wm::WindowRole::Picker);
+    // The panel and its glass open and close as one surface, as the search panel.
+    m_window->setLaunchpadAnimation(true);
     auto view = std::make_unique<RippleView>();
     m_view = view.get();
     m_view->onSend = [this](int index) { sendTo(index); };

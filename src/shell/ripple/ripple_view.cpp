@@ -182,7 +182,13 @@ RippleView::RippleView()
 
     m_list->setClipsChildren(true);
     m_list->setElastic(false);
-    m_list->setVerticalBarPolicy(ui::ScrollView::BarPolicy::AlwaysOff);
+    m_list->setVerticalBarPolicy(ui::ScrollView::BarPolicy::AsNeeded);
+    // The list is as wide as the panel, so its bar keeps the toolkit's inset
+    // from the right edge; the rows get their margins from the content.
+    m_list->setMargins(ui::Margins::all(double(kPadding)));
+    // The list reaches the panel's bottom edge, where its bar must stop short
+    // of the rounded corner.
+    m_list->setBottomCornerRadius(kCardRadius);
     m_list->setRowHeight(kRowHeight);
     m_list->createItem = [this] { return std::make_unique<Row>(); };
     m_list->bindItem = [this](ui::View *item, size_t row) {
@@ -369,14 +375,14 @@ double RippleView::preferredHeight() const
     switch (m_mode) {
     case Mode::Devices: {
         const int rows = std::max(1, std::min(rowCount(), kMaxRows));
-        return bar + 1 + kBodyGap + rows * kRowHeight + kBodyGap;
+        return bar + 1 + kPadding + rows * kRowHeight + kPadding;
     }
     case Mode::Incoming: {
         const int rows = std::max(1, std::min(rowCount(), kMaxRows));
-        return bar + 1 + kBodyGap + rows * kRowHeight + kBodyGap + kButtonsHeight + kBodyGap;
+        return bar + 1 + kPadding + rows * kRowHeight + kPadding + kButtonsHeight + kPadding;
     }
     case Mode::Transfer:
-        return bar + 1 + kBodyGap + 44 + kBodyGap;
+        return bar + 1 + kPadding + 44 + kPadding;
     case Mode::Done:
         return bar;
     }
@@ -404,24 +410,29 @@ void RippleView::layout()
     m_subtitle->setGeometry({double(kPadding), top + kHeaderHeight - 20, width - 2 * kPadding, 18});
 
     const double bar = kPadding * 2 + kHeaderHeight;
-    const double bodyY = bar + 1 + kBodyGap;
-    const double bodyHeight = std::max(0.0, geometry().height - bodyY - kBodyGap);
+    const double bodyY = bar + 1;
+    // To the panel's bottom edge: the list's own bar needs the right edge, and
+    // its bottom corner radius keeps the track clear of the corner.
+    const double bodyHeight = std::max(0.0, geometry().height - bodyY);
 
     if (m_mode == Mode::Incoming) {
-        const double listHeight = std::max(0.0, bodyHeight - kButtonsHeight - kBodyGap);
-        m_list->setGeometry({double(kPadding), bodyY, width - 2 * kPadding, listHeight});
-        m_empty->setGeometry({double(kPadding), bodyY, width - 2 * kPadding, listHeight});
-        const double buttonY = bodyY + listHeight + kBodyGap;
+        const double buttonY = geometry().height - kPadding - kButtonsHeight;
+        const double listHeight = std::max(0.0, buttonY - kPadding - bodyY);
+        m_list->setGeometry({0, bodyY, width, listHeight});
+        m_empty->setGeometry({double(kPadding), bodyY + kPadding, width - 2 * kPadding,
+                              std::max(0.0, listHeight - 2 * kPadding)});
         const double buttonWidth = (width - 2 * kPadding - 8) / 2;
         m_decline->setGeometry({double(kPadding), buttonY, buttonWidth, double(kButtonsHeight)});
         m_accept->setGeometry({double(kPadding) + buttonWidth + 8, buttonY, buttonWidth,
                                double(kButtonsHeight)});
     } else if (m_mode == Mode::Transfer) {
-        m_progress->setGeometry({double(kPadding), bodyY + 6, width - 2 * kPadding, 6});
-        m_progressText->setGeometry({double(kPadding), bodyY + 18, width - 2 * kPadding, 22});
+        m_progress->setGeometry({double(kPadding), bodyY + kPadding, width - 2 * kPadding, 6});
+        m_progressText->setGeometry({double(kPadding), bodyY + kPadding + 12,
+                                     width - 2 * kPadding, 22});
     } else {
-        m_list->setGeometry({double(kPadding), bodyY, width - 2 * kPadding, bodyHeight});
-        m_empty->setGeometry({double(kPadding), bodyY, width - 2 * kPadding, bodyHeight});
+        m_list->setGeometry({0, bodyY, width, bodyHeight});
+        m_empty->setGeometry({double(kPadding), bodyY + kPadding, width - 2 * kPadding,
+                              std::max(0.0, bodyHeight - 2 * kPadding)});
     }
 }
 

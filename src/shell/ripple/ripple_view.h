@@ -34,10 +34,11 @@ public:
     static constexpr int kWidth = 560;
     static constexpr int kPadding = 14;
     static constexpr double kCardRadius = 24;
+    // A row sits a padding in from the panel's edge, so this is the radius
+    // that keeps it concentric with the panel's corner.
     static constexpr double kRowRadius = kCardRadius - kPadding;
     static constexpr int kHeaderHeight = 44;
     static constexpr int kRowHeight = 46;
-    static constexpr int kBodyGap = 8;
     static constexpr int kIconSize = 22;
     static constexpr int kMaxRows = 6;
     static constexpr int kButtonsHeight = 36;
