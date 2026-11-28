@@ -526,7 +526,10 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
     const bool acknowledged = !m_configureCallback
             || (ack && (ack->size.isEmpty() || ack->size == m_window->contentBounds().size())
                 && ack->stateType == m_window->presentedStateType());
-    if (acknowledged && surface->lastCommitAttachedBuffer() && resized)
+    // A viewport can resize the content without a new buffer.
+    const bool newContent = surface->lastCommitAttachedBuffer()
+            || !m_boundsTransitionOldContentSize.isEmpty();
+    if (acknowledged && newContent && resized)
         markBoundsContentReady();
     else if (acknowledged && ack && ack->size.isEmpty())
         awaitSizeChoice();

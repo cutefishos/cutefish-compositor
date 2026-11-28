@@ -298,3 +298,29 @@ TEST_F(ShellSurfaceTest, ReversingRestoreCanReuseTheStillMaximizedBuffer)
     shell->rootSurface()->commit();
     EXPECT_FALSE(animation->isWaitingForBoundsContent());
 }
+
+TEST_F(ShellSurfaceTest, AViewportResizeWithoutANewBufferEndsTheCrossFade)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeShell(&recorder);
+    shell->setToplevel();
+    shell->rootSurface()->commit();
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), {1, 1});
+    shell->rootSurface()->setViewport(base::Size(400, 300));
+    shell->rootSurface()->commit();
+    auto *animation = static_cast<scene::WindowAnimation *>(shell->window()->node());
+    animation->finish();
+
+    shell->maximize();
+    ASSERT_TRUE(animation->isRunning());
+    ASSERT_EQ(scene::WindowAnimation::Type::Bounds, animation->type());
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    shell->rootSurface()->commit();
+    EXPECT_TRUE(animation->isWaitingForBoundsContent());
+
+    shell->rootSurface()->setViewport(kOutput.size());
+    shell->rootSurface()->commit();
+
+    EXPECT_FALSE(animation->isWaitingForBoundsContent());
+}
