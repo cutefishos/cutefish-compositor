@@ -8,8 +8,10 @@
 #ifndef CUTEFISH_INPUT_XKB_TRACKER_H_
 #define CUTEFISH_INPUT_XKB_TRACKER_H_
 
+#include <array>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -51,8 +53,8 @@ public:
     // does not make Ctrl+A a different accelerator.
     bool modifierPressed(const char *name) const;
 
-    // Empty for the built-in default.
-    const std::string &layoutName() const { return m_layoutName; }
+    // The first configured layout, or empty for the built-in default.
+    std::string layoutName() const;
     bool keyRepeats(uint32_t evdevCode) const;
 
     // The keymap in XKB_KEYMAP_FORMAT_TEXT_V1, which is what
@@ -74,6 +76,8 @@ public:
     static constexpr uint32_t kEvdevToXkbOffset = 8;
 
 private:
+    friend class Seat;
+
     struct ContextDeleter {
         void operator()(xkb_context *context) const { xkb_context_unref(context); }
     };
@@ -86,12 +90,26 @@ private:
         void operator()(xkb_state *state) const { xkb_state_unref(state); }
     };
 
-    bool updateKeyboardLayoutInternal(const xkb_rule_names *names);
+    struct Keymap {
+        std::unique_ptr<xkb_keymap, KeymapDeleter> handle;
+        std::vector<std::string> layouts;
+    };
+    using SharedKeymap = std::shared_ptr<const Keymap>;
+    using State = std::unique_ptr<xkb_state, StateDeleter>;
+
+    explicit XkbTracker(SharedKeymap keymap);
+    SharedKeymap compileKeymap(const std::string &name) const;
+    SharedKeymap compileKeymap(const std::vector<std::string> &layouts) const;
+    SharedKeymap compileKeymapFromNames(const xkb_rule_names *names,
+                                       std::vector<std::string> layouts) const;
+    State prepareState(const Keymap &keymap, std::span<const uint32_t> heldKeys) const;
+    void applyKeymap(SharedKeymap keymap, State state);
 
     std::unique_ptr<xkb_context, ContextDeleter> m_context;
-    std::unique_ptr<xkb_keymap, KeymapDeleter> m_keymap;
-    std::unique_ptr<xkb_state, StateDeleter> m_state;
-    std::string m_layoutName;
+    SharedKeymap m_keymap;
+    State m_state;
+    // Caps Lock and Num Lock can unlock on release.
+    std::array<bool, 2> m_lockedBeforePress {};
 };
 
 } // namespace cutefish::input

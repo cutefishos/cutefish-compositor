@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
-#include <iterator>
+#include <string_view>
 
 #include <linux/input-event-codes.h>
 
@@ -18,92 +18,203 @@
 
 namespace cutefish::input {
 
+namespace {
+
+constexpr std::array lockKeys {
+        std::pair {KEY_CAPSLOCK, XKB_MOD_NAME_CAPS},
+        std::pair {KEY_NUMLOCK, XKB_MOD_NAME_NUM},
+};
+
+bool isLocked(xkb_state *state, const char *name)
+{
+    return state && xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_LOCKED) > 0;
+}
+
+} // namespace
+
 XkbTracker::XkbTracker()
+    : XkbTracker(nullptr)
+{
+}
+
+XkbTracker::XkbTracker(SharedKeymap keymap)
     // Empty rule names compile xkbcommon's built-in defaults (us), never ones from the
     // environment; the layout comes from the keyboard settings alone.
     : m_context(xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES))
 {
-    if (!updateKeyboardLayoutInternal(nullptr))
+    if (!keymap)
+        keymap = compileKeymap("");
+    if (!keymap)
+        return;
+    auto state = prepareState(*keymap, {});
+    if (!state)
         return;
 
-    const xkb_mod_index_t num = xkb_keymap_mod_get_index(m_keymap.get(), XKB_MOD_NAME_NUM);
+    const xkb_mod_index_t num = xkb_keymap_mod_get_index(keymap->handle.get(), XKB_MOD_NAME_NUM);
     if (num != XKB_MOD_INVALID)
-        xkb_state_update_mask(m_state.get(), 0, 0, 1u << num, 0, 0, 0);
+        xkb_state_update_mask(state.get(), 0, 0, 1u << num, 0, 0, 0);
+    applyKeymap(std::move(keymap), std::move(state));
 }
 
 XkbTracker::~XkbTracker() = default;
 
 bool XkbTracker::updateKeyboardLayout(const std::string &name)
 {
-    const char *const locks[] = {XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
-    bool locked[std::size(locks)] = {};
-    for (size_t i = 0; i < std::size(locks); ++i)
-        locked[i] = m_state
-                && xkb_state_mod_name_is_active(m_state.get(), locks[i], XKB_STATE_MODS_LOCKED)
-                        > 0;
-
-    if (name.empty()) {
-        if (!updateKeyboardLayoutInternal(nullptr))
-            return false;
-    } else {
-        // "layout-variant".
-        std::string layout = name;
-        std::string variant;
-        const size_t dash = name.find('-');
-        if (dash != std::string::npos) {
-            layout = name.substr(0, dash);
-            variant = name.substr(dash + 1);
-        }
-
-        xkb_rule_names names = {};
-        names.model = "pc101";
-        names.layout = layout.c_str();
-        names.variant = variant.c_str();
-        names.options = "";
-        if (!updateKeyboardLayoutInternal(&names))
-            return false;
-    }
-    m_layoutName = name;
-
-    xkb_mod_mask_t lockedMask = 0;
-    for (size_t i = 0; i < std::size(locks); ++i) {
-        const xkb_mod_index_t index = xkb_keymap_mod_get_index(m_keymap.get(), locks[i]);
-        if (locked[i] && index != XKB_MOD_INVALID)
-            lockedMask |= 1u << index;
-    }
-    xkb_state_update_mask(m_state.get(), 0, 0, lockedMask, 0, 0, 0);
+    auto keymap = compileKeymap(name);
+    if (!keymap)
+        return false;
+    auto state = prepareState(*keymap, {});
+    if (!state)
+        return false;
+    applyKeymap(std::move(keymap), std::move(state));
     return true;
 }
 
-bool XkbTracker::updateKeyboardLayoutInternal(const xkb_rule_names *names)
+XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::string &name) const
+{
+    if (name.empty())
+        return compileKeymapFromNames(nullptr, {});
+
+    // Keep the original parsing for saved single-layout settings.
+    const auto dash = name.find('-');
+    const std::string layout = name.substr(0, dash);
+    const std::string variant = dash == std::string::npos ? std::string() : name.substr(dash + 1);
+    xkb_rule_names names = {};
+    names.model = "pc101";
+    names.layout = layout.c_str();
+    names.variant = variant.c_str();
+    names.options = "";
+    return compileKeymapFromNames(&names, {name});
+}
+
+XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::vector<std::string> &layouts) const
+{
+    // XKB text V1 and Xwayland support up to four groups.
+    if (layouts.empty() || layouts.size() > 4)
+        return {};
+
+    constexpr std::string_view nameCharacters =
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    constexpr std::string_view variantCharacters =
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    std::string layoutList;
+    std::string variantList;
+    for (auto it = layouts.begin(); it != layouts.end(); ++it) {
+        const std::string_view id = *it;
+        const auto dash = id.find('-');
+        const auto layout = id.substr(0, dash);
+        const auto variant = dash == id.npos ? std::string_view {} : id.substr(dash + 1);
+        if (layout.empty() || layout.find_first_not_of(nameCharacters) != id.npos
+            || (dash != id.npos && variant.empty())
+            || variant.find_first_not_of(variantCharacters) != id.npos
+            || std::find(layouts.begin(), it, id) != it)
+            return {};
+        if (it != layouts.begin()) {
+            layoutList += ',';
+            variantList += ',';
+        }
+        layoutList += layout;
+        variantList += variant;
+    }
+
+    xkb_rule_names names = {};
+    names.model = "pc101";
+    names.layout = layoutList.c_str();
+    names.variant = variantList.c_str();
+    names.options = "";
+    auto keymap = compileKeymapFromNames(&names, layouts);
+    if (keymap && xkb_keymap_num_layouts(keymap->handle.get()) != layouts.size()) {
+        CF_WARNING(cfInput) << "The compiled xkb keymap has an unexpected number of layouts";
+        return {};
+    }
+    return keymap;
+}
+
+XkbTracker::SharedKeymap XkbTracker::compileKeymapFromNames(const xkb_rule_names *names,
+                                                           std::vector<std::string> layouts) const
 {
     if (!m_context) {
         CF_CRITICAL(cfInput) << "Failed to create an xkb context";
-        return false;
+        return {};
     }
 
-    std::unique_ptr<xkb_keymap, KeymapDeleter> keymap(
+    std::unique_ptr<xkb_keymap, KeymapDeleter> handle(
             xkb_keymap_new_from_names(m_context.get(), names, XKB_KEYMAP_COMPILE_NO_FLAGS));
-    if (!keymap) {
+    if (!handle) {
         CF_WARNING(cfInput) << "Failed to compile the requested xkb keymap";
-        return false;
+        return {};
     }
+    return std::make_shared<Keymap>(Keymap {std::move(handle), std::move(layouts)});
+}
 
-    std::unique_ptr<xkb_state, StateDeleter> state(xkb_state_new(keymap.get()));
+XkbTracker::State XkbTracker::prepareState(const Keymap &keymap,
+                                         std::span<const uint32_t> heldKeys) const
+{
+    State state(xkb_state_new(keymap.handle.get()));
     if (!state) {
         CF_WARNING(cfInput) << "Failed to create an xkb state";
-        return false;
+        return {};
     }
 
+    xkb_mod_mask_t namedLocks = 0;
+    xkb_mod_mask_t currentLocks = 0;
+    xkb_mod_mask_t locksBeforeReplay = 0;
+    for (size_t i = 0; i < lockKeys.size(); ++i) {
+        const auto &[code, name] = lockKeys[i];
+        const auto index = xkb_keymap_mod_get_index(keymap.handle.get(), name);
+        if (index == XKB_MOD_INVALID)
+            continue;
+        const xkb_mod_mask_t mask = 1u << index;
+        namedLocks |= mask;
+        const bool locked = isLocked(m_state.get(), name);
+        if (locked)
+            currentLocks |= mask;
+        // Lock actions remember whether they should unlock on release.
+        const bool held = std::ranges::find(heldKeys, code) != heldKeys.end();
+        if (held ? m_lockedBeforePress[i] : locked)
+            locksBeforeReplay |= mask;
+    }
+    xkb_state_update_mask(state.get(), 0, 0, locksBeforeReplay, 0, 0, 0);
+    for (const uint32_t code : heldKeys)
+        xkb_state_update_key(state.get(), code + kEvdevToXkbOffset, XKB_KEY_DOWN);
+
+    // A layout can give a held key a different action. Keep the named locks
+    // as they were at the time of the change.
+    const auto locked = xkb_state_serialize_mods(state.get(), XKB_STATE_MODS_LOCKED);
+    if ((locked & namedLocks) != currentLocks) {
+        xkb_state_update_mask(state.get(),
+                              xkb_state_serialize_mods(state.get(), XKB_STATE_MODS_DEPRESSED),
+                              xkb_state_serialize_mods(state.get(), XKB_STATE_MODS_LATCHED),
+                              (locked & ~namedLocks) | currentLocks,
+                              xkb_state_serialize_layout(state.get(), XKB_STATE_LAYOUT_DEPRESSED),
+                              xkb_state_serialize_layout(state.get(), XKB_STATE_LAYOUT_LATCHED),
+                              xkb_state_serialize_layout(state.get(), XKB_STATE_LAYOUT_LOCKED));
+    }
+    return state;
+}
+
+void XkbTracker::applyKeymap(SharedKeymap keymap, State state)
+{
     m_keymap = std::move(keymap);
     m_state = std::move(state);
-    return true;
+}
+
+std::string XkbTracker::layoutName() const
+{
+    return !m_keymap || m_keymap->layouts.empty() ? std::string() : m_keymap->layouts.front();
 }
 
 void XkbTracker::updateKey(uint32_t evdevCode, bool pressed)
 {
     if (!m_state)
         return;
+    if (pressed) {
+        for (size_t i = 0; i < lockKeys.size(); ++i) {
+            const auto &[code, name] = lockKeys[i];
+            if (evdevCode == code)
+                m_lockedBeforePress[i] = isLocked(m_state.get(), name);
+        }
+    }
     xkb_state_update_key(m_state.get(), evdevCode + kEvdevToXkbOffset,
                          pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
 }
@@ -122,7 +233,8 @@ uint32_t XkbTracker::baseKeysym(uint32_t evdevCode) const
     const xkb_keycode_t keycode = evdevCode + kEvdevToXkbOffset;
     const xkb_layout_index_t layout = xkb_state_key_get_layout(m_state.get(), keycode);
     const xkb_keysym_t *syms = nullptr;
-    const int count = xkb_keymap_key_get_syms_by_level(m_keymap.get(), keycode, layout, 0, &syms);
+    const int count = xkb_keymap_key_get_syms_by_level(m_keymap->handle.get(), keycode, layout, 0,
+                                                      &syms);
     const xkb_keysym_t keysym =
             count > 0 ? syms[0] : xkb_state_key_get_one_sym(m_state.get(), keycode);
     return xkb_keysym_to_lower(keysym);
@@ -132,7 +244,8 @@ std::optional<KeyStroke> XkbTracker::keyStroke(uint32_t keysym) const
 {
     if (!m_state || keysym == XKB_KEY_NoSymbol)
         return std::nullopt;
-    const std::unique_ptr<xkb_state, StateDeleter> scratch(xkb_state_new(m_keymap.get()));
+    auto *keymap = m_keymap->handle.get();
+    const State scratch(xkb_state_new(keymap));
     if (!scratch)
         return std::nullopt;
 
@@ -149,9 +262,9 @@ std::optional<KeyStroke> XkbTracker::keyStroke(uint32_t keysym) const
     const xkb_mod_mask_t locked = xkb_state_serialize_mods(m_state.get(), XKB_STATE_MODS_LOCKED);
     const xkb_layout_index_t layout =
             xkb_state_serialize_layout(m_state.get(), XKB_STATE_LAYOUT_EFFECTIVE);
-    const xkb_keycode_t first = std::max<xkb_keycode_t>(xkb_keymap_min_keycode(m_keymap.get()),
+    const xkb_keycode_t first = std::max<xkb_keycode_t>(xkb_keymap_min_keycode(keymap),
                                                          kEvdevToXkbOffset);
-    const xkb_keycode_t last = xkb_keymap_max_keycode(m_keymap.get());
+    const xkb_keycode_t last = xkb_keymap_max_keycode(keymap);
 
     // Subsets of `keys` in order of size: none, Shift, AltGr, both.
     const uint32_t combinations = 1u << keys.size();
@@ -194,7 +307,7 @@ std::string XkbTracker::keymap() const
     if (!m_keymap)
         return std::string();
 
-    char *text = xkb_keymap_get_as_string(m_keymap.get(), XKB_KEYMAP_FORMAT_TEXT_V1);
+    char *text = xkb_keymap_get_as_string(m_keymap->handle.get(), XKB_KEYMAP_FORMAT_TEXT_V1);
     if (!text)
         return std::string();
 
@@ -218,7 +331,8 @@ KeyboardModifiers XkbTracker::modifiers() const
 
 bool XkbTracker::keyRepeats(uint32_t evdevCode) const
 {
-    return m_keymap && xkb_keymap_key_repeats(m_keymap.get(), evdevCode + kEvdevToXkbOffset);
+    return m_keymap
+            && xkb_keymap_key_repeats(m_keymap->handle.get(), evdevCode + kEvdevToXkbOffset);
 }
 
 uint32_t XkbTracker::leds() const

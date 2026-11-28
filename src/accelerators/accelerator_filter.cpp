@@ -53,7 +53,7 @@ bool isSystemKey(xkb_keysym_t keysym)
 bool usesPositionalShortcuts(const input::XkbTracker &xkb)
 {
     // No layout set means xkbcommon's default, which is us.
-    const std::string &layout = xkb.layoutName();
+    const std::string layout = xkb.layoutName();
     return !layout.empty() && layout.rfind("us", 0) != 0;
 }
 

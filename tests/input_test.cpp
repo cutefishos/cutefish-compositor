@@ -722,6 +722,150 @@ TEST_F(InputTest, ALayoutChangeResendsTheKeymapWithTheHeldModifiers)
     EXPECT_TRUE(raw->calls.empty());
 }
 
+TEST_F(InputTest, AKeymapContainsTheConfiguredLayoutsAndVariantsInOrder)
+{
+    const auto context = std::unique_ptr<xkb_context, decltype(&xkb_context_unref)>(
+            xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES), xkb_context_unref);
+    ASSERT_TRUE(context);
+    const auto readKeymap = [&] {
+        return std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)>(
+                xkb_keymap_new_from_string(context.get(), seat.clientXkbTracker()->keymap().c_str(),
+                                           XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS),
+                xkb_keymap_unref);
+    };
+    const auto expectSymbol = [](xkb_keymap *keymap, uint32_t code, xkb_layout_index_t group,
+                                 xkb_keysym_t expected) {
+        const xkb_keysym_t *symbols = nullptr;
+        ASSERT_EQ(1, xkb_keymap_key_get_syms_by_level(
+                             keymap, code + XkbTracker::kEvdevToXkbOffset, group, 0, &symbols));
+        EXPECT_EQ(expected, symbols[0]);
+    };
+
+    ASSERT_TRUE(seat.setKeyboardLayouts({"us", "ru", "ua"}));
+    const auto threeGroups = readKeymap();
+    ASSERT_TRUE(threeGroups);
+    EXPECT_EQ(3u, xkb_keymap_num_layouts(threeGroups.get()));
+    expectSymbol(threeGroups.get(), KEY_S, 0, XKB_KEY_s);
+    expectSymbol(threeGroups.get(), KEY_S, 1, XKB_KEY_Cyrillic_yeru);
+    expectSymbol(threeGroups.get(), KEY_S, 2, XKB_KEY_Ukrainian_i);
+
+    ASSERT_TRUE(seat.setKeyboardLayouts({"de", "us-intl", "ru", "ua"}));
+    const auto fourGroups = readKeymap();
+    ASSERT_TRUE(fourGroups);
+    EXPECT_EQ(4u, xkb_keymap_num_layouts(fourGroups.get()));
+    expectSymbol(fourGroups.get(), KEY_APOSTROPHE, 1, XKB_KEY_dead_acute);
+    expectSymbol(fourGroups.get(), KEY_S, 2, XKB_KEY_Cyrillic_yeru);
+    expectSymbol(fourGroups.get(), KEY_S, 3, XKB_KEY_Ukrainian_i);
+    EXPECT_EQ(XKB_KEY_z, seat.xkbTracker()->keysym(KEY_Y));
+    EXPECT_EQ(0u, seat.clientXkbTracker()->modifiers().group);
+
+    ASSERT_TRUE(seat.setKeyboardLayout("de"));
+    const auto singleGroup = readKeymap();
+    ASSERT_TRUE(singleGroup);
+    EXPECT_EQ(1u, xkb_keymap_num_layouts(singleGroup.get()));
+    ASSERT_TRUE(seat.setKeyboardLayout(""));
+    EXPECT_EQ(XKB_KEY_y, seat.clientXkbTracker()->keysym(KEY_Y));
+}
+
+TEST_F(InputTest, OnlyTheSingleLayoutSetterAcceptsAnExplicitlyEmptyVariant)
+{
+    ASSERT_TRUE(seat.setKeyboardLayout("de-"));
+    const auto *server = seat.xkbTracker();
+    const auto *client = seat.clientXkbTracker();
+    const auto keymap = server->keymap();
+    EXPECT_EQ("de-", server->layoutName());
+    EXPECT_EQ("de-", client->layoutName());
+    EXPECT_EQ(XKB_KEY_z, server->keysym(KEY_Y));
+    EXPECT_EQ(XKB_KEY_z, client->keysym(KEY_Y));
+
+    EXPECT_FALSE(seat.setKeyboardLayouts({"de-"}));
+    EXPECT_FALSE(seat.setKeyboardLayouts({"us", "de-"}));
+    EXPECT_EQ(keymap, server->keymap());
+    EXPECT_EQ(keymap, client->keymap());
+}
+
+TEST_F(InputTest, AnInvalidLayoutListKeepsBothStatesAndSendsNoEvents)
+{
+    auto surface = compositor.createSurface();
+    auto delegate = std::make_unique<FakeKeyboardDelegate>();
+    auto *client = delegate.get();
+    Keyboard keyboard(std::move(delegate), &seat);
+    seat.setFocusedSurface(surface.get());
+    ASSERT_TRUE(seat.setKeyboardLayouts({"de", "ua"}));
+    seat.onKey(at(1), KEY_LEFTSHIFT, true);
+    const auto keymap = client->keymap;
+    const auto serverModifiers = seat.xkbTracker()->modifiers();
+    const auto clientModifiers = seat.clientXkbTracker()->modifiers();
+    client->calls.clear();
+
+    for (const auto &layouts : std::vector<std::vector<std::string>> {
+            {}, {""}, {"de", ""}, {"de", "de"}, {"de", "ru,ua"}, {"de", "us-"},
+            {"de", "us-nonexistent-variant"}, {"us", "de", "ru", "ua", "fr"}}) {
+        EXPECT_FALSE(seat.setKeyboardLayouts(layouts));
+        EXPECT_EQ(keymap, seat.xkbTracker()->keymap());
+        EXPECT_EQ(keymap, seat.clientXkbTracker()->keymap());
+        EXPECT_EQ(serverModifiers, seat.xkbTracker()->modifiers());
+        EXPECT_EQ(clientModifiers, seat.clientXkbTracker()->modifiers());
+        EXPECT_TRUE(client->calls.empty());
+    }
+}
+
+TEST_F(InputTest, ASharedKeymapKeepsTheTwoStreamsOfHeldModifiersIndependent)
+{
+    seat.setShortcutConvention(ShortcutConvention::Command);
+    ASSERT_TRUE(seat.setKeyboardLayout("de"));
+    const auto *server = seat.xkbTracker();
+    const auto *client = seat.clientXkbTracker();
+    seat.onKey(at(1), KEY_LEFTMETA, true);
+    seat.onKey(at(2), KEY_A, true);
+    seat.onKey(at(3), KEY_LEFTSHIFT, true);
+    seat.onKey(at(4), KEY_RIGHTALT, true);
+    const auto serverModifiers = server->modifiers();
+    const auto clientModifiers = client->modifiers();
+    ASSERT_NE(serverModifiers.depressed, clientModifiers.depressed);
+    ASSERT_TRUE(client->modifierPressed("Mod5"));
+
+    ASSERT_TRUE(seat.setKeyboardLayouts({"de", "ru", "ua"}));
+    EXPECT_EQ(server, seat.xkbTracker());
+    EXPECT_EQ(client, seat.clientXkbTracker());
+    EXPECT_EQ(server->keymap(), client->keymap());
+    EXPECT_EQ(serverModifiers, server->modifiers());
+    EXPECT_EQ(clientModifiers, client->modifiers());
+    seat.onKey(at(5), KEY_RIGHTALT, false);
+    seat.onKey(at(6), KEY_LEFTSHIFT, false);
+    seat.onKey(at(7), KEY_A, false);
+    seat.onKey(at(8), KEY_LEFTMETA, false);
+    EXPECT_EQ(0u, server->modifiers().depressed);
+    EXPECT_EQ(0u, client->modifiers().depressed);
+}
+
+TEST_F(InputTest, HeldLockKeysFinishTheirOriginalActionAfterAKeymapChange)
+{
+    const std::vector<std::string> layouts[] = {{"us", "ru", "ua"}, {"us", "ua", "ru"}};
+    for (const auto &[code, modifier] : {std::pair {KEY_CAPSLOCK, XKB_MOD_NAME_CAPS},
+                                        std::pair {KEY_NUMLOCK, XKB_MOD_NAME_NUM}}) {
+        const auto *server = seat.xkbTracker();
+        const auto *client = seat.clientXkbTracker();
+        bool wasLocked = server->modifierActive(modifier);
+        for (int press = 0; press < 2; ++press) {
+            seat.onKey(at(1), code, true);
+            const auto serverModifiers = server->modifiers();
+            const auto clientModifiers = client->modifiers();
+            const auto oldKeymap = client->keymap();
+            ASSERT_TRUE(seat.setKeyboardLayouts(layouts[press]));
+            EXPECT_NE(oldKeymap, client->keymap());
+            EXPECT_EQ(serverModifiers, server->modifiers());
+            EXPECT_EQ(clientModifiers, client->modifiers());
+            seat.onKey(at(2), code, false);
+            wasLocked = !wasLocked;
+            EXPECT_EQ(wasLocked, server->modifierActive(modifier));
+            EXPECT_EQ(wasLocked, client->modifierActive(modifier));
+            EXPECT_EQ(0u, server->modifiers().depressed);
+            EXPECT_EQ(0u, client->modifiers().depressed);
+        }
+    }
+}
+
 TEST_F(InputTest, RepeatSettingsReachEveryKeyboardOnlyWhenTheyChange)
 {
     auto delegate = std::make_unique<FakeKeyboardDelegate>();

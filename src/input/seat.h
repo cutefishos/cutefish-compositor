@@ -82,6 +82,9 @@ public:
     // Keys held across the change stay held in the new state.
     bool setKeyboardLayout(const std::string &name);
 
+    // A nonempty list of layout IDs, in XKB group order.
+    bool setKeyboardLayouts(const std::vector<std::string> &layouts);
+
     const KeyRepeatSettings &keyRepeatSettings() const { return m_keyRepeatSettings; }
 
     void setKeyRepeatSettings(const KeyRepeatSettings &settings);
@@ -267,6 +270,8 @@ private:
     // One key out of the KeyTranslator: into the client xkb state, then to
     // the input method or the clients, then the modifiers it changed.
     void deliverKey(Timestamp timestamp, uint32_t evdevCode, bool pressed);
+
+    bool applyKeymap(XkbTracker::SharedKeymap keymap);
 
     std::map<uint32_t, ButtonFlags> m_dragSerials;
     DragController m_drag;

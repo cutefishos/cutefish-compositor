@@ -14,6 +14,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "input/xkb_tracker.h"
+#include "process_test_util.h"
 
 using namespace cutefish::input;
 
@@ -32,6 +33,21 @@ TEST(XkbTrackerTest, KeysymsFollowTheEvdevOffset)
     XkbTracker tracker;
     EXPECT_EQ(XKB_KEY_a, tracker.keysym(KEY_A));
     EXPECT_EQ(XKB_KEY_1, tracker.keysym(KEY_1));
+}
+
+TEST(XkbTrackerTest, TheDefaultKeymapIgnoresEnvironmentNames)
+{
+    const cutefish::test::ScopedEnvironmentVariable layout("XKB_DEFAULT_LAYOUT", "de");
+    const cutefish::test::ScopedEnvironmentVariable variant("XKB_DEFAULT_VARIANT", "nodeadkeys");
+    const cutefish::test::ScopedEnvironmentVariable options("XKB_DEFAULT_OPTIONS", "ctrl:nocaps");
+    XkbTracker tracker;
+    EXPECT_EQ(XKB_KEY_y, tracker.keysym(KEY_Y));
+    EXPECT_EQ(XKB_KEY_Caps_Lock, tracker.keysym(KEY_CAPSLOCK));
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    EXPECT_EQ(XKB_KEY_z, tracker.keysym(KEY_Y));
+    ASSERT_TRUE(tracker.updateKeyboardLayout(""));
+    EXPECT_EQ(XKB_KEY_y, tracker.keysym(KEY_Y));
+    EXPECT_EQ(XKB_KEY_Caps_Lock, tracker.keysym(KEY_CAPSLOCK));
 }
 
 TEST(XkbTrackerTest, ShiftChangesTheEffectiveKeysymAndTheModifierMask)
@@ -143,6 +159,29 @@ TEST(XkbTrackerTest, ALayoutChangeKeepsTheLocksAndAnEmptyNameRestoresTheDefault)
     EXPECT_TRUE(tracker.layoutName().empty());
     EXPECT_EQ(original, tracker.keymap());
     EXPECT_TRUE(tracker.modifierActive(XKB_MOD_NAME_CAPS));
+}
+
+TEST(XkbTrackerTest, AReturnedLayoutNameSurvivesAKeymapChange)
+{
+    XkbTracker tracker;
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    const auto &previous = tracker.layoutName();
+
+    ASSERT_TRUE(tracker.updateKeyboardLayout("us"));
+    EXPECT_EQ("de", previous);
+    EXPECT_EQ("us", tracker.layoutName());
+}
+
+TEST(XkbTrackerTest, ALayoutNameMayHaveAnExplicitlyEmptyVariant)
+{
+    XkbTracker tracker;
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    const auto germanKeymap = tracker.keymap();
+
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de-"));
+    EXPECT_EQ("de-", tracker.layoutName());
+    EXPECT_EQ(germanKeymap, tracker.keymap());
+    EXPECT_EQ(XKB_KEY_z, tracker.keysym(KEY_Y));
 }
 
 TEST(XkbTrackerTest, AnUncompilableLayoutLeavesThePreviousKeymapInPlace)

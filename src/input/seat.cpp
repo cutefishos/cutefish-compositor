@@ -29,7 +29,7 @@ Seat::Seat(compositor::Compositor *compositor)
     , m_shortcutsInhibition(this)
     , m_compositor(compositor)
     , m_xkbTracker(std::make_unique<XkbTracker>())
-    , m_clientXkbTracker(std::make_unique<XkbTracker>())
+    , m_clientXkbTracker(new XkbTracker(m_xkbTracker->m_keymap))
     , m_keyTranslator(m_clientXkbTracker.get(),
                       [this](Timestamp timestamp, uint32_t evdevCode, bool pressed) {
                           deliverKey(timestamp, evdevCode, pressed);
@@ -81,14 +81,33 @@ void Seat::removeObserver(SeatObserver *observer)
 
 bool Seat::setKeyboardLayout(const std::string &name)
 {
-    if (!m_xkbTracker->updateKeyboardLayout(name))
+    return applyKeymap(m_xkbTracker->compileKeymap(name));
+}
+
+bool Seat::setKeyboardLayouts(const std::vector<std::string> &layouts)
+{
+    return applyKeymap(m_xkbTracker->compileKeymap(layouts));
+}
+
+bool Seat::applyKeymap(XkbTracker::SharedKeymap keymap)
+{
+    if (!keymap)
         return false;
+
+    std::vector<uint32_t> heldKeys;
+    heldKeys.reserve(m_pressedKeys.size());
     for (const auto &[code, state] : m_pressedKeys)
-        m_xkbTracker->updateKey(code, true);
-    // The same keymap compiled again cannot fail where the first did not.
-    m_clientXkbTracker->updateKeyboardLayout(name);
-    for (const uint32_t code : m_keyTranslator.deliveredKeys())
-        m_clientXkbTracker->updateKey(code, true);
+        heldKeys.push_back(code);
+    auto state = m_xkbTracker->prepareState(*keymap, heldKeys);
+    if (!state)
+        return false;
+    const auto clientKeys = m_keyTranslator.deliveredKeys();
+    auto clientState = m_clientXkbTracker->prepareState(*keymap, clientKeys);
+    if (!clientState)
+        return false;
+
+    m_xkbTracker->applyKeymap(keymap, std::move(state));
+    m_clientXkbTracker->applyKeymap(std::move(keymap), std::move(clientState));
     for (SeatObserver *observer : std::vector<SeatObserver *>(m_observers)) {
         if (std::find(m_observers.begin(), m_observers.end(), observer) != m_observers.end())
             observer->onKeyboardLayoutUpdated();
