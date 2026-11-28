@@ -11,6 +11,7 @@
 #include "render/damage.h"
 #include "scene/damage_tracker.h"
 #include "scene/scene.h"
+#include "scene/window_animation.h"
 #include "shm_test_util.h"
 #include "base/region.h"
 
@@ -332,6 +333,49 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     EXPECT_TRUE(exemptDamage.intersects(base::Rect(300, 0, 100, 100)));
     EXPECT_FALSE(tracker.samples(kept).empty());
     render::setOpaqueBackdrop(std::nullopt);
+}
+
+TEST(Damage, AWindowCoveringTheViewportHidesTheDamageAndBlursBelowIt)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 400, 300);
+    auto *below = static_cast<scene::WindowAnimation *>(
+            root.addChild(std::make_unique<scene::WindowAnimation>()));
+    below->finish();
+    auto *blurred = static_cast<scene::SurfaceNode *>(
+            below->addChild(std::make_unique<scene::SurfaceNode>()));
+    blurred->setGeometry({50, 50, 100, 100});
+    blurred->setBackgroundBlur({0, 0, 100, 100}, 12);
+    auto *cover = static_cast<scene::WindowAnimation *>(
+            root.addChild(std::make_unique<scene::WindowAnimation>()));
+    cover->finish();
+    auto *background = static_cast<scene::SurfaceNode *>(
+            cover->addChild(std::make_unique<scene::SurfaceNode>()));
+    background->setGeometry(viewport);
+    background->setOpaque(true);
+    testsupport::FakeRenderer renderer;
+    const std::vector<uint8_t> pixels(400 * 300 * 4, 255);
+    background->setTexture(renderer.createTexture({400, 300}, pixels.data(), 400 * 4,
+                                                  render::PixelFormat::Rgba8888));
+    auto *video = static_cast<scene::SurfaceNode *>(
+            background->addChild(std::make_unique<scene::SurfaceNode>()));
+    video->setGeometry({0, 40, 400, 200});
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    EXPECT_TRUE(tracker.samples().empty());
+
+    video->notifyDamage(base::Rect(0, 0, 400, 200));
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(0, 40, 400, 200)));
+    EXPECT_TRUE(tracker.samples().empty());
+
+    blurred->notifyDamage(base::Rect(0, 0, 10, 10));
+    EXPECT_TRUE(tracker.update(root, viewport).isEmpty());
+
+    background->setOpaque(false);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    const int halo = render::kBackdropBlurSupport + 2;
+    EXPECT_EQ(tracker.samples(),
+              (std::vector<base::Rect> {base::Rect(50, 50, 100, 100).adjusted(-halo, -halo, halo, halo)}));
 }
 
 TEST(Damage, BackdropReachFollowsGlassSigma)

@@ -141,6 +141,10 @@ public:
         return animating() && (isCrossFade(m_type) || m_type == Type::Minimize);
     }
 
+    bool occludesOutput(const render::Renderer &renderer) const override;
+
+    bool occludesViewport(const base::Rect &viewport) const override;
+
     bool paintsWhenHidden() const override
     {
         return !isRetired()
