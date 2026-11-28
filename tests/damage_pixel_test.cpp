@@ -979,3 +979,83 @@ TEST(DamagePixels, AWindowCoveringTheOutputMatchesTheCompleteFrame)
     }
     renderer->releaseTarget(target.get());
 }
+
+TEST(DamagePixels, StackedBlursRepaintedWithBufferAgeMatchTheCompleteFrame)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(400, 400);
+    const EGLint attributes[] = {EGL_WIDTH, 400, EGL_HEIGHT, 400, EGL_NONE};
+    std::unique_ptr<render::EglRenderTarget> targets[2];
+    for (auto &target : targets) {
+        const auto surface =
+                eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+        ASSERT_NE(surface, EGL_NO_SURFACE);
+        target = std::make_unique<render::EglRenderTarget>(renderer->eglDisplay(), surface,
+                                                           nullptr, size);
+    }
+    for (double scale : {1.0, 1.5}) {
+        scene::Scene scene;
+        scene.setSize(size);
+        auto *strip = scene.root()->addChild(
+                std::make_unique<scene::ColorNode>(render::Color {1, 1, 1, 1}));
+        auto *window = static_cast<scene::WindowAnimation *>(
+                scene.root()->addChild(std::make_unique<scene::WindowAnimation>()));
+        window->setGeometry({120, 120, 80, 60});
+        window->finish();
+        auto *first = static_cast<scene::SurfaceNode *>(
+                window->addChild(std::make_unique<scene::SurfaceNode>()));
+        first->setGeometry({0, 0, 80, 60});
+        first->setBackgroundBlur({0, 0, 80, 60}, 12);
+        auto *second = static_cast<scene::SurfaceNode *>(
+                scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+        second->setGeometry({170, 150, 64, 48});
+        second->setBackgroundBlur({0, 0, 64, 48}, 12);
+        auto *above = scene.root()->addChild(
+                std::make_unique<scene::ColorNode>(render::Color {1, 0, 0, 1}));
+        const render::OutputRenderContext context {"test", base::Rect(base::Point(), size), size,
+                                                   scale};
+        renderer->setOutputContext(context);
+        ASSERT_TRUE(renderer->beginFrame(targets[0].get()));
+        std::vector<uint8_t> clear(80 * 60 * 4, 0);
+        first->setTexture(renderer->createTexture({80, 60}, clear.data()));
+        second->setTexture(renderer->createTexture({64, 48}, clear.data()));
+        renderer->cancelFrame();
+        scene::DamageTracker tracker;
+        render::BufferDamageHistory history;
+        const auto scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
+        const auto kept = [&](uint64_t owner) {
+            return renderer->keepsBackdrop(scope, owner);
+        };
+        const base::Rect full(base::Point(), size);
+        for (int frame = 0; frame < 12; ++frame) {
+            strip->setGeometry({40 + frame * 9, 60, 12, 220});
+            above->setGeometry({frame % 2 ? 60 : 250, 230, 10, 10});
+            if (frame == 7)
+                window->setPosition({130, 110});
+            ASSERT_TRUE(renderer->beginFrame(targets[frame % 2].get()));
+            const auto damage = tracker.update(*scene.root(), context.logicalViewport, scale);
+            const base::Rect physical = render::physicalDamage(damage, context, size);
+            const base::Rect repaint = render::coverSamples(
+                    history.repair(physical, frame < 2 ? 0 : 2, full), tracker.samples(kept),
+                    context, size);
+            history.presented(physical);
+            render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
+            {
+                const render::BackdropPass backdrops(*renderer, scope, tracker.freshBackdrops(kept));
+                renderer->clear(scene.background());
+                scene.root()->render(*renderer);
+            }
+            ui::Bitmap partial(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, 400, 400, GL_RGBA, GL_UNSIGNED_BYTE, partial.bits());
+            partial = partial.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+            const auto complete = renderer->captureFrame([&] {
+                scene.render(*renderer);
+            });
+            EXPECT_EQ(partial, complete) << "scale=" << scale << " frame=" << frame;
+            renderer->cancelFrame();
+        }
+    }
+    for (auto &target : targets)
+        renderer->releaseTarget(target.get());
+}
