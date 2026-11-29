@@ -1046,6 +1046,13 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             m_renderer->invalidateFrame();
         if (m_renderCallback)
             m_renderCallback(*m_renderer, frame);
+        if (m_renderer->contextLost()) {
+            CF_WARNING(cfDrm) << "GPU reset interrupted rendering on" << m_config.name;
+            m_renderer->recoverAfterGpuReset();
+            m_forceFrame = true;
+            clearPromotions();
+            return false;
+        }
         // After the scene and the captures that copy it, which stay untinted.
         if (blended)
             m_renderer->tintFrame(m_colorTransform);
@@ -1054,6 +1061,13 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         else
             drawnFence = m_renderer->createReleaseFence();
         if (!m_enabled || !m_renderer->endFrame()) {
+            clearPromotions();
+            return false;
+        }
+        if (m_renderer->contextLost()) {
+            CF_WARNING(cfDrm) << "GPU reset completed a damaged frame on" << m_config.name;
+            m_renderer->recoverAfterGpuReset();
+            m_forceFrame = true;
             clearPromotions();
             return false;
         }

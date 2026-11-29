@@ -14,6 +14,7 @@ public:
     explicit EglFence(EglContext &context);
     void wait(const SyncFence &fence, bool inFrame, int timeoutMs);
     SyncFence release(bool inFrame);
+    bool contextLost() const;
 
 private:
     EglContext &m_context;

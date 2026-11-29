@@ -94,6 +94,14 @@ void EglFence::wait(const SyncFence &fence, bool inFrame, int timeoutMs)
     fence.wait(timeoutMs);
 }
 
+bool EglFence::contextLost() const
+{
+    if (!m_getGraphicsResetStatus || !m_context.supportsGl("GL_EXT_robustness"))
+        return false;
+    using GetGraphicsResetStatus = GLenum (*)();
+    return reinterpret_cast<GetGraphicsResetStatus>(m_getGraphicsResetStatus)() != GL_NO_ERROR;
+}
+
 SyncFence EglFence::release(bool inFrame)
 {
     if (!m_createSync || !m_dupNativeFence || !inFrame || m_nativeFenceBroken)
@@ -101,7 +109,7 @@ SyncFence EglFence::release(bool inFrame)
 
     // Mesa can abort in dri_create_fence_fd after amdgpu has reported a lost
     // context. Do not enter the native-fence path once the GPU has reset.
-    if (m_getGraphicsResetStatus) {
+    if (m_getGraphicsResetStatus && m_context.supportsGl("GL_EXT_robustness")) {
         using GetGraphicsResetStatus = GLenum (*)();
         const auto getGraphicsResetStatus = reinterpret_cast<GetGraphicsResetStatus>(
                 m_getGraphicsResetStatus);
