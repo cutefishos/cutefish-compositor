@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "wayland/protocols/xdg_activation.h"
+#include "wm/new_window_focus.h"
 
 #include <xdg-activation-v1-server-protocol.h>
 
@@ -177,13 +178,17 @@ std::string WaylandXdgActivation::createToken(wl_client *client, wl_resource *se
                             != m_manager->windowForSurface(focused))))
             return token;
     }
-    if (m_seat->serialTracker->consumeActivationSerial(serial, client))
+    if (m_seat->serialTracker->consumeActivationSerial(serial, client)) {
         m_tokens.emplace(token, Clock::now() + kTokenLifetime);
+        // The user did something that starts another application.
+        wm::NewWindowFocus::noteLaunch();
+    }
     return token;
 }
 
 std::string WaylandXdgActivation::createShellToken()
 {
+    wm::NewWindowFocus::noteLaunch();
     prune();
     const auto token = base::Uuid::generate().toString();
     if (m_tokens.size() < kMaxTokens)
@@ -211,8 +216,16 @@ void WaylandXdgActivation::activate(const char *token, compositor::Surface *surf
 {
     prune();
     const auto it = m_tokens.find(token);
-    if (it == m_tokens.end())
+    if (it == m_tokens.end()) {
+        // No right to the focus: the window asks for the user instead.
+        if (surface) {
+            if (auto *window = m_manager->windowForSurface(surface);
+                window && window->rootSurface() == surface && !window->isPopup()
+                && !window->isShellWindow())
+                window->setDemandsAttention(true);
+        }
         return;
+    }
     const auto deadline = it->second;
     m_tokens.erase(it);
     if (!surface || activateMapped(surface) || m_pending.size() >= kMaxTokens)

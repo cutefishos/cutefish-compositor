@@ -215,6 +215,10 @@ msgstr "Nguồn điện: Pin"
 msgid "Power Source: Power Adapter"
 msgstr "Nguồn điện: Bộ sạc"
 
+#: src/shell/controlcenter/media_panel.cpp
+msgid "Media Controls"
+msgstr "Trình điều khiển phương tiện"
+
 #: src/shell/controlcenter/tiles.cpp
 msgid "Not Playing"
 msgstr "Không phát"
@@ -754,3 +758,19 @@ msgstr "Chụp hoặc quay màn hình, một cửa sổ hoặc một vùng đã 
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "chụp màn hình;quay màn hình;chụp;quay;screenshot;screen recording;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "Cửa sổ này đang ở chế độ toàn màn hình."
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "Để truy cập 3 nút của cửa sổ, hãy di chuột"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "tới góc trái ở đây. Menubar sẽ tự kéo"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "sang bên để lộ 3 nút."

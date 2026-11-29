@@ -43,9 +43,6 @@ constexpr double kPace[] = {0.000, 0.048, 0.116, 0.174, 0.249, 0.314, 0.361,
                             0.398, 0.435, 0.469, 0.500, 0.587, 0.630, 0.666,
                             0.701, 0.739, 0.781, 0.827, 0.879, 0.931, 1.000};
 
-constexpr double kOpaqueLightShade = 1.06;
-constexpr double kOpaqueBlurSigma = 30;
-constexpr double kOpaqueTintAlpha = 0.7;
 
 double glassAmount(double tint)
 {
@@ -156,6 +153,10 @@ protected:
         if (m_dock->m_glassDark != ui::Theme::current().darkMode
             || m_dock->m_glassOpaque != render::opaqueBackdrop().has_value())
             m_dock->updateGlass();
+        if (m_edgeDrawn != (render::glassDisabled() || render::opaqueBackdrop().has_value())) {
+            m_edgeDrawn = !m_edgeDrawn;
+            requestPaint();
+        }
     }
 
     void paint(ui::Painter &painter) override
@@ -173,6 +174,16 @@ protected:
         };
         draw(m_dock->divider(), 0.8);
         draw(m_dock->trailingDivider(), m_dock->m_trailingOpacity);
+        // Without the glass rim the dock's edge is drawn here, beneath the
+        // icons, which a window outline above them would cross as they grow.
+        if (render::glassDisabled() || render::opaqueBackdrop()) {
+            const base::Rect edge = m_dock->panelRect();
+            const ui::Color color = ui::Theme::current().darkMode ? ui::Color {255, 255, 255, 46}
+                                                                 : ui::Color {0, 0, 0, 38};
+            painter.strokeRoundedRect({double(edge.x()), double(edge.y()), double(edge.width()),
+                                       double(edge.height())},
+                                      m_dock->cornerRadius(), color);
+        }
     }
 
     bool canDrop(const ui::DropOffer &) const override { return true; }
@@ -193,6 +204,7 @@ protected:
 
 private:
     DockWindow *m_dock;
+    bool m_edgeDrawn = false;
 };
 
 void DockWindow::callLaunchpad(base::dbus::Connection *bus, const char *method)
@@ -494,20 +506,21 @@ render::GlassParams DockWindow::glass() const
     const auto component = [](double v) {
         return glassFixed(std::round(std::clamp(v, 0.0, 1.0) * 65535.0) / 65535.0);
     };
+    // Under Reduce Transparency the dock is a solid of the window background,
+    // a shade below it in a light theme, which alone reads too bright on the
+    // desktop. The glass rim stays, drawn beneath the icons.
     if (render::opaqueBackdrop()) {
         const ui::Color background = ui::Theme::current().background;
-        const double shade = dark ? 1.0 : kOpaqueLightShade;
+        const double shade = dark ? 1.0 : 1.06;
         render::GlassParams glass = fishuiGlass();
-        glass.ignoresOpaqueBackdrop = true;
-        glass.blurSigma = glassFixed(kOpaqueBlurSigma);
         glass.displacement = 0;
         glass.chroma = 0;
         glass.saturation = 1;
-        glass.rim = glassFixed(1.0);
+        glass.rim = 0;
         glass.tintRed = component(background.r / 255.0 / shade);
         glass.tintGreen = component(background.g / 255.0 / shade);
         glass.tintBlue = component(background.b / 255.0 / shade);
-        glass.tintAlpha = component(kOpaqueTintAlpha);
+        glass.tintAlpha = component(1.0);
         return glass;
     }
     const double amount = glassAmount(m_dock->settings().glassTint());

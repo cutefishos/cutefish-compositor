@@ -74,7 +74,10 @@ public:
     void setPresentationOpacity(double opacity);
     void bounce();
     bool isBouncing() const;
-    // In whole device pixels.
+    // The application asks for the user: the icon hops again and again until
+    // this is cleared.
+    void setAttention(bool attention);
+    // The icon's offset for the bounce, in whole device pixels.
     ui::PointF bounceOffset() const;
     double presentationScale() const { return m_scale; }
     double presentationOpacity() const { return m_opacity; }
@@ -153,6 +156,7 @@ private:
     std::unique_ptr<Bounce> m_bounce;
     // Of the bounce height, 0 at rest.
     double m_lift = 0;
+    bool m_attention = false;
     bool m_hovered = false;
     bool m_pressed = false;
     bool m_menuOpen = false;

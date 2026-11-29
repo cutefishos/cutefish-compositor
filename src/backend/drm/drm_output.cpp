@@ -28,6 +28,7 @@
 #include "base/strings.h"
 #include "backend/session/session.h"
 #include "core/logging.h"
+#include "render/effect_warmup.h"
 #include "render/egl_renderer.h"
 #include "scene/surface_node.h"
 
@@ -1000,6 +1001,11 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     if (!prepared && m_prepareCallback)
         m_prepareCallback(*m_renderer, frame);
     prepared = true;
+    // Built once, before the first animation needs it; see warmUpEffects().
+    if (!m_effectsWarmed) {
+        m_effectsWarmed = true;
+        render::warmUpEffects(*m_renderer);
+    }
 
     // The primary plane's current framebuffer stands in for this frame's: same
     // size, format and modifier.

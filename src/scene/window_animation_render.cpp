@@ -406,7 +406,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
     if (m_running && m_started < 0) {
         m_firstStepAt = now();
         const bool leadIn =
-                (m_style == Style::Window && (m_type == Type::Open || m_type == Type::Close))
+                ((m_style == Style::Window || m_style == Style::Alert) && (m_type == Type::Open || m_type == Type::Close))
                 || (m_style == Style::Launchpad && m_type == Type::Close);
         m_started = leadIn ? m_firstStepAt - renderer.framePeriod : m_firstStepAt;
         m_firstStep = true;

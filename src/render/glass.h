@@ -50,6 +50,11 @@ struct GlassParams {
     float fillColor[4] = {0, 0, 0, 0};
     // The shell's own; the wire protocol never sets it.
     bool ignoresOpaqueBackdrop = false;
+    // Over an opaque backdrop (Reduce Transparency) the colour laid where the
+    // backdrop was, rather than the theme's: a surface that is light or dark by
+    // its own tint stays so, as a solid.
+    bool opaqueOverride = false;
+    float opaqueColor[3] = {0, 0, 0};
 };
 
 // As the W3C compositing modes do.
@@ -85,7 +90,8 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.saturation == b.saturation && a.rim == b.rim && a.tintRed == b.tintRed
             && a.tintGreen == b.tintGreen && a.tintBlue == b.tintBlue && a.tintAlpha == b.tintAlpha
             && a.opacity == b.opacity && a.plainSigma == b.plainSigma && a.fillMode == b.fillMode
-            && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop
+            && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop && a.opaqueOverride == b.opaqueOverride
+            && std::equal(a.opaqueColor, a.opaqueColor + 3, b.opaqueColor)
             && std::equal(a.fillTint, a.fillTint + 4, b.fillTint)
             && std::equal(a.fillColor, a.fillColor + 4, b.fillColor);
 }

@@ -370,6 +370,19 @@ MediaTile::MediaTile()
     setState({});
 }
 
+void MediaTile::pointerPress(const ui::PointerEvent &event)
+{
+    m_pressed = event.button == ui::MouseButton::Left;
+}
+
+void MediaTile::pointerRelease(const ui::PointerEvent &event)
+{
+    const bool click = m_pressed && localRect().contains(event.position);
+    m_pressed = false;
+    if (click && onExpand)
+        onExpand();
+}
+
 void MediaTile::setState(const MediaState &state)
 {
     m_state = state;
@@ -422,7 +435,6 @@ void MediaTile::layout()
     const ui::RectF art {padding, padding, content, content};
     m_cover->setGeometry(art);
     m_art->setGeometry(art);
-    m_art->setSourceSize({content, content});
 
     const double iconInset = (kButtonSize - kButtonSize * 0.75) / 2;
     const double rightMargin = -iconInset - (kButtonSize - iconInset * 2) * 3.125 / 16 + 2;

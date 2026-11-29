@@ -4,6 +4,9 @@
 
 #include "scene/overview_node.h"
 
+#include <optional>
+
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -42,6 +45,11 @@ constexpr double kRingOffset = 3;
 constexpr double kLabelGap = 6;
 constexpr double kPlusSize = 14;
 constexpr int kShadowMargin = 64;
+// Every window with glass blurs the backdrop under itself, every frame: with a
+// dozen open that is a dozen blur passes over the same wallpaper. Only this many
+// of the windows in front keep it (and the picked and the dragged one); the rest
+// are plain thumbnails. The same set at rest and in motion, so none pops in.
+constexpr int kBlurredItems = 4;
 constexpr size_t kCacheLimit = 32;
 constexpr motion::TimingCurve kLinear {0, 0, 1, 1};
 
@@ -520,13 +528,19 @@ void OverviewNode::render(render::Renderer &renderer) const
     renderer.opacityScale = opacity;
 
     const int raised = m_raised < int(m_items.size()) && m_raised != m_dragged ? m_raised : -1;
+    // Reduce Motion: the windows stay in their slots and the whole screen
+    // fades in and out, instead of flying there.
+    const bool reduced = motion::reduceMotion();
+    const double flight = reduced ? 1.0 : progress;
+    if (reduced)
+        renderer.opacityScale = opacity * float(std::clamp(progress, 0.0, 1.0));
     for (int index = 0; index < int(m_items.size()); ++index) {
         if (index != m_dragged && index != raised)
-            renderItem(renderer, index, progress, now);
+            renderItem(renderer, index, flight, now);
     }
     if (raised >= 0)
-        renderItem(renderer, raised, progress, now);
-
+        renderItem(renderer, raised, flight, now);
+    renderer.opacityScale = opacity;
     renderChrome(renderer, viewport, now);
 
     if (!renderer.capturing)
@@ -573,6 +587,19 @@ void OverviewNode::renderItem(render::Renderer &renderer, int index, double prog
     const double uniform = std::clamp(progress, 0.0, 1.0);
     const bool moving = !isSettled() || (m_layout && !m_layout->isFinished(now));
     const base::RectF from = item.windows.front()->absoluteGeometry();
+    // The picked and the dragged window always keep their glass.
+    const bool blurs = index == m_raised || index == m_dragged
+            || index >= int(m_items.size()) - kBlurredItems;
+    renderItemWindows(renderer, item, rect, from, uniform, moving, !blurs);
+}
+
+void OverviewNode::renderItemWindows(render::Renderer &renderer, const Item &item,
+                                     const base::RectF &rect, const base::RectF &from,
+                                     double uniform, bool moving, bool flat) const
+{
+    const bool wasSuppressed = renderer.suppressBackgroundBlur;
+    if (flat)
+        renderer.suppressBackgroundBlur = true;
     for (const WindowAnimation *window : item.windows) {
         const base::RectF bounds = mapped(window->absoluteGeometry(), from, rect);
         const double scale = window->absoluteGeometry().isEmpty()
@@ -581,12 +608,17 @@ void OverviewNode::renderItem(render::Renderer &renderer, int index, double prog
         const WindowAnimation::Presentation presentation {bounds, 1, uniform,
                                                           m_frame.radius * scale};
         const render::RoundedShape body = window->presentedBody(presentation);
-        if (m_frame.shadow)
+        if (m_frame.shadow) {
             m_frame.shadow(renderer, *window, body, uniform, 1, moving);
-        window->renderPresented(renderer, presentation);
-        if (m_frame.outline && uniform > 0)
+        }
+        {
+            window->renderPresented(renderer, presentation);
+        }
+        if (m_frame.outline && uniform > 0) {
             m_frame.outline(renderer, body, float(uniform));
+        }
     }
+    renderer.suppressBackgroundBlur = wasSuppressed;
 }
 
 void OverviewNode::setContentHidden(bool hidden)

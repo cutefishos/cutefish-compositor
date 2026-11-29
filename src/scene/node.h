@@ -109,7 +109,19 @@ public:
 
     virtual bool occludesOutput(const render::Renderer &) const { return false; }
 
-    // False leaves them to the parent.
+    // The part of its drawing that is opaque for certain, in absolute
+    // coordinates, or empty. Siblings under it that lie wholly inside it are
+    // not drawn: the same cull as occludesOutput(), for a window that does not
+    // cover the output (one under the menubar, one with rounded corners).
+    virtual base::Rect opaqueRect(const render::Renderer &) const { return {}; }
+
+    // Everything it can draw when at rest, shadow included, or empty when it
+    // must always be drawn (animating, translucent, hidden or not a window).
+    virtual base::Rect occludableBounds(const render::Renderer &) const { return {}; }
+
+    // Draws its siblings [begin, end), all those under it the parent would
+    // draw, itself: a full-output animation keeps them as a texture rather
+    // than repaint them all each frame. False leaves them to the parent.
     virtual bool renderSiblingsBelow(render::Renderer &, size_t /*begin*/, size_t /*end*/) const
     {
         return false;
@@ -150,6 +162,14 @@ protected:
 private:
     // 0 when none does.
     size_t firstUnoccludedChild(const render::Renderer &renderer) const;
+    // Which of the children from `first` up lie wholly under an opaque sibling
+    // above them; empty when none does.
+    // `covers` holds, for the visible opaque children, their index and rect.
+    struct Occlusion {
+        std::vector<bool> hidden;
+        std::vector<std::pair<size_t, base::Rect>> covers;
+    };
+    Occlusion occludedChildren(const render::Renderer &renderer, size_t first) const;
 
     static uint64_t s_mutations;
     const uint64_t m_damageId;

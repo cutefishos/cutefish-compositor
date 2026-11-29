@@ -12,6 +12,7 @@
 #include "base/signal.h"
 #include "shell/menubar/app_menus_model.h"
 #include "shell/menubar/menu_bar_app_menus.h"
+#include "ui/event.h"
 #include "ui/geometry.h"
 
 namespace cutefish::accounts {
@@ -52,9 +53,18 @@ public:
 
 protected:
     void layout() override;
+    // Two fingers sideways over the menus: they follow the fingers one to one.
+    bool scroll(const ui::ScrollEvent &event) override;
 
 private:
     class Entry;
+
+    // The menus that do not fit run on behind the status area; a press held
+    // and dragged, or two fingers, slides them, linearly and with no give at
+    // either end, and the ends fade.
+    void setScroll(double scroll);
+    void updateFade();
+    double contentWidth() const;
 
     void rebuildEntries();
     void onMenuClosed();
@@ -65,6 +75,10 @@ private:
     std::vector<Entry *> m_entries;
     std::string m_userIcon;
     ui::Color m_userColor;
+    double m_scroll = 0;
+    double m_dragStart = 0;
+    double m_dragOrigin = 0;
+    bool m_dragging = false;
     int m_currentIndex = -1;
     ui::Menu *m_openMenu = nullptr;
     bool m_switching = false;

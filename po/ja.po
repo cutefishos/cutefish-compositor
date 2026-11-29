@@ -754,3 +754,23 @@ msgstr "画面全体、ウインドウ、または選択部分を取り込んだ
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "screenshot;screen recording;capture;record;スクリーンショット;画面収録;キャプチャ;録画;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "メディアコントロール"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "このウインドウは全画面表示です。"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "3つのボタンを表示するには、ここの左端の角に"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "ポインタを移動してください。メニューバーが"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "横へ動いてボタンが現れます。"

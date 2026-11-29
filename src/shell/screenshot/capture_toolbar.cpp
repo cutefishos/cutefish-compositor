@@ -753,8 +753,8 @@ void CaptureTooltip::apply()
         return;
     // Transparent for input: drags on the overlay go on under it.
     popup->setInputRegion(base::Region());
-    const render::GlassParams glass = theme.darkMode ? popupGlass(0.17, 0.17, 0.19, 0.6)
-                                                     : popupGlass(1, 1, 1, 0.6);
+    const render::GlassParams glass = theme.darkMode ? popupGlass(0.12, 0.12, 0.14, 0.62)
+                                                     : popupGlass(0.90, 0.91, 0.94, 0.6);
     const base::Rect region(int(std::floor(body.x)), int(std::floor(body.y)), int(std::ceil(body.width)),
                             int(std::ceil(body.height)));
     const double radius = std::min(bubble.radius, std::min(body.width, body.height) / 2);

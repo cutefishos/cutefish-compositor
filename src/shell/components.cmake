@@ -142,6 +142,8 @@ add_library(cutefish-shell-controlcenter STATIC
     src/shell/controlcenter/control_center_view.h
     src/shell/controlcenter/level_slider.cpp
     src/shell/controlcenter/level_slider.h
+    src/shell/controlcenter/media_panel.cpp
+    src/shell/controlcenter/media_panel.h
     src/shell/controlcenter/panel_style.cpp
     src/shell/controlcenter/panel_style.h
     src/shell/controlcenter/power_dialog.cpp
@@ -176,10 +178,14 @@ add_library(cutefish-shell-menubar-view STATIC
     src/shell/menubar/menu_bar_backdrop.h
     src/shell/menubar/menu_bar_app_menus.h
     src/shell/menubar/menu_bar_panels.h
+    src/shell/menubar/controls_hint.cpp
+    src/shell/menubar/controls_hint.h
     src/shell/menubar/menu_bar_window.cpp
     src/shell/menubar/menu_bar_window.h
     src/shell/menubar/status_items_view.cpp
     src/shell/menubar/status_items_view.h
+    src/shell/menubar/window_controls_strip.cpp
+    src/shell/menubar/window_controls_strip.h
     src/shell/menubar/system_tray_view.cpp
     src/shell/menubar/system_tray_view.h
 )

@@ -5,6 +5,7 @@
 #include "shell/menubar/mpris.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "base/strings.h"
 
@@ -16,6 +17,10 @@ static constexpr const char *kPrefix = "org.mpris.MediaPlayer2.";
 static constexpr const char *kPath = "/org/mpris/MediaPlayer2";
 static constexpr const char *kRootInterface = "org.mpris.MediaPlayer2";
 static constexpr const char *kPlayerInterface = "org.mpris.MediaPlayer2.Player";
+
+// How often the position clock is set right again against the player, while
+// the track plays and something asks for the position.
+constexpr std::chrono::seconds kPositionPollInterval {2};
 
 MprisPlayer::MprisPlayer(dbus::Connection *bus, std::string service)
     : m_bus(bus)
@@ -42,6 +47,31 @@ MprisPlayer::MprisPlayer(dbus::Connection *bus, std::string service)
             if (!invalidated.empty())
                 load(interface);
         }));
+        // Seeked, the player's own word on where it is. It follows a seek of
+        // ours, one made in the player itself, and anything the position
+        // clock cannot have guessed: without it every seek of ours would
+        // leave the panel showing the place asked for while the player plays
+        // at the place it went to.
+        dbus::MatchRule seeked;
+        seeked.sender = m_service;
+        seeked.path = kPath;
+        seeked.interface = kPlayerInterface;
+        seeked.member = "Seeked";
+        m_matches.push_back(m_bus->subscribe(seeked, [this](const dbus::Message &message) {
+            if (!m_sender.accepts(message))
+                return;
+            // x by the spec; some players say d.
+            double seconds = -1;
+            if (const auto position = message.argument<int64_t>())
+                seconds = double(*position) / 1e6;
+            else if (const auto asDouble = message.argument<double>())
+                seconds = *asDouble;
+            if (seconds < 0)
+                return;
+            m_basePosition = seconds;
+            m_baseTime = std::chrono::steady_clock::now();
+            changed();
+        }));
     }
     load(kRootInterface);
     load(kPlayerInterface);
@@ -64,15 +94,33 @@ void MprisPlayer::load(const std::string &interface)
     });
 }
 
+static std::string stringOf(const dbus::VariantMap &properties, const char *name);
+static std::string trackIdOf(const dbus::VariantMap &metadata);
+
 void MprisPlayer::apply(const std::string &interface, const dbus::VariantMap &properties)
 {
     const bool root = interface == kRootInterface;
     dbus::VariantMap &stored = root ? m_rootProperties : m_playerProperties;
     const PlaybackStatus status = playbackStatus();
+    const double before = position();
+    const std::string track = trackIdOf(m_metadata) + stringOf(m_metadata, "xesam:title");
+    bool positioned = false;
     for (const auto &[name, value] : properties) {
         stored[name] = value;
         if (!root && name == "Metadata")
             m_metadata = value.value<dbus::VariantMap>();
+        if (!root && name == "Position") {
+            m_basePosition = double(value.value<int64_t>()) / 1e6;
+            m_baseTime = std::chrono::steady_clock::now();
+            positioned = true;
+        }
+    }
+    if (!root && !positioned) {
+        // A new track starts at its beginning; a pause or play keeps the
+        // place reached.
+        const std::string now = trackIdOf(m_metadata) + stringOf(m_metadata, "xesam:title");
+        m_basePosition = now != track ? 0 : before;
+        m_baseTime = std::chrono::steady_clock::now();
     }
     changed();
     if (playbackStatus() != status)
@@ -83,6 +131,18 @@ static std::string stringOf(const dbus::VariantMap &properties, const char *name
 {
     const auto it = properties.find(name);
     return it == properties.end() ? std::string() : it->second.value<std::string>();
+}
+
+// mpris:trackid, as the player wrote it: an object path by the spec, a plain
+// string by a few.
+static std::string trackIdOf(const dbus::VariantMap &metadata)
+{
+    const auto it = metadata.find("mpris:trackid");
+    if (it == metadata.end())
+        return {};
+    if (const auto path = it->second.get<dbus::ObjectPath>())
+        return path->path;
+    return it->second.get<std::string>().value_or(std::string());
 }
 
 static bool flagOf(const dbus::VariantMap &properties, const char *name, bool fallback)
@@ -136,6 +196,11 @@ bool MprisPlayer::canPause() const
     return playerFlag("CanPause");
 }
 
+bool MprisPlayer::canSeek() const
+{
+    return playerFlag("CanSeek");
+}
+
 std::string MprisPlayer::title() const
 {
     return stringOf(m_metadata, "xesam:title");
@@ -155,6 +220,106 @@ std::string MprisPlayer::artist() const
 std::string MprisPlayer::artUrl() const
 {
     return stringOf(m_metadata, "mpris:artUrl");
+}
+
+double MprisPlayer::length() const
+{
+    const auto it = m_metadata.find("mpris:length");
+    if (it == m_metadata.end())
+        return 0;
+    // Microseconds, as a signed or an unsigned 64-bit number by the player.
+    if (auto signedValue = it->second.get<int64_t>())
+        return double(*signedValue) / 1e6;
+    if (auto unsignedValue = it->second.get<uint64_t>())
+        return double(*unsignedValue) / 1e6;
+    return 0;
+}
+
+void MprisPlayer::seekTo(double seconds)
+{
+    if (!canControl() || !canSeek() || !std::isfinite(seconds))
+        return;
+    const double total = length();
+    const double target = total > 0 ? std::clamp(seconds, 0.0, total) : std::max(0.0, seconds);
+    // SetPosition names the place in the track itself. A Seek counts the
+    // offset from wherever the player is, which the position clock can only
+    // estimate: every estimate a bit off would land every seek beside the
+    // place asked for, VLC's and Chrome's and Firefox's alike. A player that
+    // does not take SetPosition - or names no track to set it on - is asked
+    // with a Seek by the difference instead, and its Seeked sets the clock
+    // right once it has moved.
+    const std::string trackId = trackIdOf(m_metadata);
+    if (!trackId.empty()) {
+        m_calls.track([&](std::function<void()> finished) {
+            return m_player.callAsync("SetPosition",
+                                      [this, target, finished](const dbus::Reply &reply) {
+                                          if (reply.isError())
+                                              m_player.send("Seek",
+                                                            int64_t(std::llround((target - position()) * 1e6)));
+                                          finished();
+                                      },
+                                      dbus::ObjectPath{trackId}, int64_t(std::llround(target * 1e6)));
+        });
+    } else {
+        m_player.send("Seek", int64_t(std::llround((target - position()) * 1e6)));
+    }
+    // The clock runs from the place asked for until the player's Seeked, or
+    // the next poll, says where the track really is now.
+    ++m_pollGeneration;
+    m_basePosition = target;
+    m_baseTime = std::chrono::steady_clock::now();
+}
+
+double MprisPlayer::rate() const
+{
+    const auto it = m_playerProperties.find("Rate");
+    if (it == m_playerProperties.end())
+        return 1;
+    const double rate = it->second.get<double>().value_or(1);
+    return rate > 0 ? rate : 1;
+}
+
+double MprisPlayer::position() const
+{
+    pollPosition();
+    double position = m_basePosition;
+    if (playbackStatus() == PlaybackStatus::Playing)
+        position += std::chrono::duration<double>(std::chrono::steady_clock::now() - m_baseTime).count()
+                * rate();
+    const double total = length();
+    return total > 0 ? std::min(position, total) : position;
+}
+
+void MprisPlayer::pollPosition() const
+{
+    if (m_positionPending || !isReady() || playbackStatus() != PlaybackStatus::Playing
+        || std::chrono::steady_clock::now() - m_pollAt < kPositionPollInterval)
+        return;
+    m_pollAt = std::chrono::steady_clock::now();
+    m_positionPending = true;
+    const uint64_t generation = m_pollGeneration;
+    // Tracked, so a reply outliving the player never reaches it.
+    m_calls.track([&](std::function<void()> finished) {
+        return m_player.getPropertyAsync("Position",
+                                         [this, generation, finished](const dbus::Reply &reply) {
+                                             m_positionPending = false;
+                                             finished();
+                                             // A seek went out while this was on its way: the
+                                             // player's Seeked, or the next ask, says where
+                                             // things stand now.
+                                             if (generation != m_pollGeneration)
+                                                 return;
+                                             std::optional<int64_t> position;
+                                             if (!reply.isError())
+                                                 if (const auto value = reply.value<dbus::Variant>())
+                                                     position = value->get<int64_t>();
+                                             if (!position || *position < 0)
+                                                 return;
+                                             m_basePosition = double(*position) / 1e6;
+                                             m_baseTime = std::chrono::steady_clock::now();
+                                             changed();
+                                         });
+    });
 }
 
 void MprisPlayer::callPlayer(const char *method)

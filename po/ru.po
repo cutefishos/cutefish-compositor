@@ -768,3 +768,23 @@ msgstr "Снимок или запись экрана, окна или выбр�
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "снимок экрана;скриншот;запись экрана;снимок;запись;screenshot;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "Управление мультимедиа"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "Это окно открыто на весь экран."
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "Чтобы добраться до его трёх кнопок, наведите указатель"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "на левый угол здесь. Строка меню сдвинется,"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "открыв их."

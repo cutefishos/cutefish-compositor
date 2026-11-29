@@ -6,11 +6,13 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <vector>
 
 #include "base/dbus.h"
 #include "base/logging.h"
+#include "base/strings.h"
 #include "base/thread_pool.h"
 #include "base/timer.h"
 #include "cutefish/audio/audio_model.h"
@@ -304,6 +306,14 @@ public:
         return deviceUsersSource ? deviceUsersSource() : std::vector<DeviceUser>();
     }
 
+    // --- Media ---
+
+    void mediaSeek(double seconds) override
+    {
+        if (auto *player = m_menuBar.mpris().current())
+            player->seekTo(seconds);
+    }
+
     MediaState media() const override
     {
         MediaState state;
@@ -321,6 +331,9 @@ public:
         state.canGoNext = player->canGoNext();
         state.canPlay = player->canPlay();
         state.canPause = player->canPause();
+        state.canSeek = player->canSeek();
+        state.length = player->length();
+        state.position = player->position();
         return state;
     }
 

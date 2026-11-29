@@ -762,3 +762,23 @@ msgstr ""
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr ""

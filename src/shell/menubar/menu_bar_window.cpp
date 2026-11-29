@@ -27,6 +27,8 @@
 #include "shell/menubar/status_icon.h"
 #include "shell/menubar/status_items_view.h"
 #include "shell/menubar/system_tray_view.h"
+#include "shell/menubar/controls_hint.h"
+#include "shell/menubar/window_controls_strip.h"
 #include "shell/menubar/vpn_notifier.h"
 #include "ui/embedded_window.h"
 #include "ui/cell_layout.h"
@@ -37,6 +39,7 @@
 #include "wm/status_items.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
+#include "wm/window_state.h"
 
 using cutefish::i18n::tr;
 
@@ -64,6 +67,24 @@ protected:
     void layout() override
     {
         ui::RowLayout::layout();
+        // The drawer pushes the whole bar to the right, as it is; the strip
+        // lies over the left edge, a sensor while the drawer is shut.
+        if (WindowControlsStrip *strip = m_bar->m_controls) {
+            const double shift = strip->shift();
+            for (const auto &child : children()) {
+                if (child.get() == strip || shift <= 0)
+                    continue;
+                auto place = child->geometry();
+                place.x += shift;
+                child->setGeometry(place);
+            }
+            auto place = strip->geometry();
+            place.x = 0;
+            place.y = 0;
+            place.width = strip->overlayWidth();
+            place.height = geometry().height;
+            strip->setGeometry(place);
+        }
         if (ui::Theme::generation() != m_themeGeneration) {
             m_themeGeneration = ui::Theme::generation();
             core::mainLoop()->post([bar = m_bar, alive = std::weak_ptr<bool>(m_bar->m_alive)] {
@@ -108,6 +129,47 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_window->window()->setBackgroundColor(ui::Color {0, 0, 0, 0});
     auto root = std::make_unique<Root>(this);
     m_root = root.get();
+
+    // First in the row: the hot zone of the fullscreen window's buttons, which
+    // takes no room unless a fullscreen window is under the bar.
+    m_controls = m_root->addChild<WindowControlsStrip>();
+    m_controls->onActivated = [this](WindowControlsStrip::Button button) {
+        wm::WindowManager *manager = m_shell->windowManager();
+        // The fullscreen window shown first, even with a normal window in
+        // front of it; never one of those behind it.
+        wm::Window *target = nullptr;
+        if (manager) {
+            const auto &all = manager->windows();
+            for (auto it = all.rbegin(); it != all.rend(); ++it) {
+                wm::Window *window = *it;
+                if (window->role() == wm::WindowRole::Normal && !window->isPopup() && window->isVisible()
+                    && window->stateType() == wm::WindowStateType::Fullscreen) {
+                    target = window;
+                    break;
+                }
+            }
+        }
+        if (!target)
+            return;
+        closePopups();
+        switch (button) {
+        case WindowControlsStrip::Button::Close:
+            target->requestClose();
+            break;
+        case WindowControlsStrip::Button::Minimize:
+            target->setFullscreen(false);
+            target->minimize();
+            break;
+        case WindowControlsStrip::Button::ExitFullscreen:
+            target->setFullscreen(false);
+            break;
+        }
+    };
+    m_controls->onOpened = [this] {
+        if (m_controlsHint)
+            m_controlsHint->hide();
+    };
+    m_controlsHint = std::make_unique<ControlsHint>(this, shell);
 
     m_menuSlot = m_root->addChild<MenuSlot>();
     m_menuSlot->setName("app-menus");
@@ -212,6 +274,40 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { updateGeometry(); }));
     m_subscriptions.push_back(m_window->mappedChanged.connect([this] { updateLook(); }));
 
+    // With a fullscreen window on its output the bar is solid, as under
+    // Reduce Transparency, whether or not that is on: nothing of the window
+    // should show through it.
+    if (m_shell->windowManager()) {
+        m_subscriptions.push_back(m_shell->windowManager()->menuBarSolidChanged.connect([this](bool over) {
+            if (over == m_overFullscreen)
+                return;
+            m_overFullscreen = over;
+            m_controls->setAvailable(over);
+            if (!over) {
+                m_controlsHint->hide();
+                m_controls->setHint(false);
+            }
+            updateLook();
+        }));
+        // The first time the bar comes over a fullscreen window: where its
+        // three buttons are.
+        m_subscriptions.push_back(m_shell->windowManager()->fullscreenRevealChanged.connect(
+                [this](wm::Window *, int offset, int) {
+                    if (offset <= 0) {
+                        m_controlsHint->hide();
+                        m_controls->setHint(false);
+                        return;
+                    }
+                    if (ControlsHint::alreadyGiven() || !m_overFullscreen)
+                        return;
+                    ControlsHint::markGiven();
+                    m_controls->setHint(true);
+                    m_controlsHint->show();
+                }));
+    }
+
+    // On top of the bar's items, so the sensor catches the pointer first.
+    m_root->raiseChild(m_controls);
     updateGeometry();
     updateBattery();
     updateIndicators();
@@ -292,7 +388,7 @@ bool MenuBarWindow::panelOpen() const
 void MenuBarWindow::updateLook()
 {
     const bool dark = ui::Theme::current().darkMode;
-    const bool opaque = render::opaqueBackdrop().has_value();
+    const bool opaque = render::opaqueBackdrop().has_value() || m_overFullscreen;
     bool light = m_backdrop->isValid() ? m_backdrop->useLightForeground() : dark;
     m_fill = {0, 0, 0, 0};
     if (opaque) {
@@ -300,6 +396,8 @@ void MenuBarWindow::updateLook()
         light = dark;
     }
     m_window->window()->setBackgroundColor(m_fill);
+    if (m_fill.a > 0)
+        m_controls->setBarFill(m_fill);
     m_lightContents = light;
     if (m_appMenus)
         m_appMenus->barChanged();

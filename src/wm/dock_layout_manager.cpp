@@ -418,6 +418,8 @@ void DockLayoutManager::updateDock(Window *dock, Dock &entry)
 
     if (entry.visibility == DockVisibilityState::AutoHide
         && entry.autoHide == DockAutoHideState::Shown && wasPointerOver && !entry.pointerOver) {
+        entry.autoHideTimer.setInterval(std::chrono::milliseconds(
+                isTopBar(dock, entry, output) ? kBarHideDelayMs : kAutoHideDelayMs));
         entry.autoHideTimer.start();
     }
 
@@ -443,9 +445,10 @@ void DockLayoutManager::updateDock(Window *dock, Dock &entry)
     }
     if (entry.autoHideTimer.isActive())
         return;
-    if (autoHide == DockAutoHideState::Shown)
+    if (autoHide == DockAutoHideState::Shown) {
+        entry.autoHideTimer.setInterval(std::chrono::milliseconds(kAutoHideDelayMs));
         entry.autoHideTimer.start();
-    else
+    } else
         applyAutoHideState(dock, entry, autoHide);
 }
 
@@ -472,6 +475,15 @@ void DockLayoutManager::updateReveal(Window *dock, Dock &entry)
     const base::Rect output = m_manager->outputBoundsFor(dock);
     if (!isTopBar(dock, entry, output))
         return;
+    const auto &all = m_manager->windows();
+    const bool solid = std::any_of(all.begin(), all.end(), [&](const Window *window) {
+        return isWorkspaceWindow(window) && window->stateType() == WindowStateType::Fullscreen
+                && m_manager->outputBoundsFor(window) == output;
+    });
+    if (solid != entry.solidSent) {
+        entry.solidSent = solid;
+        m_manager->menuBarSolidChanged.emit(solid);
+    }
     Window *fullscreen = fullscreenWindowFor(output);
     const int offset = fullscreen && entry.autoHide == DockAutoHideState::Shown
             ? std::max(0, dock->bounds().bottom() - output.top())

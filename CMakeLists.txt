@@ -309,6 +309,14 @@ add_library(cutefish-scene STATIC
     src/render/scanout.h
     src/render/renderer.cpp
     src/render/renderer.h
+    src/render/ring_image.cpp
+    src/render/ring_image.h
+    src/render/cpu_shadow.cpp
+    src/render/cpu_shadow.h
+    src/render/shadow_worker.cpp
+    src/render/shadow_worker.h
+    src/render/renderer_choice.cpp
+    src/render/renderer_choice.h
     src/render/rounded_shape.cpp
     src/render/rounded_shape.h
     src/render/shape_mask.cpp
@@ -771,6 +779,8 @@ add_library(cutefish-render STATIC
     src/render/gl_render_pass.cpp
     src/render/gl_render_pass.h
     src/render/backdrop_filter.cpp
+    src/render/effect_warmup.cpp
+    src/render/effect_warmup.h
     src/render/backdrop_filter.h
     src/render/drop_shadow.cpp
     src/render/drop_shadow.h
@@ -959,6 +969,7 @@ target_link_libraries(cutefish-compositor
 pkg_check_modules(WaylandCaptureClient REQUIRED IMPORTED_TARGET wayland-client)
 add_executable(cutefish-screenshot src/tools/screenshot.cpp)
 target_link_libraries(cutefish-screenshot PRIVATE PkgConfig::WaylandCaptureClient Cutefish::ToolkitBase)
+
 
 add_executable(cutefish-displayctl src/tools/displayctl.cpp)
 target_link_libraries(cutefish-displayctl PRIVATE cutefish-display-ipc Cutefish::ToolkitBase)

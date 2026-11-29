@@ -93,6 +93,8 @@ public:
                            const base::AffineTransform &mapping) override;
     void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
                                 float alpha) override;
+    void drawTexturePieces(Texture *texture, const base::RectF &target, const std::vector<base::Rect> &pieces,
+                           float alpha) override;
 
     std::unique_ptr<Texture> createTexture(const base::Size &size, const uint8_t *pixels, int stride,
                                            PixelFormat format) override;

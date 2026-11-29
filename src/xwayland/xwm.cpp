@@ -1787,8 +1787,10 @@ void Xwm::synchronize(X11Window &w)
         states.push_back(atom("_NET_WM_STATE_SKIP_PAGER"));
     if (w.window->isActive())
         states.push_back(atom("_NET_WM_STATE_FOCUSED"));
-    else if (w.urgent || w.demandsAttention)
+    else if (w.urgent || w.demandsAttention) {
         states.push_back(atom("_NET_WM_STATE_DEMANDS_ATTENTION"));
+        w.window->setDemandsAttention(true);
+    }
     property(w.id, "_NET_WM_STATE", XCB_ATOM_ATOM, std::move(states), w.writtenState);
     property(w.id, "WM_STATE", atom("WM_STATE"), {iconic ? 3u : 1u, 0}, w.writtenWmState);
     xcb_flush(m_connection);

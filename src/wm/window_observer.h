@@ -26,6 +26,8 @@ public:
     virtual void onWindowTransientParentChanged(Window* window, Window* oldParent) { }
     virtual void onWindowModalChanged(Window* window) { }
     virtual void onWindowResponsiveChanged(Window* window) { }
+    // Window::demandsAttention changed.
+    virtual void onWindowAttentionChanged(Window* window) { }
 
     virtual void onWindowApplicationIdChanged(Window* window) { }
 

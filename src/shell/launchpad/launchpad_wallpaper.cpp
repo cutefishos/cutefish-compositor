@@ -8,6 +8,8 @@
 #include <cmath>
 #include <vector>
 
+#include "render/renderer.h"
+#include "ui/theme.h"
 #include "shell/wallpaper/wallpaper.h"
 #include "ui/bitmap.h"
 #include "ui/painter.h"
@@ -15,6 +17,7 @@
 namespace cutefish::shell {
 
 static constexpr double kDimmer = 0.4;
+static constexpr double kWash = 0.55;
 
 struct LaunchpadWallpaper::Result {
     ui::Image image;
@@ -127,10 +130,40 @@ void LaunchpadWallpaper::setSurfaceSize(const base::Size &size)
     refresh();
 }
 
+bool LaunchpadWallpaper::flat()
+{
+    // Disable Glass alone keeps the blurred picture; only Reduce Transparency
+    // takes the picture away.
+    return render::opaqueBackdrop().has_value();
+}
+
+// The theme's own surface colour: light in a light theme, dark in a dark one.
+static ui::Color flatColor()
+{
+    const render::Color surface = render::opaqueBackdrop().value_or(render::glassFrost());
+    const auto channel = [](float value) { return uint8_t(std::lround(std::clamp(value, 0.0f, 1.0f) * 255)); };
+    return {channel(surface.r), channel(surface.g), channel(surface.b), 255};
+}
+
+void LaunchpadWallpaper::refreshLook()
+{
+    const bool light = !ui::Theme::current().darkMode;
+    // The flat colour follows the theme too: a change of theme while the
+    // launchpad is flat is a change of look.
+    if (flat() == m_flat && light == m_light && (!m_flat || flatColor() == m_flatColor))
+        return;
+    m_key.clear();
+    m_pendingKey.clear();
+    refresh();
+    changed();
+}
+
 void LaunchpadWallpaper::refresh()
 {
     if (m_size.isEmpty())
         return;
+    m_flat = flat();
+    m_light = !ui::Theme::current().darkMode;
     if (!m_wallpaper) {
         m_loaded = true;
         m_picture = false;
@@ -154,6 +187,23 @@ void LaunchpadWallpaper::refresh()
         return;
     }
 
+    if (m_flat) {
+        m_request.reset();
+        m_job.cancel();
+        m_pendingKey.clear();
+        m_key.clear();
+        m_loaded = true;
+        m_picture = false;
+        m_color = flatColor();
+        m_flatColor = m_color;
+        m_image = {};
+        m_average.reset();
+        changed();
+        return;
+    }
+
+    // The desktop's decode at this size, shared and usually in memory: the
+    // launchpad covers the same output.
     const std::string key = background.path + '\n' + std::to_string(m_size.width()) + 'x'
             + std::to_string(m_size.height());
     if (key == m_key || key == m_pendingKey)
@@ -186,7 +236,11 @@ ui::Color LaunchpadWallpaper::backdropColor() const
     if (!m_picture)
         return m_color;
     const ui::Color base = m_average.value_or(ui::Color {0, 0, 0, 255});
-    const auto dim = [](uint8_t channel) { return uint8_t(std::lround(channel * (1 - kDimmer))); };
+    // A light theme washes the wallpaper towards white instead of dimming it.
+    const auto dim = [this](uint8_t channel) {
+        return m_light ? uint8_t(std::lround(channel + (255 - channel) * kWash))
+                       : uint8_t(std::lround(channel * (1 - kDimmer)));
+    };
     return {dim(base.r), dim(base.g), dim(base.b), 255};
 }
 
@@ -197,7 +251,8 @@ void LaunchpadWallpaper::paint(ui::Painter &painter, const ui::RectF &bounds) co
         return;
     }
     painter.drawImage(m_image, bounds);
-    painter.fillRect(bounds, ui::Color {0, 0, 0, 102});
+    painter.fillRect(bounds, m_light ? ui::Color {255, 255, 255, uint8_t(std::lround(255 * kWash))}
+                                     : ui::Color {0, 0, 0, 102});
 }
 
 LaunchpadWallpaper::Result *LaunchpadWallpaper::shrink(const ui::Bitmap &decode, const base::Size &target)

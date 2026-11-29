@@ -119,6 +119,12 @@ public:
     // Null for a shape.
     compositor::Surface *cursorSurface() const { return m_cursorSurface.get(); }
 
+    // The window paints every pixel of itself opaquely: the compositor then
+    // leaves out what lies under it once it stands still and whole (as the
+    // launchpad's picture does, over every window it covers).
+    void setOpaque(bool opaque);
+    bool isOpaque() const { return m_opaque; }
+
     // In window coordinates; an empty `shape` is the rounded rect.
     void setBackgroundBlur(const base::Rect &rect, int radius,
                            const render::GlassParams &glass = {}, const ui::Path &shape = {});
@@ -178,6 +184,8 @@ private:
     wm::ShellWindowMetadata m_metadata;
     base::Point m_position;
     base::Size m_size;
+    bool m_opaque = false;
+    void applyOpaque();
     double m_scale = 1;
     bool m_shown = false;
     bool m_grab = false;

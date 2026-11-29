@@ -163,7 +163,7 @@ void NotificationPopups::Banner::updateGlass()
 {
     const bool dark = ui::Theme::current().darkMode;
     m_window->setBackgroundBlur(base::Rect(0, 0, kWidth, m_height), int(kRadius),
-                                dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6));
+                                dark ? popupGlass(0.12, 0.12, 0.14, 0.62) : popupGlass(0.90, 0.91, 0.94, 0.6));
 }
 
 void NotificationPopups::Banner::place(const base::Point &position)

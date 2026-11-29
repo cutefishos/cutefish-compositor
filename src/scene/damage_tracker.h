@@ -9,6 +9,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "render/damage.h"
@@ -167,6 +169,8 @@ private:
                                   .translated(node.absolutePosition() - origin);
             }
             frame.history.emplace(node.damageId(), current);
+            // Filter inputs and transformed subtrees need complete source pixels,
+            // but only on the outputs they draw on.
             filtered |= node.requiresFullRepaint() && absolute.intersects(viewport);
             const bool redrawsChildren =
                     redrawn || (&node != &root && node.redrawsSubtree(viewport, scale));

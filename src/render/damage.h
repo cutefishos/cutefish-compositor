@@ -5,6 +5,7 @@
 #pragma once
 
 #include "render/glass.h"
+#include "render/quality_governor.h"
 #include "render/output_render_context.h"
 #include <algorithm>
 #include <cmath>
@@ -27,13 +28,15 @@ inline constexpr float kPlainBlurQuality = 0.33f;
 // the plain blur is in logical pixels.
 inline float backdropQuality(const GlassParams &glass, double scale)
 {
+    // Capped while frames run long (render/quality_governor.h).
+    const float cap = backdropQualityCap();
     if (!glass.enabled)
-        return kPlainBlurQuality / float(scale);
+        return std::min(kPlainBlurQuality / float(scale), cap);
     const float sigma = std::max(glass.blurSigma, 0.05f) * scale;
     float quality = 1.0f;
     while (sigma * quality > kMaxGlassSigma)
         quality /= 2;
-    return quality;
+    return std::min(quality, cap);
 }
 
 inline int backdropKernelReach(const GlassParams &glass, double scale)

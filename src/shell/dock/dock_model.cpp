@@ -76,6 +76,21 @@ DockModel::DockModel(TaskManager &tasks, ApplicationLauncher &launcher, std::str
     m_subscriptions.push_back(
             m_tasks.applicationChanged.connect([this](const std::string &a) { syncApplication(a); }));
     m_subscriptions.push_back(m_windows.activeWindowChanged.connect([this](uint64_t id) { onActiveChanged(id); }));
+    m_subscriptions.push_back(m_windows.windowChanged.connect([this](uint64_t id, uint32_t changes) {
+        if (!(changes & kAttentionChange))
+            return;
+        for (size_t row = 0; row < m_items.size(); ++row) {
+            DockItem *item = m_items[row].get();
+            if (std::find(item->windows.begin(), item->windows.end(), id) == item->windows.end())
+                continue;
+            const bool attention = !item->isActive && wantsAttention(*item);
+            if (item->attention != attention) {
+                item->attention = attention;
+                dataChanged(int(row), int(row));
+            }
+            return;
+        }
+    }));
     if (m_running) {
         m_subscriptions.push_back(
                 m_running->changed.connect([this](const std::string &a) { syncApplication(a); }));
@@ -744,6 +759,7 @@ void DockModel::syncApplication(const std::string &application)
         item->currentActive = size_t(activeIt - windows.begin());
     else if (item->currentActive >= windows.size())
         item->currentActive = 0;
+    item->attention = !item->isActive && wantsAttention(*item);
 
     DesktopEntryPtr entry = m_tasks.entry(application);
     if (!entry && runsWithoutWindows)
@@ -771,6 +787,16 @@ void DockModel::syncApplication(const std::string &application)
     sectionsChanged();
 }
 
+bool DockModel::wantsAttention(const DockItem &item) const
+{
+    for (uint64_t id : item.windows) {
+        const TaskWindow *window = m_windows.window(id);
+        if (window && window->attention)
+            return true;
+    }
+    return false;
+}
+
 void DockModel::onActiveChanged(uint64_t window)
 {
     for (size_t row = 0; row < m_items.size(); ++row) {
@@ -782,6 +808,8 @@ void DockModel::onActiveChanged(uint64_t window)
         if (item->isActive == active)
             continue;
         item->isActive = active;
+        if (active)
+            item->attention = false;
         dataChanged(int(row), int(row));
     }
 }

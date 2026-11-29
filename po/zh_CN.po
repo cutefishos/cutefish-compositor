@@ -754,3 +754,23 @@ msgstr "截取或录制屏幕、窗口或所选部分"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "screenshot;screen recording;capture;record;截图;截屏;屏幕录制;录屏;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "媒体控制"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "此窗口处于全屏模式。"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "要使用其三个按钮，请将指针移到"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "此处的左侧边角。菜单栏会向一侧"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "滑开以显示它们。"
