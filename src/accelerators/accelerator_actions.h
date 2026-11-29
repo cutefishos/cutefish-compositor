@@ -76,6 +76,7 @@ enum class AcceleratorAction : uint32_t {
     BrightnessUp,
     KeyboardBrightnessDown,
     KeyboardBrightnessUp,
+    SwitchKeyboardLayout,
 };
 
 using AcceleratorActionId = uint32_t;

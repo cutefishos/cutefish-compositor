@@ -207,6 +207,7 @@ bool AcceleratorController::canPerformAction(AcceleratorAction action,
     case AcceleratorAction::BrightnessUp:
     case AcceleratorAction::KeyboardBrightnessDown:
     case AcceleratorAction::KeyboardBrightnessUp:
+    case AcceleratorAction::SwitchKeyboardLayout:
         return true;
     }
     return false;
@@ -351,6 +352,9 @@ void AcceleratorController::performAction(AcceleratorAction action, const Accele
         break;
     case AcceleratorAction::KeyboardBrightnessUp:
         commands::keyboardBrightnessUp(m_context);
+        break;
+    case AcceleratorAction::SwitchKeyboardLayout:
+        commands::switchKeyboardLayout(m_context);
         break;
     }
 }
