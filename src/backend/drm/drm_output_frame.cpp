@@ -396,6 +396,19 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
 {
     if (!m_events.erase(frame))
         return; // One unique kernel event per token.
+    // std::steady_clock is CLOCK_MONOTONIC on Linux, the clock a monotonic
+    // DRM device stamps its events with.
+    std::optional<render::OutputScheduler::Time> presented;
+    if (m_monotonicClock && microseconds < 1000000) {
+        presented = render::OutputScheduler::Time(std::chrono::seconds(seconds)
+                                                  + std::chrono::microseconds(microseconds));
+    }
+    if (m_cursor && m_cursor->usesAtomicPlane()) {
+        const auto now = m_now();
+        const bool marksVblank = !m_unsynced && (sequence || m_device->flipTimesMarkRefresh());
+        m_cursorVblank = marksVblank && presented && (seconds || microseconds) && *presented <= now
+                ? *presented : now;
+    }
     if (frame & kCursorEventFlag) {
         finishCursorFlip();
         return;
@@ -415,13 +428,6 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
     ++m_completions;
     m_lastSequence = sequence;
     m_lastTimeMs = timeMs;
-    // std::steady_clock is CLOCK_MONOTONIC on Linux, the clock a monotonic
-    // DRM device stamps its events with.
-    std::optional<render::OutputScheduler::Time> presented;
-    if (m_monotonicClock && microseconds < 1000000) {
-        presented = render::OutputScheduler::Time(std::chrono::seconds(seconds)
-                                                  + std::chrono::microseconds(microseconds));
-    }
     finishFlip(frame, timeMs, presented);
 }
 
@@ -487,6 +493,7 @@ void DrmOutput::onFlipTimeout()
                      << "ms; no longer waiting for it";
     retireEvent(std::move(oldest->second));
     m_events.erase(oldest);
+    m_cursorVblank.reset(); // A timeout is not a vblank timestamp.
     if (frame & kCursorEventFlag) {
         finishCursorFlip();
         return;
@@ -640,6 +647,16 @@ void DrmOutput::scheduleCursorCommit()
 {
     if (m_cursorCommitScheduled || m_cursorCommitTimer.isActive() || !canCommitCursorOnly())
         return;
+    // Leave room for scene damage until the latch margin of the first eligible
+    // vblank. Choose the deadline once: a late wakeup must not keep postponing
+    // the last move to a later refresh.
+    if (m_cursorVblank) {
+        const auto earliest = std::max(m_now(), m_cursorOnlyAfter);
+        const auto period = m_scheduler.period();
+        const auto toVblank = period - (earliest - *m_cursorVblank) % period;
+        const auto margin = std::min(render::OutputScheduler::kLatchMargin, period / 2);
+        m_cursorOnlyAfter = earliest + std::max(decltype(period)::zero(), toVblank - margin);
+    }
     // Hand the latest position to KMS after this batch of input and flip events.
     m_cursorCommitScheduled = true;
     core::mainLoop()->post([output = weakPtr()] {

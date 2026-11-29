@@ -621,6 +621,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         output->m_scanoutFrame.secure =
                 output->m_secureScanout && isSecureConfiguration(output->m_scanoutFrame.planes);
         output->m_lastPresentedSecure = output->m_scanoutFrame.secure;
+        output->m_cursorVblank.reset();
         output->m_scheduler.setPeriod(framePeriod(output->pacingRate()));
         if (committed.succeeded && !item->blanked) {
             output->m_scheduler.resume();

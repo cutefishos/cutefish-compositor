@@ -397,6 +397,7 @@ private:
     base::Timer m_flipTimeout {core::mainLoop()};
     base::Timer m_cursorCommitTimer {core::mainLoop()};
     render::OutputScheduler::Time m_cursorOnlyAfter {};
+    std::optional<render::OutputScheduler::Time> m_cursorVblank;
     bool m_cursorCommitScheduled = false;
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;

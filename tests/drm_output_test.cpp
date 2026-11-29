@@ -332,7 +332,9 @@ protected:
     }
 
     std::unique_ptr<Output> secondOutput(bool failTarget = false,
-                                         backend::DrmDeviceApi *otherDevice = nullptr)
+                                         backend::DrmDeviceApi *otherDevice = nullptr,
+                                         std::function<render::OutputScheduler::Time()> now =
+                                                 render::OutputScheduler::Clock::now)
     {
         auto config = initialConfig;
         config.name = "injected-mst-sibling";
@@ -351,7 +353,7 @@ protected:
                 [&] {
                     return active;
                 },
-                true);
+                true, std::move(now));
         auto target = createTarget({16, 16});
         if (!target
             || !result->init(
@@ -689,6 +691,78 @@ TEST_F(DrmOutputTest, AtomicCursorLeavesTheCommitSlotForTheNextSceneFrame)
         EXPECT_EQ(propertyValue(request, cursorPlane.id, cursorPlane.properties.id("CRTC_X")),
                   uint64_t(x - 2));
     }
+}
+
+TEST_F(DrmOutputTest, AtomicCursorLeavesEachVblankOpenForLateSceneDamage)
+{
+    using namespace std::chrono_literals;
+    const auto cursor = addAtomicCursorPlane();
+    device.flipTimesMark = true; // nvidia-drm can report sequence zero with a real vblank time.
+    initialConfig.mode.clock = 40; // 100 Hz, 10 ms per slot.
+    const render::OutputScheduler::Time origin {10s};
+    auto now = origin;
+    auto output = secondOutput(false, nullptr, [&] { return now; });
+    ASSERT_TRUE(output && output->enable());
+    ASSERT_TRUE(waitEvents(1));
+    Output::dispatchPageFlip(events.back(), 10, 0, 0);
+    const std::vector<uint8_t> pixels(24 * 24 * 4, 0xFF);
+    now = origin + 18ms;
+    ASSERT_TRUE(output->setCursorImage({pixels.data(), {24, 24}, 96, {0, 0}}));
+    output->moveCursor({20, 30});
+    ASSERT_TRUE(waitEvents(2));
+
+    const auto primaryFb = initialConfig.planes.front().properties.id("FB_ID");
+    for (unsigned slot = 2; slot <= 5; ++slot) {
+        const auto vblank = origin + slot * 10ms;
+        // Event delivery lags the display. New motion may be waiting already,
+        // or arrive only after the completion has been dispatched.
+        if (slot % 2 == 0)
+            output->moveCursor({20.0 + slot, 30});
+        now = vblank + 3ms;
+        Output::dispatchPageFlip(events.back(), 10, slot * 10000, 0);
+        test::processPendingEvents();
+        now = vblank + 7ms;
+        output->moveCursor({30.0 + slot, 30});
+        test::processPendingEvents();
+        ASSERT_EQ(events.size(), slot) << "cursor-only took the slot before its deadline";
+        if (slot == 5)
+            output->scheduleFrame();
+        now = vblank + 8ms; // One latch margin before the next vblank.
+        ASSERT_TRUE(waitEvents(slot + 1)); // No new input required to make progress.
+        const auto &request = device.commits.back().request;
+        EXPECT_EQ(propertyValue(request, cursor.id, cursor.properties.id("CRTC_X")), 30 + slot);
+        EXPECT_EQ(propertyValue(request, 12, primaryFb) != 0, slot == 5);
+    }
+}
+
+TEST_F(DrmOutputTest, LateWakeupDoesNotPostponeTheLastCursorMoveAgain)
+{
+    using namespace std::chrono_literals;
+    const auto cursor = addAtomicCursorPlane();
+    initialConfig.mode.clock = 40;
+    const render::OutputScheduler::Time origin {10s};
+    auto now = origin;
+    auto output = secondOutput(false, nullptr, [&] { return now; });
+    ASSERT_TRUE(output && output->enable());
+    ASSERT_TRUE(waitEvents(1));
+    Output::dispatchPageFlip(events.back(), 10, 0, 1);
+    now = origin + 18ms;
+    const std::vector<uint8_t> pixels(24 * 24 * 4, 0xFF);
+    ASSERT_TRUE(output->setCursorImage({pixels.data(), {24, 24}, 96, {0, 0}}));
+    output->moveCursor({20, 30});
+    ASSERT_TRUE(waitEvents(2));
+    now = origin + 23ms;
+    Output::dispatchPageFlip(events.back(), 11, 0, 2); // Future stamp: use receipt, not 11s.
+    now = origin + 74ms; // After idle, inside a new slot starting at 73ms.
+    output->moveCursor({42, 30});
+    test::processPendingEvents();
+    now = origin + 80ms; // Still before the 81ms deadline.
+    test::runFor(10ms);
+    ASSERT_EQ(events.size(), 2u);
+    now = origin + 95ms; // The loop missed that refresh and the next one.
+    ASSERT_TRUE(waitEvents(3)); // Don't re-arm for 101ms or require fresh input.
+    EXPECT_EQ(propertyValue(device.commits.back().request, cursor.id,
+                            cursor.properties.id("CRTC_X")), 42u);
 }
 
 TEST_F(DrmOutputTest, AtomicCursorStaysOffDuringSecureScanout)
