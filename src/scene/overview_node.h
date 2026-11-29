@@ -161,9 +161,13 @@ private:
     double layoutProgress(double timeMs) const;
     bool backdropCovers(const base::Rect &viewport) const;
     float chromeOpacity(double timeMs) const;
-    void renderItem(render::Renderer &renderer, int index, double progress, double now) const;
+    // The item's windows at `progress` of the way from where they are to their
+    // slot, all of it (window, shadow, outline) seen through `alpha`.
+    void renderItem(render::Renderer &renderer, int index, double progress, double now,
+                    double alpha = 1) const;
     void renderItemWindows(render::Renderer &renderer, const Item &item, const base::RectF &rect,
-                           const base::RectF &from, double uniform, bool moving, bool flat) const;
+                           const base::RectF &from, double uniform, double alpha, bool moving,
+                           bool flat) const;
     render::RoundedShape restingBody(int index, const base::RectF &rect) const;
     void renderChrome(render::Renderer &renderer, const base::Rect &viewport, double now) const;
     void landed(double now) const;

@@ -528,18 +528,31 @@ void OverviewNode::render(render::Renderer &renderer) const
     renderer.opacityScale = opacity;
 
     const int raised = m_raised < int(m_items.size()) && m_raised != m_dragged ? m_raised : -1;
-    // Reduce Motion: the windows stay in their slots and the whole screen
-    // fades in and out, instead of flying there.
-    const bool reduced = motion::reduceMotion();
-    const double flight = reduced ? 1.0 : progress;
-    if (reduced)
-        renderer.opacityScale = opacity * float(std::clamp(progress, 0.0, 1.0));
-    for (int index = 0; index < int(m_items.size()); ++index) {
-        if (index != m_dragged && index != raised)
-            renderItem(renderer, index, flight, now);
+    // Reduce Motion: no flight. The windows dissolve from where they are into
+    // their slots (and back), every layer of an item on the same alpha.
+    if (motion::reduceMotion() && progress > 0 && progress < 1) {
+        const double fadeOut = 1 - progress;
+        for (int index = 0; index < int(m_items.size()); ++index) {
+            if (index != m_dragged)
+                renderItem(renderer, index, 0, now, fadeOut);
+        }
+        for (int index = 0; index < int(m_items.size()); ++index) {
+            if (index != m_dragged && index != raised)
+                renderItem(renderer, index, 1, now, progress);
+        }
+        if (raised >= 0)
+            renderItem(renderer, raised, 1, now, progress);
+    } else {
+        // Settled in or out (a dissolve never rests half way), or the usual flight.
+        const double settled = progress >= 0.5 ? 1.0 : 0.0;
+        const double flight = motion::reduceMotion() ? settled : progress;
+        for (int index = 0; index < int(m_items.size()); ++index) {
+            if (index != m_dragged && index != raised)
+                renderItem(renderer, index, flight, now);
+        }
+        if (raised >= 0)
+            renderItem(renderer, raised, flight, now);
     }
-    if (raised >= 0)
-        renderItem(renderer, raised, flight, now);
     renderer.opacityScale = opacity;
     renderChrome(renderer, viewport, now);
 
@@ -571,7 +584,7 @@ void OverviewNode::advance(double now) const
 }
 
 void OverviewNode::renderItem(render::Renderer &renderer, int index, double progress,
-                              double now) const
+                              double now, double alpha) const
 {
     const Item &item = m_items[index];
     if (item.windows.empty())
@@ -587,15 +600,18 @@ void OverviewNode::renderItem(render::Renderer &renderer, int index, double prog
     const double uniform = std::clamp(progress, 0.0, 1.0);
     const bool moving = !isSettled() || (m_layout && !m_layout->isFinished(now));
     const base::RectF from = item.windows.front()->absoluteGeometry();
-    // The picked and the dragged window always keep their glass.
+    // The picked and the dragged window always keep their glass. While
+    // everything moves, no other window blurs its backdrop: a blur of a
+    // backdrop that changes every frame is the most a frame can be asked for,
+    // times the windows. They get it back the frame the motion ends.
     const bool blurs = index == m_raised || index == m_dragged
-            || index >= int(m_items.size()) - kBlurredItems;
-    renderItemWindows(renderer, item, rect, from, uniform, moving, !blurs);
+            || (!moving && index >= int(m_items.size()) - kBlurredItems);
+    renderItemWindows(renderer, item, rect, from, uniform, alpha, moving, !blurs);
 }
 
 void OverviewNode::renderItemWindows(render::Renderer &renderer, const Item &item,
                                      const base::RectF &rect, const base::RectF &from,
-                                     double uniform, bool moving, bool flat) const
+                                     double uniform, double alpha, bool moving, bool flat) const
 {
     const bool wasSuppressed = renderer.suppressBackgroundBlur;
     if (flat)
@@ -605,18 +621,14 @@ void OverviewNode::renderItemWindows(render::Renderer &renderer, const Item &ite
         const double scale = window->absoluteGeometry().isEmpty()
                 ? 1
                 : bounds.width() / window->absoluteGeometry().width();
-        const WindowAnimation::Presentation presentation {bounds, 1, uniform,
+        const WindowAnimation::Presentation presentation {bounds, float(alpha), uniform,
                                                           m_frame.radius * scale};
         const render::RoundedShape body = window->presentedBody(presentation);
-        if (m_frame.shadow) {
-            m_frame.shadow(renderer, *window, body, uniform, 1, moving);
-        }
-        {
-            window->renderPresented(renderer, presentation);
-        }
-        if (m_frame.outline && uniform > 0) {
-            m_frame.outline(renderer, body, float(uniform));
-        }
+        if (m_frame.shadow)
+            m_frame.shadow(renderer, *window, body, uniform, float(alpha), moving);
+        window->renderPresented(renderer, presentation);
+        if (m_frame.outline && uniform > 0)
+            m_frame.outline(renderer, body, float(uniform * alpha));
     }
     renderer.suppressBackgroundBlur = wasSuppressed;
 }
@@ -642,7 +654,7 @@ void OverviewNode::renderDragged(render::Renderer &renderer) const
     if (!isActive() || !isVisible() || m_dragged < 0 || m_dragged >= int(m_items.size()))
         return;
     const double now = frameNow(renderer, m_now);
-    renderItem(renderer, m_dragged, progress(now), now);
+    renderItem(renderer, m_dragged, motion::reduceMotion() ? 1.0 : progress(now), now);
 }
 
 render::RoundedShape OverviewNode::restingBody(int index, const base::RectF &rect) const
