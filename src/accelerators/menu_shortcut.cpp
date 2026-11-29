@@ -4,12 +4,12 @@
 
 #include "accelerators/menu_shortcut.h"
 
-#include <cctype>
 
 #include <xkbcommon/xkbcommon.h>
 
 #include "accelerators/accelerator.h"
 #include "accelerators/accelerator_configuration.h"
+#include "base/strings.h"
 #include "input/key_translator.h"
 #include "ui/event.h"
 
@@ -20,7 +20,7 @@ std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::
 {
     uint32_t keysym = XKB_KEY_NoSymbol;
     if (key.size() == 1)
-        keysym = xkb_utf32_to_keysym(uint32_t(std::tolower(static_cast<unsigned char>(key[0]))));
+        keysym = xkb_utf32_to_keysym(uint32_t(static_cast<unsigned char>(base::strings::toAsciiLower(key[0]))));
     if (keysym == XKB_KEY_NoSymbol)
         keysym = xkb_keysym_from_name(key.c_str(), XKB_KEYSYM_NO_FLAGS);
     if (keysym == XKB_KEY_NoSymbol)

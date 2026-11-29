@@ -80,6 +80,10 @@ cutefish_add_test(seat_protocol_test cutefish-wayland-input cutefish-wm
     PkgConfig::WaylandClient PkgConfig::Xkbcommon)
 cutefish_add_test(xdg_positioner_test cutefish-wayland-shell)
 cutefish_add_test(shell_surface_test cutefish-decoration)
+cutefish_add_test(shell_surface_crossfade_test cutefish-decoration)
+cutefish_add_test(shell_surface_multi_display_test cutefish-decoration)
+cutefish_add_test(shell_surface_popup_test cutefish-decoration)
+cutefish_add_test(shell_surface_shadow_test cutefish-decoration)
 cutefish_add_test(decoration_test cutefish-decoration)
 cutefish_add_test(text_test cutefish-decoration PkgConfig::TitleText)
 cutefish_add_test(xdg_shell_protocol_test cutefish-wayland-shell cutefish-wayland-input

@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <set>
 #include <string>
 #include <utility>
@@ -14,6 +13,7 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include "base/strings.h"
 #include "input/xkb_tracker.h"
 
 namespace cutefish::input {
@@ -150,10 +150,7 @@ bool isTerminal(std::string_view applicationId)
             "st-256color",
     };
 
-    std::string lower(applicationId);
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    return terminals.contains(lower);
+    return terminals.contains(base::strings::toAsciiLower(applicationId));
 }
 
 PressedShortcut pressedShortcut(ShortcutConvention convention, bool terminal, uint32_t keysym, bool ctrl, bool alt,

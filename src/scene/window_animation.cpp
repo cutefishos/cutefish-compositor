@@ -22,6 +22,8 @@
 
 
 #include "scene/motion.h"
+#include "scene/surface_node.h"
+#include "scene/window_visual_node.h"
 #include "base/transform.h"
 
 namespace cutefish::scene {
@@ -701,6 +703,53 @@ void WindowAnimation::outline(render::Renderer &renderer, const WindowVisualStat
     outlined.bounds.translate(snap);
     paintWindowOutline(renderer, transformedShape(outlined, original, sample), visual,
                        sample.opacity);
+}
+
+bool WindowAnimation::occludesOutput(const render::Renderer &renderer) const
+{
+    const base::Rect &viewport = renderer.outputContext().logicalViewport;
+    if (!viewport.isEmpty())
+        return occludesViewport(viewport);
+    const Node *root = this;
+    while (root->parent())
+        root = root->parent();
+    return occludesViewport(root->geometry());
+}
+
+bool WindowAnimation::occludesViewport(const base::Rect &viewport) const
+{
+    if (viewport.isEmpty() || !isVisible() || !settled() || m_style == Style::Popup)
+        return false;
+    // An animation steps only when drawn, so one below must stay drawn.
+    if (const Node *container = parent()) {
+        for (const Node *sibling : container->children()) {
+            if (sibling == this)
+                break;
+            if (sibling->paintsSubtree() || sibling->paintsWhenHidden())
+                return false;
+        }
+    }
+    const std::function<bool(const Node &)> covers = [&](const Node &node) {
+        for (const Node *child : node.children()) {
+            if (!child->isVisible())
+                continue;
+            if (const auto *visual = dynamic_cast<const WindowVisualNode *>(child)) {
+                const WindowVisualState &state = visual->state();
+                if (state.clipContent
+                    && (state.shape.radius > 0
+                        || !state.shape.bounds.translated(base::PointF(visual->absolutePosition()))
+                                    .contains(base::RectF(viewport))))
+                    continue;
+            }
+            if (child->content() == Content::Opaque && dynamic_cast<const SurfaceNode *>(child)
+                && child->absoluteGeometry().contains(viewport))
+                return true;
+            if (covers(*child))
+                return true;
+        }
+        return false;
+    };
+    return covers(*this);
 }
 
 } // namespace cutefish::scene

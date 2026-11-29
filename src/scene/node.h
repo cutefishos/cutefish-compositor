@@ -108,7 +108,7 @@ public:
     void setEventTargetingBlocked(bool blocked) { m_eventTargetingBlocked = blocked; }
 
     virtual bool occludesOutput(const render::Renderer &) const { return false; }
-
+  
     // The part of its drawing that is opaque for certain, in absolute
     // coordinates, or empty. Siblings under it that lie wholly inside it are
     // not drawn: the same cull as occludesOutput(), for a window that does not
@@ -118,6 +118,9 @@ public:
     // Everything it can draw when at rest, shadow included, or empty when it
     // must always be drawn (animating, translucent, hidden or not a window).
     virtual base::Rect occludableBounds(const render::Renderer &) const { return {}; }
+
+    // Whether nothing below this node among its siblings shows inside `viewport`.
+    virtual bool occludesViewport(const base::Rect &) const { return false; }
 
     // Draws its siblings [begin, end), all those under it the parent would
     // draw, itself: a full-output animation keeps them as a texture rather

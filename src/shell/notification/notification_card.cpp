@@ -9,6 +9,7 @@
 #include <cstdlib>
 
 #include "base/process.h"
+#include "base/strings.h"
 #include "shell/notification/notification_controls.h"
 #include "shell/notification/notification_motion.h"
 #include "ui/icon.h"
@@ -50,9 +51,7 @@ static void appendUtf8(std::string &out, uint32_t code)
 // Empty when absent.
 static std::string attribute(const std::string &tag, const std::string &name)
 {
-    std::string lower = tag;
-    for (char &ch : lower)
-        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    const std::string lower = base::strings::toAsciiLower(tag);
     size_t at = lower.find(name);
     while (at != std::string::npos) {
         size_t i = at + name.size();
@@ -114,9 +113,7 @@ std::vector<ui::Label::Span> styledTextSpans(const std::string &markup, ui::Colo
             if (closing)
                 tag.erase(0, 1);
             const size_t nameEnd = tag.find_first_of(" \t\n/");
-            std::string name = tag.substr(0, nameEnd);
-            for (char &ch : name)
-                ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            const std::string name = base::strings::toAsciiLower(tag.substr(0, nameEnd));
             if (name == "b" || name == "strong") {
                 flush();
                 bold += closing ? (bold > 0 ? -1 : 0) : 1;

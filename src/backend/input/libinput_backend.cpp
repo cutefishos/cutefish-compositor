@@ -13,7 +13,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <string>
@@ -485,12 +484,7 @@ void LibinputBackend::updateTouchscreenList()
         if (std::find(names.begin(), names.end(), name) == names.end())
             names.push_back(std::move(name));
     }
-    std::sort(names.begin(), names.end(), [](const std::string &a, const std::string &b) {
-        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
-                                            [](unsigned char x, unsigned char y) {
-                                                return std::tolower(x) < std::tolower(y);
-                                            });
-    });
+    std::sort(names.begin(), names.end(), base::strings::LessIgnoreAsciiCase());
     m_touchscreenSettings.setDevices(names);
     updateTouchCapability();
 }

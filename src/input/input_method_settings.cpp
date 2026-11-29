@@ -6,7 +6,6 @@
 #include "core/logging.h"
 
 #include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -16,6 +15,7 @@
 
 #include "base/file.h"
 #include "base/paths.h"
+#include "base/strings.h"
 #include "core/preferences.h"
 #include "input/dbus_export.h"
 
@@ -124,10 +124,7 @@ static std::string resolveExecutable(const std::string &program)
 
 static bool hasDesktopSuffix(const std::string &name)
 {
-    constexpr std::string_view suffix = ".desktop";
-    return name.size() >= suffix.size()
-            && std::equal(suffix.begin(), suffix.end(), name.end() - suffix.size(),
-                          [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); });
+    return base::strings::endsWith(name, ".desktop", base::strings::CaseSensitivity::Insensitive);
 }
 
 std::vector<std::string> parseDesktopExec(const std::string &exec)

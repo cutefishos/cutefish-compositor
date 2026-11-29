@@ -23,10 +23,26 @@ int contextOp(int fd, uint32_t op, uint32_t context, uint32_t flags, uint32_t *a
     return result;
 }
 
+// The powerplay managers of these families force the fan to full speed for
+// the peak pstate.
+bool peakForcesFan(int fd)
+{
+    drm_amdgpu_info_device info = {};
+    drm_amdgpu_info request = {};
+    request.return_pointer = reinterpret_cast<uintptr_t>(&info);
+    request.return_size = sizeof(info);
+    request.query = AMDGPU_INFO_DEV_INFO;
+    return drmCommandWrite(fd, DRM_AMDGPU_INFO, &request, sizeof(request)) != 0
+            || info.family <= AMDGPU_FAMILY_AI;
+}
+
 } // namespace
 
 std::unique_ptr<AmdgpuBoost> AmdgpuBoost::create(int fd)
 {
+    if (peakForcesFan(fd))
+        return nullptr;
+
     uint32_t context = 0;
     if (contextOp(fd, AMDGPU_CTX_OP_ALLOC_CTX, 0, 0, &context) != 0)
         return nullptr;

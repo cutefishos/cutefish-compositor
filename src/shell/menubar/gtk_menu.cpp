@@ -5,9 +5,10 @@
 #include "shell/menubar/gtk_menu.h"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <utility>
+
+#include "base/strings.h"
 
 namespace cutefish::shell {
 
@@ -24,9 +25,7 @@ static std::vector<std::vector<std::string>> shortcutOf(const std::string &accel
         const size_t end = accelerator.find('>', at);
         if (end == std::string::npos)
             return {};
-        std::string modifier = accelerator.substr(at + 1, end - at - 1);
-        std::transform(modifier.begin(), modifier.end(), modifier.begin(),
-                       [](unsigned char c) { return char(std::tolower(c)); });
+        const std::string modifier = base::strings::toAsciiLower(accelerator.substr(at + 1, end - at - 1));
         if (modifier == "primary" || modifier == "control" || modifier == "ctrl" || modifier == "ctl")
             keys.push_back("Control");
         else if (modifier == "shift" || modifier == "shft")

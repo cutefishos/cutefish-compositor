@@ -141,14 +141,16 @@ private:
             size_t blur = SIZE_MAX;
         };
         std::vector<Step> steps;
+        // A hidden node, under a sibling occluding the viewport, is drawn by
+        // nothing: its history is kept, its damage and blurs are not.
         const auto visit = [&](const auto &self, const Node &node, bool ancestorChanged,
-                               bool redrawn) -> void {
+                               bool redrawn, bool hidden) -> void {
             if (!node.isVisible() && !node.paintsWhenHidden())
                 return;
             const auto &children = node.children();
             if (m_rootIsViewport && &node == &root) {
                 for (size_t i = m_childBegin; i < std::min(m_childEnd, children.size()); ++i)
-                    self(self, *children[i], false, false);
+                    self(self, *children[i], false, false, false);
                 return;
             }
             const base::Rect absolute = node.absolutePaintBounds();
@@ -169,16 +171,24 @@ private:
                                   .translated(node.absolutePosition() - origin);
             }
             frame.history.emplace(node.damageId(), current);
+
             // Filter inputs and transformed subtrees need complete source pixels,
             // but only on the outputs they draw on.
-            filtered |= node.requiresFullRepaint() && absolute.intersects(viewport);
+            filtered |= !hidden && node.requiresFullRepaint() && absolute.intersects(viewport);
             const bool redrawsChildren =
                     redrawn || (&node != &root && node.redrawsSubtree(viewport, scale));
             const size_t split = std::min(node.childrenBelowParent(), children.size());
+            size_t first = 0;
+            for (size_t i = children.size(); i-- > 0;) {
+                if (children[i]->isVisible() && children[i]->occludesViewport(viewport)) {
+                    first = i;
+                    break;
+                }
+            }
             for (size_t i = 0; i < split; ++i)
-                self(self, *children[i], changed, redrawsChildren);
+                self(self, *children[i], changed, redrawsChildren, hidden || i < first);
             const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
-            if (surface && surface->readsSubsurfaceBlur()) {
+            if (!hidden && surface && surface->readsSubsurfaceBlur()) {
                 if (transform != 0 || scale <= 0) {
                     filtered |= absolute.intersects(viewport);
                 } else {
@@ -195,7 +205,7 @@ private:
                                            {}, {}, outside});
                 }
             }
-            if (surface && surface->readsBackgroundBlur()) {
+            if (!hidden && surface && surface->readsBackgroundBlur()) {
                 const base::Point position = node.absolutePosition();
                 const base::Rect blurred =
                         surface->backgroundBlurRect()
@@ -221,11 +231,12 @@ private:
                     }
                 }
             }
-            steps.push_back({damage});
+            if (!hidden)
+                steps.push_back({damage});
             for (size_t i = split; i < children.size(); ++i)
-                self(self, *children[i], changed, redrawsChildren);
+                self(self, *children[i], changed, redrawsChildren, hidden || i < first);
         };
-        visit(visit, root, false, false);
+        visit(visit, root, false, false, false);
         base::Region &damage = frame.damage;
         for (const auto &[id, previous] : m_history)
             if (!frame.history.contains(id))

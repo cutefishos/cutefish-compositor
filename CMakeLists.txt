@@ -502,6 +502,8 @@ add_library(cutefish-wm STATIC
     src/wm/dock_preferences.cpp
     src/wm/dock_preferences.h
     src/wm/shell_surface.cpp
+    src/wm/shell_surface_geometry.cpp
+    src/wm/shell_surface_popup.cpp
     src/wm/shell_surface.h
     src/wm/show_desktop_controller.cpp
     src/wm/show_desktop_controller.h
