@@ -560,7 +560,7 @@ TEST(AuthUiTest, TheUnlockPromptSitsWhereThePasswordFieldWas)
 TEST(AuthUiTest, TheUnlockPromptFitsInEveryLanguage)
 {
     const std::vector<std::string> texts = translationsOf("Press Enter to unlock");
-    ASSERT_EQ(texts.size(), 16u);
+    ASSERT_EQ(texts.size(), 19u);
     for (double scale : {1.0, 2.0}) {
         scene::Node root;
         session::SecureContainer secure(&root);
