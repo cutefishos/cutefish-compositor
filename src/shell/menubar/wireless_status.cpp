@@ -48,6 +48,7 @@ MenuBarIndicators::Network WirelessStatus::network() const
     network.hotspotActive = m_handler->hotspotActive();
     network.wirelessName = m_wirelessName;
     network.wirelessIcon = m_wirelessIcon;
+    network.wired = m_wired;
     return network;
 }
 
@@ -56,11 +57,17 @@ void WirelessStatus::updateActiveConnection()
 {
     std::string name;
     std::string icon;
+    bool wired = false;
     if (ready()) {
         const auto primary = m_client->manager("PrimaryConnection").get<dbus::ObjectPath>();
         std::string chosen;
         std::string device;
+        bool wiredActive = false;
         for (const std::string &active : m_client->activeConnections()) {
+            if (m_client->property(active, nm::activeInterface, "Type").value<std::string>() == "802-3-ethernet"
+                && m_client->property(active, nm::activeInterface, "State").value<uint32_t>()
+                        == nm::ActiveActivated)
+                wiredActive = true;
             const auto devices = m_client->property(active, nm::activeInterface, "Devices")
                                          .value<std::vector<dbus::ObjectPath>>();
             if (m_client->property(active, nm::activeInterface, "Type").value<std::string>() != "802-11-wireless"
@@ -75,6 +82,8 @@ void WirelessStatus::updateActiveConnection()
                 device = devices.front().path;
             }
         }
+        // A VPN on top hides the route underneath; a cable usually outranks Wi-Fi then.
+        wired = wiredActive && !(primary && !chosen.empty() && primary->path == chosen);
         if (!chosen.empty()) {
             const auto accessPoint =
                     m_client->property(device, nm::wirelessInterface, "ActiveAccessPoint").get<dbus::ObjectPath>();
@@ -92,6 +101,7 @@ void WirelessStatus::updateActiveConnection()
     }
     m_wirelessName = name;
     m_wirelessIcon = icon;
+    m_wired = wired;
 }
 
 } // namespace cutefish::shell

@@ -288,6 +288,20 @@ TEST_F(MenuBarViewTest, IndicatorsPickTheIcons)
     EXPECT_EQ("audio-volume-high-symbolic", bar->volumeIcon()->iconName());
     EXPECT_EQ("network-wireless-hotspot", bar->networkIcon()->glyph());
 
+    indicators.m_network = {true, true, false, "Home", "network-wireless-connected-66", true};
+    indicators.changed();
+    EXPECT_EQ("network-wired-symbolic", bar->networkIcon()->iconName());
+    EXPECT_TRUE(bar->networkIcon()->glyph().empty());
+
+    indicators.m_network = {false, false, false, "", "", true};
+    indicators.changed();
+    EXPECT_TRUE(bar->networkIcon()->isVisible());
+    EXPECT_EQ("network-wired-symbolic", bar->networkIcon()->iconName());
+
+    indicators.m_network = {true, true, false, "Home", "network-wireless-connected-66"};
+    indicators.changed();
+    EXPECT_EQ("network-wireless-connected-66", bar->networkIcon()->glyph());
+
     bar->setDeviceUsage(std::make_unique<shell::DeviceUsage>(nullptr, nullptr, nullptr));
     bar->deviceUsage()->setUsesForTesting({{shell::DeviceUse::Microphone, 42, {}, "recorder"}});
     frame();

@@ -157,6 +157,7 @@ public:
 
     std::string wirelessName() const override { return m_wireless->network().wirelessName; }
     std::string wirelessIcon() const override { return m_wireless->network().wirelessIcon; }
+    bool wired() const override { return m_wireless->network().wired; }
 
     std::vector<WirelessNetwork> wirelessNetworks() const override
     {

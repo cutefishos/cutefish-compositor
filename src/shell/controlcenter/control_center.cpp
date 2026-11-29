@@ -467,6 +467,7 @@ MenuBarIndicators::Network ControlCenter::network() const
     network.hotspotActive = m_services->hotspotActive();
     network.wirelessName = m_services->wirelessName();
     network.wirelessIcon = m_services->wirelessIcon();
+    network.wired = m_services->wired();
     return network;
 }
 
