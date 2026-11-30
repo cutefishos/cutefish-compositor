@@ -95,6 +95,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
         Impl *owner;
         wl_resource *resource;
         bool keymap = false;
+        bool matchesSeatKeymap = false;
         // A typist's keys type into the focused window as a keyboard's
         // would; the input method's only send back the keys it took.
         bool typist = false;
@@ -163,6 +164,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
 
     std::deque<ForwardedKey> forwarded;
     std::set<uint32_t> forwardedDown;
+    std::deque<std::string> recentGrabKeymaps;
 
     void releaseForwarded(bool dispatch = true)
     {
@@ -433,6 +435,11 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
         zwp_input_method_keyboard_grab_v2_send_keymap(grab, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
                                                       fd, size);
         close(fd);
+        if (recentGrabKeymaps.empty() || recentGrabKeymaps.back() != keymap) {
+            recentGrabKeymaps.push_back(keymap);
+            if (recentGrabKeymaps.size() > 8)
+                recentGrabKeymaps.pop_front();
+        }
         return true;
     }
 
@@ -705,15 +712,33 @@ const struct zwp_virtual_keyboard_v1_interface InputMethodManager::Impl::keyboar
                 return;
             }
             v->keymap = false;
-            const auto &expected = v->owner->m_seat->clientXkbTracker()->keymap();
-            if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size == expected.size() + 1) {
-                std::string bytes(size, '\0');
-                if (pread(fd, bytes.data(), size, 0) == ssize_t(size))
-                    v->keymap = std::memcmp(bytes.data(), expected.c_str(), size) == 0;
+            v->matchesSeatKeymap = false;
+            if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0) {
+                v->keymap = true;
+                auto *o = v->owner;
+                const auto &expected = o->m_seat->clientXkbTracker()->keymap();
+                const auto sizeMatches = [size](const std::string &candidate) {
+                    return size == candidate.size() + 1;
+                };
+                const bool candidateSize =
+                        sizeMatches(expected)
+                        || std::any_of(o->recentGrabKeymaps.begin(), o->recentGrabKeymaps.end(),
+                                       sizeMatches);
+                if (candidateSize) {
+                    std::string bytes(size, '\0');
+                    if (pread(fd, bytes.data(), size, 0) == ssize_t(size)) {
+                        const auto contentMatches = [&bytes, size](const std::string &candidate) {
+                            return size == candidate.size() + 1
+                                    && std::memcmp(bytes.data(), candidate.c_str(), size) == 0;
+                        };
+                        v->matchesSeatKeymap =
+                                contentMatches(expected)
+                                || std::any_of(o->recentGrabKeymaps.begin(),
+                                               o->recentGrabKeymaps.end(), contentMatches);
+                    }
+                }
             }
             close(fd);
-            if (!v->keymap)
-                wl_resource_post_error(r, 0, "IME forwarding requires the seat keymap");
         },
         [](wl_client *c, wl_resource *r, uint32_t time, uint32_t key, uint32_t state) {
             auto *v = getUserDataAs<VirtualKeyboard>(r);
@@ -727,7 +752,7 @@ const struct zwp_virtual_keyboard_v1_interface InputMethodManager::Impl::keyboar
                     o->type(v, key, state);
                 return;
             }
-            if (state > 1 || !o->method || !o->current(o->method)
+            if (!v->matchesSeatKeymap || state > 1 || !o->method || !o->current(o->method)
                 || wl_resource_get_client(o->method->resource) != c)
                 return;
             auto it = std::find_if(

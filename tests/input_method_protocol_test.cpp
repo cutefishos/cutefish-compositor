@@ -38,6 +38,7 @@ struct Endpoint {
     int deactivates = 0;
     int unavailable = 0;
     int done = 0;
+    int preeditEvents = 0;
     std::string commit;
     std::string preedit;
     bool preeditNull = false;
@@ -100,8 +101,10 @@ struct Endpoint {
                     ++static_cast<Endpoint *>(d)->leaves;
                 },
                 [](void *d, zwp_text_input_v3 *, const char *s, int32_t, int32_t) {
-                    static_cast<Endpoint *>(d)->preedit = s ? s : "";
-                    static_cast<Endpoint *>(d)->preeditNull = !s;
+                    auto *e = static_cast<Endpoint *>(d);
+                    ++e->preeditEvents;
+                    e->preedit = s ? s : "";
+                    e->preeditNull = !s;
                 },
                 [](void *d, zwp_text_input_v3 *, const char *s) {
                     static_cast<Endpoint *>(d)->commit += s ? s : "";
@@ -368,10 +371,11 @@ TEST(InputMethodProtocol, EveryCommitIsAcknowledgedWithTheCurrentPreedit)
     EXPECT_EQ("ni", app.preedit);
 
     h.focus(ime.client);
+    const int preeditsBeforeUnfocusedCommit = app.preeditEvents;
     zwp_text_input_v3_commit(app.text);
     h.sync(app.client);
     EXPECT_EQ(4u, app.textSerial);
-    EXPECT_TRUE(app.preeditNull);
+    EXPECT_EQ(preeditsBeforeUnfocusedCommit, app.preeditEvents);
 }
 
 TEST(InputMethodProtocol, CommitWithoutPreeditClearsIt)
@@ -698,20 +702,67 @@ TEST(InputMethodProtocol, RestrictedSessionRejectsTextAndForwarding)
     h.seat.setSessionGate(nullptr);
 }
 
-TEST(InputMethodProtocol, InvalidUtf8OffsetDisconnectsOnlyOffendingClient)
+TEST(InputMethodProtocol, StaleSeatKeymapAfterLayoutChangeDoesNotDisconnectIme)
 {
     ImeHarness h;
     Endpoint app(h, h.addClient()), ime(h, h.addClient());
     app.addText();
     ime.addMethod();
     h.focus(app.client);
-    app.client.expectError = true;
-    zwp_text_input_v3_set_surrounding_text(app.text, "中", 1, 0);
-    ASSERT_TRUE(h.until([&] {
-        return wl_display_get_error(app.client.display) != 0;
-    }));
+    app.enable();
     h.sync(ime.client);
-    EXPECT_EQ(0, ime.activates);
+    ime.addGrab();
+    const std::string staleKeymap = h.seat.clientXkbTracker()->keymap();
+    ASSERT_TRUE(h.seat.setKeyboardLayout("de"));
+
+    // Send the previous seat keymap as if the IME had it in flight when the layout changed.
+    const int fd = memfd_create("stale-keymap", MFD_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    ASSERT_EQ(ssize_t(staleKeymap.size() + 1),
+              write(fd, staleKeymap.c_str(), staleKeymap.size() + 1));
+    zwp_virtual_keyboard_v1_keymap(ime.keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd,
+                                   staleKeymap.size() + 1);
+    close(fd);
+    h.sync(ime.client);
+    h.sync(ime.client);
+    EXPECT_EQ(0, wl_display_get_error(ime.client.display));
+
+    ime.forward = true;
+    const auto t = input::Timestamp(std::chrono::milliseconds(100));
+    h.seat.onKey(t, 48, true);
+    h.sync(ime.client);
+    h.sync(ime.client);
+    h.sync(app.client);
+    h.seat.onKey(t, 48, false);
+    h.sync(ime.client);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ((std::vector<std::pair<uint32_t, bool>> {{48, true}, {48, false}}),
+              app.client.keyEvents);
+}
+
+TEST(InputMethodProtocol, InvalidTextInputRequestsAreIgnoredWithoutDisconnecting)
+{
+    ImeHarness h;
+    Endpoint app(h, h.addClient()), ime(h, h.addClient());
+    app.addText();
+    ime.addMethod();
+    h.focus(app.client);
+    zwp_text_input_v3_enable(app.text);
+    zwp_text_input_v3_set_surrounding_text(app.text, "中", 1, 0);
+    zwp_text_input_v3_set_cursor_rectangle(app.text, 10, 20, -1, 15);
+    zwp_text_input_v3_commit(app.text);
+    h.sync(app.client);
+    h.sync(ime.client);
+    EXPECT_EQ(0, wl_display_get_error(app.client.display));
+    EXPECT_EQ(1, ime.activates);
+    EXPECT_TRUE(ime.surrounding.empty());
+
+    zwp_text_input_v3_set_surrounding_text(app.text, "a中b", 4, 4);
+    zwp_text_input_v3_commit(app.text);
+    h.sync(app.client);
+    h.sync(ime.client);
+    EXPECT_EQ("a中b", ime.surrounding);
 }
 
 TEST(InputMethodProtocol, TextInputV1ActivatesOnFocusAndRelaysEdits)
