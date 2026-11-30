@@ -4,6 +4,8 @@
 
 #include "shell/menubar/app_menus_view.h"
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 #include <pwd.h>
@@ -22,6 +24,16 @@
 
 namespace cutefish::shell {
 
+namespace {
+// The pointer travels this far held before it is a drag, not a click.
+constexpr double kDragSlop = 4;
+// The width over which the menus fade out at an end.
+constexpr double kFade = 56;
+} // namespace
+
+// One entry of the bar: the user's avatar, or a title in the bar's text.
+// Spaced like the status items on the right; the user's entry reaches the
+// screen edge and mirrors the clock there.
 class AppMenusView::Entry final : public BarItem
 {
 public:
@@ -206,6 +218,26 @@ void AppMenusView::rebuildEntries()
                 m_model->trigger(size_t(index));
             }
         };
+        // Held and dragged, the menus slide instead of opening.
+        entry->onPressed = [this, entry](const ui::PointerEvent &event) {
+            m_dragStart = entry->mapToWindow(event.position).x;
+            m_dragOrigin = m_scroll;
+            m_dragging = false;
+        };
+        entry->onPositionChanged = [this, entry](const ui::PointerEvent &event) {
+            if (!entry->isPressed() || contentWidth() <= geometry().width)
+                return;
+            const double x = entry->mapToWindow(event.position).x;
+            if (!m_dragging && std::abs(x - m_dragStart) < kDragSlop)
+                return;
+            if (!m_dragging) {
+                m_dragging = true;
+                close();
+                entry->cancelPress();
+            }
+            setScroll(m_dragOrigin - (x - m_dragStart));
+        };
+        // While one menu is open, moving onto another entry switches to it.
         entry->onEntered = [this, index] {
             if (m_currentIndex != -1 && m_currentIndex != index)
                 open(index);
@@ -228,14 +260,67 @@ void AppMenusView::rebuildEntries()
     requestLayout();
 }
 
+double AppMenusView::contentWidth() const
+{
+    double width = 0;
+    for (const Entry *entry : m_entries)
+        width += entry->preferredWidth();
+    return width;
+}
+
 void AppMenusView::layout()
 {
-    double x = 0;
+    const double overflow = std::max(0.0, contentWidth() - geometry().width);
+    m_scroll = std::clamp(m_scroll, 0.0, overflow);
+    double x = -std::round(m_scroll);
     const double height = geometry().height;
     for (Entry *entry : m_entries) {
         const double width = entry->preferredWidth();
         entry->setGeometry({x, 0, width, height});
         x += width;
+    }
+    updateFade();
+}
+
+void AppMenusView::setScroll(double scroll)
+{
+    const double overflow = std::max(0.0, contentWidth() - geometry().width);
+    scroll = std::clamp(scroll, 0.0, overflow);
+    if (scroll == m_scroll)
+        return;
+    m_scroll = scroll;
+    layout();
+}
+
+bool AppMenusView::scroll(const ui::ScrollEvent &event)
+{
+    if (contentWidth() <= geometry().width)
+        return false;
+    // Sideways only; a wheel's clicks and the fingers' pixels alike.
+    const double delta = event.deltaX;
+    if (delta == 0)
+        return std::abs(event.deltaY) > 0 ? false : true;
+    if (m_currentIndex >= 0)
+        close();
+    setScroll(m_scroll + delta);
+    return true;
+}
+
+// The ends fade where the menus run under the status area, or off the left:
+// an entry's opacity follows how near its middle is to the edge.
+void AppMenusView::updateFade()
+{
+    const double width = geometry().width;
+    const bool overflowing = contentWidth() > width;
+    for (Entry *entry : m_entries) {
+        double opacity = 1;
+        if (overflowing) {
+            const double middle = entry->geometry().x + entry->geometry().width / 2;
+            opacity = std::clamp((width - middle) / kFade, 0.0, 1.0);
+            if (m_scroll > 0)
+                opacity = std::min(opacity, std::clamp(middle / kFade, 0.0, 1.0));
+        }
+        entry->setOpacity(opacity);
     }
 }
 

@@ -171,6 +171,7 @@ TaskWindow WmTaskWindows::describe(wm::Window *window) const
     info.fullscreen = state == wm::WindowStateType::Fullscreen;
     info.hidden = window->isHidden();
     info.responsive = window->isResponsive();
+    info.attention = window->demandsAttention();
     if (compositor::Surface *surface = window->rootSurface()) {
         info.menuService = surface->menuAddress().service;
         info.menuPath = surface->menuAddress().path;
@@ -217,6 +218,8 @@ void WmTaskWindows::refresh(wm::Window *window)
         changes |= kParentChange;
     if (old.responsive != info.responsive)
         changes |= kResponsiveChange;
+    if (old.attention != info.attention)
+        changes |= kAttentionChange;
     if (!changes)
         return;
     it->second = std::move(info);
@@ -266,6 +269,11 @@ void WmTaskWindows::onWindowTransientParentChanged(wm::Window *window, wm::Windo
 }
 
 void WmTaskWindows::onWindowResponsiveChanged(wm::Window *window)
+{
+    refresh(window);
+}
+
+void WmTaskWindows::onWindowAttentionChanged(wm::Window *window)
 {
     refresh(window);
 }

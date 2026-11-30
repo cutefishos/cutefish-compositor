@@ -18,6 +18,7 @@
 #include "base/strings.h"
 #include "base/transform.h"
 #include "render/rounded_shape.h"
+#include "render/shadow_worker.h"
 #include "render/shape_mask.h"
 #include "ui/bitmap.h"
 
@@ -272,10 +273,61 @@ std::unique_ptr<render::Texture> ShadowGeometry::render(render::Renderer &render
     });
 }
 
+std::optional<render::CpuShadowJob> ShadowGeometry::cpuJob() const
+{
+    if (m_rasterSize.isEmpty() || !m_silhouette.isEmpty())
+        return std::nullopt;
+    render::CpuShadowJob job;
+    job.size = m_rasterSize;
+    for (const auto &layer : m_style) {
+        if (layer.opacity > 0)
+            job.lobes.push_back({layer.sigma * m_scale,
+                                 base::Point(layer.offset.x() * m_scale, layer.offset.y() * m_scale),
+                                 layer.opacity});
+    }
+    if (job.lobes.empty())
+        return std::nullopt;
+    job.box = base::Rect(base::Point(m_margins.left() * m_scale, m_margins.top() * m_scale),
+                         scaled(m_canonicalSize, m_scale));
+    job.radius = double(m_radius * m_scale);
+    job.continuous = render::continuousCorners();
+    job.roundTopLeft = m_corners.topLeft;
+    job.roundTopRight = m_corners.topRight;
+    job.roundBottomLeft = m_corners.bottomLeft;
+    job.roundBottomRight = m_corners.bottomRight;
+    return job;
+}
+
 namespace {
 
-render::Texture *shadowTexture(render::Renderer &renderer, const ShadowGeometry &geometry)
+render::Texture *shadowTexture(render::Renderer &renderer, const ShadowGeometry &geometry,
+                               const ShadowWait *wait = nullptr, bool *pending = nullptr)
 {
+    const std::string key = geometry.key();
+    if (const auto *found = renderer.findCachedTextureSet(key))
+        return found->front().get();
+    // A shadow at rest is made by the CPU while the frame goes without it; a
+    // frame of motion needs it now, and the GPU makes it.
+    if (wait && (wait->ready || wait->animated) && render::ShadowWorker::enabled()) {
+        if (const auto job = geometry.cpuJob()) {
+            auto &worker = render::ShadowWorker::instance();
+            if (const auto bitmap = worker.find(key)) {
+                render::Renderer::TextureSet set;
+                set.push_back(render::labelled(
+                        renderer.createTexture(bitmap->size(), bitmap->constBits(),
+                                               int(bitmap->stride()), render::PixelFormat::Rgba8888),
+                        "shadow"));
+                return renderer.storeCachedTextureSet(key, std::move(set)).front().get();
+            }
+            if (worker.request(key, *job)) {
+                if (wait->ready)
+                    worker.whenReady(key, wait->owner, wait->ready);
+                if (pending)
+                    *pending = true;
+                return nullptr;
+            }
+        }
+    }
     const auto &textures = renderer.cachedTextureSet(geometry.key(), [&] {
         render::Renderer::TextureSet set;
         set.push_back(render::labelled(geometry.render(renderer), "shadow"));
@@ -301,14 +353,28 @@ base::AffineTransform sliceMapping(const base::RectF &source, const base::SizeF 
                       source.x() / size.width(), source.y() / size.height());
 }
 
+// Whether opaque windows drawn after this one cover all of `rect`: no pixel of
+// a shadow piece there would show.
+bool hiddenBy(const render::Renderer &renderer, const base::RectF &rect)
+{
+    if (renderer.occluders.empty() || renderer.capturing)
+        return false;
+    const base::Rect enclosing = rect.toEnclosingRect();
+    base::Region visible(renderer.paintClip ? enclosing.intersected(*renderer.paintClip) : enclosing);
+    for (const base::Rect &cover : renderer.occluders)
+        visible -= base::Region(cover);
+    return visible.isEmpty();
+}
+
 } // namespace
 
 void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
-                 const base::Point &position, float opacity, const base::PointF &snap)
+                 const base::Point &position, float opacity, const base::PointF &snap,
+                 const ShadowWait &wait)
 {
     if (geometry.paintBounds().isEmpty() || opacity <= 0)
         return;
-    render::Texture *image = shadowTexture(renderer, geometry);
+    render::Texture *image = shadowTexture(renderer, geometry, &wait);
     if (!image)
         return;
     // Moved by `snap` with its surface, so the edge pixel never gets part of
@@ -331,7 +397,8 @@ void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
                 place(target.x() + target.width(), window.width(), body.left(), body.right()),
                 place(target.y() + target.height(), window.height(), body.top(), body.bottom()));
         const base::RectF placed = placeSlice(renderer, start, end);
-        if (placed.isEmpty() || !renderer.drawsInto(placed.toEnclosingRect()))
+        if (placed.isEmpty() || !renderer.drawsInto(placed.toEnclosingRect())
+            || hiddenBy(renderer, placed))
             continue;
         // Filtering across a cut reads what one image would.
         slices.push_back({placed, sliceMapping(base::RectF(source), base::SizeF(image->size()))});
@@ -339,15 +406,18 @@ void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
     renderer.drawTextureMappedRects(image, slices, opacity);
 }
 
-void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
-                          const base::Rect &window, float opacity)
+bool paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
+                          const base::Rect &window, float opacity, const ShadowWait &wait)
 {
     const base::Rect from = geometry.paintBounds().marginsRemoved(geometry.margins());
     if (from.isEmpty() || window.isEmpty() || opacity <= 0)
-        return;
-    render::Texture *image = shadowTexture(renderer, geometry);
+        return true;
+    bool pending = false;
+    render::Texture *image = shadowTexture(renderer, geometry, &wait, &pending);
     if (!image)
-        return;
+        return !pending;
+    // The margins keep their size and only the span under the window scales,
+    // so the shadow still meets the window's edges.
     const auto map = [](int value, int from, int to) {
         if (value <= 0)
             return value;
@@ -387,7 +457,8 @@ void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geom
                 const base::RectF placed =
                         placeSlice(renderer, base::PointF(start + window.origin()),
                                    base::PointF(end + window.origin()));
-                if (placed.isEmpty() || !renderer.drawsInto(placed.toEnclosingRect()))
+                if (placed.isEmpty() || !renderer.drawsInto(placed.toEnclosingRect())
+                    || hiddenBy(renderer, placed))
                     continue;
                 const base::RectF piece(source.x() + (left - target.x()) * sx,
                                         source.y() + (top - target.y()) * sy, (right - left) * sx,
@@ -397,6 +468,7 @@ void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geom
         }
     }
     renderer.drawTextureMappedRects(image, slices, opacity);
+    return true;
 }
 
 } // namespace cutefish::decoration

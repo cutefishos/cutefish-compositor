@@ -23,6 +23,7 @@ public:
     bool acceptsPointer() const override { return m_count > 1; }
 
     void setDotSize(double size);
+    void setInk(ui::Color ink);
     void setDots(int count, int current, bool animate);
 
     ui::SizeF implicitSize() const;
@@ -43,6 +44,7 @@ private:
     int m_count = 0;
     int m_current = -1;
     std::vector<double> m_alphas;
+    ui::Color m_ink {255, 255, 255, 255};
     LaunchpadTween m_opacityTween;
     LaunchpadTween m_colorTween;
 };

@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #include "display/display_runtime.h"
+
+#include "render/quality_governor.h"
 #include "backend/drm/drm_backend.h"
 #include "backend/drm/drm_mode_fallback_planner.h"
 #include "backend/drm/drm_output.h"
@@ -636,7 +638,8 @@ void DisplayRuntime::bindFrames()
             return scene::proposeOverlays(*scene.root(), size, maxOverlays,
                                           model->scale.value());
         });
-        output->setBeginFrameCallback([this, model](double frameTime) {
+        output->setBeginFrameCallback([this, model, output](double frameTime) {
+            render::qualityGovernor().frameBegan(output, wayland::nowInMilliseconds());
             compositor.frameStarted(frameTime);
             // An output with nothing new that owes no client a frame draws and
             // flips nothing.
@@ -670,9 +673,10 @@ void DisplayRuntime::bindFrames()
         // paced by flips, a client behind a queued frame draws every other
         // refresh.
         binding.subscriptions.push_back(output->frameDrawn.connect(
-                [this, tokens](uint64_t generation, uint64_t aimedNs) {
+                [this, tokens, output](uint64_t generation, uint64_t aimedNs) {
                     if (!tokens->contains(generation))
                         return;
+                    render::qualityGovernor().frameDrawn(output, wayland::nowInMilliseconds());
                     compositor.frameDrawn(wayland::nowInMilliseconds(), tokens->at(generation));
                     compositor.outputDrawn(tokens->at(generation), aimedNs);
                 }));

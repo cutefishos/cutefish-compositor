@@ -76,7 +76,21 @@ void Theme::setReduceTransparency(bool reduce)
 
 void Theme::applyOpaqueBackdrop()
 {
-    render::setOpaqueBackdrop(m_reduceTransparency ? std::optional(palette().opaqueBackdrop) : std::nullopt);
+    render::setOpaqueBackdrop(m_reduceTransparency
+                                      ? std::optional(palette().opaqueBackdrop)
+                                      : std::nullopt);
+    // The frost follows the light or dark palette, so a change of either
+    // re-applies it.
+    render::setGlassDisabled(m_disableGlass, palette().opaqueBackdrop);
+}
+
+void Theme::setDisableGlass(bool disabled)
+{
+    if (disabled == m_disableGlass)
+        return;
+    m_disableGlass = disabled;
+    applyOpaqueBackdrop();
+    notifyObservers();
 }
 
 void Theme::setCaptionPointSize(double points)

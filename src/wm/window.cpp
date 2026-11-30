@@ -87,9 +87,23 @@ scene::WindowAnimation::Style animationStyleFor(WindowRole role)
     case WindowRole::Dock:
     case WindowRole::Capture:
         return scene::WindowAnimation::Style::None;
+    case WindowRole::Sheet:
+        return scene::WindowAnimation::Style::Alert;
     default:
         return scene::WindowAnimation::Style::Window;
     }
+}
+
+// The style a window opens with now: a dialog (one that hangs from another
+// window or blocks it) opens as an alert.
+scene::WindowAnimation::Style styleForNow(const Window &window)
+{
+    if (window.role() == WindowRole::Normal && window.rootSurface() && window.rootSurface()->placementAnchor())
+        return scene::WindowAnimation::Style::Popup;
+    const auto style = animationStyleFor(window.role());
+    if (style == scene::WindowAnimation::Style::Window && (window.transientParent() || window.isModal()))
+        return scene::WindowAnimation::Style::Alert;
+    return style;
 }
 
 } // namespace
@@ -472,6 +486,7 @@ void Window::setModal(bool modal)
     if (modal == m_modal)
         return;
     m_modal = modal;
+    refreshAnimationStyle();
     forEachObserver(this, m_observers, [this](WindowObserver *observer) {
         observer->onWindowModalChanged(this);
     });
@@ -510,6 +525,9 @@ void Window::setActiveInternal(bool active)
     forEachObserver(this, m_observers, [this, active](WindowObserver *observer) {
         observer->onWindowActivationChanged(this, active);
     });
+    // Alt+Tab, a click, the dock icon: any way to the window ends the hopping.
+    if (active)
+        setDemandsAttention(false);
 }
 
 void Window::setResizingInternal(bool resizing)
@@ -629,15 +647,25 @@ void Window::setApplicationId(const std::string &id)
     });
 }
 
+void Window::refreshAnimationStyle()
+{
+    auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node);
+    if (!animation || isPopup())
+        return;
+    // A drag or a popup has its own; only a window that opens as one is moved.
+    const auto current = animation->style();
+    if (current == scene::WindowAnimation::Style::Window || current == scene::WindowAnimation::Style::Alert)
+        animation->setStyle(styleForNow(*this));
+}
+
 void Window::setRole(WindowRole role)
 {
     if (role == m_role)
         return;
     m_role = role;
     if (auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node); animation && !isPopup()) {
-        const bool anchored = m_rootSurface && m_rootSurface->placementAnchor();
-        animation->setStyle(role == WindowRole::Normal && anchored ? scene::WindowAnimation::Style::Popup
-                                                                   : animationStyleFor(role));
+        animation->setStyle(styleForNow(*this));
+        animation->setOpensLikePopup(role == WindowRole::Notification);
     }
     m_visual->update();
     if (m_role != WindowRole::Normal) {
@@ -707,6 +735,19 @@ void Window::setResponsive(bool responsive)
     m_responsive = responsive;
     forEachObserver(this, m_observers, [this](WindowObserver *observer) {
         observer->onWindowResponsiveChanged(this);
+    });
+}
+
+void Window::setDemandsAttention(bool demands)
+{
+    // A window that has the focus has the user's attention already.
+    if (demands && m_active)
+        return;
+    if (demands == m_demandsAttention)
+        return;
+    m_demandsAttention = demands;
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowAttentionChanged(this);
     });
 }
 

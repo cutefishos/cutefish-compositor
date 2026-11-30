@@ -761,3 +761,23 @@ msgstr "Capture ou grave a tela, uma janela ou uma área selecionada"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "captura de tela;gravação de tela;capturar;gravar;screenshot;print;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "Controles de mídia"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "Esta janela está em tela cheia."
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "Para acessar os três botões, mova o ponteiro"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "até o canto esquerdo aqui. A barra de menus se"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "desloca para mostrá-los."

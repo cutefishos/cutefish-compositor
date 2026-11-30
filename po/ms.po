@@ -754,3 +754,23 @@ msgstr "Tangkap atau rakam skrin, tetingkap atau bahagian yang dipilih"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "tangkapan skrin;rakaman skrin;tangkap;rakam;screenshot;screen recording;capture;record;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "Kawalan Media"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "Tetingkap ini dalam mod skrin penuh."
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "Untuk mencapai tiga butangnya, gerakkan penuding"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "ke sudut kiri di sini. Bar menu akan beralih"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "ke tepi untuk memaparkannya."

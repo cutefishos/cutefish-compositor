@@ -25,7 +25,9 @@ bool dark()
 
 ui::Color tileColor()
 {
-    return dark() ? rgba(1, 1, 1, 0.12) : rgba(1, 1, 1, 0.55);
+    // Tiles stand off the panel in both themes: lighter than a dark panel by
+    // more than a tint, whiter than a light one, which is a shade grey now.
+    return dark() ? rgba(1, 1, 1, 0.17) : rgba(1, 1, 1, 0.85);
 }
 
 ui::Color tileInkColor()
@@ -40,12 +42,12 @@ ui::Color secondaryTextColor()
 
 render::GlassParams panelGlass()
 {
-    return dark() ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    return dark() ? popupGlass(0.12, 0.12, 0.14, 0.62) : popupGlass(0.90, 0.91, 0.94, 0.6);
 }
 
 ui::Color statusSurfaceColor()
 {
-    return dark() ? ui::Color::rgb(0x242529) : ui::Color::rgb(0xFAFAFC);
+    return dark() ? ui::Color::rgb(0x25262B) : ui::Color::rgb(0xF4F5F8);
 }
 
 ui::Color textColor(double opacity)

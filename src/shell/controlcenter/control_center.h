@@ -87,6 +87,8 @@ private:
     void updateWindow(Panel panel);
     void resizeControlCenter();
     void showDetail(Panel panel);
+    void showMediaDetail();
+    // Escape: back from a detail page, else closed.
     void escape(Panel panel);
     double detailMaximumHeight() const;
     void fitToWorkArea(Panel panel);

@@ -45,7 +45,7 @@ bool BackdropFilter::initialize(const char *fragmentOverride)
 
 void BackdropFilter::resetTextures()
 {
-    m_opaque.reset();
+    m_opaque.clear();
     m_scratch.clear();
     m_masks.clear();
     m_kept.clear();
@@ -389,8 +389,10 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     const BackdropSource &target = sources.back();
     const base::Rect lens = exactLens.toEnclosingRect();
     const bool shaped = !shape.isEmpty();
-    // A shaped glass draws over its whole outline, with the lens inside it.
-    const base::Rect bounds = glass.enabled && shaped
+    // A shaped surface draws over its whole outline, with the lens inside it:
+    // a bubble's arrow lies outside its body whether it is glass, frosted or
+    // flat.
+    const base::Rect bounds = shaped
             ? lens.united(ui::toBase(shape.boundingRect()).scaled(scale).toEnclosingRect())
             : lens;
     if (bounds.isEmpty() || !bounds.intersects(clip))
@@ -429,7 +431,9 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     coverage.moveTop(std::clamp(coverage.top(), output.top(),
                                 std::max(output.top(), output.bottom() - coverage.height())));
     coverage = coverage.intersected(output);
-    const std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
+    std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
+    if (opaque && glass.opaqueOverride)
+        opaque = Color {glass.opaqueColor[0], glass.opaqueColor[1], glass.opaqueColor[2], 1};
     // Wide enough that the glass's sampling margin stays inside it.
     const base::Size reduced = opaque
             ? base::Size(kOpaqueSide, kOpaqueSide)
@@ -522,19 +526,28 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         ~RestoreClips() { slot = std::move(saved); }
     } restoreClips {clips, std::exchange(clips, {})};
 
-    std::unique_ptr<Texture> &result = opaque ? m_opaque : kept ? kept->result : textures->result;
-    if (opaque && (!m_opaque || m_opaqueColor != *opaque)) {
+    std::unique_ptr<Texture> *opaqueSlot = nullptr;
+    if (opaque) {
+        const auto known = std::find_if(m_opaque.begin(), m_opaque.end(),
+                                        [&](const auto &entry) { return entry.first == *opaque; });
+        if (known != m_opaque.end()) {
+            opaqueSlot = &known->second;
+        } else {
+            if (m_opaque.size() >= 8)
+                m_opaque.erase(m_opaque.begin());
         const uint8_t texel[4] = {uint8_t(std::lround(std::clamp(opaque->r, 0.0f, 1.0f) * 255)),
                                   uint8_t(std::lround(std::clamp(opaque->g, 0.0f, 1.0f) * 255)),
                                   uint8_t(std::lround(std::clamp(opaque->b, 0.0f, 1.0f) * 255)), 255};
         std::vector<uint8_t> pixels(size_t(kOpaqueSide) * kOpaqueSide * 4);
         for (size_t i = 0; i < pixels.size(); i += 4)
             std::copy(texel, texel + 4, pixels.begin() + i);
-        m_opaque = renderer.createTexture(reduced, pixels.data());
-        if (!m_opaque)
-            return;
-        m_opaqueColor = *opaque;
+            std::unique_ptr<Texture> made = renderer.createTexture(reduced, pixels.data());
+            if (!made)
+                return;
+            opaqueSlot = &m_opaque.emplace_back(*opaque, std::move(made)).second;
+        }
     }
+    std::unique_ptr<Texture> &result = opaque ? *opaqueSlot : kept ? kept->result : textures->result;
     // A redo reads the captured texels the kernel reaches past what it writes,
     // across and down, the horizontal pass covering the rows the vertical reads.
     const base::Rect sampledTexels = redoing

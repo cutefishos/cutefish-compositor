@@ -633,7 +633,7 @@ void NotificationCentre::applyGlass()
         return;
     const bool dark = ui::Theme::current().darkMode;
     window->setBackgroundBlur(base::Rect(0, 0, m_geometry.width(), m_geometry.height()), int(kRadius),
-                              dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6));
+                              dark ? popupGlass(0.12, 0.12, 0.14, 0.62) : popupGlass(0.90, 0.91, 0.94, 0.6));
 }
 
 NotificationCentre::Row *NotificationCentre::makeRow(int index)

@@ -15,12 +15,30 @@
 #include <xf86drm.h>
 
 #include "core/logging.h"
+#include <chrono>
 #include "render_shaders.h"
 #include <cassert>
 #include "base/region.h"
 #include "base/transform.h"
 
 namespace cutefish::render {
+
+namespace {
+
+// A quad given in clip space, as the share of the output it covers.
+double clipArea(const float *quad)
+{
+    float left = quad[0], right = quad[0], top = quad[1], bottom = quad[1];
+    for (int i = 1; i < 4; ++i) {
+        left = std::min(left, quad[i * 2]);
+        right = std::max(right, quad[i * 2]);
+        top = std::min(top, quad[i * 2 + 1]);
+        bottom = std::max(bottom, quad[i * 2 + 1]);
+    }
+    return double(right - left) * double(bottom - top) / 4.0;
+}
+
+} // namespace
 
 EglRenderer::EglRenderer(std::shared_ptr<EglContext> context, gbm_device *device)
     : m_context(std::move(context))
@@ -435,6 +453,10 @@ bool EglRenderer::renderToTexture(std::unique_ptr<Texture> &texture, const base:
 {
     if (!m_current)
         return false;
+    // Occluders are output rectangles; the pass has its own coordinates.
+    ScopedValue occlusion(occluders);
+    occluders.clear();
+    const base::Rect viewport = outputContext().logicalViewport;
     return m_pass.render(*this, texture, bounds, paint, repaint);
 }
 
@@ -449,6 +471,7 @@ std::unique_ptr<Texture> EglRenderer::renderShadow(const base::Size &size,
     m_roundedClips.clear();
     const double scale = rasterScale();
     setRasterScale(1);
+    const base::Rect viewport = outputContext().logicalViewport;
     auto texture = m_dropShadow->render(*this, size, lobes, paintCaster);
     setRasterScale(scale);
     return texture;
@@ -768,6 +791,12 @@ void EglRenderer::fillColorRects(std::initializer_list<base::RectF> rects, const
     }
     if (!count)
         return;
+    double area = 0;
+    for (int i = 0; i + 12 <= count; i += 12) {
+        const float quad[8] = {vertices[i], vertices[i + 1], vertices[i + 2], vertices[i + 3],
+                               vertices[i + 4], vertices[i + 5], vertices[i + 10], vertices[i + 11]};
+        area += clipArea(quad);
+    }
 
     glUseProgram(m_colorProgram);
     applyRoundedClip(m_colorProgram);
@@ -841,6 +870,31 @@ void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<Map
     }
     if (count)
         drawTextureQuads(glTexture, quads, count, alpha);
+}
+
+void EglRenderer::drawTexturePieces(Texture *texture, const base::RectF &target,
+                                    const std::vector<base::Rect> &pieces, float alpha)
+{
+    if (target.isEmpty())
+        return;
+    // Where the image's own pixels lie in the texture, as drawTextureTransformed().
+    base::AffineTransform content;
+    if (auto *gl = dynamic_cast<GlTexture *>(texture); gl && !gl->contentPixels.isEmpty()) {
+        content.translate(gl->contentPixels.x() / gl->size().width(), gl->contentPixels.y() / gl->size().height());
+        content.scale(gl->contentPixels.width() / gl->size().width(), gl->contentPixels.height() / gl->size().height());
+    }
+    std::vector<MappedRect> rects;
+    rects.reserve(pieces.size());
+    for (const base::Rect &piece : pieces) {
+        const base::RectF part = base::RectF(piece).intersected(target);
+        if (part.isEmpty())
+            continue;
+        base::AffineTransform mapping = content;
+        mapping.translate((part.x() - target.x()) / target.width(), (part.y() - target.y()) / target.height());
+        mapping.scale(part.width() / target.width(), part.height() / target.height());
+        rects.push_back({part, mapping});
+    }
+    drawTextureMappedRects(texture, rects, alpha);
 }
 
 void EglRenderer::alignTextureDraw(const Texture *texture, const base::RectF &target,
@@ -948,6 +1002,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
         }
     }
 
+    double area = 0;
+    for (size_t q = 0; q < count; ++q)
+        area += clipArea(quads[q].vertices);
+
     const GlProgram &program = external ? m_externalProgram : m_textureProgram;
     TextureUniforms &uniforms = external ? m_externalUniforms : m_textureUniforms;
     glUseProgram(program);
@@ -1020,11 +1078,58 @@ void EglRenderer::beginBackdropPass(uint64_t scope, const std::vector<KeptBackdr
 }
 
 void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,
-                                     const GlassParams &glass, const ui::Path &shape,
+                                     const GlassParams &requested, const ui::Path &shape,
                                      uint64_t owner)
 {
     if (!m_current || !m_backdrop)
         return;
+    const base::Rect viewport = outputContext().logicalViewport;
+    GlassParams glass = requested;
+    // Reduce Transparency keeps a surface as light or dark as its own tint: the
+    // solid takes that colour, not one grey for all of them.
+    if (opaqueBackdrop() && !glass.ignoresOpaqueBackdrop && !glass.opaqueOverride) {
+        const bool filled = glass.fillTint[3] >= 0.3f;
+        if (filled || glass.tintAlpha >= 0.3f) {
+            glass.opaqueOverride = true;
+            glass.opaqueColor[0] = filled ? glass.fillTint[0] / glass.fillTint[3] : glass.tintRed;
+            glass.opaqueColor[1] = filled ? glass.fillTint[1] / glass.fillTint[3] : glass.tintGreen;
+            glass.opaqueColor[2] = filled ? glass.fillTint[2] / glass.fillTint[3] : glass.tintBlue;
+        }
+    }
+    // Over a solid the lens, the lighting and the rim have nothing to bend or
+    // light: the shader is not run at all, the solid and its fill are drawn.
+    if (opaqueBackdrop() && !glass.ignoresOpaqueBackdrop) {
+        glass.enabled = false;
+        glass.rim = 0;
+        glass.displacement = 0;
+    }
+    if (glassDisabled() && glass.enabled) {
+        // Frosted: the plain blur under a tint that keeps text readable. A
+        // material with a tint of its own (a popup's) keeps its colour, the
+        // clear glass of the dock and the panels takes the theme's surface
+        // colour, darker in a dark theme and lighter in a light one.
+        glass.enabled = false;
+        glass.rim = 0;
+        glass.displacement = 0;
+        // A wide sigma costs more than the glass it stands in for.
+        glass.plainSigma = std::min(glass.plainSigma, 16.0f);
+        bool hasFill = glass.fillMode != 0;
+        for (float component : glass.fillTint)
+            hasFill = hasFill || component != 0;
+        if (!hasFill) {
+            constexpr float kFrostAlpha = 0.72f;
+            const bool ownTint = glass.tintAlpha >= 0.3f;
+            const Color frost = glassFrost();
+            const float red = ownTint ? glass.tintRed : frost.r;
+            const float green = ownTint ? glass.tintGreen : frost.g;
+            const float blue = ownTint ? glass.tintBlue : frost.b;
+            const float alpha = ownTint ? std::max(glass.tintAlpha, kFrostAlpha) : kFrostAlpha;
+            glass.fillTint[0] = red * alpha;
+            glass.fillTint[1] = green * alpha;
+            glass.fillTint[2] = blue * alpha;
+            glass.fillTint[3] = alpha;
+        }
+    }
     const double scale = rasterScale();
     const auto coverage = [scale](const base::Rect &rect) {
         return base::RectF(base::PointF(rect.topLeft()) * scale, base::SizeF(rect.size()) * scale).toEnclosingRect();

@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "core/compositor_shell.h"
+#include "render/renderer_choice.h"
 
 #include <malloc.h>
 #include <unistd.h>
@@ -18,6 +19,8 @@
 #include "accelerators/accelerator_delegate.h"
 #include "accelerators/accelerator_filter.h"
 #include "accelerators/accelerator_service.h"
+#include "base/json.h"
+#include <unistd.h>
 #include "accelerators/hot_corner_controller.h"
 #include "accelerators/hot_corner_settings.h"
 #include "accelerators/menu_shortcut.h"
@@ -461,6 +464,7 @@ void CompositorShell::initAccelerators()
             m_seat.xkbTracker());
     m_acceleratorService->registerService();
 
+    // The greeter has no hot corners.
     if (!m_options.login) {
         m_hotCorners = std::make_unique<accelerators::HotCornerController>(
                 &m_seat, [this](accelerators::AcceleratorAction action) {
@@ -1134,7 +1138,11 @@ bool CompositorShell::initDrm()
         return false;
     if (!m_backend->createOutputs())
         return false;
-    if (!m_backend->initRenderer() || !m_backend->refreshDevices())
+    if (!m_backend->initRenderer()) {
+        render::noteHardwareRendererFailure("renderer init");
+        return false;
+    }
+    if (!m_backend->refreshDevices())
         return false;
 
     // linux-dmabuf can only be advertised once the renderer exists: what it

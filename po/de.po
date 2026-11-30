@@ -761,3 +761,23 @@ msgstr "Bildschirm, ein Fenster oder einen ausgewählten Bereich aufnehmen oder 
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "Bildschirmfoto;Screenshot;Bildschirmaufnahme;aufnehmen;aufzeichnen;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "Mediensteuerung"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "Dieses Fenster ist im Vollbildmodus."
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "Um die drei Schaltflächen zu erreichen, bewegen Sie den Zeiger"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "hier in die linke Ecke. Die Menüleiste schiebt sich"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "zur Seite und zeigt sie an."

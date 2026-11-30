@@ -465,6 +465,7 @@ void ShellWindow::produceFrame(render::Renderer &renderer, uint64_t frameTimeNs)
             m_surface->damageBuffer(rect);
     }
     m_surface->setViewport(m_size);
+    applyOpaque();
     m_surface->commit();
     observeWindow();
     if (onFrameProduced)
@@ -526,6 +527,21 @@ void ShellWindow::updateScale()
         popup->updateScale();
 }
 
+void ShellWindow::setOpaque(bool opaque)
+{
+    if (m_opaque == opaque)
+        return;
+    m_opaque = opaque;
+    if (m_window && m_shown)
+        commit();
+}
+
+void ShellWindow::applyOpaque()
+{
+    m_surface->setOpaqueRegion(m_opaque && !m_size.isEmpty() ? base::Region(base::Rect(base::Point(0, 0), m_size))
+                                                              : base::Region());
+}
+
 void ShellWindow::commit()
 {
     if (!m_window || m_producing)
@@ -542,6 +558,7 @@ void ShellWindow::commit()
         m_surface->attach(m_buffer, {});
     }
     m_surface->setViewport(m_size);
+    applyOpaque();
     m_surface->commit();
     observeWindow();
 }

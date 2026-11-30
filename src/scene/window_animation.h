@@ -42,6 +42,9 @@ public:
         Launchpad,
         Popup,
         Fade,
+        // A dialog or an alert: opens the other way from a window, fading in
+        // as it shrinks down from slightly too large. Closes in place, fading.
+        Alert,
         None
     };
 
@@ -65,6 +68,9 @@ public:
     void setBoundsContentReady(bool ready);
 
     void setStyle(Style style);
+    // A window that opens as a popup does under Reduce Motion (a notification),
+    // while keeping its own close.
+    void setOpensLikePopup(bool popup) { m_opensLikePopup = popup; }
 
     Style style() const { return m_style; }
 
@@ -157,6 +163,13 @@ public:
                              size_t end) const override;
 
     Content content() const override { return Content::Translucent; }
+
+    // A window at rest, whole and opaque, that covers the output draws over
+    // everything beneath it: viz drops the quads such a window occludes, and so
+    // does this (CUTEFISH_NO_OCCLUSION=1 draws them again).
+    bool occludesOutput(const render::Renderer &renderer) const override;
+    base::Rect opaqueRect(const render::Renderer &renderer) const override;
+    base::Rect occludableBounds(const render::Renderer &renderer) const override;
 
     base::Rect absolutePaintBounds() const override;
 
@@ -257,6 +270,7 @@ private:
     base::SizeF m_dragScale {1, 1};
     Type m_type = Type::Open;
     Style m_style = Style::Window;
+    bool m_opensLikePopup = false;
     std::optional<Sample> m_handoff;
     std::function<double()> m_now;
     mutable double m_frameTime = -1;

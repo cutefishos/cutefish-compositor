@@ -6,6 +6,8 @@
 #include "core/main_loop.h"
 #include "core/preferences.h"
 #include "decoration/decoration_theme.h"
+#include "scene/motion.h"
+#include "wm/new_window_focus.h"
 #include <filesystem>
 
 namespace cutefish::decoration {
@@ -40,6 +42,18 @@ ThemePreferences::ThemePreferences(Theme &theme)
                     setReduceTransparency(readBool(message));
                 }));
         m_signals.push_back(m_appearance.onSignal(
+                "forceFocusNewWindowChanged", [this, readBool](const base::dbus::Message &message) {
+                    setForceFocusNewWindow(readBool(message));
+                }));
+        m_signals.push_back(m_appearance.onSignal(
+                "reduceMotionChanged", [this, readBool](const base::dbus::Message &message) {
+                    setReduceMotion(readBool(message));
+                }));
+        m_signals.push_back(m_appearance.onSignal(
+                "disableGlassChanged", [this, readBool](const base::dbus::Message &message) {
+                    setDisableGlass(readBool(message));
+                }));
+        m_signals.push_back(m_appearance.onSignal(
                 "coloredWindowControlsChanged", [this, readBool](const base::dbus::Message &message) {
                     setColoredWindowControls(readBool(message));
                 }));
@@ -62,6 +76,9 @@ void ThemePreferences::reload()
     setDarkMode(m_settings.boolValue("Appearance/DarkMode", false));
     setContinuousCorners(m_settings.boolValue("Appearance/ContinuousCorners", true));
     setReduceTransparency(m_settings.boolValue("Appearance/ReduceTransparency", false));
+    setForceFocusNewWindow(m_settings.boolValue("Appearance/ForceFocusNewWindow", false));
+    setReduceMotion(m_settings.boolValue("Appearance/ReduceMotion", false));
+    setDisableGlass(m_settings.boolValue("Appearance/DisableGlass", false));
     setColoredWindowControls(m_settings.boolValue("Appearance/ColoredWindowControls", false));
     setAccentColor(int(m_settings.intValue("Appearance/AccentColor", 0)));
     setCaptionPointSize(m_settings.doubleValue("Appearance/FontSize", 9));
@@ -101,6 +118,21 @@ void ThemePreferences::setContinuousCorners(bool continuous)
 void ThemePreferences::setReduceTransparency(bool reduce)
 {
     m_theme.setReduceTransparency(reduce);
+}
+
+void ThemePreferences::setForceFocusNewWindow(bool force)
+{
+    wm::NewWindowFocus::setForced(force);
+}
+
+void ThemePreferences::setDisableGlass(bool disabled)
+{
+    m_theme.setDisableGlass(disabled);
+}
+
+void ThemePreferences::setReduceMotion(bool reduce)
+{
+    scene::motion::setReduceMotion(reduce);
 }
 
 void ThemePreferences::setColoredWindowControls(bool colored)

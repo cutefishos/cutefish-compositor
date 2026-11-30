@@ -136,8 +136,10 @@ private:
     std::list<Mask> m_masks;
     std::list<Kept> m_kept;
     bool m_mayHoldUnshown = false;
-    std::unique_ptr<Texture> m_opaque;
-    Color m_opaqueColor;
+    // The solid colours laid over an opaque backdrop, one texture each: surfaces
+    // of different tints draw in one frame, and one texture would be remade
+    // for every one of them.
+    std::vector<std::pair<Color, std::unique_ptr<Texture>>> m_opaque;
 };
 
 } // namespace cutefish::render

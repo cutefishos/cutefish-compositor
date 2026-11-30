@@ -9,6 +9,8 @@
 #ifndef CUTEFISH_DECORATION_SHADOW_NODE_H_
 #define CUTEFISH_DECORATION_SHADOW_NODE_H_
 
+#include <memory>
+
 #include "base/geometry.h"
 #include "decoration/raster.h"
 #include "scene/node.h"
@@ -60,6 +62,8 @@ protected:
 
 private:
     const Theme *m_theme = nullptr;
+    // Lets a shadow the CPU finishes find this node still here to repaint.
+    std::shared_ptr<void> m_alive = std::make_shared<char>();
     base::Rect m_content;
     Corners m_corners;
     int m_radius = 0;
