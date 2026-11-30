@@ -10,10 +10,12 @@
 #include <vector>
 
 #include "base/desktop_entry.h"
+#include "base/file_watcher.h"
 #include "base/signal.h"
 
 namespace cutefish::base {
 class ApplicationRegistry;
+class Timer;
 } // namespace cutefish::base
 
 namespace cutefish::shell {
@@ -43,6 +45,7 @@ class RegistryApplications : public Applications
 {
 public:
     RegistryApplications();
+    ~RegistryApplications() override;
 
     bool isLoading() const override;
     DesktopEntryPtr byId(const std::string &id) const override;
@@ -54,10 +57,14 @@ public:
 
 private:
     void update();
+    void watchIconDirectories();
+    void scheduleIconReload();
 
     base::ApplicationRegistry &m_registry;
     std::vector<DesktopEntryPtr> m_applications;
     base::Subscription m_changed;
+    std::vector<base::FileWatch> m_iconWatches;
+    std::unique_ptr<base::Timer> m_iconReloadTimer;
 };
 
 } // namespace cutefish::shell

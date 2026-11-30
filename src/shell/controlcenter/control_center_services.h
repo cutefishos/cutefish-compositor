@@ -106,6 +106,7 @@ public:
     virtual std::string hotspotName() const = 0;
     virtual std::string wirelessName() const = 0;
     virtual std::string wirelessIcon() const = 0;
+    virtual bool wired() const = 0;
     virtual std::vector<WirelessNetwork> wirelessNetworks() const = 0;
     virtual void enableWireless(bool enable) = 0;
     virtual void requestScan() = 0;

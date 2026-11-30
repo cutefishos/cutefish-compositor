@@ -69,6 +69,7 @@ public:
     std::string hotspotName() const override { return "Laptop"; }
     std::string wirelessName() const override { return wireless ? "Office 5G" : ""; }
     std::string wirelessIcon() const override { return "network-wireless-connected-100"; }
+    bool wired() const override { return false; }
     std::vector<shell::WirelessNetwork> wirelessNetworks() const override { return wireless ? networks : decltype(networks)(); }
     void enableWireless(bool enable) override { wireless = enable; changed(); }
     void requestScan() override { ++scans; }

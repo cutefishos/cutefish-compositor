@@ -389,3 +389,74 @@ TEST(DataControl, ClipboardServicePreservesBytesAfterSourceExitWithExtAndWlr)
         setenv("XDG_RUNTIME_DIR", previousRuntime.c_str(), 1);
     }
 }
+
+TEST(DataControl, ClipboardServiceLeavesPasswordSelectionsWithOwner)
+{
+    const char* helper = std::getenv("CUTEFISH_CLIPBOARD_TEST_HELPER");
+    if (!helper || !*helper)
+        GTEST_SKIP() << "Set CUTEFISH_CLIPBOARD_TEST_HELPER to the standalone clipboard helper";
+    cutefish::test::TemporaryDirectory runtime;
+    ASSERT_TRUE(runtime.isValid());
+    chmod(runtime.path().c_str(), 0700);
+    const char* runtimeVariable = std::getenv("XDG_RUNTIME_DIR");
+    const std::string previousRuntime = runtimeVariable ? runtimeVariable : "";
+    setenv("XDG_RUNTIME_DIR", runtime.path().c_str(), 1);
+    Harness h;
+    wayland::PrivilegedClients privileges(h.server.display());
+    wayland::DataControlManager manager(h.server.display(), &h.waylandSeat,
+                                        [](const wl_client*) { return true; });
+    wm::WindowManager wm(&h.compositor, &h.seat);
+    wayland::WaylandXdgShell xdg(&h.compositor, &wm, &h.seat, h.server.serialTracker());
+    wayland::createXdgShellGlobal(h.server.display(), &xdg);
+    wayland::createXdgDecorationGlobal(h.server.display());
+    wayland::createShmGlobal(h.server.display(), &h.compositor);
+    wayland::createSubcompositorGlobal(h.server.display());
+    ASSERT_TRUE(h.server.addSocket("clipboard-secret-test"));
+    auto& a = h.addClient();
+    auto& b = h.addClient();
+    cutefish::base::Process child;
+    std::vector<std::string> env;
+    for (char** entry = environ; *entry; ++entry) {
+        const std::string_view variable(*entry);
+        if (!variable.starts_with("QT_QPA_PLATFORM=") && !variable.starts_with("WAYLAND_DISPLAY=")
+            && !variable.starts_with("WAYLAND_SOCKET="))
+            env.emplace_back(variable);
+    }
+    env.emplace_back("QT_QPA_PLATFORM=wayland");
+    env.emplace_back("WAYLAND_DISPLAY=clipboard-secret-test");
+    child.setEnvironment(env);
+    ASSERT_TRUE(child.start(helper));
+
+    // Confirm the helper is connected and takes over an ordinary selection.
+    h.publish(a, {{"text/plain;charset=utf-8", "ordinary"}});
+    ASSERT_TRUE(h.until(
+        [&] {
+            auto source = h.seat.selection()->source();
+            return source && source->supports("application/x-cutefish-clipboard");
+        },
+        10000))
+        << child.standardError();
+
+    // A secret selection must stay with the owner and paste intact.
+    h.publish(a, {{"text/plain;charset=utf-8", "s3cr3t"},
+                  {"x-kde-passwordManagerHint", "secret"}});
+    const auto secretGeneration = h.seat.selection()->generation();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    while (std::chrono::steady_clock::now() < deadline)
+        h.pump();
+    ASSERT_EQ(secretGeneration, h.seat.selection()->generation());
+    auto source = h.seat.selection()->source();
+    ASSERT_NE(nullptr, source);
+    EXPECT_FALSE(source->supports("application/x-cutefish-clipboard"));
+    h.focus(b);
+    ASSERT_NE(nullptr, b.selection);
+    EXPECT_EQ("s3cr3t", h.receive(b, b.selection, "text/plain;charset=utf-8"));
+
+    child.terminate();
+    if (!child.waitForFinished(std::chrono::seconds(2))) {
+        child.kill();
+        child.waitForFinished(std::chrono::seconds(30));
+    }
+    wl_display_destroy_clients(h.server.display());
+    setenv("XDG_RUNTIME_DIR", previousRuntime.c_str(), 1);
+}

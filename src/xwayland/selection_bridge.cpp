@@ -475,6 +475,10 @@ void SelectionBridge::saveNext()
     if (!save.source) {
         if (!m_source || !m_source->used() || !m_controller || m_controller->source() != m_source)
             return;
+        if (m_source->supports("x-kde-passwordManagerHint")) {
+            finishSave(false);
+            return;
+        }
         save.source = m_source;
         std::map<xcb_atom_t, std::string> targets;
         for (const auto &[mime, target] : save.source->targets) {

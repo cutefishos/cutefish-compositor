@@ -81,6 +81,10 @@ private:
     {
         ++m_serial;
         applyCommit();
+        if (!m_entered) {
+            zwp_text_input_v3_send_done(m_resource, m_serial);
+            return;
+        }
         // Clients hold further state until a done matches their commit count. The
         // current preedit is repeated because done replaces the pending preedit.
         sendEdit(m_relay->currentPreedit(this));
@@ -139,12 +143,12 @@ const struct zwp_text_input_v3_interface TextInputV3::implementation = {
             from(r)->m_enable = false;
         },
         [](wl_client *, wl_resource *r, const char *value, int32_t cursor, int32_t anchor) {
+            auto &pending = from(r)->m_pending;
             std::string s(value);
             if (!validImeText(s) || !validImeOffset(s, cursor) || !validImeOffset(s, anchor)) {
-                wl_resource_post_error(r, 0, "Invalid UTF-8 surrounding text or offsets");
+                pending.surrounding.reset();
                 return;
             }
-            auto &pending = from(r)->m_pending;
             pending.surrounding = std::move(s);
             pending.cursor = cursor;
             pending.anchor = anchor;
@@ -156,10 +160,8 @@ const struct zwp_text_input_v3_interface TextInputV3::implementation = {
             from(r)->m_pending.content = {hint, purpose};
         },
         [](wl_client *, wl_resource *r, int32_t x, int32_t y, int32_t width, int32_t height) {
-            if (!validCursorRectangle(x, y, width, height)) {
-                wl_resource_post_error(r, 0, "Invalid cursor rectangle");
+            if (!validCursorRectangle(x, y, width, height))
                 return;
-            }
             from(r)->m_pending.rectangle = clientRect(x, y, width, height);
         },
         [](wl_client *, wl_resource *r) {

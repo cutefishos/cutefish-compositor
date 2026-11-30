@@ -670,12 +670,13 @@ void DockModel::onApplicationsChanged()
         return;
 
     for (const auto &item : m_items) {
-        if (item->fixed || !item->windows.empty())
+        if (item->fixed)
             continue;
-        if (const DesktopEntryPtr entry = m_applications.byId(item->id)) {
-            updateFromEntry(item.get(), *entry);
-            changed(item.get());
+        if (item->windows.empty()) {
+            if (const DesktopEntryPtr entry = m_applications.byId(item->id))
+                updateFromEntry(item.get(), *entry);
         }
+        changed(item.get());
     }
 
     m_installedTimer.start(kUninstallGrace);

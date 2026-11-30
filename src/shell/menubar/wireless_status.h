@@ -42,6 +42,7 @@ private:
     std::unique_ptr<networkmanager::Handler> m_handler;
     std::string m_wirelessName;
     std::string m_wirelessIcon;
+    bool m_wired = false;
     std::vector<base::Subscription> m_subscriptions;
 };
 

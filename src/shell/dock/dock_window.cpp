@@ -311,7 +311,10 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_subscriptions.push_back(model->rowsInserted.connect([changed](int, int) { changed(); }));
         m_subscriptions.push_back(model->rowsRemoved.connect([changed](int, int) { changed(); }));
         m_subscriptions.push_back(model->rowMoved.connect([changed](int, int) { changed(); }));
-        m_subscriptions.push_back(model->dataChanged.connect([this](int, int) { rebuild(); }));
+        m_subscriptions.push_back(model->dataChanged.connect([this](int, int) {
+            rebuild();
+            m_panel->requestPaint();
+        }));
         m_subscriptions.push_back(model->modelReset.connect(changed));
     }
     m_subscriptions.push_back(applications.sectionsChanged.connect(changed));
