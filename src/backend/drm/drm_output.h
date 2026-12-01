@@ -255,6 +255,14 @@ public:
     }
 
     void setFlipTimeout(std::chrono::milliseconds timeout) { m_flipTimeout.setInterval(timeout); }
+    void setAcquireTimeout(std::chrono::milliseconds timeout)
+    {
+        m_acquireTimeout.setInterval(timeout);
+    }
+    void setSwapFenceProvider(std::function<render::SyncFence()> provider)
+    {
+        m_swapFenceProvider = std::move(provider);
+    }
 
     static void dispatchPageFlip(FlipEvent event, uint32_t seconds, uint32_t microseconds,
                                  uint32_t sequence);
@@ -299,15 +307,50 @@ private:
         bool withdrawn = false; // Drawn under a previous security policy.
     };
 
+    enum class RenderResult {
+        Failed,
+        Submitted,
+        PendingAcquire
+    };
+
+    struct AcquiringFrame {
+        uint64_t frame = 0;
+        render::OutputScheduler::Time started {};
+        bool compositorChange = false;
+        bool repairing = false;
+        bool allowPromotionFallback = false;
+        double frameTimeMs = -1;
+        render::PresentationSubmission presentation;
+        std::vector<PlaneContent> planes;
+        render::GpuTimer::Mark drawnMark;
+        render::SyncFence drawnFence;
+        render::SyncFence swapFence;
+        int fenceWatch = 0;
+        bool withdrawn = false;
+    };
+
     bool canSubmitFrame() const;
     std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface);
     void commitQueued();
     // Returns their tokens for frameDiscarded once the caller's state is
     // consistent.
     std::vector<uint64_t> dropOutstandingFrames();
-    bool renderFrame(uint64_t frame, bool modeset);
-    bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                       bool retry = false);
+    RenderResult renderFrame(uint64_t frame, bool modeset, bool compositorChange,
+                             render::OutputScheduler::Time started);
+    RenderResult renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
+                               bool retry, bool compositorChange,
+                               render::OutputScheduler::Time started);
+    bool commitComposited(uint64_t frame, bool modeset, bool repairing, double frameTimeMs,
+                          render::PresentationSubmission &&presentation,
+                          std::vector<PlaneContent> &&planes,
+                          std::unique_ptr<CompositedBuffer> compositedBuffer,
+                          render::GpuTimer::Mark &&drawnMark, render::SyncFence &&drawnFence);
+    void finishSubmittedFrame(uint64_t frame, bool compositorChange,
+                              render::OutputScheduler::Time started);
+    void finishFailedFrame(uint64_t frame, bool repairing);
+    void onAcquireFenceReady(uint32_t events);
+    void onAcquireTimeout();
+    void abandonAcquiringFrame(bool drainBuffer);
     void wakeup();
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
@@ -367,6 +410,7 @@ private:
     SubmittedFrame m_pendingFrame;
     SubmittedFrame m_scanoutFrame;
     std::optional<QueuedFrame> m_queuedFrame;
+    std::optional<AcquiringFrame> m_acquiringFrame;
     render::SyncFence m_lastReleaseFence;
     bool m_directScanoutEnabled = true;
     render::ColorTransform m_colorTransform;
@@ -393,6 +437,8 @@ private:
     base::Timer m_wakeup {core::mainLoop()};
     render::OutputScheduler::Time m_armedDeadline {};
     base::Timer m_flipTimeout {core::mainLoop()};
+    base::Timer m_acquireTimeout {core::mainLoop()};
+    std::function<render::SyncFence()> m_swapFenceProvider;
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;
     uint64_t m_bufferFrame = 0;

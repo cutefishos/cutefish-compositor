@@ -510,9 +510,16 @@ bool EglRenderer::repaints(const base::Rect &logical) const
 
 bool EglRenderer::endFrame()
 {
+    return endFrame(nullptr);
+}
+
+bool EglRenderer::endFrame(SyncFence *swapFence)
+{
     if (!m_current)
         return false;
     const bool ok = m_current->swap(m_swapState);
+    if (ok && swapFence)
+        *swapFence = m_fences.release(true);
     ++m_framesEnded;
     if (m_backdrop) {
         m_backdrop->frameEnded();

@@ -24,7 +24,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <thread>
+#include <unistd.h>
 #include <sys/mman.h>
 
 namespace {
@@ -1745,7 +1748,7 @@ TEST_F(DrmOutputTest, ElapsedTimeAndStaleEventsCannotPresentOrRetirePendingConte
     ASSERT_TRUE(drm->enable());
     clockOffset += std::chrono::minutes(5);
     drm->scheduleFrame();
-    test::processPendingEvents();
+    ASSERT_TRUE(waitEvents(2));
     Output::dispatchPageFlip({drm->weakPtr(), events.front().frame + 100}, 123, 456789, 42);
     ASSERT_GE(roundtrip(), 0);
     EXPECT_TRUE(a.events.empty());
@@ -2340,4 +2343,418 @@ TEST_F(DrmOutputTest, DpmsWakeWhileLockedComesBackSecureFromItsFirstFrame)
     EXPECT_EQ(propertyValue(device.commits.back().request, 11, 1, &found), 0u);
     EXPECT_TRUE(found) << "the overlay plane survived the wake";
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+class DrmAsyncAcquireTest : public DrmOutputTest
+{
+protected:
+    struct PipeFence {
+        ScopedFd readEnd;
+        ScopedFd writeEnd;
+
+        static PipeFence create()
+        {
+            int fds[2] = {-1, -1};
+            EXPECT_EQ(::pipe2(fds, O_CLOEXEC | O_NONBLOCK), 0);
+            return PipeFence {ScopedFd(fds[0]), ScopedFd(fds[1])};
+        }
+
+        render::SyncFence takeReadFence() { return render::SyncFence(std::move(readEnd)); }
+
+        void signal()
+        {
+            if (writeEnd.isValid()) {
+                const uint8_t byte = 1;
+                EXPECT_EQ(::write(writeEnd.get(), &byte, 1), 1);
+            }
+        }
+
+        void failWithoutSignaling() { writeEnd.reset(); }
+    };
+
+    std::vector<uint64_t> discardedFrames;
+
+    void SetUp() override
+    {
+        DrmOutputTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        outputSubscriptions.push_back(drm->frameDiscarded.connect([this](uint64_t frame) {
+            discardedFrames.push_back(frame);
+        }));
+    }
+};
+
+TEST_F(DrmAsyncAcquireTest, DoesNotBlockEventLoopInputDispatchWhileGpuFencePending)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    auto fence = PipeFence::create();
+    bool fenceIssued = false;
+    drm->setSwapFenceProvider([&] {
+        fenceIssued = true;
+        return fence.takeReadFence();
+    });
+
+    const int acquiredBefore = acquired;
+    const size_t eventsBefore = events.size();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return fenceIssued; }, std::chrono::milliseconds(500)));
+
+    // Swap returned immediately without calling acquireBuffer or committing to KMS.
+    EXPECT_EQ(acquired, acquiredBefore);
+    EXPECT_EQ(events.size(), eventsBefore);
+
+    // Input events on the same EventLoop dispatch immediately while GPU wait is active.
+    ScopedFd inputFd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    ASSERT_TRUE(inputFd.isValid());
+    int inputDispatched = 0;
+    const int watchId = core::mainLoop()->watch(inputFd.get(), EPOLLIN, [&](uint32_t) {
+        uint64_t count = 0;
+        if (::read(inputFd.get(), &count, sizeof(count)) == sizeof(count))
+            inputDispatched += int(count);
+    });
+    ASSERT_NE(watchId, 0);
+    for (int i = 0; i < 5; ++i) {
+        const uint64_t one = 1;
+        ASSERT_EQ(::write(inputFd.get(), &one, sizeof(one)), ssize_t(sizeof(one)));
+        ASSERT_TRUE(test::runUntil([&] { return inputDispatched == i + 1; },
+                                   std::chrono::milliseconds(200)));
+    }
+    core::mainLoop()->unwatch(watchId);
+
+    // Still not committed before the GPU fence signals.
+    EXPECT_EQ(acquired, acquiredBefore);
+    EXPECT_EQ(events.size(), eventsBefore);
+
+    // Once the GPU fence signals, buffer is acquired and committed cleanly.
+    fence.signal();
+    ASSERT_TRUE(waitEvents(eventsBefore + 1));
+    EXPECT_EQ(acquired, acquiredBefore + 1);
+    flip(eventsBefore, 43);
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, FenceErrorAndTimeoutNeverCommitUnfinishedBufferAndRecover)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    // Part 1: Fence closes with error (EPOLLHUP, no EPOLLIN).
+    auto errFence = PipeFence::create();
+    int issued = 0;
+    drm->setSwapFenceProvider([&] {
+        ++issued;
+        return errFence.takeReadFence();
+    });
+    const int acquiredBefore = acquired;
+    const int releasedBefore = released;
+    const size_t eventsBefore = events.size();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued == 1; }, std::chrono::milliseconds(500)));
+    errFence.failWithoutSignaling();
+    ASSERT_TRUE(test::runUntil([&] { return discardedFrames.size() == 1; },
+                               std::chrono::milliseconds(500)));
+    // Swapped front buffer is drained and immediately released without committing to KMS.
+    EXPECT_EQ(acquired, acquiredBefore + 1);
+    EXPECT_EQ(released, releasedBefore + 1);
+    EXPECT_EQ(events.size(), eventsBefore);
+
+    // Part 2: Acquire timeout fires when GPU fence never signals.
+    drm->setAcquireTimeout(std::chrono::milliseconds(30));
+    auto hungFence = PipeFence::create();
+    drm->setSwapFenceProvider([&] {
+        ++issued;
+        return hungFence.takeReadFence();
+    });
+    clockOffset += std::chrono::milliseconds(100);
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return discardedFrames.size() == 2; },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_EQ(acquired, acquiredBefore + 2);
+    EXPECT_EQ(released, releasedBefore + 2);
+    EXPECT_EQ(events.size(), eventsBefore);
+
+    // Part 3: Subsequent frame with a healthy fence recovers and presents.
+    auto goodFence = PipeFence::create();
+    drm->setSwapFenceProvider([&] {
+        ++issued;
+        return goodFence.takeReadFence();
+    });
+    clockOffset += std::chrono::milliseconds(200);
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued == 3; }, std::chrono::milliseconds(500)));
+    goodFence.signal();
+    ASSERT_TRUE(waitEvents(eventsBefore + 1));
+    EXPECT_EQ(acquired, acquiredBefore + 3);
+    flip(eventsBefore, 43);
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, LockWithdrawalDropsPendingFrameAndSchedulesSecureFrame)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    auto preLockFence = PipeFence::create();
+    auto secureFence = PipeFence::create();
+    int issued = 0;
+    drm->setSwapFenceProvider([&] {
+        ++issued;
+        return issued == 1 ? preLockFence.takeReadFence() : secureFence.takeReadFence();
+    });
+
+    const int acquiredBefore = acquired;
+    const size_t eventsBefore = events.size();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued == 1; }, std::chrono::milliseconds(500)));
+
+    // Lock screen activates while pre-lock frame is waiting on GPU fence.
+    drm->setSecureScanout(true);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+
+    // Pre-lock fence signals: buffer must be drained and released without committing,
+    // and the new secure frame must start immediately.
+    preLockFence.signal();
+    ASSERT_TRUE(test::runUntil([&] { return issued == 2 && discardedFrames.size() == 1; },
+                               std::chrono::milliseconds(500)));
+    EXPECT_EQ(events.size(), eventsBefore);
+    EXPECT_EQ(acquired, acquiredBefore + 1);
+    EXPECT_EQ(released, 1); // Dropped pre-lock buffer was released immediately.
+
+    secureFence.signal();
+    ASSERT_TRUE(waitEvents(eventsBefore + 1));
+    flip(eventsBefore, 43);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, DpmsBlankAndUnblankDrainPendingFrameCleanly)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    auto fence = PipeFence::create();
+    bool issued = false;
+    drm->setSwapFenceProvider([&] {
+        issued = true;
+        return fence.takeReadFence();
+    });
+
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued; }, std::chrono::milliseconds(500)));
+
+    // Signal the fence asynchronously just after DPMS blanking starts draining.
+    std::thread signaler([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        fence.signal();
+    });
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true, true}}, false));
+    signaler.join();
+
+    EXPECT_TRUE(drm->isBlanked());
+    EXPECT_FALSE(discardedFrames.empty());
+
+    // Unblank and confirm normal rendering resumes cleanly.
+    drm->setSwapFenceProvider({});
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true, false}}, false));
+    EXPECT_FALSE(drm->isBlanked());
+    const size_t before = events.size();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(before + 1));
+    flip(before, 43);
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, ModesetReplacesSurfaceCleanlyWhilePending)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    auto fence = PipeFence::create();
+    bool issued = false;
+    drm->setSwapFenceProvider([&] {
+        issued = true;
+        return fence.takeReadFence();
+    });
+
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued; }, std::chrono::milliseconds(500)));
+
+    auto newMode = drm->mode();
+    newMode.hdisplay = 32;
+    newMode.vdisplay = 24;
+    std::thread signaler([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        fence.signal();
+    });
+    ASSERT_TRUE(Output::configure({{drm.get(), newMode, true, false}}, false));
+    signaler.join();
+
+    EXPECT_EQ(drm->size(), base::Size(32, 24));
+    EXPECT_FALSE(discardedFrames.empty());
+
+    drm->setSwapFenceProvider({});
+    const size_t before = events.size();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(before + 1));
+    EXPECT_EQ(acquiredSize, base::Size(32, 24));
+    flip(before, 43);
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, OverlayCommitFailureFallsBackToCompositionAsynchronously)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    // Add a second surface promoted to the overlay plane alongside the composited primary.
+    auto *backgroundSurface = surface;
+    surface = wl_compositor_create_surface(factory);
+    const int fd = testsupport::makeMemfd(256);
+    ASSERT_GE(fd, 0);
+    auto *pool = wl_shm_create_pool(shm, fd, 256);
+    close(fd);
+    auto *overlayBuffer = wl_shm_pool_create_buffer(pool, 0, 8, 8, 32, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    wl_surface_attach(surface, overlayBuffer, 0, 0);
+    update();
+    compositor.updateTextures(*egl);
+    compositor.surfaces().back()->reparentNode(compositor.surfaceContainer());
+    compositor.surfaces().back()->setPosition({0, 0});
+    auto *overlayNode = compositor.surfaces().back()->node();
+    auto overlayStorage = std::make_shared<ScanoutStorage>(base::Size(8, 8));
+    overlayNode->setScanoutBuffer(overlayStorage);
+    surface = backgroundSurface;
+
+    int realOverlayRejects = 0;
+    accept = [&](const auto &commit) {
+        if (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            return true;
+        // Reject real commits that activate overlay plane 11 (FB_ID != 0).
+        bool found = false;
+        const uint64_t overlayFb = propertyValue(commit.request, 11, 1, &found);
+        if (found && overlayFb != 0) {
+            ++realOverlayRejects;
+            return false;
+        }
+        return true;
+    };
+
+    auto firstFence = PipeFence::create();
+    auto fallbackFence = PipeFence::create();
+    int issued = 0;
+    drm->setSwapFenceProvider([&] {
+        ++issued;
+        return issued == 1 ? firstFence.takeReadFence() : fallbackFence.takeReadFence();
+    });
+
+    const size_t eventsBefore = events.size();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued == 1; }, std::chrono::milliseconds(500)));
+
+    // First fence signals -> overlay commit fails -> triggers async composited fallback.
+    firstFence.signal();
+    ASSERT_TRUE(test::runUntil([&] { return issued == 2; }, std::chrono::milliseconds(500)));
+    EXPECT_EQ(realOverlayRejects, 1);
+    EXPECT_EQ(events.size(), eventsBefore);
+
+    // Fallback fence signals -> primary-only commit succeeds.
+    fallbackFence.signal();
+    ASSERT_TRUE(waitEvents(eventsBefore + 1));
+    flip(eventsBefore, 43);
+    overlayNode->setScanoutBuffer(nullptr);
+    wl_buffer_destroy(overlayBuffer);
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, FlipLandingDuringGpuWaitCommitsNextFrameDirectly)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0, 0);
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    flip(1, 0); // Host-paced: next frame can draw while previous flip is in flight.
+
+    // Frame A commits and stays pending (not flipped yet).
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+
+    // Frame B starts while Frame A is still pending, and pauses on its GPU fence.
+    auto fence2 = PipeFence::create();
+    bool issued = false;
+    drm->setSwapFenceProvider([&] {
+        issued = true;
+        return fence2.takeReadFence();
+    });
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued; }, std::chrono::milliseconds(500)));
+    EXPECT_EQ(events.size(), 3u);
+
+    // Frame A lands while Frame B is still waiting on the GPU fence.
+    flip(2, 0);
+    EXPECT_EQ(events.size(), 3u);
+
+    // Now Frame B's GPU fence signals -> commits directly without needing a queue dequeue!
+    fence2.signal();
+    ASSERT_TRUE(waitEvents(4));
+    flip(3, 0);
+    drm->disable();
+    EXPECT_EQ(released, acquired);
+}
+
+TEST_F(DrmAsyncAcquireTest, DisableAndDestructionWhilePendingLeaveNoDanglingWatch)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+
+    auto fence = PipeFence::create();
+    bool issued = false;
+    drm->setSwapFenceProvider([&] {
+        issued = true;
+        return fence.takeReadFence();
+    });
+
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return issued; }, std::chrono::milliseconds(500)));
+
+    // Signal right as disable/destruction drains.
+    std::thread signaler([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        fence.signal();
+    });
+    drm->disable();
+    signaler.join();
+    EXPECT_FALSE(discardedFrames.empty());
+    EXPECT_EQ(released, acquired);
+
+    drm.reset();
+    test::processPendingEvents();
 }

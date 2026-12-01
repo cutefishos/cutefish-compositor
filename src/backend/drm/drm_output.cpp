@@ -8,6 +8,7 @@
 #include <GLES2/gl2.h>
 #include <drm_fourcc.h>
 #include <gbm.h>
+#include <sys/epoll.h>
 #include <xf86drm.h>
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include "backend/drm/drm_multi_device_planner.h"
 #include "backend/drm/drm_selection.h"
 #include "base/auto_reset.h"
+#include "base/event_loop.h"
 #include "base/strings.h"
 #include "backend/session/session.h"
 #include "core/logging.h"
@@ -37,6 +39,7 @@ namespace {
 
 // Mesa's GBM surfaces hold up to four colour buffers.
 constexpr int kSwapBuffers = 4;
+constexpr int kAcquireDrainTimeoutMs = 100;
 
 // A mode without timings has no rate and gets 60 Hz; llround(inf) is undefined.
 render::OutputScheduler::Duration framePeriod(double hz)
@@ -92,6 +95,9 @@ DrmOutput::DrmOutput(DrmDeviceApi *device, Config config, std::function<bool()> 
     m_flipTimeout.setSingleShot(true);
     m_flipTimeout.setInterval(std::chrono::seconds(1));
     m_flipTimeout.onTimeout = [this] { onFlipTimeout(); };
+    m_acquireTimeout.setSingleShot(true);
+    m_acquireTimeout.setInterval(std::chrono::seconds(1));
+    m_acquireTimeout.onTimeout = [this] { onAcquireTimeout(); };
     m_scheduler.setMaxPendingFrames(2);
 }
 
@@ -102,6 +108,7 @@ DrmOutput::~DrmOutput()
         retireEvent(std::move(entry.second));
     reportStats();
     m_cursor.reset();
+    abandonAcquiringFrame(true);
     releaseScanoutBuffers();
 
     if (m_renderer)
@@ -306,6 +313,8 @@ void DrmOutput::withdrawSecurePresentation()
     m_pendingFrame.secure = false;
     if (m_queuedFrame)
         m_queuedFrame->withdrawn = true;
+    if (m_acquiringFrame)
+        m_acquiringFrame->withdrawn = true;
     m_repaintAfterRejection = false;
     m_forceFrame = true;
     scheduleFrame(Reason::Scene);
@@ -619,6 +628,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         if (!committed.succeeded && (!batch->committed || batch->restored))
             continue;
         output->m_wakeup.stop();
+        output->abandonAcquiringFrame(!item->enabled);
         output->m_scheduler.suspend();
         for (const uint64_t frame : output->dropOutstandingFrames())
             discarded.push_back({output, frame});
@@ -742,7 +752,7 @@ bool DrmOutput::enable()
     m_enabled = true;
     m_scheduler.resume();
     const auto frame = m_scheduler.begin();
-    if (!frame || !renderFrame(frame, true)) {
+    if (!frame || renderFrame(frame, true, false, m_now()) != RenderResult::Submitted) {
         if (frame)
             frameDiscarded(frame);
         std::erase(m_outstanding, frame);
@@ -761,6 +771,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
     m_retiring = true;
     m_wakeup.stop();
     m_flipTimeout.stop();
+    abandonAcquiringFrame(true);
     m_scheduler.suspend();
     hideCursor();
     if (!m_sessionActive || !m_sessionActive())
@@ -805,6 +816,7 @@ void DrmOutput::disable()
 {
     m_wakeup.stop();
     m_flipTimeout.stop();
+    abandonAcquiringFrame(true);
     m_scheduler.suspend();
     for (const uint64_t frame : dropOutstandingFrames())
         frameDiscarded(frame);
@@ -943,6 +955,33 @@ uint64_t DrmOutput::aimedNs() const
                            .count());
 }
 
+void DrmOutput::finishSubmittedFrame(uint64_t frame, bool compositorChange,
+                                     render::OutputScheduler::Time started)
+{
+    m_repaintAfterRejection = false;
+    m_forceFrame = false;
+    m_scheduler.submitted(frame);
+    frameDrawn(frame, aimedNs());
+    if (compositorChange && compositorFrameDrawn)
+        compositorFrameDrawn();
+    const auto took = m_now() - started;
+    if (took > m_scheduler.period()) {
+        CF_DEBUG(cfDrm) << "Composited frame" << frame << "for" << m_config.name << "in"
+                        << std::chrono::duration<double, std::milli>(took).count()
+                        << "ms, longer than its refresh period";
+    }
+}
+
+void DrmOutput::finishFailedFrame(uint64_t frame, bool repairing)
+{
+    std::erase(m_outstanding, frame);
+    if (repairing && !m_repaintAfterRejection)
+        m_scheduler.skipped(frame); // Policy cancelled the repair, not a KMS failure.
+    else
+        m_scheduler.failed(frame);
+    frameDiscarded(frame);
+}
+
 void DrmOutput::wakeup()
 {
     const auto frame = m_scheduler.begin();
@@ -959,52 +998,41 @@ void DrmOutput::wakeup()
     } else if (frame) {
         const auto started = m_now();
         const bool repairing = m_repaintAfterRejection;
-        if (renderFrame(frame, false)) {
-            m_repaintAfterRejection = false;
-            m_forceFrame = false;
-            m_scheduler.submitted(frame);
-            frameDrawn(frame, aimedNs());
-            if (compositorChange && compositorFrameDrawn)
-                compositorFrameDrawn();
-            const auto took = m_now() - started;
-            if (took > m_scheduler.period()) {
-                CF_DEBUG(cfDrm) << "Composited frame" << frame << "for" << m_config.name << "in"
-                                << std::chrono::duration<double, std::milli>(took).count()
-                                << "ms, longer than its refresh period";
-            }
-        } else {
-            std::erase(m_outstanding, frame);
-            if (repairing && !m_repaintAfterRejection)
-                m_scheduler.skipped(frame); // Policy cancelled the repair, not a KMS failure.
-            else
-                m_scheduler.failed(frame);
-            frameDiscarded(frame);
-        }
+        const RenderResult result = renderFrame(frame, false, compositorChange, started);
+        if (result == RenderResult::Submitted)
+            finishSubmittedFrame(frame, compositorChange, started);
+        else if (result == RenderResult::Failed)
+            finishFailedFrame(frame, repairing);
     }
     armWakeup();
 }
 
-bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
+DrmOutput::RenderResult DrmOutput::renderFrame(uint64_t frame, bool modeset, bool compositorChange,
+                                               render::OutputScheduler::Time started)
 {
     bool prepared = false;
     if (m_repaintAfterRejection)
-        return renderAttempt(frame, modeset, false, prepared, true);
-    if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared))
-        return true;
+        return renderAttempt(frame, modeset, false, prepared, true, compositorChange, started);
+    const RenderResult first =
+            renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, false, compositorChange,
+                          started);
+    if (first != RenderResult::Failed)
+        return first;
     if (!m_directScanoutEnabled || !m_enabled)
-        return false;
+        return RenderResult::Failed;
 
     // A configuration that passed TEST_ONLY can still fail the real commit; the
     // frame is then composited.
     CF_WARNING(cfDrm) << "Hardware plane commit failed; compositing this frame instead";
-    return renderAttempt(frame, modeset, false, prepared, true);
+    return renderAttempt(frame, modeset, false, prepared, true, compositorChange, started);
 }
 
-bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                              bool retry)
+DrmOutput::RenderResult DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
+                                                 bool &prepared, bool retry, bool compositorChange,
+                                                 render::OutputScheduler::Time started)
 {
     if (!m_enabled || m_blanked || !m_renderer->beginFrame(m_target.get()))
-        return false;
+        return RenderResult::Failed;
 
     const bool repairing = m_repaintAfterRejection;
     render::PresentationSubmission presentation;
@@ -1020,10 +1048,11 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         }
     } resetCapture {m_renderer};
 
+    const double frameTimeMs = std::chrono::duration<double, std::milli>(
+                                       m_scheduler.sampleTime().time_since_epoch())
+                                       .count();
     m_renderer->presentationSubmission = &presentation;
-    m_renderer->frameTime = std::chrono::duration<double, std::milli>(
-                                    m_scheduler.sampleTime().time_since_epoch())
-                                    .count();
+    m_renderer->frameTime = frameTimeMs;
     m_renderer->framePeriod =
             std::chrono::duration<double, std::milli>(m_scheduler.period()).count();
     ++m_frameCount;
@@ -1059,13 +1088,16 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         content.node->setPromotedToOverlay(true);
         m_promoted.push_back(content.node);
         presentation.add(content.node->presentationContent(), true);
+        content.node = nullptr;
     }
 
     std::unique_ptr<CompositedBuffer> compositedBuffer;
     render::GpuTimer::Mark drawnMark;
     render::SyncFence drawnFence;
+    render::SyncFence swapFence;
     if (direct) {
         m_renderer->cancelFrame();
+        clearPromotions();
     } else {
         // Plane promotion changes pixels without changing scene revisions.
         if (retry || planes.size() > 1 || m_scanoutFrame.planes.size() > 1) {
@@ -1083,22 +1115,78 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             m_renderer->tintFrame(m_colorTransform);
         if (m_renderer->marksDrawn())
             drawnMark = m_renderer->markDrawn();
-        else
+        else if (modeset)
             drawnFence = m_renderer->createReleaseFence();
-        if (!m_enabled || !m_renderer->endFrame()) {
-            clearPromotions();
-            return false;
-        }
+        const bool useProvider = !modeset && static_cast<bool>(m_swapFenceProvider);
+        const bool ended = m_enabled
+                && m_renderer->endFrame((!modeset && !useProvider) ? &swapFence : nullptr);
+        clearPromotions();
+        if (!ended)
+            return RenderResult::Failed;
+        if (useProvider)
+            swapFence = m_swapFenceProvider();
         if (blended)
             m_untintedRepaints = 0;
         else if (m_untintedRepaints > 0)
             --m_untintedRepaints;
+
+        if (!modeset && core::mainLoop() && swapFence.isValid() && !swapFence.isSignaled()) {
+            AcquiringFrame acquiring;
+            acquiring.frame = frame;
+            acquiring.started = started;
+            acquiring.compositorChange = compositorChange;
+            acquiring.repairing = repairing;
+            acquiring.allowPromotionFallback =
+                    allowPromotion && !retry && !repairing && planes.size() > 1;
+            acquiring.frameTimeMs = frameTimeMs;
+            acquiring.presentation = std::move(presentation);
+            acquiring.planes = std::move(planes);
+            acquiring.drawnMark = std::move(drawnMark);
+            acquiring.drawnFence = std::move(drawnFence);
+            acquiring.swapFence = std::move(swapFence);
+            const int fenceFd = acquiring.swapFence.get();
+            acquiring.fenceWatch = core::mainLoop()->watch(
+                    fenceFd, EPOLLIN, [output = weakPtr()](uint32_t events) {
+                        if (output)
+                            output->onAcquireFenceReady(events);
+                    });
+            if (acquiring.fenceWatch != 0) {
+                m_acquiringFrame = std::move(acquiring);
+                m_acquireTimeout.start();
+                return RenderResult::PendingAcquire;
+            }
+            presentation = std::move(acquiring.presentation);
+            planes = std::move(acquiring.planes);
+            drawnMark = std::move(acquiring.drawnMark);
+            drawnFence = std::move(acquiring.drawnFence);
+            swapFence = std::move(acquiring.swapFence);
+        }
+
+        if (!drawnMark.isValid() && !drawnFence.isValid() && swapFence.isValid())
+            drawnFence = std::move(swapFence);
+
         compositedBuffer = m_acquireBuffer();
         if (!compositedBuffer) {
             CF_WARNING(cfDrm) << "Failed to obtain a framebuffer for the composited frame";
-            clearPromotions();
-            return false;
+            return RenderResult::Failed;
         }
+    }
+
+    return commitComposited(frame, modeset, repairing, frameTimeMs, std::move(presentation),
+                            std::move(planes), std::move(compositedBuffer), std::move(drawnMark),
+                            std::move(drawnFence))
+            ? RenderResult::Submitted
+            : RenderResult::Failed;
+}
+
+bool DrmOutput::commitComposited(uint64_t frame, bool modeset, bool repairing, double frameTimeMs,
+                                 render::PresentationSubmission &&presentation,
+                                 std::vector<PlaneContent> &&planes,
+                                 std::unique_ptr<CompositedBuffer> compositedBuffer,
+                                 render::GpuTimer::Mark &&drawnMark, render::SyncFence &&drawnFence)
+{
+    const bool direct = !compositedBuffer;
+    if (compositedBuffer) {
         PlaneContent primary = compositedBuffer->primary;
         primary.planeId = planes.empty() ? m_config.planeId : planes.front().planeId;
         primary.displayRect = base::Rect(size());
@@ -1109,19 +1197,22 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     }
 
     const auto secureContent = [&] {
-        return !m_secureContentCheck || m_secureContentCheck(m_renderer->frameTime);
+        return !m_secureContentCheck || m_secureContentCheck(frameTimeMs);
     };
     if (repairing && (!m_repaintAfterRejection || !canSubmitFrame()
                       || (m_secureScanout && !secureContent()))) {
         // The session or lock policy changed during backoff or painting. Only
         // a new policy/scene demand may submit now, not this forced redraw.
         m_repaintAfterRejection = false;
+        if (!direct && m_target)
+            m_target->invalidate();
         return false;
     }
 
     const bool queue = !modeset && m_bufferFrame != 0;
     if (!queue && !commit(planes, modeset, frame)) {
-        clearPromotions();
+        if (!direct && m_target)
+            m_target->invalidate();
         return false;
     }
 
@@ -1169,8 +1260,117 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_bufferFrame = frame;
     }
 
-    clearPromotions();
     return true;
+}
+
+void DrmOutput::onAcquireFenceReady(uint32_t events)
+{
+    if (!m_acquiringFrame)
+        return;
+    m_acquireTimeout.stop();
+    AcquiringFrame acquiring = std::move(*m_acquiringFrame);
+    m_acquiringFrame.reset();
+    if (acquiring.fenceWatch && core::mainLoop())
+        core::mainLoop()->unwatch(std::exchange(acquiring.fenceWatch, 0));
+
+    if (!(events & EPOLLIN)) {
+        CF_WARNING(cfDrm) << "Swap fence error for frame" << acquiring.frame << "on"
+                          << m_config.name;
+        if (m_acquireBuffer)
+            auto dropped = m_acquireBuffer();
+        if (m_target)
+            m_target->invalidate();
+        finishFailedFrame(acquiring.frame, acquiring.repairing);
+        armWakeup();
+        return;
+    }
+
+    auto compositedBuffer = m_acquireBuffer ? m_acquireBuffer() : nullptr;
+    if (!compositedBuffer) {
+        CF_WARNING(cfDrm) << "Failed to obtain a framebuffer for the composited frame";
+        finishFailedFrame(acquiring.frame, acquiring.repairing);
+        armWakeup();
+        return;
+    }
+
+    if (acquiring.withdrawn || !canSubmitFrame()) {
+        if (m_target)
+            m_target->invalidate();
+        compositedBuffer.reset();
+        std::erase(m_outstanding, acquiring.frame);
+        if (acquiring.withdrawn)
+            m_scheduler.skipped(acquiring.frame);
+        else
+            m_scheduler.failed(acquiring.frame);
+        frameDiscarded(acquiring.frame);
+        armWakeup();
+        return;
+    }
+
+    if (!acquiring.drawnMark.isValid() && !acquiring.drawnFence.isValid()
+        && acquiring.swapFence.isValid()) {
+        acquiring.drawnFence = std::move(acquiring.swapFence);
+    }
+
+    if (commitComposited(acquiring.frame, false, acquiring.repairing, acquiring.frameTimeMs,
+                         std::move(acquiring.presentation), std::move(acquiring.planes),
+                         std::move(compositedBuffer), std::move(acquiring.drawnMark),
+                         std::move(acquiring.drawnFence))) {
+        finishSubmittedFrame(acquiring.frame, acquiring.compositorChange, acquiring.started);
+        armWakeup();
+        return;
+    }
+
+    if (acquiring.allowPromotionFallback && m_directScanoutEnabled && canSubmitFrame()) {
+        CF_WARNING(cfDrm) << "Hardware plane commit failed; compositing this frame instead";
+        bool prepared = true;
+        const RenderResult fallback =
+                renderAttempt(acquiring.frame, false, false, prepared, true,
+                              acquiring.compositorChange, acquiring.started);
+        if (fallback == RenderResult::Submitted)
+            finishSubmittedFrame(acquiring.frame, acquiring.compositorChange, acquiring.started);
+        else if (fallback == RenderResult::Failed)
+            finishFailedFrame(acquiring.frame, acquiring.repairing);
+        armWakeup();
+        return;
+    }
+
+    finishFailedFrame(acquiring.frame, acquiring.repairing);
+    armWakeup();
+}
+
+void DrmOutput::onAcquireTimeout()
+{
+    if (!m_acquiringFrame)
+        return;
+    AcquiringFrame acquiring = std::move(*m_acquiringFrame);
+    m_acquiringFrame.reset();
+    if (acquiring.fenceWatch && core::mainLoop())
+        core::mainLoop()->unwatch(std::exchange(acquiring.fenceWatch, 0));
+    CF_WARNING(cfDrm) << "Timed out waiting for GPU swap fence on" << m_config.name << "for frame"
+                      << acquiring.frame;
+    if (m_acquireBuffer)
+        auto dropped = m_acquireBuffer();
+    if (m_target)
+        m_target->invalidate();
+    finishFailedFrame(acquiring.frame, acquiring.repairing);
+    armWakeup();
+}
+
+void DrmOutput::abandonAcquiringFrame(bool drainBuffer)
+{
+    m_acquireTimeout.stop();
+    if (!m_acquiringFrame)
+        return;
+    AcquiringFrame acquiring = std::move(*m_acquiringFrame);
+    m_acquiringFrame.reset();
+    if (acquiring.fenceWatch && core::mainLoop())
+        core::mainLoop()->unwatch(std::exchange(acquiring.fenceWatch, 0));
+    const bool signaled = acquiring.swapFence.wait(kAcquireDrainTimeoutMs);
+    if (drainBuffer && signaled && m_acquireBuffer)
+        auto dropped = m_acquireBuffer();
+    if (m_target)
+        m_target->invalidate();
 }
 
 void DrmOutput::dispatchPageFlip(FlipEvent event, uint32_t seconds, uint32_t microseconds,

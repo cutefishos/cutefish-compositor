@@ -54,6 +54,7 @@ public:
     void setOutputContext(OutputRenderContext context) override;
     bool beginFrame(RenderTarget *target) override;
     bool endFrame() override;
+    bool endFrame(SyncFence *swapFence);
     void cancelFrame() override;
     void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples) override;
     bool repaints(const base::Rect &logical) const override;
