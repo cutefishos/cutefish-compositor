@@ -296,8 +296,10 @@ private:
     struct QueuedFrame {
         uint64_t frame = 0;
         SubmittedFrame submitted;
+        bool withdrawn = false; // Drawn under a previous security policy.
     };
 
+    bool canSubmitFrame() const;
     std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface);
     void commitQueued();
     // Returns their tokens for frameDiscarded once the caller's state is
@@ -351,6 +353,8 @@ private:
     std::function<bool(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
+    // The queued draw consumed its demand, but its KMS commit never landed.
+    bool m_repaintAfterRejection = false;
     bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
 

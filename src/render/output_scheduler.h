@@ -60,6 +60,8 @@ public:
     OutputScheduler(Duration period, std::function<Time()> now = Clock::now);
     // `fullRepaint`: what is requested will redraw the whole output.
     void request(Reason reason, bool fullRepaint = false);
+    // Once set, the hint for outstanding demand stays true until begin().
+    bool fullRepaintRequested() const { return m_fullDemand; }
     void resume();
     void suspend();
     std::optional<Time> deadline() const;
@@ -99,7 +101,7 @@ public:
     void setPeriod(Duration period)
     {
         m_period = period;
-        m_drawTimes.clear();
+        clearRecentDraws();
         m_drawnBudget = m_lateBudget = period / 3;
         m_vblank.reset();
     }
@@ -110,11 +112,7 @@ public:
     // Zero without one.
     Duration fullRepaintDrawTime() const;
 
-    Duration slowestDrawTime() const
-    {
-        return m_drawTimes.empty() ? Duration::zero()
-                                   : *std::max_element(m_drawTimes.begin(), m_drawTimes.end());
-    }
+    Duration slowestDrawTime() const { return m_slowestDraw; }
 
 private:
     struct Pending {
@@ -130,6 +128,8 @@ private:
         std::optional<Duration> took;
     };
 
+    void clearRecentDraws();
+    void rememberFullDraw(Time done, Duration took);
     void schedule();
     void settle();
     Time drawPoint(Time slot) const;
@@ -148,7 +148,9 @@ private:
     Duration m_lateBudget;
     // Drops as soon as that frame leaves the window.
     Duration m_drawnBudget;
-    std::deque<Duration> m_drawTimes;
+    std::array<Duration, kDrawTimeWindow> m_drawTimes {};
+    size_t m_nextDrawSlot = 0;
+    Duration m_slowestDraw {};
     std::deque<std::pair<Time, Duration>> m_fullDrawTimes;
     bool m_fullDemand = false;
     bool m_fullFrame = false;

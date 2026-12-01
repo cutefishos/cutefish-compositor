@@ -452,6 +452,24 @@ TEST_F(SchedulerTest, AFullRepaintFromIdlePastItsDrawPointBeginsAtTheNextOne)
     EXPECT_EQ(*scheduler.deadline(), now + 15ms - budget);
 }
 
+TEST_F(SchedulerTest, ARejectedPendingFrameAlsoBacksOffAlreadyScheduledFullDemand)
+{
+    start();
+    scheduler.setMaxPendingFrames(2);
+    scheduler.request(Reason::Surface);
+    now = *scheduler.deadline();
+    submit();
+    scheduler.request(Reason::Scene, true);
+    ASSERT_TRUE(scheduler.deadline());
+    const auto oldDeadline = *scheduler.deadline();
+    scheduler.failed(pending);
+    scheduler.request(Reason::Scene, true);
+    ASSERT_TRUE(scheduler.deadline());
+    EXPECT_GE(*scheduler.deadline(), now + 50ms);
+    now = oldDeadline;
+    EXPECT_EQ(scheduler.begin(), 0u);
+}
+
 TEST_F(SchedulerTest, AFullRepaintAfterCheapFramesIsBegunAsEarlyAsTheLastOne)
 {
     const auto frame = [this](OutputScheduler::Duration gpu, bool full) {
@@ -488,6 +506,59 @@ TEST_F(SchedulerTest, AFullRepaintAfterCheapFramesIsBegunAsEarlyAsTheLastOne)
 
     now += OutputScheduler::kFullRepaintMemory + 1s;
     EXPECT_EQ(scheduler.fullRepaintDrawTime(), OutputScheduler::Duration::zero());
+}
+
+TEST_F(SchedulerTest, FullDrawPeaksExpireByCompletionTimeEvenWhenMarksArriveOutOfOrder)
+{
+    start();
+    scheduler.setMaxPendingFrames(2);
+    scheduler.request(Reason::Scene, true);
+    now = *scheduler.deadline();
+    const auto firstStart = now;
+    const auto first = scheduler.begin();
+    ASSERT_TRUE(scheduler.submitted(first));
+    scheduler.request(Reason::Scene, true);
+    now = *scheduler.deadline();
+    const auto secondStart = now;
+    const auto second = scheduler.begin();
+    ASSERT_TRUE(scheduler.submitted(second));
+
+    const auto older = firstStart + 5ms;
+    const auto newer = secondStart + 1ms;
+    ASSERT_LT(older, newer);
+    now = newer;
+    scheduler.drawn(second, newer);
+    scheduler.drawn(first, older);
+    ASSERT_TRUE(scheduler.complete(first));
+    ASSERT_TRUE(scheduler.complete(second));
+    now = older + OutputScheduler::kFullRepaintMemory;
+    EXPECT_EQ(scheduler.fullRepaintDrawTime(), 5ms);
+    now += 1ns;
+    EXPECT_EQ(scheduler.fullRepaintDrawTime(), 1ms);
+    now = newer + OutputScheduler::kFullRepaintMemory + 1ns;
+    EXPECT_EQ(scheduler.fullRepaintDrawTime(), OutputScheduler::Duration::zero());
+}
+
+TEST_F(SchedulerTest, EqualPeaksSurviveEvictionAndModeChangesClearRecentDrawTimes)
+{
+    start();
+    const auto sample = [this](OutputScheduler::Duration cost) {
+        scheduler.request(Reason::Scene);
+        now = *scheduler.deadline();
+        submit();
+        scheduler.drawn(pending, now + cost);
+        now += cost;
+        flip();
+    };
+    sample(5ms);
+    sample(5ms);
+    for (size_t i = 0; i < OutputScheduler::kDrawTimeWindow - 1; ++i)
+        sample(1ms);
+    EXPECT_EQ(scheduler.slowestDrawTime(), 5ms);
+    sample(1ms);
+    EXPECT_EQ(scheduler.slowestDrawTime(), 1ms);
+    scheduler.setPeriod(9ms);
+    EXPECT_EQ(scheduler.slowestDrawTime(), OutputScheduler::Duration::zero());
 }
 
 TEST_F(SchedulerTest, FramesSlowerThanAThirdOfARefreshAreBegunInTime)

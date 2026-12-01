@@ -9,6 +9,7 @@
 #include "fake_drm_device.h"
 #include "loop_test_util.h"
 #include "presentation_wire_fixture.h"
+#include "process_test_util.h"
 #include "wayland/protocols/image_capture.h"
 #include "wayland/server_util.h"
 #include <GLES2/gl2.h>
@@ -1216,6 +1217,257 @@ TEST_F(DrmOutputTest, DisablingDiscardsTheQueuedFrameAndReleasesItsBuffer)
     EXPECT_EQ(released, 2);
     ASSERT_GE(roundtrip(), 0);
     EXPECT_TRUE(c.events.empty());
+}
+
+class DrmQueuedRejectionTest : public DrmOutputTest
+{
+protected:
+    using Clock = std::chrono::steady_clock;
+    test::ScopedEnvironmentVariable noDevice {"CUTEFISH_TEST_DRM_DEVICE", ""};
+    test::ScopedEnvironmentVariable software {"LIBGL_ALWAYS_SOFTWARE", "1"};
+    Feedback *a = nullptr, *b = nullptr;
+    std::vector<uint64_t> drawn, discarded;
+    std::vector<Clock::time_point> rejections;
+
+    void SetUp() override
+    {
+        ASSERT_NO_FATAL_FAILURE(DrmOutputTest::SetUp());
+        drm->setFlipTimeout(std::chrono::seconds(10));
+        update();
+        ASSERT_TRUE(drm->enable());
+        ASSERT_NO_FATAL_FAILURE(flip(0, 0));
+        drm->scheduleFrame();
+        ASSERT_TRUE(waitEvents(2));
+        ASSERT_NO_FATAL_FAILURE(flip(1, 0)); // Host-paced: B can draw while A waits for a flip.
+        ASSERT_EQ(drm->pacingRate(), 60.0);
+        events.clear();
+        device.commits.clear();
+        outputSubscriptions.push_back(drm->frameDrawn.connect([this](uint64_t frame, uint64_t) {
+            drawn.push_back(frame);
+        }));
+        outputSubscriptions.push_back(drm->frameDiscarded.connect([this](uint64_t frame) {
+            discarded.push_back(frame);
+        }));
+    }
+
+    void queuePair(bool promoteB = false)
+    {
+        a = &update();
+        drm->scheduleFrame();
+        ASSERT_TRUE(waitEvents(1));
+        b = &update();
+        if (promoteB)
+            promote();
+        drm->scheduleFrame();
+        ASSERT_TRUE(test::runUntil([&] { return drawn.size() == 2; }));
+        ASSERT_EQ(device.realCommitCount(), 1u);
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_EQ(events.front().frame, drawn.front());
+        // The queued draw used the last damage. Don't let the fixture's default
+        // (always draw on request) hide a missing forced repaint.
+        drm->setBeginFrameCallback([](double) { return false; });
+    }
+
+    void rejectOnDequeue()
+    {
+        accept = [this](const auto &commit) {
+            if (!commit.userData || (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+                return true;
+            if (rejections.empty())
+                EXPECT_EQ(static_cast<Output::FlipEvent *>(commit.userData)->frame, drawn[1]);
+            rejections.push_back(Clock::now());
+            return false;
+        };
+        ASSERT_NO_FATAL_FAILURE(flip(0, 0));
+        ASSERT_EQ(rejections.size(), 1u);
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_EQ(discarded, std::vector<uint64_t> {drawn[1]});
+        ASSERT_EQ(a->events, std::vector<char> {'p'});
+        ASSERT_TRUE(b->events.empty());
+    }
+};
+
+TEST_F(DrmQueuedRejectionTest, CompositedFrameRecoversWithoutNewDamage)
+{
+    ASSERT_NO_FATAL_FAILURE(queuePair());
+    const int before = released;
+    ASSERT_NO_FATAL_FAILURE(rejectOnDequeue());
+    ASSERT_EQ(released, before + 2); // Previous scanout and never-accepted B, not A.
+    const auto rejectedFb = propertyValue(device.commits.back().request, 10, 1);
+    ASSERT_EQ(rejectedFb, 1000u + acquired);
+    accept = {};
+    ASSERT_TRUE(waitEvents(2)); // No scheduleFrame(), surface commit or cursor move.
+    ASSERT_EQ(drawn.size(), 3u);
+    EXPECT_EQ(events.back().frame, drawn.back());
+    EXPECT_NE(drawn.back(), drawn[1]);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 10, 1), rejectedFb + 1);
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_TRUE(b->events.empty());
+    ASSERT_NO_FATAL_FAILURE(flip(1, 81));
+    EXPECT_EQ(b->events, std::vector<char> {'p'});
+    EXPECT_EQ(b->seqLo, 81u);
+    EXPECT_EQ(b->flags, 7u);
+    EXPECT_EQ(released, before + 3); // The replacement's flip retired A.
+    test::runFor(std::chrono::milliseconds(80));
+    EXPECT_EQ(device.realCommitCount(), 3u);
+}
+
+TEST_F(DrmQueuedRejectionTest, RejectedPromotionRepaintsLatestContentInFull)
+{
+    ASSERT_NO_FATAL_FAILURE(queuePair(true));
+    ASSERT_EQ(storage->references, 1);
+    ASSERT_NO_FATAL_FAILURE(rejectOnDequeue());
+    ASSERT_EQ(storage->references, 0);
+    ASSERT_EQ(storage->releases, 1);
+    EXPECT_FALSE(storage->retiredFence.isValid()); // KMS never read B.
+    accept = {};
+    repaintNeeded.reset(); // C replaces B on the live surface but asks for no draw.
+    const uint8_t grey = 0x69;
+    const auto pixels = solidRgba(drm->size(), {grey, grey, grey, 255});
+    ScopedFd fd(testsupport::makeMemfd(pixels.size()));
+    ASSERT_TRUE(fd.isValid());
+    ASSERT_EQ(pwrite(fd.get(), pixels.data(), pixels.size(), 0), ssize_t(pixels.size()));
+    auto *pool = wl_shm_create_pool(shm, fd.get(), pixels.size());
+    auto *latest = wl_shm_pool_create_buffer(pool, 0, 16, 16, 64, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    wl_surface_attach(surface, latest, 0, 0);
+    wl_surface_damage(surface, 0, 0, 16, 16);
+    auto &c = update();
+    wl_buffer_destroy(latest);
+    ASSERT_EQ(b->events, std::vector<char> {'d'});
+    checkPixel = grey; // Read from the acquired composited framebuffer, not the node.
+    int plans = 0;
+    drm->setScanoutPlanner([&](const base::Size &size, size_t count) {
+        ++plans;
+        return scene::proposeOverlays(*scene.root(), size, count, scale);
+    });
+    drm->setRenderCallback([this](render::Renderer &renderer, uint64_t) {
+        EXPECT_TRUE(renderer.paintClip && renderer.paintClip->contains(base::Rect(drm->size())));
+        scene.render(renderer);
+    });
+    ASSERT_TRUE(waitEvents(2));
+    EXPECT_EQ(plans, 0);
+    EXPECT_EQ(drm->directScanoutFrames(), 1u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 10, 1), 1000u + acquired);
+    ASSERT_TRUE(c.events.empty());
+    ASSERT_NO_FATAL_FAILURE(flip(1, 82));
+    EXPECT_EQ(c.events, std::vector<char> {'p'});
+    EXPECT_EQ(c.seqLo, 82u);
+    EXPECT_EQ(c.flags, 7u);
+    EXPECT_EQ(b->events, std::vector<char> {'d'});
+
+    promote();
+    drm->setBeginFrameCallback({});
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    EXPECT_EQ(plans, 1);
+    EXPECT_EQ(drm->directScanoutFrames(), 2u); // Not a permanent promotion ban.
+}
+
+TEST_F(DrmQueuedRejectionTest, PersistentFailureBacksOffUntilDisabled)
+{
+    using namespace std::chrono_literals;
+    ASSERT_NO_FATAL_FAILURE(queuePair());
+    ASSERT_NO_FATAL_FAILURE(rejectOnDequeue());
+    ASSERT_TRUE(test::runUntil([&] { return rejections.size() >= 3; }));
+    ASSERT_EQ(rejections.size(), 3u);
+    EXPECT_GE(rejections[1] - rejections[0], 49ms); // 50/100 ms minus timer slack.
+    EXPECT_GE(rejections[2] - rejections[1], 99ms);
+    EXPECT_EQ(discarded.size(), 3u);
+    EXPECT_EQ(acquired - released, 1); // Only the landed A is held.
+    EXPECT_EQ(drawn.size(), 2u);
+    active = false;
+    drm->disable();
+    const auto commits = device.realCommitCount();
+    const int paints = prepared;
+    test::runFor(250ms); // Past the pending 200 ms retry.
+    EXPECT_EQ(device.realCommitCount(), commits);
+    EXPECT_EQ(prepared, paints);
+    EXPECT_EQ(events.size(), 1u);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(b->events.empty());
+}
+
+TEST_F(DrmQueuedRejectionTest, BlankingCancelsPendingRepair)
+{
+    ASSERT_NO_FATAL_FAILURE(queuePair());
+    ASSERT_NO_FATAL_FAILURE(rejectOnDequeue());
+    accept = {};
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true, true}}, false));
+    ASSERT_TRUE(drm->isBlanked());
+    const auto commits = device.realCommitCount(); // Includes the blocking blank.
+    const int paints = prepared;
+    test::runFor(std::chrono::milliseconds(100));
+    EXPECT_EQ(device.realCommitCount(), commits);
+    EXPECT_EQ(prepared, paints);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(b->events.empty());
+}
+
+TEST_F(DrmQueuedRejectionTest, LateFlipOnRetiringOutputCannotSubmitQueuedPlanes)
+{
+    ASSERT_NO_FATAL_FAILURE(queuePair(true));
+    active = false;
+    ASSERT_FALSE(drm->retireForReprobe(true)); // Still enabled, with A and B both retained.
+    active = true;
+    ASSERT_NO_FATAL_FAILURE(flip(0, 0));
+    EXPECT_EQ(discarded, std::vector<uint64_t> {drawn[1]});
+    EXPECT_EQ(storage->references, 0);
+    test::runFor(std::chrono::milliseconds(100));
+    EXPECT_EQ(device.realCommitCount(), 1u); // Only the original A, even after backoff.
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(b->events.empty());
+}
+
+TEST_F(DrmQueuedRejectionTest, UnsafeLockContentCannotBeSubmittedByRecovery)
+{
+    bool settled = true;
+    drm->setSecureContentCheck([&](double) { return settled; });
+    drm->setSecureScanout(true);
+    ASSERT_NO_FATAL_FAILURE(queuePair());
+    ASSERT_NO_FATAL_FAILURE(rejectOnDequeue()); // B was safe when it was queued.
+    settled = false;
+    accept = {};
+    const auto commits = device.realCommitCount();
+    test::runFor(std::chrono::milliseconds(180));
+    EXPECT_EQ(device.realCommitCount(), commits);
+    EXPECT_EQ(events.size(), 1u);
+    EXPECT_EQ(drawn.size(), 2u);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(b->events.empty());
+}
+
+TEST_F(DrmQueuedRejectionTest, LockWithdrawalDropsPreLockPlanesBeforeDequeue)
+{
+    ASSERT_NO_FATAL_FAILURE(queuePair(true));
+    drm->setSecureScanout(true);
+    ASSERT_NO_FATAL_FAILURE(flip(0, 0));
+    EXPECT_EQ(device.realCommitCount(), 1u); // No write of pre-lock B.
+    EXPECT_EQ(discarded, std::vector<uint64_t> {drawn[1]});
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    ASSERT_TRUE(waitEvents(2)); // The lock transition requested its own new frame.
+    EXPECT_NE(events[1].frame, drawn[1]);
+    ASSERT_NO_FATAL_FAILURE(flip(1));
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DrmOutputTest, FullRepaintHintIsOnlyQueriedUntilItIsSetForThisFrame)
+{
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    bool full = false;
+    int queries = 0;
+    drm->setFullRepaintQuery([&] { ++queries; return full; });
+    drm->scheduleFrame();
+    full = true;
+    drm->scheduleFrame(); // Must detect a full repaint arriving after partial demand.
+    for (int i = 0; i < 32; ++i)
+        drm->scheduleFrame();
+    EXPECT_EQ(queries, 2);
+    ASSERT_TRUE(waitEvents(2));
+    drm->scheduleFrame(); // begin() consumed the full hint; check for the next frame.
+    EXPECT_EQ(queries, 3);
 }
 
 TEST_F(DrmOutputTest, SubmittedContentSurvivesNewerAppliedContent)

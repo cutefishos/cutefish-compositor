@@ -39,12 +39,12 @@ OutputScheduler::Duration OutputScheduler::budget() const
 OutputScheduler::Duration OutputScheduler::fullRepaintDrawTime() const
 {
     const Time now = m_now();
-    Duration slowest = Duration::zero();
+    // Candidate peaks are ordered by completion time, largest duration first.
     for (const auto &[done, took] : m_fullDrawTimes) {
         if (done + kFullRepaintMemory >= now)
-            slowest = std::max(slowest, took);
+            return took;
     }
-    return slowest;
+    return Duration::zero();
 }
 
 OutputScheduler::Time OutputScheduler::slotAt(Time time) const
@@ -116,7 +116,7 @@ void OutputScheduler::suspend()
     m_landed.reset();
     // The display may come back on another timing.
     m_vblank.reset();
-    m_drawTimes.clear();
+    clearRecentDraws();
     m_fullDrawTimes.clear();
     m_fullDemand = m_fullFrame = false;
     m_drawnBudget = m_lateBudget = m_period / 3;
@@ -227,6 +227,34 @@ bool OutputScheduler::behindPendingFrame(Time now) const
     return aimed <= now || aimed > slotAt(now) + m_period / 2;
 }
 
+void OutputScheduler::clearRecentDraws()
+{
+    m_drawTimes.fill(Duration::zero());
+    m_nextDrawSlot = 0;
+    m_slowestDraw = Duration::zero();
+}
+
+void OutputScheduler::rememberFullDraw(Time done, Duration took)
+{
+    while (!m_fullDrawTimes.empty() && m_fullDrawTimes.front().first + kFullRepaintMemory < done)
+        m_fullDrawTimes.pop_front();
+
+    // A slower sample that expires later wins every future maximum. Do not
+    // remove a later sample on account of an out-of-order GPU timestamp.
+    auto next = m_fullDrawTimes.end();
+    if (!m_fullDrawTimes.empty() && m_fullDrawTimes.back().first > done) {
+        next = std::lower_bound(m_fullDrawTimes.begin(), next, done,
+                                [](const auto &sample, Time time) { return sample.first < time; });
+        if (next->second >= took)
+            return;
+    }
+    auto first = next;
+    while (first != m_fullDrawTimes.begin() && first[-1].second <= took)
+        --first;
+    const auto at = m_fullDrawTimes.erase(first, next);
+    m_fullDrawTimes.emplace(at, done, took);
+}
+
 void OutputScheduler::drawn(uint64_t frame, Time done)
 {
     const auto it = std::find_if(m_pending.begin(), m_pending.end(), [frame](const auto &p) {
@@ -236,16 +264,18 @@ void OutputScheduler::drawn(uint64_t frame, Time done)
         return;
     it->took = done - it->began;
     // The draw point moves early enough for the slowest recent frame.
-    m_drawTimes.push_back(done - it->began);
-    if (m_drawTimes.size() > kDrawTimeWindow)
-        m_drawTimes.pop_front();
-    if (it->fullRepaint) {
-        m_fullDrawTimes.emplace_back(done, done - it->began);
-        while (m_fullDrawTimes.front().first + kFullRepaintMemory < done)
-            m_fullDrawTimes.pop_front();
-    }
-    const Duration slowest = *std::max_element(m_drawTimes.begin(), m_drawTimes.end());
-    m_drawnBudget = std::clamp(slowest + kLatchMargin, m_period / 3, m_period);
+    const Duration took = *it->took;
+    const Duration outgoing = m_drawTimes[m_nextDrawSlot];
+    m_drawTimes[m_nextDrawSlot] = took;
+    if (++m_nextDrawSlot == kDrawTimeWindow)
+        m_nextDrawSlot = 0;
+    if (took >= m_slowestDraw)
+        m_slowestDraw = took;
+    else if (outgoing == m_slowestDraw)
+        m_slowestDraw = *std::max_element(m_drawTimes.begin(), m_drawTimes.end());
+    if (it->fullRepaint)
+        rememberFullDraw(done, took);
+    m_drawnBudget = std::clamp(m_slowestDraw + kLatchMargin, m_period / 3, m_period);
 }
 
 void OutputScheduler::skipped(uint64_t frame)
@@ -277,6 +307,10 @@ void OutputScheduler::failed(uint64_t frame)
     ++m_stats.failures;
     const auto backoff = std::chrono::milliseconds(50 * (1u << std::min(m_failures++, 5u)));
     m_next = std::max(m_next, m_now() + backoff);
+    // Demand may already have a deadline when a queued commit is rejected.
+    // Recalculate it from the backoff instead of firing on its old slot.
+    if (m_state == State::Scheduled)
+        m_state = State::Idle;
     settle();
 }
 } // namespace cutefish::render

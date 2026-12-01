@@ -305,7 +305,8 @@ void DrmOutput::withdrawSecurePresentation()
     m_scanoutFrame.secure = false;
     m_pendingFrame.secure = false;
     if (m_queuedFrame)
-        m_queuedFrame->submitted.secure = false;
+        m_queuedFrame->withdrawn = true;
+    m_repaintAfterRejection = false;
     m_forceFrame = true;
     scheduleFrame(Reason::Scene);
 }
@@ -842,11 +843,18 @@ void DrmOutput::releaseScanoutBuffers()
 
 std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
 {
+    m_repaintAfterRejection = false;
     if (m_queuedFrame) {
         retire(m_queuedFrame->submitted, render::SyncFence());
         m_queuedFrame.reset();
     }
     return std::exchange(m_outstanding, {});
+}
+
+bool DrmOutput::canSubmitFrame() const
+{
+    return m_enabled && !m_blanked && !m_retiring && !m_configuring && m_sessionActive
+            && m_sessionActive();
 }
 
 void DrmOutput::commitQueued()
@@ -855,11 +863,23 @@ void DrmOutput::commitQueued()
         return;
     QueuedFrame queued = std::move(*m_queuedFrame);
     m_queuedFrame.reset();
-    if (!m_enabled || m_blanked || !commit(queued.submitted.planes, false, queued.frame)) {
+    const bool submit = !queued.withdrawn && canSubmitFrame();
+    if (!submit || !commit(queued.submitted.planes, false, queued.frame)) {
+        const bool recover = submit && (!m_secureScanout || queued.submitted.secure);
+        // Swap history can include the rejected primary with holes for overlays.
+        // Even an independent lock/policy redraw must start with a full repair.
+        m_target->invalidate();
         retire(queued.submitted, render::SyncFence());
         std::erase(m_outstanding, queued.frame);
-        frameDiscarded(queued.frame);
         m_scheduler.failed(queued.frame);
+        if (recover && canSubmitFrame()) {
+            // submitted() consumed the original demand at draw time. Order a new
+            // draw *after* failed() installs the backoff; never replay these planes.
+            m_repaintAfterRejection = true;
+            m_scheduler.request(Reason::Scene, true);
+        }
+        armWakeup();
+        frameDiscarded(queued.frame);
         return;
     }
     m_presentations.submitted(queued.frame, queued.submitted.presentation);
@@ -882,7 +902,10 @@ void DrmOutput::scheduleFrame(Reason reason)
         return;
     if (reason == Reason::Startup || reason == Reason::Resume)
         m_forceFrame = true;
-    m_scheduler.request(reason, m_fullRepaintQuery && m_fullRepaintQuery());
+    // A new positive hint can advance a deadline. Once one is pending, later
+    // requests cannot change the hint and need not visit the scene again.
+    const bool full = !m_scheduler.fullRepaintRequested() && m_fullRepaintQuery && m_fullRepaintQuery();
+    m_scheduler.request(reason, full);
     armWakeup();
 }
 
@@ -924,17 +947,20 @@ void DrmOutput::wakeup()
 {
     const auto frame = m_scheduler.begin();
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
-    const bool drawn = frame
+    const bool drawn = frame && canSubmitFrame()
             && (!m_beginFrameCallback
                 || m_beginFrameCallback(std::chrono::duration<double, std::milli>(
                                                 m_scheduler.sampleTime().time_since_epoch())
                                                 .count())
-                || m_forceFrame);
+                || m_forceFrame || m_repaintAfterRejection);
     if (frame && !drawn) {
+        m_repaintAfterRejection = false;
         m_scheduler.skipped(frame);
     } else if (frame) {
         const auto started = m_now();
+        const bool repairing = m_repaintAfterRejection;
         if (renderFrame(frame, false)) {
+            m_repaintAfterRejection = false;
             m_forceFrame = false;
             m_scheduler.submitted(frame);
             frameDrawn(frame, aimedNs());
@@ -948,8 +974,11 @@ void DrmOutput::wakeup()
             }
         } else {
             std::erase(m_outstanding, frame);
+            if (repairing && !m_repaintAfterRejection)
+                m_scheduler.skipped(frame); // Policy cancelled the repair, not a KMS failure.
+            else
+                m_scheduler.failed(frame);
             frameDiscarded(frame);
-            m_scheduler.failed(frame);
         }
     }
     armWakeup();
@@ -958,6 +987,8 @@ void DrmOutput::wakeup()
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 {
     bool prepared = false;
+    if (m_repaintAfterRejection)
+        return renderAttempt(frame, modeset, false, prepared, true);
     if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared))
         return true;
     if (!m_directScanoutEnabled || !m_enabled)
@@ -975,6 +1006,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     if (!m_enabled || m_blanked || !m_renderer->beginFrame(m_target.get()))
         return false;
 
+    const bool repairing = m_repaintAfterRejection;
     render::PresentationSubmission presentation;
 
     struct ResetCapture {
@@ -1076,6 +1108,17 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             planes.front() = std::move(primary);
     }
 
+    const auto secureContent = [&] {
+        return !m_secureContentCheck || m_secureContentCheck(m_renderer->frameTime);
+    };
+    if (repairing && (!m_repaintAfterRejection || !canSubmitFrame()
+                      || (m_secureScanout && !secureContent()))) {
+        // The session or lock policy changed during backoff or painting. Only
+        // a new policy/scene demand may submit now, not this forced redraw.
+        m_repaintAfterRejection = false;
+        return false;
+    }
+
     const bool queue = !modeset && m_bufferFrame != 0;
     if (!queue && !commit(planes, modeset, frame)) {
         clearPromotions();
@@ -1098,8 +1141,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     submitted.drawnFence = std::move(drawnFence);
     if (!queue)
         submitted.releaseFence = std::move(m_lastReleaseFence);
-    submitted.secure = m_secureScanout && isSecureConfiguration(submitted.planes)
-            && (!m_secureContentCheck || m_secureContentCheck(m_renderer->frameTime));
+    submitted.secure = m_secureScanout && isSecureConfiguration(submitted.planes) && secureContent();
     for (PlaneContent &content : submitted.planes) {
         if (content.buffer)
             content.buffer->onScanoutAcquired();
