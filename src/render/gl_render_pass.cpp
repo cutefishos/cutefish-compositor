@@ -351,6 +351,53 @@ std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
     return pending;
 }
 
+std::shared_ptr<PendingImage> GlRenderPass::readFramebuffer(unsigned int framebuffer,
+                                                          const base::Size &size,
+                                                          std::optional<bool> &supportedFormat)
+{
+    if (!m_context->glVersion().starts_with("OpenGL ES 3") || size.isEmpty())
+        return nullptr;
+    const int limit = maxTextureSize();
+    if (size.width() > limit || size.height() > limit)
+        return nullptr;
+    ScopedGlState state(*m_context, m_glViewport);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    // The existing capture resolves into RGBA8 first. Restrict the shortcut
+    // to equivalent single-sample 8-bit sources; other formats keep that path.
+    if (!supportedFormat.has_value()) {
+        GLint red = 0, green = 0, blue = 0, alpha = 0, samples = 0, encoding = 0, component = 0;
+        glGetIntegerv(GL_RED_BITS, &red);
+        glGetIntegerv(GL_GREEN_BITS, &green);
+        glGetIntegerv(GL_BLUE_BITS, &blue);
+        glGetIntegerv(GL_ALPHA_BITS, &alpha);
+        glGetIntegerv(GL_SAMPLES, &samples);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,
+                                              framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &encoding);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,
+                                              framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &component);
+        if (glGetError() != GL_NO_ERROR)
+            return nullptr;
+        supportedFormat = red == 8 && green == 8 && blue == 8 && (alpha == 0 || alpha == 8)
+                && samples == 0 && encoding == GL_LINEAR && component == GL_UNSIGNED_NORMALIZED;
+    }
+    if (!*supportedFormat)
+        return nullptr;
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+    glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(size.width()) * size.height() * 4, nullptr,
+                 GL_STREAM_READ);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (glGetError() != GL_NO_ERROR)
+        return nullptr;
+    return pending;
+}
+
 // Drawn flipped into a GL_TEXTURE_2D bound to the DMA-BUF's EGLImage, so the
 // pixels never leave the GPU.
 bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext &context,

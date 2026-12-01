@@ -279,6 +279,17 @@ std::shared_ptr<PendingImage> EglRenderer::captureFrameLater(const std::function
     return m_pass.readBack(*this, outputContext(), m_current->size(), paint);
 }
 
+std::shared_ptr<PendingImage> EglRenderer::readOutputFrameLater()
+{
+    if (!m_current || capturing)
+        return nullptr;
+    std::optional<bool> uncached;
+    auto &supported = m_frameFramebuffer ? uncached : m_current->m_directReadbackFormat;
+    if (supported == false)
+        return nullptr;
+    return m_pass.readFramebuffer(m_frameFramebuffer, m_current->size(), supported);
+}
+
 std::shared_ptr<PendingImage> EglRenderer::captureImageLater(const OutputRenderContext &context,
                                                              const base::Size &size,
                                                              const std::function<void()> &paint)

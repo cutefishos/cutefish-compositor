@@ -108,6 +108,7 @@ public:
     ui::Bitmap captureImage(const OutputRenderContext &context, const base::Size &size,
                         const std::function<void()> &paint) override;
     std::shared_ptr<PendingImage> captureFrameLater(const std::function<void()> &paint) override;
+    std::shared_ptr<PendingImage> readOutputFrameLater() override;
     std::shared_ptr<PendingImage> captureImageLater(const OutputRenderContext &context,
                                                     const base::Size &size,
                                                     const std::function<void()> &paint) override;

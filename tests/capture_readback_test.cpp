@@ -204,3 +204,173 @@ TEST_F(CaptureReadback, EmptyAndOversizedCaptureDoNotPaint)
     EXPECT_EQ(mapCalls, 0);
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
+
+TEST_F(CaptureReadback, DirectOutputReadMatchesCopiedCaptureAcrossScaleRotationAndLetterbox)
+{
+    for (double scale : {1.0, 1.25, 1.5}) {
+        for (uint32_t transform = 0; transform < 4; ++transform) {
+            for (bool inset : {false, true}) {
+                const base::Rect content = inset ? base::Rect(3, 5, 25, 21)
+                                                : base::Rect(0, 0, 32, 32);
+                renderer->setOutputContext({"test", base::Rect(-7, 9, 18, 14), {32, 32},
+                                             scale, transform, 1, content});
+                renderer->clear({0.1f, 0.2f, 0.3f, 0.5f});
+                renderer->fillRect({-7, 9, 9, 7}, {1, 0.25f, 0.5f, 0.6f});
+                renderer->fillRect({3, 16, 7, 6}, {0, 1, 0, 1});
+                const auto expected = renderer->captureFrame([&] {
+                    EXPECT_FALSE(renderer->readOutputFrameLater());
+                    EXPECT_TRUE(renderer->copyOutputFrame({32, 32}));
+                });
+                ASSERT_FALSE(expected.isNull());
+                glViewport(2, 3, 23, 17);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(4, 5, 6, 7);
+                auto pending = renderer->readOutputFrameLater();
+                ASSERT_TRUE(pending);
+                GLint viewport[4], scissor[4];
+                glGetIntegerv(GL_VIEWPORT, viewport);
+                glGetIntegerv(GL_SCISSOR_BOX, scissor);
+                EXPECT_EQ(viewport[0], 2);
+                EXPECT_EQ(viewport[1], 3);
+                EXPECT_EQ(viewport[2], 23);
+                EXPECT_EQ(viewport[3], 17);
+                for (int i = 0; i < 4; ++i)
+                    EXPECT_EQ(scissor[i], i + 4);
+                EXPECT_TRUE(glIsEnabled(GL_SCISSOR_TEST));
+                EXPECT_FALSE(renderer->capturing);
+                // The PBO retains the captured contents across subsequent rendering.
+                glDisable(GL_SCISSOR_TEST);
+                renderer->clear({1, 0, 0, 1});
+                EXPECT_EQ(pending->take(), expected);
+                EXPECT_EQ(pending->take(), expected);
+                EXPECT_EQ(glGetError(), GL_NO_ERROR);
+            }
+        }
+    }
+    renderer->cancelFrame();
+    EXPECT_FALSE(renderer->readOutputFrameLater());
+}
+
+TEST_F(CaptureReadback, DirectReadRejectsNonEquivalentFormatsAndMultisampling)
+{
+    GLuint framebuffer = 0, texture = 0;
+    glGenFramebuffers(1, &framebuffer);
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    for (const GLenum format : {GL_SRGB8_ALPHA8, GL_RGB10_A2}) {
+        glTexImage2D(GL_TEXTURE_2D, 0, format, 32, 32, 0, GL_RGBA,
+                     format == GL_RGB10_A2 ? GL_UNSIGNED_INT_2_10_10_10_REV : GL_UNSIGNED_BYTE,
+                     nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+        ASSERT_TRUE(renderer->beginFrame(target.get()));
+        EXPECT_FALSE(renderer->readOutputFrameLater());
+        GLint current = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &current);
+        EXPECT_EQ(GLuint(current), framebuffer);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        renderer->cancelFrame();
+    }
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    GLuint color = 0;
+    glGenRenderbuffers(1, &color);
+    glBindRenderbuffer(GL_RENDERBUFFER, color);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 2, GL_RGBA8, 32, 32);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+    EXPECT_FALSE(renderer->readOutputFrameLater());
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    renderer->cancelFrame();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteTextures(1, &texture);
+    glDeleteFramebuffers(1, &framebuffer);
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+}
+
+TEST(CaptureReadbackOpaque, DirectRgbOutputUsesOpaqueAlphaAndRestoresReadFramebuffer)
+{
+    auto renderer = EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    if (!renderer->glesVersion().starts_with("OpenGL ES 3"))
+        GTEST_SKIP() << "Deferred PBO readback requires GLES 3";
+    const base::Size size(33, 17);
+    auto target = EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(target);
+    TargetRetirement retire {renderer.get(), target.get()};
+    renderer->setOutputContext({"rgb", base::Rect(base::Point(), size), size, 1});
+    GLuint outputFramebuffer = 0, outputTexture = 0;
+    glGenFramebuffers(1, &outputFramebuffer);
+    glGenTextures(1, &outputTexture);
+    glBindTexture(GL_TEXTURE_2D, outputTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, size.width(), size.height(), 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, nullptr);
+    glBindFramebuffer(GL_FRAMEBUFFER, outputFramebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outputTexture, 0);
+    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+    renderer->clear({0.25f, 0.5f, 0.75f, 1});
+    renderer->fillRect({0, 0, 17, 9}, {1, 0, 0, 0.5f});
+    const auto expected = renderer->captureFrame([&] {
+        EXPECT_TRUE(renderer->copyOutputFrame(size));
+    });
+    ASSERT_FALSE(expected.isNull());
+    GLint bits[4] = {};
+    glGetIntegerv(GL_RED_BITS, &bits[0]);
+    glGetIntegerv(GL_GREEN_BITS, &bits[1]);
+    glGetIntegerv(GL_BLUE_BITS, &bits[2]);
+    glGetIntegerv(GL_ALPHA_BITS, &bits[3]);
+    SCOPED_TRACE(::testing::Message() << "output bits=" << bits[0] << "," << bits[1]
+                                     << "," << bits[2] << "," << bits[3]);
+    GLuint foreign = 0;
+    glGenFramebuffers(1, &foreign);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, foreign);
+    auto pending = renderer->readOutputFrameLater();
+    ASSERT_TRUE(pending);
+    GLint value = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &value);
+    EXPECT_EQ(GLuint(value), foreign);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &value);
+    EXPECT_EQ(GLuint(value), outputFramebuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &foreign);
+    const auto image = pending->take();
+    EXPECT_EQ(image, expected);
+    for (int y = 0; y < size.height(); ++y)
+        for (int x = 0; x < size.width(); ++x)
+            EXPECT_EQ(image.alpha(x, y), 255);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    renderer->cancelFrame();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteTextures(1, &outputTexture);
+    glDeleteFramebuffers(1, &outputFramebuffer);
+}
+
+TEST_F(CaptureReadback, FormatCacheIsPerOutputTarget)
+{
+    renderer->clear({0, 1, 0, 1});
+    auto first = renderer->readOutputFrameLater();
+    ASSERT_TRUE(first);
+    auto other = EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(),
+                                                {19, 11});
+    ASSERT_TRUE(other);
+    renderer->setOutputContext({"second", {0, 0, 19, 11}, {19, 11}, 1});
+    ASSERT_TRUE(renderer->beginFrame(other.get()));
+    renderer->clear({1, 0, 0, 1});
+    auto second = renderer->readOutputFrameLater();
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->take().size(), base::Size(19, 11));
+    EXPECT_EQ(second->take().pixel(18, 10), 0xffff0000u);
+    renderer->releaseTarget(other.get());
+    renderer->setOutputContext({"first", {0, 0, 32, 32}, {32, 32}, 1});
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+    renderer->clear({0, 0, 1, 1});
+    auto restored = renderer->readOutputFrameLater();
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->take().pixel(31, 31), 0xff0000ffu);
+    EXPECT_EQ(first->take().pixel(31, 31), 0xff00ff00u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}

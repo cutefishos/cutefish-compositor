@@ -98,6 +98,9 @@ public:
     // Collected by take(); null without GLES 3.
     std::shared_ptr<PendingImage> readBack(Renderer &renderer, const OutputRenderContext &context,
                                            const base::Size &size, const std::function<void()> &paint);
+    // Read an existing 8-bit output framebuffer; never draws into it.
+    std::shared_ptr<PendingImage> readFramebuffer(unsigned int framebuffer, const base::Size &size,
+                                                  std::optional<bool> &supportedFormat);
     // Ends up top-down in the DMA-BUF behind `image`; false if the image cannot
     // be rendered into.
     bool captureToImage(Renderer &renderer, const OutputRenderContext &context, const base::Size &size,

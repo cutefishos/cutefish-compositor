@@ -8,6 +8,7 @@
 #include "render/renderer.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <optional>
 #include "base/region.h"
 struct gbm_surface;
 
@@ -50,6 +51,10 @@ public:
     void invalidate();
 
 private:
+    friend class EglRenderer;
+    // Default framebuffer format/color encoding are fixed for this EGLSurface.
+    // A replaced surface gets a new target; arbitrary FBOs never use this cache.
+    std::optional<bool> m_directReadbackFormat;
     base::Rect m_frameDamage;
     bool m_damagePrepared = false;
     BufferDamageHistory m_damageHistory;
