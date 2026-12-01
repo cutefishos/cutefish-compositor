@@ -93,7 +93,7 @@ public:
         m_subtitle->setText(subtitle);
         m_subtitle->setFontSize(theme.smallFontSize());
         m_subtitle->setFontFamily(theme.fontFamily);
-        m_subtitle->setColor(selected ? ui::ColorId::HighlightedText : ui::ColorId::DisabledText);
+        m_subtitle->setColor(selected ? ui::ColorId::HighlightedText : ui::ColorId::Text);
         m_subtitle->setVisible(!subtitle.empty());
         if (path != m_iconPath) {
             m_iconPath = path;
@@ -310,7 +310,9 @@ void RippleView::rebuild()
     m_title->setFontFamily(theme.fontFamily);
     m_subtitle->setFontSize(theme.smallFontSize());
     m_subtitle->setFontFamily(theme.fontFamily);
-    m_subtitle->setColor(m_message.empty() ? ui::ColorId::DisabledText : ui::ColorId::Text);
+    // The text colour, not the disabled one: the glass behind it is light
+    // enough in either theme that a dimmed line vanishes into it.
+    m_subtitle->setColor(ui::ColorId::Text);
 
     switch (m_mode) {
     case Mode::Devices:
