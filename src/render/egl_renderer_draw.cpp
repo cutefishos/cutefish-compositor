@@ -72,17 +72,22 @@ void EglRenderer::applyRoundedClip(const GlProgram &program)
                       shape.bounds.size() * rasterScale());
     };
     const size_t count = std::min(m_roundedClips.size(), size_t(16));
+    size_t emitted = 0;
     for (size_t i = 0; i < count; ++i) {
         const base::RectF rect = device(m_roundedClips[i]);
-        state.bounds[i * 4] = rect.x();
-        state.bounds[i * 4 + 1] = rect.y();
-        state.bounds[i * 4 + 2] = rect.width();
-        state.bounds[i * 4 + 3] = rect.height();
-        state.radii[i * 2] =
+        if (m_roundedClips[i].excluded && (rect.width() <= 0 || rect.height() <= 0))
+            continue;
+        state.bounds[emitted * 4] = rect.x();
+        state.bounds[emitted * 4 + 1] = rect.y();
+        state.bounds[emitted * 4 + 2] = m_roundedClips[i].excluded ? -rect.width() : rect.width();
+        state.bounds[emitted * 4 + 3] = rect.height();
+        state.radii[emitted * 2] =
                 m_roundedClips[i].radius * m_roundedClips[i].radiusScale.width() * rasterScale();
-        state.radii[i * 2 + 1] =
+        state.radii[emitted * 2 + 1] =
                 m_roundedClips[i].radius * m_roundedClips[i].radiusScale.height() * rasterScale();
+        ++emitted;
     }
+    state.count = int(m_roundedClips.size() > 16 ? m_roundedClips.size() : emitted);
     const base::RectF outline = device(m_outlineShape);
     state.outline[0] = outline.x();
     state.outline[1] = outline.y();
@@ -200,6 +205,110 @@ void EglRenderer::drawTexture(Texture *texture, const base::Rect &target, float 
 void EglRenderer::drawTextureF(Texture *texture, const base::RectF &target, float alpha)
 {
     drawTextureTransformed(texture, target, base::AffineTransform(), alpha);
+}
+
+void EglRenderer::drawCrossFade(Texture *from, const base::RectF &fromTarget, Texture *to,
+                                const base::RectF &toTarget, float blend, float alpha)
+{
+    auto *fromGl = dynamic_cast<GlTexture *>(from);
+    auto *toGl = dynamic_cast<GlTexture *>(to);
+    if (!m_current || !m_crossFadeProgram || !fromGl || !toGl || fromTarget.isEmpty()
+        || toTarget.isEmpty() || fromGl->target() != GL_TEXTURE_2D
+        || toGl->target() != GL_TEXTURE_2D) {
+        Renderer::drawCrossFade(from, fromTarget, to, toTarget, blend, alpha);
+        return;
+    }
+    const base::RectF bounds = fromTarget.united(toTarget);
+    if (bounds.isEmpty())
+        return;
+
+    const auto layerParams = [&](const GlTexture &tex, const base::RectF &target,
+                                 float transform[4], float uvBounds[4]) {
+        float cx = 0;
+        float cy = 0;
+        float cw = 1;
+        float ch = 1;
+        if (!tex.contentPixels.isEmpty()) {
+            cx = float(tex.contentPixels.x() / tex.size().width());
+            cy = float(tex.contentPixels.y() / tex.size().height());
+            cw = float(tex.contentPixels.width() / tex.size().width());
+            ch = float(tex.contentPixels.height() / tex.size().height());
+        }
+        const float sx = float(bounds.width() / target.width()) * cw;
+        const float ox = float((bounds.x() - target.x()) / target.width()) * cw + cx;
+        const float sy = float(bounds.height() / target.height()) * ch;
+        const float oy = float((bounds.y() - target.y()) / target.height()) * ch + cy;
+        transform[0] = sx;
+        transform[2] = ox;
+        uvBounds[0] = cx;
+        uvBounds[2] = cx + cw;
+        if (tex.inverted) {
+            transform[1] = -sy;
+            transform[3] = 1.0f - oy;
+            uvBounds[1] = 1.0f - (cy + ch);
+            uvBounds[3] = 1.0f - cy;
+        } else {
+            transform[1] = sy;
+            transform[3] = oy;
+            uvBounds[1] = cy;
+            uvBounds[3] = cy + ch;
+        }
+    };
+
+    float fromTransform[4];
+    float fromBounds[4];
+    float toTransform[4];
+    float toBounds[4];
+    layerParams(*fromGl, fromTarget, fromTransform, fromBounds);
+    layerParams(*toGl, toTarget, toTransform, toBounds);
+
+    float vertices[8];
+    quadFor(bounds.translated(-m_pass.offset()), vertices);
+    static constexpr float kTexCoords[8] = {0, 0, 1, 0, 0, 1, 1, 1};
+
+    glUseProgram(m_crossFadeProgram);
+    applyRoundedClip(m_crossFadeProgram);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, fromGl->name());
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, toGl->name());
+
+    glUniform4fv(m_crossFadeUniforms.fromTransform, 1, fromTransform);
+    glUniform4fv(m_crossFadeUniforms.toTransform, 1, toTransform);
+    glUniform4fv(m_crossFadeUniforms.fromBounds, 1, fromBounds);
+    glUniform4fv(m_crossFadeUniforms.toBounds, 1, toBounds);
+    const float fromSwizzle = pixelFormatIsBgr(fromGl->format()) ? 1.0f : 0.0f;
+    const float fromHasAlpha =
+            pixelFormatHasAlpha(fromGl->format()) && !fromGl->contentOpaque ? 1.0f : 0.0f;
+    const float toSwizzle = pixelFormatIsBgr(toGl->format()) ? 1.0f : 0.0f;
+    const float toHasAlpha =
+            pixelFormatHasAlpha(toGl->format()) && !toGl->contentOpaque ? 1.0f : 0.0f;
+    glUniform4f(m_crossFadeUniforms.flags, fromSwizzle, fromHasAlpha, toSwizzle, toHasAlpha);
+    glUniform1f(m_crossFadeUniforms.blend, std::clamp(blend, 0.0f, 1.0f));
+    glUniform1f(m_crossFadeUniforms.alpha, alpha);
+
+    const GLuint positionAttr = GlProgram::kPositionAttribute;
+    const GLuint coordAttr = GlProgram::kTexCoordAttribute;
+    glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+    glEnableVertexAttribArray(positionAttr);
+    glVertexAttribPointer(coordAttr, 2, GL_FLOAT, GL_FALSE, 0, kTexCoords);
+    glEnableVertexAttribArray(coordAttr);
+
+    if (m_pass.blendMode() == GlRenderPass::BlendMode::Copy) {
+        glDisable(GL_BLEND);
+    } else {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glDisable(GL_BLEND);
+    glDisableVertexAttribArray(positionAttr);
+    glDisableVertexAttribArray(coordAttr);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 void EglRenderer::drawTextureTransformed(Texture *texture, const base::RectF &target,

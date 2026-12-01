@@ -399,17 +399,25 @@ void WindowAnimation::drawExteriorMorph(render::Renderer &renderer, const Sample
     body.radius = morphedRadius(value);
     body.radiusScale = base::SizeF(1, 1);
 
-    if (oldExterior && !newExterior)
-        draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, value, 1 - progress);
     const float exterior = newExterior ? (oldExterior ? 1 : progress) : 0;
-    if (exterior > 0)
-        draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value, exterior);
-    renderer.pushRoundedClip(body);
-    if (exterior < 1)
+    if (exterior >= 1 && blend >= 1) {
         draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value);
-    if (blend < 1)
-        draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, value, 1 - blend);
-    renderer.popRoundedClip();
+    } else {
+        if ((oldExterior && !newExterior) || exterior > 0) {
+            renderer.pushExcludedRoundedClip(body);
+            if (oldExterior && !newExterior)
+                draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, value, 1 - progress);
+            if (exterior > 0)
+                draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value, exterior);
+            renderer.popRoundedClip();
+        }
+        renderer.pushRoundedClip(body);
+        if (blend < 1)
+            drawCrossFade(renderer, value, blend);
+        else
+            draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value);
+        renderer.popRoundedClip();
+    }
 
     const float outline = (oldExterior ? 1 - progress : 0) + (newExterior ? progress : 0);
     if (outline > 0 && !renderer.suppressWindowOutlines)
@@ -520,20 +528,39 @@ void WindowAnimation::close()
     m_closing = true;
 }
 
+base::RectF WindowAnimation::targetRect(const base::Rect &coverage, const base::Rect &original,
+                                        const Sample &value)
+{
+    const double sx = value.bounds.width() / original.width();
+    const double sy = value.bounds.height() / original.height();
+    const base::Point offset = coverage.topLeft() - original.topLeft();
+    return base::RectF(value.bounds.topLeft() + base::PointF(offset.x() * sx, offset.y() * sy),
+                       base::SizeF(coverage.width() * sx, coverage.height() * sy));
+}
+
 void WindowAnimation::draw(render::Renderer &renderer, render::Texture *texture,
                            const base::Rect &coverage, const base::Rect &original, const Sample &value,
                            float alpha) const
 {
     if (!texture || original.isEmpty())
         return;
-    const double sx = value.bounds.width() / original.width();
-    const double sy = value.bounds.height() / original.height();
-    const base::Point offset = coverage.topLeft() - original.topLeft();
-    const base::RectF target(value.bounds.topLeft() + base::PointF(offset.x() * sx, offset.y() * sy),
-                        base::SizeF(coverage.width() * sx, coverage.height() * sy));
+    const base::RectF target = targetRect(coverage, original, value);
     if (!renderer.drawsInto(target.toEnclosingRect()))
         return;
     renderer.drawTextureF(texture, target, value.opacity * alpha * renderer.opacityScale);
+}
+
+void WindowAnimation::drawCrossFade(render::Renderer &renderer, const Sample &value,
+                                    float blend) const
+{
+    if (!m_oldTexture || !m_texture || m_oldBounds.isEmpty() || m_textureBounds.isEmpty())
+        return;
+    const base::RectF fromTarget = targetRect(m_oldCoverage, m_oldBounds, value);
+    const base::RectF toTarget = targetRect(m_coverage, m_textureBounds, value);
+    if (!renderer.drawsInto(fromTarget.united(toTarget).toEnclosingRect()))
+        return;
+    renderer.drawCrossFade(m_oldTexture.get(), fromTarget, m_texture.get(), toTarget, blend,
+                           value.opacity * renderer.opacityScale);
 }
 
 render::RoundedShape WindowAnimation::transformedShape(render::RoundedShape shape,

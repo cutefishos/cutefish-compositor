@@ -596,21 +596,30 @@ void WindowAnimation::render(render::Renderer &renderer) const
             drawExteriorMorph(renderer, value, blend);
         } else {
             if (exterior < 1) {
-                if (exterior > 0)
+                const render::RoundedShape body = bodyShape(m_textureBounds, value.bounds);
+                if (exterior > 0) {
+                    renderer.pushExcludedRoundedClip(body);
                     draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value, exterior);
-                renderer.pushRoundedClip(bodyShape(m_textureBounds, value.bounds));
+                    renderer.popRoundedClip();
+                }
+                renderer.pushRoundedClip(body);
                 draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value);
                 renderer.popRoundedClip();
+            } else if (m_oldTexture && blend < 1) {
+                if (m_visual.clipContent) {
+                    const render::RoundedShape body =
+                            transformedShape(m_visual.shape, m_textureBounds, value);
+                    renderer.pushExcludedRoundedClip(body);
+                    draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value);
+                    renderer.popRoundedClip();
+                    renderer.pushRoundedClip(body);
+                    drawCrossFade(renderer, value, blend);
+                    renderer.popRoundedClip();
+                } else {
+                    drawCrossFade(renderer, value, blend);
+                }
             } else {
                 draw(renderer, m_texture.get(), m_coverage, m_textureBounds, value);
-            }
-            if (m_oldTexture && blend < 1) {
-                if (m_visual.clipContent)
-                    renderer.pushRoundedClip(
-                            transformedShape(m_visual.shape, m_textureBounds, value));
-                draw(renderer, m_oldTexture.get(), m_oldCoverage, m_oldBounds, value, 1 - blend);
-                if (m_visual.clipContent)
-                    renderer.popRoundedClip();
             }
             Sample outlined = value;
             outlined.opacity *= exterior;

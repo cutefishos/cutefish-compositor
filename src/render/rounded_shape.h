@@ -33,6 +33,7 @@ struct RoundedShape {
     base::RectF bounds;
     double radius = 0;
     base::SizeF radiusScale {1, 1};
+    bool excluded = false;
 
     bool contains(const base::PointF& point) const
     {

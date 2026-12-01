@@ -1277,12 +1277,15 @@ TEST(WindowAnimation, MaximizeCarriesTheCornersShadowAndOutlineAcross)
     ASSERT_GT(morph.progress, .2);
     ASSERT_LT(morph.progress, .9);
 
-    ASSERT_EQ(morph.renderer.clips.size(), 2);
+    ASSERT_EQ(morph.renderer.clips.size(), 3);
     const auto snapshotClip = morph.renderer.clips[0];
     EXPECT_NEAR(snapshotClip.radius * snapshotClip.radiusScale.width() * morph.bounds.width()
                         / maximized.width(),
                 radius, 1e-6);
-    const auto bodyClip = morph.renderer.clips[1];
+    EXPECT_TRUE(morph.renderer.clips[1].excluded);
+    EXPECT_NEAR(morph.renderer.clips[1].radius, radius, 1e-6);
+    const auto bodyClip = morph.renderer.clips[2];
+    EXPECT_FALSE(bodyClip.excluded);
     EXPECT_NEAR(bodyClip.radius, radius, 1e-6);
     EXPECT_EQ(bodyClip.radiusScale, base::SizeF(1, 1));
     EXPECT_EQ(bodyClip.bounds, morph.bounds);
@@ -1317,12 +1320,15 @@ TEST(WindowAnimation, RestoreFromMaximizedGrowsTheExteriorBack)
     ExteriorMorph morph(maximized, normal);
     const double radius = 12 * morph.progress;
 
-    ASSERT_EQ(morph.renderer.clips.size(), 2);
+    ASSERT_EQ(morph.renderer.clips.size(), 3);
     const auto snapshotClip = morph.renderer.clips[0];
     EXPECT_NEAR(snapshotClip.radius * snapshotClip.radiusScale.width() * morph.bounds.width()
                         / normal.width(),
                 radius, 1e-6);
+    EXPECT_TRUE(morph.renderer.clips[1].excluded);
     EXPECT_NEAR(morph.renderer.clips[1].radius, radius, 1e-6);
+    EXPECT_FALSE(morph.renderer.clips[2].excluded);
+    EXPECT_NEAR(morph.renderer.clips[2].radius, radius, 1e-6);
 
     const auto &calls = morph.renderer.calls;
     ASSERT_EQ(calls.size(), 3);

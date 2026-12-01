@@ -35,8 +35,8 @@ EglRenderer::EglRenderer(std::shared_ptr<EglContext> context, gbm_device *device
 
 EglRenderer::~EglRenderer()
 {
-    if (!m_colorProgram && !m_textureProgram && !m_externalProgram && !m_backdrop
-        && !m_dropShadow && !textureCacheSize())
+    if (!m_colorProgram && !m_textureProgram && !m_crossFadeProgram && !m_externalProgram
+        && !m_backdrop && !m_dropShadow && !textureCacheSize())
         return;
     ScopedEglCurrent current(*m_context);
     if (!current.valid())
@@ -47,6 +47,7 @@ EglRenderer::~EglRenderer()
     clearTextureCache();
     m_colorProgram.reset();
     m_textureProgram.reset();
+    m_crossFadeProgram.reset();
     m_externalProgram.reset();
 }
 
@@ -82,7 +83,9 @@ bool EglRenderer::initPrograms(const char *fragmentOverride, const char *externa
                                       .c_str());
     auto texture = GlProgram::create(shaders::texture_vertex_shader,
                                      clippedFragment(shaders::texture_fragment_shader).c_str());
-    if (!color || !texture)
+    auto crossFade = GlProgram::create(shaders::texture_vertex_shader,
+                                       clippedFragment(shaders::crossfade_fragment_shader).c_str());
+    if (!color || !texture || !crossFade)
         return false;
     auto external =
             GlProgram::create(shaders::texture_vertex_shader,
@@ -107,11 +110,25 @@ bool EglRenderer::initPrograms(const char *fragmentOverride, const char *externa
         CF_WARNING(cfRender) << "The shadow shader is unavailable; drawing without shadows";
     m_colorProgram = std::move(color);
     m_textureProgram = std::move(texture);
+    m_crossFadeProgram = std::move(crossFade);
     m_externalProgram = std::move(external);
     // A deleted program's name can come back on a new one.
     m_clipUniforms.clear();
     m_colorUniform = m_colorProgram.uniform("uColor");
     resolveTextureUniforms(m_textureUniforms, m_textureProgram);
+    m_crossFadeUniforms = CrossFadeUniforms();
+    m_crossFadeUniforms.fromTexture = m_crossFadeProgram.uniform("uFromTexture");
+    m_crossFadeUniforms.toTexture = m_crossFadeProgram.uniform("uToTexture");
+    m_crossFadeUniforms.fromTransform = m_crossFadeProgram.uniform("uFromTransform");
+    m_crossFadeUniforms.toTransform = m_crossFadeProgram.uniform("uToTransform");
+    m_crossFadeUniforms.fromBounds = m_crossFadeProgram.uniform("uFromBounds");
+    m_crossFadeUniforms.toBounds = m_crossFadeProgram.uniform("uToBounds");
+    m_crossFadeUniforms.flags = m_crossFadeProgram.uniform("uFlags");
+    m_crossFadeUniforms.blend = m_crossFadeProgram.uniform("uBlend");
+    m_crossFadeUniforms.alpha = m_crossFadeProgram.uniform("uAlpha");
+    glUseProgram(m_crossFadeProgram);
+    glUniform1i(m_crossFadeUniforms.fromTexture, 0);
+    glUniform1i(m_crossFadeUniforms.toTexture, 1);
     if (m_externalProgram)
         resolveTextureUniforms(m_externalUniforms, m_externalProgram);
     return true;

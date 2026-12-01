@@ -92,7 +92,13 @@ float windowCoverage() {
     for (int i = 0; i < 16; ++i) {
         if (i >= uClipCount)
             break;
-        coverage = min(coverage, roundedCoverage(p, uClips[i], uClipRadii[i], 0.0));
+        vec4 bounds = uClips[i];
+        if (bounds.z < 0.0) {
+            bounds.z = -bounds.z;
+            coverage = min(coverage, 1.0 - roundedCoverage(p, bounds, uClipRadii[i], 0.0));
+        } else {
+            coverage = min(coverage, roundedCoverage(p, bounds, uClipRadii[i], 0.0));
+        }
     }
     if (uOutlineWidth > 0.0) {
         coverage = min(coverage, roundedCoverage(p, uOutlineBounds, uOutlineRadius, 0.0)

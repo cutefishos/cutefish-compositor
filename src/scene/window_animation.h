@@ -188,8 +188,11 @@ private:
     void drawExteriorMorph(render::Renderer &renderer, const Sample &value, float blend) const;
     mutable WindowVisualState m_visual;
     WindowVisualState m_oldVisual;
+    static base::RectF targetRect(const base::Rect &coverage, const base::Rect &original,
+                                  const Sample &sample);
     void draw(render::Renderer &renderer, render::Texture *texture, const base::Rect &coverage,
               const base::Rect &original, const Sample &sample, float alpha = 1) const;
+    void drawCrossFade(render::Renderer &renderer, const Sample &sample, float blend) const;
     base::Rect textureCoverage() const;
     bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale) const;
     // `repaint` receives the part to draw again, or empty for all of it.

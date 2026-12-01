@@ -205,6 +205,13 @@ public:
 
     virtual void pushRoundedClip(const RoundedShape &shape) { m_roundedClips.push_back(shape); }
 
+    virtual void pushExcludedRoundedClip(const RoundedShape &shape)
+    {
+        RoundedShape excluded = shape;
+        excluded.excluded = true;
+        pushRoundedClip(excluded);
+    }
+
     virtual void popRoundedClip()
     {
         if (!m_roundedClips.empty())
@@ -224,6 +231,14 @@ public:
     virtual void drawTextureF(Texture *texture, const base::RectF &target, float alpha = 1.0f)
     {
         drawTexture(texture, target.toEnclosingRect(), alpha);
+    }
+
+    virtual void drawCrossFade(Texture *from, const base::RectF &fromTarget, Texture *to,
+                               const base::RectF &toTarget, float blend, float alpha = 1.0f)
+    {
+        drawTextureF(to, toTarget, alpha);
+        if (blend < 1)
+            drawTextureF(from, fromTarget, alpha * (1 - blend));
     }
 
     virtual void drawTexture(Texture *texture, const base::Rect &target, float alpha = 1.0f) = 0;

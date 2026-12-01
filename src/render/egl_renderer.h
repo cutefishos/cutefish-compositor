@@ -80,6 +80,8 @@ public:
     void drawRoundedOutline(const RoundedShape &shape, const Color &color, double widthPx) override;
     void fillRectF(const base::RectF &rect, const Color &color) override;
     void drawTextureF(Texture *texture, const base::RectF &target, float alpha) override;
+    void drawCrossFade(Texture *from, const base::RectF &fromTarget, Texture *to,
+                       const base::RectF &toTarget, float blend, float alpha) override;
     void drawTextureTransformed(Texture *texture, const base::RectF &target, const base::AffineTransform &transform,
                                 float alpha) override;
     bool keepsBackdrop(uint64_t scope, uint64_t owner) const override;
@@ -195,6 +197,17 @@ private:
         float lastSwizzle = -1;
         float lastHasAlpha = -1;
     };
+    struct CrossFadeUniforms {
+        GLint fromTexture = -1;
+        GLint toTexture = -1;
+        GLint fromTransform = -1;
+        GLint toTransform = -1;
+        GLint fromBounds = -1;
+        GLint toBounds = -1;
+        GLint flags = -1;
+        GLint blend = -1;
+        GLint alpha = -1;
+    };
     void resolveTextureUniforms(TextureUniforms &uniforms, const GlProgram &program);
     void drawTextureMappedF(Texture *texture, const base::RectF &target, float alpha,
                             const base::AffineTransform &mapping, const base::AffineTransform &geometry = base::AffineTransform());
@@ -230,10 +243,12 @@ private:
     std::unique_ptr<DropShadow> m_dropShadow;
     GlProgram m_colorProgram;
     GlProgram m_textureProgram;
+    GlProgram m_crossFadeProgram;
     GlProgram m_externalProgram;
     std::vector<ClipUniforms> m_clipUniforms;
     GLint m_colorUniform = -1;
     TextureUniforms m_textureUniforms;
+    CrossFadeUniforms m_crossFadeUniforms;
     TextureUniforms m_externalUniforms;
     RoundedShape m_outlineShape;
     double m_outlineWidth = 0;
