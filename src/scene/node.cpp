@@ -300,7 +300,8 @@ void Node::finishRetiring()
 
 void Node::collectRetired()
 {
-    for (Node *child : std::vector<Node *>(m_childOrder)) {
+    for (size_t i = m_childOrder.size(); i-- > 0;) {
+        Node *child = m_childOrder[i];
         child->collectRetired();
         if (child->isRetired())
             removeChild(child);

@@ -555,9 +555,8 @@ void EglRenderer::tintFrame(const ColorTransform &transform)
 {
     if (!m_current || transform.isIdentity())
         return;
-    GLint viewport[4];
-    glGetIntegerv(GL_VIEWPORT, viewport);
-    glViewport(0, 0, m_current->size().width(), m_current->size().height());
+    const auto savedViewport = m_pass.glViewportRect();
+    m_pass.setGlViewport(0, 0, m_current->size().width(), m_current->size().height());
     glDisable(GL_SCISSOR_TEST);
     static constexpr float vertices[] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glUseProgram(m_colorProgram);
@@ -572,7 +571,7 @@ void EglRenderer::tintFrame(const ColorTransform &transform)
     glDisable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
-    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    m_pass.setGlViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
     if (m_repaint)
         applyRepaint(*m_repaint);
 }
@@ -609,8 +608,8 @@ bool EglRenderer::beginFrame(RenderTarget *target)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
     m_frameFramebuffer = static_cast<unsigned int>(framebuffer);
     m_pass.setGeometry(content.size(), outputContext().logicalViewport.topLeft());
-    glViewport(content.x(), eglTarget->size().height() - content.y() - content.height(),
-               content.width(), content.height());
+    m_pass.setGlViewport(content.x(), eglTarget->size().height() - content.y() - content.height(),
+                         content.width(), content.height());
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     m_repaint.reset();

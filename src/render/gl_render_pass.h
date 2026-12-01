@@ -9,6 +9,7 @@
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <array>
 #include "base/geometry.h"
 
 namespace cutefish::render {
@@ -74,6 +75,10 @@ public:
         m_offset = offset;
     }
 
+    const std::array<int, 4> &glViewportRect() const { return m_glViewport; }
+
+    void setGlViewport(int x, int y, int width, int height);
+
     // Outermost first; `transform` is the current pass's own.
     std::vector<BackdropSource> backdropSources(double scale, uint32_t transform) const;
     // The context must be current.
@@ -109,6 +114,7 @@ private:
     int m_maxTextureSize = 0;
     base::Size m_viewport;
     base::PointF m_offset;
+    std::array<int, 4> m_glViewport = {0, 0, 0, 0};
     BlendMode m_blendMode = BlendMode::SourceOver;
     Texture *m_targetTexture = nullptr;
     std::vector<BackdropSource> m_sources;

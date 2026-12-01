@@ -46,6 +46,35 @@ bool uploadSeparateRects(const base::Region &damage)
     }
     return true;
 }
+
+void uploadRectWithPixelStore(std::vector<uint8_t> &scratch, const base::Size &size,
+                              const base::Rect &rect, const uint8_t *pixels, int stride,
+                              bool create, bool rowLengthSet)
+{
+    const int tight = rect.width() * 4;
+    const uint8_t *source = pixels + static_cast<size_t>(rect.y()) * stride
+            + static_cast<size_t>(rect.x()) * 4;
+    if (stride != tight && !rowLengthSet) {
+        const size_t needed = static_cast<size_t>(tight) * rect.height();
+        // A rare large repack would otherwise keep its capacity for the
+        // process lifetime; the buffer is sized for what is uploaded now.
+        if (scratch.capacity() > 2 * needed && scratch.capacity() > kScratchKeep)
+            std::vector<uint8_t>().swap(scratch);
+        scratch.resize(needed);
+        for (int y = 0; y < rect.height(); ++y) {
+            std::memcpy(scratch.data() + static_cast<size_t>(y) * tight,
+                        source + static_cast<size_t>(y) * stride, tight);
+        }
+        source = scratch.data();
+    }
+    if (create) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size.width(), size.height(), 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, source);
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(),
+                        GL_RGBA, GL_UNSIGNED_BYTE, source);
+    }
+}
 } // namespace
 
 GlTexture::GlTexture(uint32_t name, const base::Size &size, PixelFormat format, uint32_t target,
@@ -135,34 +164,12 @@ void GlTextureUploader::uploadPixels(const base::Size &size, const base::Rect &r
                                      int stride, bool create)
 {
     const int tight = rect.width() * 4;
-    const uint8_t *source = pixels + static_cast<size_t>(rect.y()) * stride
-            + static_cast<size_t>(rect.x()) * 4;
     // GLES 3 reads the rows where the client left them; GLES 2 needs them packed.
     const bool rows = stride != tight && stride % 4 == 0 && unpacksRows();
-    if (stride != tight && !rows) {
-        const size_t needed = static_cast<size_t>(tight) * rect.height();
-        // A rare large repack would otherwise keep its capacity for the
-        // process lifetime; the buffer is sized for what is uploaded now.
-        if (m_uploadScratch.capacity() > 2 * needed && m_uploadScratch.capacity() > kScratchKeep)
-            std::vector<uint8_t>().swap(m_uploadScratch);
-        m_uploadScratch.resize(needed);
-        for (int y = 0; y < rect.height(); ++y) {
-            std::memcpy(m_uploadScratch.data() + static_cast<size_t>(y) * tight,
-                        source + static_cast<size_t>(y) * stride, tight);
-        }
-        source = m_uploadScratch.data();
-    }
-
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     if (rows)
         glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
-    if (create) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size.width(), size.height(), 0, GL_RGBA,
-                     GL_UNSIGNED_BYTE, source);
-    } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(),
-                        GL_RGBA, GL_UNSIGNED_BYTE, source);
-    }
+    uploadRectWithPixelStore(m_uploadScratch, size, rect, pixels, stride, create, rows);
     if (rows)
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
@@ -210,8 +217,21 @@ bool GlTextureUploader::update(Texture *texture, const uint8_t *pixels, int stri
 
     glBindTexture(GL_TEXTURE_2D, glTexture->name());
     if (uploadSeparateRects(changed)) {
-        for (const base::Rect &rect : changed)
-            uploadPixels(glTexture->size(), rect, pixels, stride, /*create=*/false);
+        const size_t count = changed.rectCount();
+        if (count == 1) {
+            uploadPixels(glTexture->size(), *changed.begin(), pixels, stride, /*create=*/false);
+        } else {
+            const bool rows = stride % 4 == 0 && unpacksRows();
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            if (rows)
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
+            for (const base::Rect &rect : changed) {
+                uploadRectWithPixelStore(m_uploadScratch, glTexture->size(), rect, pixels, stride,
+                                         /*create=*/false, rows);
+            }
+            if (rows)
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        }
     } else {
         uploadPixels(glTexture->size(), changed.boundingRect(), pixels, stride,
                      /*create=*/false);

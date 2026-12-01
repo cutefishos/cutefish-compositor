@@ -63,65 +63,120 @@ void EglRenderer::quadFor(const std::array<base::PointF, 4> &corners, float *ver
 
 void EglRenderer::applyRoundedClip(const GlProgram &program)
 {
-    ClipUniforms::State state;
-    state.count = int(m_roundedClips.size());
-    glGetIntegerv(GL_VIEWPORT, state.viewport);
-    state.transform = outputContext().transform;
+    ClipUniforms &uniforms = clipUniforms(program);
+    auto &cached = uniforms.state;
+    const auto setUnclipped = [&] {
+        if (uniforms.uploaded && cached.count == 0 && cached.outlineWidth == 0.0f)
+            return;
+        if (!uniforms.uploaded || cached.count != 0) {
+            glUniform1i(uniforms.count, 0);
+            cached.count = 0;
+        }
+        if (!uniforms.uploaded || cached.outlineWidth != 0.0f) {
+            glUniform1f(uniforms.outlineWidth, 0.0f);
+            cached.outlineWidth = 0.0f;
+        }
+        uniforms.uploaded = true;
+    };
+    if (m_roundedClips.empty() && m_outlineWidth <= 0) {
+        setUnclipped();
+        return;
+    }
+
+    const double scale = rasterScale();
+    const base::PointF passOffset = m_pass.offset();
     const auto device = [&](const RoundedShape &shape) {
-        return base::RectF((shape.bounds.topLeft() - m_pass.offset()) * rasterScale(),
-                      shape.bounds.size() * rasterScale());
+        return base::RectF((shape.bounds.topLeft() - passOffset) * scale,
+                           shape.bounds.size() * scale);
     };
     const size_t count = std::min(m_roundedClips.size(), size_t(16));
+    float bounds[16 * 4];
+    float radii[16 * 2];
     size_t emitted = 0;
     for (size_t i = 0; i < count; ++i) {
         const base::RectF rect = device(m_roundedClips[i]);
         if (m_roundedClips[i].excluded && (rect.width() <= 0 || rect.height() <= 0))
             continue;
-        state.bounds[emitted * 4] = rect.x();
-        state.bounds[emitted * 4 + 1] = rect.y();
-        state.bounds[emitted * 4 + 2] = m_roundedClips[i].excluded ? -rect.width() : rect.width();
-        state.bounds[emitted * 4 + 3] = rect.height();
-        state.radii[emitted * 2] =
-                m_roundedClips[i].radius * m_roundedClips[i].radiusScale.width() * rasterScale();
-        state.radii[emitted * 2 + 1] =
-                m_roundedClips[i].radius * m_roundedClips[i].radiusScale.height() * rasterScale();
+        bounds[emitted * 4] = float(rect.x());
+        bounds[emitted * 4 + 1] = float(rect.y());
+        bounds[emitted * 4 + 2] = float(m_roundedClips[i].excluded ? -rect.width() : rect.width());
+        bounds[emitted * 4 + 3] = float(rect.height());
+        radii[emitted * 2] = float(m_roundedClips[i].radius * m_roundedClips[i].radiusScale.width() * scale);
+        radii[emitted * 2 + 1] = float(m_roundedClips[i].radius * m_roundedClips[i].radiusScale.height() * scale);
         ++emitted;
     }
-    state.count = int(m_roundedClips.size() > 16 ? m_roundedClips.size() : emitted);
-    const base::RectF outline = device(m_outlineShape);
-    state.outline[0] = outline.x();
-    state.outline[1] = outline.y();
-    state.outline[2] = outline.width();
-    state.outline[3] = outline.height();
-    state.outlineRadii[0] =
-            m_outlineShape.radius * m_outlineShape.radiusScale.width() * rasterScale();
-    state.outlineRadii[1] =
-            m_outlineShape.radius * m_outlineShape.radiusScale.height() * rasterScale();
-    state.outlineWidth = m_outlineWidth;
-    state.continuous = continuousCorners() ? 1.0f : 0.0f;
-
-    ClipUniforms &uniforms = clipUniforms(program);
-    if (uniforms.uploaded && *uniforms.uploaded == state)
+    const int clipCount = int(m_roundedClips.size() > 16 ? m_roundedClips.size() : emitted);
+    const float outlineWidth = float(m_outlineWidth);
+    if (clipCount == 0 && outlineWidth <= 0.0f) {
+        setUnclipped();
         return;
-    const bool clipsChanged = !uniforms.uploaded
-            || !std::equal(std::begin(state.bounds), std::end(state.bounds),
-                           std::begin(uniforms.uploaded->bounds))
-            || !std::equal(std::begin(state.radii), std::end(state.radii),
-                           std::begin(uniforms.uploaded->radii));
-    glUniform1i(uniforms.count, state.count);
-    glUniform4f(uniforms.viewportRect, state.viewport[0], state.viewport[1], state.viewport[2],
-                state.viewport[3]);
-    glUniform1i(uniforms.outputTransform, int(state.transform));
-    if (clipsChanged) {
-        glUniform4fv(uniforms.clips, 16, state.bounds);
-        glUniform2fv(uniforms.clipRadii, 16, state.radii);
     }
-    glUniform4f(uniforms.outlineBounds, state.outline[0], state.outline[1], state.outline[2],
-                state.outline[3]);
-    glUniform2f(uniforms.outlineRadius, state.outlineRadii[0], state.outlineRadii[1]);
-    glUniform1f(uniforms.outlineWidth, state.outlineWidth);
-    glUniform1f(uniforms.continuousCorners, state.continuous);
-    uniforms.uploaded = state;
+
+    const auto &viewport = m_pass.glViewportRect();
+    const uint32_t transform = outputContext().transform;
+    const float continuous = continuousCorners() ? 1.0f : 0.0f;
+
+    if (!uniforms.uploaded || cached.count != clipCount) {
+        glUniform1i(uniforms.count, clipCount);
+        cached.count = clipCount;
+    }
+    if (!cached.activeStateUploaded
+        || !std::equal(viewport.begin(), viewport.end(), std::begin(cached.viewport))) {
+        glUniform4f(uniforms.viewportRect, float(viewport[0]), float(viewport[1]),
+                    float(viewport[2]), float(viewport[3]));
+        std::copy(viewport.begin(), viewport.end(), std::begin(cached.viewport));
+    }
+    if (!cached.activeStateUploaded || cached.transform != transform) {
+        glUniform1i(uniforms.outputTransform, int(transform));
+        cached.transform = transform;
+    }
+    if (!cached.activeStateUploaded || cached.continuous != continuous) {
+        glUniform1f(uniforms.continuousCorners, continuous);
+        cached.continuous = continuous;
+    }
+    if (emitted > 0) {
+        const bool clipsChanged = cached.uploadedClips < int(emitted)
+                || !std::equal(bounds, bounds + emitted * 4, cached.bounds)
+                || !std::equal(radii, radii + emitted * 2, cached.radii);
+        if (clipsChanged) {
+            glUniform4fv(uniforms.clips, GLsizei(emitted), bounds);
+            glUniform2fv(uniforms.clipRadii, GLsizei(emitted), radii);
+            std::copy(bounds, bounds + emitted * 4, cached.bounds);
+            std::copy(radii, radii + emitted * 2, cached.radii);
+            if (cached.uploadedClips < int(emitted))
+                cached.uploadedClips = int(emitted);
+        }
+    }
+    if (!uniforms.uploaded || cached.outlineWidth != outlineWidth) {
+        glUniform1f(uniforms.outlineWidth, outlineWidth);
+        cached.outlineWidth = outlineWidth;
+    }
+    if (outlineWidth > 0.0f) {
+        const base::RectF outline = device(m_outlineShape);
+        const float outlineBounds[4] = {float(outline.x()), float(outline.y()),
+                                        float(outline.width()), float(outline.height())};
+        const float outlineRadii[2] = {
+                float(m_outlineShape.radius * m_outlineShape.radiusScale.width() * scale),
+                float(m_outlineShape.radius * m_outlineShape.radiusScale.height() * scale)};
+        if (!cached.outlineUploaded
+            || !std::equal(std::begin(outlineBounds), std::end(outlineBounds),
+                           std::begin(cached.outline))) {
+            glUniform4f(uniforms.outlineBounds, outlineBounds[0], outlineBounds[1],
+                        outlineBounds[2], outlineBounds[3]);
+            std::copy(std::begin(outlineBounds), std::end(outlineBounds),
+                      std::begin(cached.outline));
+        }
+        if (!cached.outlineUploaded
+            || !std::equal(std::begin(outlineRadii), std::end(outlineRadii),
+                           std::begin(cached.outlineRadii))) {
+            glUniform2f(uniforms.outlineRadius, outlineRadii[0], outlineRadii[1]);
+            std::copy(std::begin(outlineRadii), std::end(outlineRadii),
+                      std::begin(cached.outlineRadii));
+        }
+        cached.outlineUploaded = true;
+    }
+    uniforms.uploaded = true;
+    cached.activeStateUploaded = true;
 }
 
 void EglRenderer::drawRoundedOutline(const RoundedShape &shape, const Color &color, double widthPx)

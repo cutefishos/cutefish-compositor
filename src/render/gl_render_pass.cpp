@@ -25,8 +25,10 @@ namespace {
 class ScopedGlState
 {
 public:
-    explicit ScopedGlState(const EglContext &context)
+    ScopedGlState(const EglContext &context, std::array<int, 4> &trackedViewport)
         : es3(context.glVersion().starts_with("OpenGL ES 3"))
+        , m_trackedViewport(trackedViewport)
+        , m_savedTrackedViewport(trackedViewport)
     {
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
         if (es3) {
@@ -46,6 +48,7 @@ public:
         if (es3)
             glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        m_trackedViewport = m_savedTrackedViewport;
         glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         scissored ? glEnable(GL_SCISSOR_TEST) : glDisable(GL_SCISSOR_TEST);
     }
@@ -55,6 +58,8 @@ public:
 
 private:
     bool es3;
+    std::array<int, 4> &m_trackedViewport;
+    std::array<int, 4> m_savedTrackedViewport;
     GLint framebuffer = 0, readFramebuffer = 0, viewport[4] = {}, scissor[4] = {};
     bool scissored = false;
 };
@@ -211,6 +216,12 @@ base::Rect BackdropSource::framebufferRect(const base::Rect &rect) const
                  turned.height());
 }
 
+void GlRenderPass::setGlViewport(int x, int y, int width, int height)
+{
+    m_glViewport = {x, y, width, height};
+    glViewport(x, y, width, height);
+}
+
 std::vector<BackdropSource> GlRenderPass::backdropSources(double scale, uint32_t transform) const
 {
     auto sources = m_sources;
@@ -253,8 +264,8 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
                                                               : context.nativeContentRect;
     m_viewport = content.size();
     m_offset = context.logicalViewport.topLeft();
-    glViewport(content.x(), size.height() - content.y() - content.height(), content.width(),
-               content.height());
+    setGlViewport(content.x(), size.height() - content.y() - content.height(), content.width(),
+                  content.height());
     glDisable(GL_SCISSOR_TEST);
     renderer.capturing = true;
     renderer.clear({0, 0, 0, 0});
@@ -267,7 +278,7 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
 ui::Bitmap GlRenderPass::captureImage(Renderer &renderer, const OutputRenderContext &context,
                                       const base::Size &size, const std::function<void()> &paint)
 {
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     RendererState rendererState(renderer);
     ui::Bitmap image(size, ui::Bitmap::Format::Rgba8888Premultiplied);
     if (image.isNull())
@@ -292,7 +303,7 @@ std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
 {
     if (!m_context->glVersion().starts_with("OpenGL ES 3"))
         return nullptr;
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     RendererState rendererState(renderer);
     auto texture = captureTexture(renderer, context, size, paint);
     if (!texture)
@@ -321,7 +332,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
                                   const base::Size &size, EGLImageKHR image,
                                   const std::function<void()> &paint)
 {
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     RendererState rendererState(renderer);
     auto imageTargetTexture = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
             eglGetProcAddress("glEGLImageTargetTexture2DOES"));
@@ -358,7 +369,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
             m_offset = base::PointF();
             // The client reuses its buffers, so every pixel has to be written.
             m_blendMode = BlendMode::Copy;
-            glViewport(0, 0, size.width(), size.height());
+            setGlViewport(0, 0, size.width(), size.height());
             glDisable(GL_SCISSOR_TEST);
             texture->inverted = false;
             renderer.drawTexture(texture.get(), base::Rect(base::Point(), size));
@@ -375,7 +386,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     RendererState rendererState(renderer);
     if (size.isEmpty())
         return {};
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     const GLint limit = maxTextureSize();
     if (size.width() > limit || size.height() > limit)
         return {};
@@ -403,7 +414,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     renderer.Renderer::setOutputContext(context);
     m_viewport = size;
     m_offset = base::PointF();
-    glViewport(0, 0, size.width(), size.height());
+    setGlViewport(0, 0, size.width(), size.height());
     glDisable(GL_SCISSOR_TEST);
     renderer.clear({0, 0, 0, 0});
     paint();
@@ -421,7 +432,7 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     RendererState rendererState(renderer);
     if (bounds.isEmpty())
         return false;
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     // Device pixels from the viewport's origin, which may fall inside a pixel
     // at a fractional scale.
     const base::PointF origin = renderer.outputContext().logicalViewport.topLeft();
@@ -485,7 +496,7 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     renderer.Renderer::setOutputContext(context);
     m_viewport = allocation;
     m_offset = origin + base::PointF(coverage.topLeft()) / renderer.rasterScale();
-    glViewport(0, 0, allocation.width(), allocation.height());
+    setGlViewport(0, 0, allocation.width(), allocation.height());
     if (scissor.isEmpty()) {
         glDisable(GL_SCISSOR_TEST);
     } else {
