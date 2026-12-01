@@ -21,6 +21,31 @@ namespace {
 constexpr size_t kScratchKeep = 1 << 20;
 
 GlTexture *s_firstTexture = nullptr;
+
+bool uploadSeparateRects(const base::Region &damage)
+{
+    const size_t count = damage.rectCount();
+    if (count <= 16)
+        return true;
+    // Keep the number of GL calls bounded. Beyond the usual 16 rectangles,
+    // split only when a single upload would copy mostly untouched texels.
+    constexpr size_t kMaxSparseRects = 64;
+    constexpr int64_t kTexelsPerExtraCall = 8192; // 32 KiB of RGBA
+    if (count > kMaxSparseRects)
+        return false;
+    const int64_t box = damage.boundingRect().area();
+    const int64_t callCost = int64_t(count - 1) * kTexelsPerExtraCall;
+    const int64_t limit = std::min(box / 8, box - callCost);
+    if (limit <= 0)
+        return false;
+    int64_t changed = 0;
+    for (const auto &rect : damage) {
+        changed += rect.area(); // Region rectangles do not overlap.
+        if (changed > limit)
+            return false;
+    }
+    return true;
+}
 } // namespace
 
 GlTexture::GlTexture(uint32_t name, const base::Size &size, PixelFormat format, uint32_t target,
@@ -184,8 +209,7 @@ bool GlTextureUploader::update(Texture *texture, const uint8_t *pixels, int stri
         return true;
 
     glBindTexture(GL_TEXTURE_2D, glTexture->name());
-    // A few rectangles go one by one; past that, calls cost more than bytes.
-    if (changed.rectCount() <= 16) {
+    if (uploadSeparateRects(changed)) {
         for (const base::Rect &rect : changed)
             uploadPixels(glTexture->size(), rect, pixels, stride, /*create=*/false);
     } else {
