@@ -267,7 +267,9 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
     const auto &models = outputModels;
     DisplayIdentity identity;
     identity.rememberPersistentKeys(DisplayPreferences().persistentKeys());
-    const auto snapshot = discover(backend, models, compositorInstanceId, 1, identity);
+    const uint64_t generation = displayManager.hardware()
+            ? displayManager.hardware()->topologyGeneration + 1 : 1;
+    const auto snapshot = discover(backend, models, compositorInstanceId, generation, identity);
     if (!displayManager.installHardware(snapshot))
         return;
 
@@ -291,7 +293,7 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
     }
     cutefish::display::AppliedConfiguration applied;
     applied.compositorInstanceId = compositorInstanceId;
-    applied.topologyGeneration = 1;
+    applied.topologyGeneration = generation;
     applied.revision = displayManager.applied() ? displayManager.applied()->revision + 1 : 1;
     applied.physicalDisplays = displayManager.hardware()->displays;
     applied.logicalDisplays = std::move(logicalDisplays);

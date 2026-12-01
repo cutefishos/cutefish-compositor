@@ -31,6 +31,8 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 find_package(CutefishToolkit REQUIRED)
+add_subdirectory(crystal-glass)
+pkg_check_modules(PipeWire REQUIRED IMPORTED_TARGET libpipewire-0.3 libspa-0.2)
 pkg_check_modules(TitleText REQUIRED IMPORTED_TARGET harfbuzz freetype2 fontconfig icu-uc icu-i18n)
 pkg_check_modules(WaylandServer REQUIRED IMPORTED_TARGET wayland-server>=1.23)
 pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)
@@ -940,6 +942,7 @@ set_target_properties(cutefish-wayland-globals PROPERTIES POSITION_INDEPENDENT_C
 
 add_executable(cutefish-compositor
     src/main.cpp
+    src/core/remote_desktop.cpp
     src/core/compositor_options.cpp
     src/core/compositor_options.h
     src/core/computer_control_environment.cpp
@@ -960,6 +963,7 @@ target_link_libraries(cutefish-compositor
             cutefish-keyboard-settings cutefish-accelerators)
 
 pkg_check_modules(WaylandCaptureClient REQUIRED IMPORTED_TARGET wayland-client)
+target_link_libraries(cutefish-compositor PRIVATE PkgConfig::WaylandCaptureClient)
 add_executable(cutefish-screenshot src/tools/screenshot.cpp)
 target_link_libraries(cutefish-screenshot PRIVATE PkgConfig::WaylandCaptureClient Cutefish::ToolkitBase)
 
@@ -1019,3 +1023,8 @@ include(src/shell/components.cmake)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+
+# Crystal Glass and architecture-independent PipeWire/SPA include paths.
+target_link_libraries(cutefish-wm PUBLIC cutefish-crystal-glass)
+target_link_libraries(cutefish-shell PRIVATE PkgConfig::PipeWire)
+target_link_libraries(cutefish-compositor PRIVATE cutefish-crystal-glass)

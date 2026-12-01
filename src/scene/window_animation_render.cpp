@@ -43,7 +43,7 @@ void recordPresentation(render::Renderer &renderer, const Node &node)
     if (!node.isVisible())
         return;
     if (const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
-        surface && surface->texture() && surface->alpha() > 0
+        surface && surface->texture() && surface->contentAlpha() > 0
         && !node.absoluteGeometry().isEmpty())
         renderer.recordPresentation(surface->presentationContent(), node.absoluteGeometry());
     for (const Node *child : node.children())

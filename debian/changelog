@@ -1,0 +1,51 @@
+cutefish-compositor (1.0-1+crystalglass.9) unstable; urgency=medium
+
+  * Integrate native Crystal Glass, settings and Webtop remote output in the fork.
+  * Port selective RGB rendering to the split EGL drawing implementation.
+  * Preserve upstream cross-fades, Selkies clipboard access and Wayland features.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Tue, 01 Dec 2026 12:00:00 +0100
+
+cutefish-compositor (1.0-1+crystalglass.8) unstable; urgency=medium
+
+  * Allow the Webtop Selkies clipboard broker in the nested Wayland session.
+  * Restrict this permission to the same-user Selkies launcher in Webtop mode.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 23:30:00 +0100
+
+cutefish-compositor (1.0-1+crystalglass.7) unstable; urgency=medium
+
+  * Restore the pre-YouTube compositor and three-switch settings application.
+  * Remove the browser extension, native host, DOM masks and text reconstruction.
+  * Preserve visual preferences while ignoring the retired browser switch.
+  * Keep selective grey backgrounds and the close/minimize correction.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 23:00:00 +0100
+
+cutefish-compositor (1.0-1+crystalglass.4) unstable; urgency=medium
+
+  * Remove the corner-colour veto for neutral backgrounds while protecting detail.
+  * Distinguish YUV media from RGB EGLImage application textures.
+  * Keep separate YUV media opaque and retain colour/detail protection.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 20:00:00 +0100
+
+cutefish-compositor (1.0-1+crystalglass.3) unstable; urgency=medium
+
+  * Add optional selective background transparency with conservative media protection.
+  * Keep client and animation opacity, damage and surface classification consistent.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 19:00:00 +0100
+
+cutefish-compositor (1.0-1+crystalglass.2) unstable; urgency=medium
+
+  * Give the settings header a full-width input area so close and minimize work.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 18:00:00 +0100
+
+cutefish-compositor (1.0-1+crystalglass.1) unstable; urgency=medium
+
+  * Build upstream 1c0a077 with Selkies remote output and Crystal Glass.
+  * Include the native Crystal Glass Settings application and D-Bus interface.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 12:00:00 +0100

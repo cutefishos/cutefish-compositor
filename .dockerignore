@@ -1,0 +1,13 @@
+.git
+.work
+build
+build-*
+dist
+.env
+*.deb
+*.buildinfo
+*.changes
+**/__pycache__
+Dockerfile*
+.github
+*.log

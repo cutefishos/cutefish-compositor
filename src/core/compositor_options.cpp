@@ -5,6 +5,7 @@
 #include "core/compositor_options.h"
 
 #include <fcntl.h>
+#include <cstdlib>
 
 #include "base/command_line.h"
 #include "base/strings.h"
@@ -95,7 +96,9 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
         options.readyFd = *fd;
     }
 
-    options.noDrm = parser.isSet("no-drm");
+    options.remote = std::getenv("CUTEFISH_WEBTOP") && std::string(std::getenv("CUTEFISH_WEBTOP")) == "1";
+    options.noDrm = options.remote || parser.isSet("no-drm");
+    if (options.remote) options.xwaylandSoftware = true;
     if (options.noDrm) {
         const auto count = base::strings::toNumber<int>(parser.value("headless-outputs"));
         if (!count || *count < 1 || *count > 16) {
@@ -120,7 +123,7 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     options.displayConfigService = parser.value("display-config-service");
 #ifdef CUTEFISH_ENABLE_XWAYLAND
     options.xwayland = !parser.isSet("no-xwayland");
-    options.xwaylandSoftware = parser.isSet("xwayland-shm");
+    options.xwaylandSoftware = options.remote || parser.isSet("xwayland-shm");
 #else
     options.xwayland = false;
 #endif

@@ -45,6 +45,7 @@ public:
     // `format` is the DRM fourcc of the GBM surfaces; the EGL config is matched
     // through EGL_NATIVE_VISUAL_ID.
     static std::unique_ptr<EglRenderer> create(gbm_device *device, uint32_t format);
+    static std::unique_ptr<EglRenderer> createSurfaceless();
 
     std::unique_ptr<EglRenderTarget> createTarget(gbm_surface *surface, const base::Size &size);
 
@@ -193,9 +194,12 @@ private:
         GLint alpha = -1;
         GLint swizzle = -1;
         GLint hasAlpha = -1;
+        GLint crystalBackgroundOpacity = -1;
+        GLint crystalTexel = -1;
         float lastAlpha = -1;
         float lastSwizzle = -1;
         float lastHasAlpha = -1;
+        float lastCrystalBackgroundOpacity = -1;
     };
     struct CrossFadeUniforms {
         GLint fromTexture = -1;

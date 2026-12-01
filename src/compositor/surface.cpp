@@ -681,8 +681,13 @@ void Surface::applyCachedState()
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
     }
-    if (m_node)
-        m_node->notifyDamage(damageRegion());
+    if (m_node) {
+        // Neighbour sampling in the selective filter affects surrounding pixels.
+        if (m_node->selectiveGlass() && !damageRegion().isEmpty())
+            m_node->notifyChanged();
+        else
+            m_node->notifyDamage(damageRegion());
+    }
     if (m_compositor && m_node && m_node->isEffectivelyVisible())
         m_compositor->scheduleRepaint();
 }

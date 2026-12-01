@@ -100,6 +100,18 @@ bool XkbTracker::updateKeyboardLayoutInternal(const xkb_rule_names *names)
     return true;
 }
 
+bool XkbTracker::updateRemoteKeymap(const std::string &text)
+{
+    std::unique_ptr<xkb_keymap, KeymapDeleter> keymap(xkb_keymap_new_from_string(
+            m_context.get(), text.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS));
+    if (!keymap) return false;
+    std::unique_ptr<xkb_state, StateDeleter> state(xkb_state_new(keymap.get()));
+    if (!state) return false;
+    m_keymap = std::move(keymap);
+    m_state = std::move(state);
+    return true;
+}
+
 void XkbTracker::updateKey(uint32_t evdevCode, bool pressed)
 {
     if (!m_state)

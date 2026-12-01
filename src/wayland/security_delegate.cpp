@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -58,6 +59,29 @@ bool runsOneOf(const wl_client *client, const std::vector<std::string> &executab
     return uid == getuid() && runsOneOf(pid, executables);
 }
 
+
+// Selkies owns the browser clipboard in Webtop. Trust its launcher only, not
+// arbitrary programs using the same Python interpreter.
+bool isWebtopClipboardBroker(const wl_client *client)
+{
+    const char *webtop = std::getenv("CUTEFISH_WEBTOP");
+    if (!webtop || std::string(webtop) != "1")
+        return false;
+    pid_t pid = 0;
+    uid_t uid = 0;
+    gid_t gid = 0;
+    wl_client_get_credentials(const_cast<wl_client *>(client), &pid, &uid, &gid);
+    static const auto interpreters = canonicalPaths({"/lsiopy/bin/python3"});
+    if (uid != getuid() || !runsOneOf(pid, interpreters))
+        return false;
+    std::ifstream command("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
+    std::string interpreter, script;
+    if (!std::getline(command, interpreter, '\0') || !std::getline(command, script, '\0'))
+        return false;
+    const auto launcher = canonicalPath("/lsiopy/bin/selkies");
+    return !launcher.empty() && canonicalPath(script) == launcher;
+}
+
 } // namespace
 
 ExecutableSecurityDelegate::ExecutableSecurityDelegate(
@@ -77,7 +101,7 @@ ExecutableSecurityDelegate::ExecutableSecurityDelegate(
 
 bool ExecutableSecurityDelegate::canManageClipboard(const wl_client *client) const
 {
-    return runsOneOf(client, m_clipboardClients);
+    return runsOneOf(client, m_clipboardClients) || isWebtopClipboardBroker(client);
 }
 
 bool ExecutableSecurityDelegate::canCaptureOutputs(const wl_client *client) const

@@ -1,0 +1,6 @@
+# Sourced by Debian's /usr/bin/chromium for desktop and terminal launches.
+# This container cannot create Chromium's sandbox namespaces. Keep the
+# workaround scoped to Chromium rather than granting Docker more privileges.
+# Keep precise Wayland scrolling in surface pixels: Chromium otherwise applies
+# its legacy 12x axis conversion to the pixel-based events sent by Selkies.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --no-first-run --enable-features=WaylandUnscaledTouchpadScrolling:scroll_scaling_factor/1.0"

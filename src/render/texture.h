@@ -41,6 +41,8 @@ public:
 
     // Set by whoever filled it when every texel is opaque.
     bool contentOpaque = false;
+    // YUV DMA-BUFs are media, unlike external RGB application buffers.
+    bool videoContent = false;
     // A string literal, for the debug service's memory report.
     const char *label = nullptr;
 };

@@ -374,7 +374,7 @@ void CompositorShell::initKeyboard()
         return m_seat.setKeyboardLayout(name);
     });
 
-    if (!m_options.noDrm && !m_options.login)
+    if ((!m_options.noDrm || m_options.remote) && !m_options.login)
         m_keyboardSettings.registerService();
 }
 
@@ -554,6 +554,10 @@ bool CompositorShell::init()
     m_authUi.setPointerLocator([this] {
         return m_seat.cursorPosition();
     });
+    m_crystalService = std::make_unique<crystal::Service>();
+    if (!m_crystalService->publish()) {
+        CF_WARNING(cfWayland) << "Cannot publish Crystal Glass session service";
+    }
     m_screenSaver.registerService();
     if (!m_options.noDrm && !m_options.login)
         m_sleepLock.start();
@@ -589,6 +593,7 @@ bool CompositorShell::init()
                 m_windowManager.overview());
         // A frame drawn ahead keeps the overview's first frame after idle on time.
         m_gestureHandler->setWarmUp([this] {
+            if (!m_backend) return;
             m_backend->expectAnimation();
             for (const auto &output : m_backend->allOutputs())
                 output->warmUp();
@@ -620,6 +625,7 @@ bool CompositorShell::init()
             m_windowDebugService->setInputGate("/etc/cutefish/window-debug-input");
         m_windowDebugService->setOutputStats([this] {
             std::vector<std::string> lines;
+            if (m_remote) lines.push_back(m_remote->statsLine());
             if (m_backend) {
                 for (const auto &output : m_backend->allOutputs())
                     lines.push_back(output->statsLine());
@@ -785,7 +791,7 @@ void CompositorShell::initShell()
                 usage->applicationsChanged.connect([controlCenter] { controlCenter->deviceUsersChanged(); }));
     }
     bar->addPanels(notifications);
-    if (!m_options.noDrm) {
+    if (!m_options.noDrm || m_options.remote) {
         osd->registerService();
         dockService->registerService();
         clipboard->history().registerService();
@@ -1108,8 +1114,20 @@ bool CompositorShell::initHeadless()
             std::make_unique<backend::HeadlessBackend>(&m_compositor, m_options.headlessOutputs);
     m_backendSubscriptions.push_back(m_headless->aboutToPresent.connect([this] {
         m_sessionController.notifyFramePresented();
+        if (m_remote) m_remote->tick();
     }));
     m_additionalOutputModels = m_headless->createOutputs(&m_outputModel);
+    if (m_options.remote) {
+        m_inputManager.setBounds(backend::HeadlessBackend::outputSize());
+        m_remote = std::make_unique<RemoteDesktop>(m_compositor, m_scene, m_inputManager);
+        if (!m_remote->init()) return false;
+        m_remote->resized = [this](const base::Size &size) {
+            m_outputModel.pixelSize = size;
+            m_inputManager.setBounds(size);
+            applyScale();
+            m_sessionController.setOutputs({{"Cutefish-1", base::Rect(size)}});
+        };
+    }
     m_headless->startClock();
 
     for (auto *model : outputModels()) {
@@ -1215,6 +1233,7 @@ bool CompositorShell::initDrm()
 
 bool CompositorShell::initDisplay()
 {
+    if (m_options.remote) return true;
     if (!m_displayManager.hardware() || !m_displayManager.applied())
         return true;
 
@@ -1341,6 +1360,8 @@ bool CompositorShell::notifyReady()
 
 CompositorShell::~CompositorShell()
 {
+    if (m_headless) m_headless.reset();
+    if (m_remote) m_remote->stop();
     m_decorationTheme.removeObserver(this);
     m_seat.removeObserver(this);
     // Input stops before the clients do: a pointer or keyboard must not be
@@ -1411,6 +1432,7 @@ CompositorShell::~CompositorShell()
     // Outside the scene, so released by hand: a texture outliving the backend
     // keeps its EGL display up while the GBM device under it is destroyed.
     m_decorationTheme.clearTextures();
+    m_remote.reset();
     m_backend.reset();
     m_session.reset();
 }

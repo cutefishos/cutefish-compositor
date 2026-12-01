@@ -62,6 +62,24 @@ bool drmFormatHasAlpha(uint32_t format)
 
 } // namespace
 
+bool isYuvVideoFormat(uint32_t format)
+{
+    switch (format) {
+    case DRM_FORMAT_NV12: case DRM_FORMAT_NV21:
+    case DRM_FORMAT_NV16: case DRM_FORMAT_NV61:
+    case DRM_FORMAT_NV24: case DRM_FORMAT_NV42:
+    case DRM_FORMAT_P010: case DRM_FORMAT_P012: case DRM_FORMAT_P016:
+    case DRM_FORMAT_YUYV: case DRM_FORMAT_YVYU:
+    case DRM_FORMAT_UYVY: case DRM_FORMAT_VYUY: case DRM_FORMAT_AYUV:
+    case DRM_FORMAT_YUV420: case DRM_FORMAT_YVU420:
+    case DRM_FORMAT_YUV422: case DRM_FORMAT_YVU422:
+    case DRM_FORMAT_YUV444: case DRM_FORMAT_YVU444:
+        return true;
+    default:
+        return false;
+    }
+}
+
 EglImageTexture::EglImageTexture(std::shared_ptr<EglContext> context, EGLImageKHR image,
                                  uint32_t name, const base::Size &size, PixelFormat format)
     : GlTexture(name, size, format, GL_TEXTURE_EXTERNAL_OES, std::move(context))
@@ -240,6 +258,7 @@ std::shared_ptr<Texture> EglDmaBufImporter::import(const DmaBufAttributes &attri
     auto texture =
             std::make_shared<EglImageTexture>(m_context, image, name, attributes.size, format);
     texture->inverted = attributes.yInvert;
+    texture->videoContent = isYuvVideoFormat(attributes.format);
     return texture;
 }
 

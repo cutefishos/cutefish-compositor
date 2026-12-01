@@ -1,1 +1,10 @@
 build/
+
+.work/
+dist/
+__pycache__/
+*.deb
+*.buildinfo
+*.changes
+.env
+*.log

@@ -16,6 +16,8 @@
 #include "compositor/output.h"
 #include "core/compositor_options.h"
 #include "core/main_loop.h"
+#include "core/remote_desktop.h"
+#include "crystal-glass/settings.h"
 #include "cursor/cursor.h"
 #include "cursor/output_cursor_router.h"
 #include "cursor/preferences.h"
@@ -331,6 +333,8 @@ private:
     std::unique_ptr<xwayland::XwaylandServer> m_xwayland;
     std::unique_ptr<wayland::ShellControlChannel> m_shellControl;
     std::unique_ptr<backend::HeadlessBackend> m_headless;
+    std::unique_ptr<RemoteDesktop> m_remote;
+    std::unique_ptr<crystal::Service> m_crystalService;
 
     std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
     std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;

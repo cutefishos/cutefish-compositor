@@ -55,6 +55,7 @@ private:
     BufferDamageHistory m_damageHistory;
     OutputRenderContext m_damageContext;
     bool m_damageValid = false;
+    bool m_pbuffer = false;
     EGLDisplay m_display = EGL_NO_DISPLAY;
     EGLSurface m_surface = EGL_NO_SURFACE;
     gbm_surface *m_gbmSurface = nullptr;

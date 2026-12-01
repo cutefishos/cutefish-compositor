@@ -11,6 +11,8 @@
 struct gbm_device;
 
 namespace cutefish::render {
+bool isYuvVideoFormat(uint32_t format);
+
 class EglImageTexture : public GlTexture
 {
 public:

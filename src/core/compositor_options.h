@@ -20,6 +20,7 @@ struct CompositorOptions {
     std::string socketName;
     std::string drmDevice;
     bool noDrm = false;
+    bool remote = false;
     int headlessOutputs = 1;
     bool wmDemo = false;
     bool wmDemoScript = false;

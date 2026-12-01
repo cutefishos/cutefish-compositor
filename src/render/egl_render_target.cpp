@@ -50,7 +50,9 @@ std::unique_ptr<EglRenderTarget> EglRenderTarget::createPbuffer(EGLDisplay displ
     const EGLSurface surface = eglCreatePbufferSurface(display, config, attributes);
     if (surface == EGL_NO_SURFACE)
         return nullptr;
-    return std::make_unique<EglRenderTarget>(display, surface, nullptr, size);
+    auto target = std::make_unique<EglRenderTarget>(display, surface, nullptr, size);
+    target->m_pbuffer = true;
+    return target;
 }
 
 std::unique_ptr<EglRenderTarget> EglRenderTarget::create(EGLDisplay display, EGLConfig config,
@@ -90,8 +92,9 @@ base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std:
         m_damageHistory.reset();
     }
     m_damageContext = context;
-    EGLint age = 0;
-    if (m_bufferAge && !eglQuerySurface(m_display, eglSurface(), EGL_BUFFER_AGE_EXT, &age))
+    // A pbuffer is a single persistent image, rather than a GBM swap chain.
+    EGLint age = m_pbuffer ? 1 : 0;
+    if (!m_pbuffer && m_bufferAge && !eglQuerySurface(m_display, eglSurface(), EGL_BUFFER_AGE_EXT, &age))
         age = 0;
     m_frameDamage = physicalDamage(damage, context, size());
     if (!m_damageValid) {
@@ -101,7 +104,7 @@ base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std:
     // Repairing an old buffer must not turn unchanged content into future damage.
     base::Rect repaint = coverSamples(m_damageHistory.repair(m_frameDamage, age, full), samples,
                                  context, size());
-    if (m_setDamageRegion) {
+    if (!m_pbuffer && m_setDamageRegion) {
         EGLint rect[] = {repaint.x(), full.height() - repaint.y() - repaint.height(),
                          repaint.width(), repaint.height()};
         if (!m_setDamageRegion(m_display, eglSurface(), rect, 1)) {
@@ -120,6 +123,13 @@ base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std:
 bool EglRenderTarget::swap(EglSwapState &state)
 {
     glFlush();
+    if (m_pbuffer) {
+        // There is no display swap for the nested output. Keep unchanged pixels
+        // so the next frame can repaint only cursor, window or content damage.
+        m_damageHistory.presented(m_damagePrepared ? m_frameDamage : base::Rect(base::Point(), size()));
+        m_damageValid = true;
+        return true;
+    }
     bool ok = false;
     if (m_damagePrepared && m_swapBuffersWithDamage && state.damageEnabled()) {
         EGLint rect[] = {m_frameDamage.x(),

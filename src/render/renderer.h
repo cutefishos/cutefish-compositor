@@ -185,6 +185,8 @@ public:
 
     // Multiplies the opacity of every surface and colour drawn.
     float opacityScale = 1;
+    // Scoped by SurfaceNode; 1 bypasses selective background processing.
+    float crystalBackgroundOpacity = 1;
     // An opaque texture drawn at an opacity below 1 then replaces the pixels
     // under it, scaled, instead of blending.
     bool overwriteOpaque = false;

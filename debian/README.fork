@@ -1,0 +1,18 @@
+Procedencia del empaquetado
+==========================
+
+control, rules y copyright derivan del empaquetado oficial de Cutefish:
+https://github.com/cutefishos/packaging, revisión
+ d69937893119e4f6fbfb31ab9e38c25ce43cca45
+
+Se reutiliza la adaptación de webtop-cutefish-wayland (revisión 71e6e34),
+con gettext, Ninja, PipeWire/SPA y la aplicación nativa Crystal Glass Settings.
+Los cambios remotos, Crystal Glass y el portapapeles ya están integrados en
+src/ y crystal-glass/: este fork no aplica parches al compilar.
+
+Dockerfile.webtop compila el árbol local con dpkg-buildpackage. El paquete
+conserva el nombre cutefish-compositor y usa una revisión superior; dh_shlibdeps
+resuelve sus dependencias y tools/verify-package.sh comprueba los recursos.
+No se instala el paquete de depuración ni las herramientas de compilación en
+la imagen final. El Dockerfile original de webtop-cutefish-wayland sigue siendo
+independiente; este repositorio proporciona una imagen equivalente opcional.

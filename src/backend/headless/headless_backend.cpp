@@ -50,7 +50,7 @@ void HeadlessBackend::startClock()
         m_compositor->frameSubmitted(generation);
         m_compositor->frameDrawn(wayland::nowInMilliseconds(), generation);
     };
-    m_clock.start(std::chrono::milliseconds(16));
+    m_clock.start(std::chrono::nanoseconds(16666667));
 }
 
 } // namespace cutefish::backend

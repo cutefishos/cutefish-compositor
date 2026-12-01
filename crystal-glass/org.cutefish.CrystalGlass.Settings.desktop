@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Crystal Glass Settings
+Name[es]=Ajustes de Crystal Glass
+Comment=Configure native Wayland window transparency and glass
+Comment[es]=Configura el cristal y la transparencia de las ventanas Wayland
+Exec=cutefish-crystal-glass-settings
+Icon=crystal-glass
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupNotify=true

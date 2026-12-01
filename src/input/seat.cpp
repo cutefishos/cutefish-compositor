@@ -96,6 +96,19 @@ bool Seat::setKeyboardLayout(const std::string &name)
     return true;
 }
 
+bool Seat::setRemoteKeymap(const std::string &text)
+{
+    if (!m_xkbTracker->updateRemoteKeymap(text)) return false;
+    m_clientXkbTracker->updateRemoteKeymap(text);
+    for (const auto &[code, state] : m_pressedKeys) m_xkbTracker->updateKey(code, true);
+    for (const auto code : m_keyTranslator.deliveredKeys()) m_clientXkbTracker->updateKey(code, true);
+    for (SeatObserver *observer : std::vector<SeatObserver *>(m_observers)) {
+        if (std::find(m_observers.begin(), m_observers.end(), observer) != m_observers.end())
+            observer->onKeyboardLayoutUpdated();
+    }
+    return true;
+}
+
 void Seat::setKeyRepeatSettings(const KeyRepeatSettings &settings)
 {
     if (m_keyRepeatSettings == settings)

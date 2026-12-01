@@ -58,20 +58,28 @@ public:
     void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
                            const ui::Path &shape = {});
 
-    bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
+    void setForcedGlass(const base::Rect &rect, int radius, const render::GlassParams &glass,
+                        float opacity, bool backgroundOnly = false);
+    bool forcedGlass() const { return !m_forcedRect.isEmpty(); }
+    const SurfaceNode *forcedGlassOwner() const;
+    bool selectiveGlass() const {
+        const auto *owner = forcedGlassOwner();
+        return owner && owner->m_forcedBackgroundOnly;
+    }
+    bool hasBackgroundBlur() const { return !backgroundBlurRect().isEmpty(); }
     bool readsBackgroundBlur() const
     {
-        return hasBackgroundBlur() && !render::usesOpaqueBackdrop(m_glass);
+        return hasBackgroundBlur() && !render::usesOpaqueBackdrop(glass());
     }
-    base::Rect backgroundBlurRect() const { return m_blurRect; }
-    int backgroundBlurRadius() const { return m_blurRadius; }
-    const render::GlassParams &glass() const { return m_glass; }
-    const ui::Path &backgroundBlurShape() const { return m_blurShape; }
+    base::Rect backgroundBlurRect() const { return forcedGlass() ? m_forcedRect : m_blurRect; }
+    int backgroundBlurRadius() const { return forcedGlass() ? m_forcedRadius : m_blurRadius; }
+    const render::GlassParams &glass() const { return forcedGlass() ? m_forcedGlass : m_glass; }
+    const ui::Path &backgroundBlurShape() const { return forcedGlass() ? m_forcedShape : m_blurShape; }
 
     // Surface-local; drawn before this surface's own content.
     void setSubsurfaceBlur(const base::Rect &rect, int radius, const ui::Path &shape = {},
                            const render::GlassParams &fill = {});
-    bool hasSubsurfaceBlur() const { return !m_subsurfaceBlurRect.isEmpty(); }
+    bool hasSubsurfaceBlur() const { return !forcedGlassOwner() && !m_subsurfaceBlurRect.isEmpty(); }
     bool readsSubsurfaceBlur() const
     {
         return hasSubsurfaceBlur() && !render::usesOpaqueBackdrop(m_subsurfaceBlurFill);
@@ -86,7 +94,13 @@ public:
     void setHiddenWithWindow(bool hidden) { m_hiddenWithWindow = hidden; }
     bool isHiddenWithWindow() const { return m_hiddenWithWindow; }
 
-    float alpha() const { return m_alpha; }
+    float alpha() const {
+        const auto *owner = forcedGlassOwner();
+        return m_alpha * (owner ? owner->m_forcedOpacity : 1.0f);
+    }
+
+    // Maximum visible content opacity; alpha() is the minimum used for occlusion.
+    float contentAlpha() const { return selectiveGlass() ? m_alpha : alpha(); }
 
     void setAlpha(float alpha)
     {
@@ -101,7 +115,7 @@ public:
 
     void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
 
-    bool isOpaque() const { return m_opaque && !m_contentShape; }
+    bool isOpaque() const { return m_opaque && !m_contentShape && alpha() >= 1.0f; }
 
     void setContentShape(std::optional<base::Region> shape)
     {
@@ -124,7 +138,7 @@ public:
     {
         if (!m_texture)
             return Content::None;
-        return !hasBackgroundBlur() && isOpaque() && m_alpha >= 1.0f ? Content::Opaque
+        return !hasBackgroundBlur() && isOpaque() && alpha() >= 1.0f ? Content::Opaque
                                                                      : Content::Translucent;
     }
 
@@ -136,6 +150,12 @@ protected:
     void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
 
 private:
+    base::Rect m_forcedRect;
+    int m_forcedRadius = 0;
+    render::GlassParams m_forcedGlass;
+    ui::Path m_forcedShape;
+    float m_forcedOpacity = 1;
+    bool m_forcedBackgroundOnly = false;
     base::Rect m_subsurfaceBlurRect;
     int m_subsurfaceBlurRadius = 0;
     ui::Path m_subsurfaceBlurShape;

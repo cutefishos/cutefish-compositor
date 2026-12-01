@@ -81,6 +81,7 @@ public:
 
     // Keys held across the change stay held in the new state.
     bool setKeyboardLayout(const std::string &name);
+    bool setRemoteKeymap(const std::string &text);
 
     const KeyRepeatSettings &keyRepeatSettings() const { return m_keyRepeatSettings; }
 

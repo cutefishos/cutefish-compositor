@@ -7,6 +7,8 @@
 #include <algorithm>
 
 #include "compositor/surface.h"
+#include "crystal-glass/settings.h"
+#include "scene/surface_node.h"
 #include "decoration/window_visual_style.h"
 #include "ui/geometry_conversions.h"
 #include "wm/window.h"
@@ -16,6 +18,13 @@
 namespace cutefish::wm {
 
 namespace {
+
+bool crystalEligible(const Window &window)
+{
+    return !window.isPopup() && window.role() == WindowRole::Normal
+        && window.stateType() != WindowStateType::Fullscreen
+        && crystal::Settings::instance().eligible(window.applicationId());
+}
 
 void setShellOutlineColors(scene::WindowVisualState &state, const Window &window,
                            const decoration::WindowVisualStyle &style)
@@ -75,7 +84,7 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
         return state;
     }
     const auto *root = window.rootSurface();
-    if (!window.isDecorated() && root && !root->bodyShape().isEmpty()) {
+    if (!crystalEligible(window) && !window.isDecorated() && root && !root->bodyShape().isEmpty()) {
         const base::Point origin = state.surfaceOrigin;
         state.outlinePath = root->bodyShape().translated(origin.x(), origin.y());
         state.outlineShape = {ui::toBase(state.outlinePath.boundingRect()), 0};
@@ -90,7 +99,8 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
                                                      -exterior.bottom);
     state.clipContent = !exterior.isNull();
     if (isRoundedStateType(window.stateType())) {
-        state.shape.radius = style.radiusFor(state.shape.bounds.size().toSize());
+        state.shape.radius = crystalEligible(window) ? crystal::Settings::instance().radius()
+                : style.radiusFor(state.shape.bounds.size().toSize());
         state.clipContent = true;
         state.drawOutline = true;
         state.outlineWidthPx = style.outlineWidthPx;
@@ -113,6 +123,7 @@ WindowVisualController::WindowVisualController(Window *window)
     if (window->node())
         m_node = static_cast<scene::WindowVisualNode *>(
                 window->node()->addChild(std::make_unique<scene::WindowVisualNode>()));
+    m_crystalChanged = crystal::Settings::instance().changed.connect([this] { update(); });
     window->addObserver(this);
     update();
 }
@@ -124,6 +135,13 @@ WindowVisualController::~WindowVisualController()
 
 void WindowVisualController::update()
 {
+    if (auto *surface = m_window->rootSurface(); surface && surface->node()) {
+        auto &settings = crystal::Settings::instance();
+        surface->node()->setForcedGlass(crystalEligible(*m_window)
+                ? base::Rect(surface->contentSize()) : base::Rect(),
+                settings.radius(), settings.glass(), settings.opacity(),
+                settings.values()["backgroundOnly"].toBool());
+    }
     if (m_node)
         m_node->setState(evaluate(*m_window, m_window->manager()->visualStyle()));
 }

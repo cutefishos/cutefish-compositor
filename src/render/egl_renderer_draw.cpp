@@ -471,7 +471,9 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
     glBindTexture(glTexture->target(), glTexture->name());
     const bool hasAlpha = pixelFormatHasAlpha(glTexture->format()) && !glTexture->contentOpaque;
     // An XRGB buffer drawn whole shades to alpha 1; blending it only costs a read.
-    const bool opaque = !hasAlpha && (alpha >= 1 || overwriteOpaque)
+    // External RGB textures are whole applications as well as media.
+    const float backgroundOpacity = glTexture->videoContent ? 1.0f : crystalBackgroundOpacity;
+    const bool opaque = backgroundOpacity >= 1.0f && !hasAlpha && (alpha >= 1 || overwriteOpaque)
             && m_roundedClips.empty() && m_outlineWidth <= 0;
     // Scaled in the blend stage with alpha kept at 1: a blur reading alpha
     // below 1 lets the sharp backdrop through.
@@ -492,6 +494,12 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
         uniforms.lastHasAlpha = float(hasAlpha);
     }
 
+    if (backgroundOpacity != uniforms.lastCrystalBackgroundOpacity) {
+        glUniform1f(uniforms.crystalBackgroundOpacity, backgroundOpacity);
+        uniforms.lastCrystalBackgroundOpacity = backgroundOpacity;
+    }
+    glUniform2f(uniforms.crystalTexel, 1.0f / glTexture->size().width(),
+                1.0f / glTexture->size().height());
     const GLuint positionAttr = GlProgram::kPositionAttribute;
     const GLuint coordAttr = GlProgram::kTexCoordAttribute;
     glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices);

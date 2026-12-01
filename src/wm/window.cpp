@@ -148,6 +148,7 @@ Window::~Window()
     // The frame's node lives under m_node; drop it before the node goes.
     m_frame.reset();
     m_visual.reset();
+    if (m_rootSurface && m_rootSurface->node()) m_rootSurface->node()->setForcedGlass({}, 0, {}, 1);
     detachSurfaceNode();
     if (m_node) {
         scene::Node *node = m_node;
@@ -168,6 +169,7 @@ void Window::onSurfaceDestroying(compositor::Surface *surface)
         return;
     // The surface's node must leave this window's node before this object goes.
     m_rootSurface->removeSurfaceObserver(this);
+    if (m_rootSurface->node()) m_rootSurface->node()->setForcedGlass({}, 0, {}, 1);
     detachSurfaceNode();
     m_rootSurface = nullptr;
     m_manager->destroyWindow(this);

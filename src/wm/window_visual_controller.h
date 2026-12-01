@@ -5,6 +5,7 @@
 #pragma once
 
 #include "base/geometry.h"
+#include "base/signal.h"
 #include "scene/window_visual_node.h"
 #include "wm/window_observer.h"
 
@@ -30,6 +31,8 @@ public:
     // A no-op for null.
     static void refresh(Window* window);
 
+    void onWindowApplicationIdChanged(Window*) override { update(); }
+
     void onWindowBoundsChanged(Window*, const base::Rect&) override { update(); }
 
     void onWindowContentChanged(Window*) override { update(); }
@@ -51,6 +54,7 @@ public:
     void onWindowTransientParentChanged(Window* window, Window* oldParent) override;
 
 private:
+    base::Subscription m_crystalChanged;
     Window* m_window;
     scene::WindowVisualNode* m_node = nullptr;
 };

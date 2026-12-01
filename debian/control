@@ -1,0 +1,54 @@
+Source: cutefish-compositor
+Section: x11
+Priority: optional
+Maintainer: Reion Wong <reionwong@gmail.com>
+Build-Depends: cmake (>= 3.22),
+               debhelper-compat (= 13),
+               pkg-config,
+               ninja-build,
+               gettext,
+               cutefish-toolkit,
+               cutefish-framework,
+               libwayland-dev (>= 1.23),
+               libwayland-bin,
+               wayland-protocols (>= 1.39),
+               libseat-dev,
+               libdrm-dev,
+               libgbm-dev,
+               libegl-dev,
+               libgles-dev,
+               libxkbcommon-dev,
+               libinput-dev,
+               libudev-dev,
+               libpam0g-dev,
+               libpipewire-0.3-dev,
+               libspa-0.2-dev,
+               libsystemd-dev,
+               libharfbuzz-dev,
+               libfreetype-dev,
+               libfontconfig-dev,
+               libicu-dev,
+               libxcb1-dev,
+               libxcb-composite0-dev,
+               libxcb-xfixes0-dev,
+               libxcb-shape0-dev,
+               libxcb-sync-dev
+Standards-Version: 4.7.2
+Homepage: https://github.com/djmanri3/cutefish-compositor
+
+Package: cutefish-compositor
+Architecture: any
+Depends: cutefish-toolkit,
+         cutefish-framework,
+         ${misc:Depends},
+         ${shlibs:Depends}
+Recommends: appmenu-gtk3-module,
+            xwayland,
+            pipewire-bin
+Description: CutefishOS Wayland compositor and desktop shell
+ The Cutefish desktop's display server: DRM/KMS output, input, window
+ management, server-side decorations, animations and the lock screen, with
+ the menu bar, dock, launcher, notifications and screen capture built in.
+ X11 applications run through Xwayland when it is installed.
+
+# Crystal Glass Settings and its resources ship in cutefish-compositor.

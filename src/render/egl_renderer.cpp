@@ -59,6 +59,15 @@ std::unique_ptr<EglRenderer> EglRenderer::create(gbm_device *device, uint32_t fo
     return std::unique_ptr<EglRenderer>(new EglRenderer(std::move(context), device));
 }
 
+std::unique_ptr<EglRenderer> EglRenderer::createSurfaceless()
+{
+    auto context = EglContext::createSurfaceless();
+    if (!context) return nullptr;
+    auto renderer = std::unique_ptr<EglRenderer>(new EglRenderer(std::move(context)));
+    if (!renderer->initPrograms()) return nullptr;
+    return renderer;
+}
+
 std::unique_ptr<EglRenderTarget> EglRenderer::createTarget(gbm_surface *surface, const base::Size &size)
 {
     auto target = EglRenderTarget::create(m_context->display(), m_context->config(), surface, size);
@@ -141,6 +150,8 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
     uniforms.alpha = program.uniform("uAlpha");
     uniforms.swizzle = program.uniform("uSwizzle");
     uniforms.hasAlpha = program.uniform("uHasAlpha");
+    uniforms.crystalBackgroundOpacity = program.uniform("uCrystalBackgroundOpacity");
+    uniforms.crystalTexel = program.uniform("uCrystalTexel");
     // The sampler always reads unit 0.
     glUseProgram(program);
     glUniform1i(uniforms.texture, 0);

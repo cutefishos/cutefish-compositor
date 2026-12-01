@@ -1,0 +1,38 @@
+#!/usr/bin/with-contenv bash
+set -euo pipefail
+
+# Selkies' launcher only discovers wayland-* sockets. Cutefish owns a
+# separately named nested socket; wayland-1 belongs to Pixelflux itself.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-${HOME}/.XDG}"
+if [[ -S "${XDG_RUNTIME_DIR}/cutefish-0" ]]; then
+    export WAYLAND_DISPLAY=cutefish-0
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Cutefish
+fi
+
+prepare_apps() {
+    local entrypoint="${HOME}/proot-apps/ghcr.io_linuxserver_proot-apps_chrome/entrypoint"
+    # Chrome PA currently defaults to X11. Adapt its known launcher so menu,
+    # terminal and Selkies launches all use the nested Wayland session.
+    if [[ -f "$entrypoint" ]] && grep -Fq 'google-chrome --no-sandbox --test-type "$@"' "$entrypoint"; then
+        sed -i 's/google-chrome --no-sandbox --test-type "\$@"/google-chrome --no-sandbox --test-type --ozone-platform=wayland "\$@"/' "$entrypoint"
+    fi
+    if [[ -f "$entrypoint" ]] && grep -Fq 'google-chrome --no-sandbox --test-type --ozone-platform=wayland "$@"' "$entrypoint"; then
+        sed -i 's/google-chrome --no-sandbox --test-type --ozone-platform=wayland "\$@"/google-chrome --no-sandbox --test-type --ozone-platform=wayland --enable-features=WaylandUnscaledTouchpadScrolling:scroll_scaling_factor\/1.0 "\$@"/' "$entrypoint"
+    fi
+}
+prepare_apps
+if [[ "${1:-}" == prepare ]]; then
+    exit 0
+fi
+
+# Invoke the original implementation through bash so its with-contenv
+# shebang does not restore the outer compositor's environment.
+case "${1:-}" in
+    install|update)
+        /bin/bash /usr/local/libexec/selkies-proot-upstream "$@"
+        prepare_apps
+        ;;
+    *)
+        exec /bin/bash /usr/local/libexec/selkies-proot-upstream "$@"
+        ;;
+esac

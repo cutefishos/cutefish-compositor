@@ -36,6 +36,7 @@ public:
     // Everything after the first '-' is the variant; an empty name is the built-in default.
     // Returns false and keeps the previous keymap on failure; only Caps Lock and Num Lock carry over.
     bool updateKeyboardLayout(const std::string &name);
+    bool updateRemoteKeymap(const std::string &text);
 
     void updateKey(uint32_t evdevCode, bool pressed);
 

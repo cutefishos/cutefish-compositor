@@ -14,6 +14,31 @@ SurfaceNode::SurfaceNode(std::string name)
 
 SurfaceNode::~SurfaceNode() = default;
 
+const SurfaceNode *SurfaceNode::forcedGlassOwner() const
+{
+    // Subsurfaces (including Chromium's GPU content) inherit the material's
+    // opacity without painting another backdrop. New children need no scan.
+    for (const Node *node = this; node; node = node->parent())
+        if (const auto *surface = dynamic_cast<const SurfaceNode *>(node);
+            surface && surface->forcedGlass()) return surface;
+    return nullptr;
+}
+
+void SurfaceNode::setForcedGlass(const base::Rect &rect, int radius,
+                                 const render::GlassParams &glass, float opacity, bool backgroundOnly)
+{
+    if (m_forcedRect == rect && m_forcedRadius == radius && m_forcedGlass == glass
+        && m_forcedOpacity == opacity && m_forcedBackgroundOnly == backgroundOnly) return;
+    m_forcedRect = rect;
+    m_forcedRadius = radius;
+    m_forcedGlass = glass;
+    m_forcedOpacity = opacity;
+    m_forcedBackgroundOnly = backgroundOnly;
+    // The scene damage planner observes this revision, invalidates the backdrop
+    // cache and damages the previous and new paint bounds, even with idle clients.
+    notifyChanged();
+}
+
 void SurfaceNode::setTexture(std::shared_ptr<render::Texture> texture)
 {
     const bool mappingChanged = bool(m_texture) != bool(texture);
@@ -87,13 +112,20 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
     if (!m_texture || absoluteGeometry.isEmpty() || (isPromotedToOverlay() && !renderer.capturing))
         return;
     if (!renderer.drawsInto(absoluteGeometry)) {
-        if (m_alpha > 0)
+        if (contentAlpha() > 0)
             renderer.recordPresentation(m_presentationContent, absoluteGeometry);
         return;
     }
     // The wait is queued on the GPU, so composition does not block.
     renderer.waitFence(m_acquireFence);
-    const float alpha = m_alpha * renderer.opacityScale;
+    const auto *owner = forcedGlassOwner();
+    const float savedBackgroundOpacity = renderer.crystalBackgroundOpacity;
+    const bool selective = selectiveGlass();
+    renderer.crystalBackgroundOpacity = selective ? owner->m_forcedOpacity : 1.0f;
+    // alpha() remains the conservative opacity for occlusion and scanout.
+    // In selective mode the shader applies the Crystal factor per pixel;
+    // client opacity and animation opacity still affect the whole surface.
+    const float alpha = contentAlpha() * renderer.opacityScale;
     if (m_contentShape) {
         const auto region = *m_contentShape & base::Region(base::Rect(base::Point(), absoluteGeometry.size()));
         for (const auto &rect : region) {
@@ -104,7 +136,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
     } else {
         renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
     }
-    if (m_alpha > 0)
+    renderer.crystalBackgroundOpacity = savedBackgroundOpacity;
+    if (contentAlpha() > 0)
         renderer.recordPresentation(m_presentationContent, absoluteGeometry);
 }
 
@@ -115,8 +148,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
         return;
     if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
         return;
-    renderer.drawBackgroundBlur(m_blurRect.translated(absoluteGeometry.topLeft()), m_blurRadius, absoluteGeometry,
-                                m_glass, m_blurShape.translated(absoluteGeometry.x(), absoluteGeometry.y()),
+    renderer.drawBackgroundBlur(backgroundBlurRect().translated(absoluteGeometry.topLeft()), backgroundBlurRadius(), absoluteGeometry,
+                                glass(), backgroundBlurShape().translated(absoluteGeometry.x(), absoluteGeometry.y()),
                                 damageId());
 }
 

@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<node name="/org/cutefish/CrystalGlass">
+  <interface name="org.cutefish.CrystalGlass">
+    <method name="GetSettings"><arg name="json" type="s" direction="out"/></method>
+    <method name="UpdateSettings"><arg name="json" type="s" direction="in"/><arg name="success" type="b" direction="out"/></method>
+    <method name="Reset"><arg name="success" type="b" direction="out"/></method>
+    <signal name="SettingsChanged"/>
+  </interface>
+</node>
