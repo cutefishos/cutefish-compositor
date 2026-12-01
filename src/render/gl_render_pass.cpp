@@ -171,7 +171,7 @@ public:
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previous);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, m_buffer);
         const size_t bytes = size_t(m_size.width()) * m_size.height() * 4;
-        ui::Bitmap image(m_size, ui::Bitmap::Format::Rgba8888Premultiplied);
+        ui::Bitmap image(m_size, ui::Bitmap::Format::Argb32Premultiplied);
         const void *pixels = image.isNull()
                 ? nullptr
                 : glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT);
@@ -180,8 +180,33 @@ public:
             glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         }
         glBindBuffer(GL_PIXEL_PACK_BUFFER, previous);
-        if (pixels)
-            m_image = image.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+        if (pixels) {
+            // Keep the contiguous PBO read: mappings may be uncached. Flip
+            // rows and swap red/blue in owned CPU memory, without extra images.
+            uint8_t *data = image.bits();
+            for (int y = 0; y < m_size.height() / 2; ++y) {
+                uint8_t *top = data + size_t(y) * image.stride();
+                uint8_t *bottom = data + size_t(m_size.height() - 1 - y) * image.stride();
+                for (int x = 0; x < m_size.width(); ++x) {
+                    const size_t i = size_t(x) * 4;
+                    const uint8_t r = top[i], g = top[i + 1], b = top[i + 2], a = top[i + 3];
+                    top[i] = bottom[i + 2];
+                    top[i + 1] = bottom[i + 1];
+                    top[i + 2] = bottom[i];
+                    top[i + 3] = bottom[i + 3];
+                    bottom[i] = b;
+                    bottom[i + 1] = g;
+                    bottom[i + 2] = r;
+                    bottom[i + 3] = a;
+                }
+            }
+            if (m_size.height() % 2) {
+                uint8_t *middle = data + size_t(m_size.height() / 2) * image.stride();
+                for (int x = 0; x < m_size.width(); ++x)
+                    std::swap(middle[size_t(x) * 4], middle[size_t(x) * 4 + 2]);
+            }
+            m_image = std::move(image);
+        }
         return m_image;
     }
 
