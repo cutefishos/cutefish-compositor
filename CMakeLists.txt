@@ -755,6 +755,7 @@ add_custom_command(OUTPUT "${CUTEFISH_SHADER_HEADER}"
 add_library(cutefish-render STATIC
     "${CUTEFISH_SHADER_HEADER}"
     src/render/egl_renderer.cpp
+    src/render/egl_renderer_draw.cpp
     src/render/egl_renderer.h
     src/render/egl_context.cpp
     src/render/egl_context.h
