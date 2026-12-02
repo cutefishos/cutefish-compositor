@@ -5,7 +5,6 @@
 #include "shell/notification/notification_centre.h"
 
 #include <algorithm>
-#include <cmath>
 #include <map>
 
 #include "base/i18n.h"
@@ -17,6 +16,7 @@
 #include "shell/shell_data.h"
 #include "shell/shell_host.h"
 #include "shell/shell_window.h"
+#include "toolkit/compositor_colors.h"
 #include "ui/application.h"
 #include "ui/embedded_window.h"
 #include "ui/keys.h"
@@ -24,17 +24,78 @@
 #include "ui/painter.h"
 #include "ui/scroll_view.h"
 #include "ui/theme.h"
-#include "toolkit/compositor_colors.h"
 
 using cutefish::i18n::tr;
-using cutefish::i18n::trn;
 
 namespace cutefish::shell {
 
 static ui::Color cardInkColor()
 {
-    return ui::Theme::current().secondBackground;
+    return ui::color(toolkit::CompositorColor::NotificationBannerSurface);
 }
+
+static render::GlassParams floatingGlass()
+{
+    const bool dark = ui::Theme::current().darkMode;
+    render::GlassParams glass = dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    glass.auraSpread = float(NotificationCentre::kAuraSpread);
+    if (dark) {
+        glass.auraTint[0] = 0.04f;
+        glass.auraTint[1] = 0.04f;
+        glass.auraTint[2] = 0.06f;
+        glass.auraTint[3] = 0.14f;
+    } else {
+        glass.auraTint[0] = 1.0f;
+        glass.auraTint[1] = 1.0f;
+        glass.auraTint[2] = 1.0f;
+        glass.auraTint[3] = 0.08f;
+    }
+    return glass;
+}
+
+static base::RectF viewWindowRect(const ui::View *view)
+{
+    const ui::RectF local = view->localRect();
+    const ui::PointF origin = view->mapToWindow({0, 0});
+    return base::RectF(origin.x, origin.y, local.width, local.height);
+}
+
+class NotificationCentre::EmptyCard : public ui::View
+{
+public:
+    explicit EmptyCard(std::string text)
+    {
+        m_label = addChild<ui::Label>(std::move(text));
+        m_label->setWeight(500);
+        m_label->setElide(ui::Label::Elide::None);
+    }
+
+    void setText(std::string text)
+    {
+        m_label->setText(std::move(text));
+        requestLayout();
+    }
+
+    ui::RectF visualRect() const override { return floatingGlassVisualRect(localRect(), 1.0); }
+
+protected:
+    void layout() override
+    {
+        m_label->setFontSize(ui::Theme::current().fontPointSize * 4 / 3);
+        m_label->setColor(ui::color(toolkit::CompositorColor::NotificationCentreEmptyText));
+        const ui::SizeF size = m_label->sizeHint();
+        m_label->setGeometry({(geometry().width - size.width) / 2, (geometry().height - size.height) / 2,
+                              size.width, size.height});
+    }
+
+    void paint(ui::Painter &painter) override
+    {
+        paintFloatingGlassChrome(painter, localRect(), kRadius, ui::themeCorners(), 1.0);
+    }
+
+private:
+    ui::Label *m_label = nullptr;
+};
 
 class NotificationCentre::List : public ui::View
 {
@@ -47,13 +108,14 @@ public:
             if (parent())
                 parent()->requestLayout();
             requestLayout();
+            m_centre->invalidateBackdrop();
         };
     }
 
     void setTargetBottom(double bottom) { m_bottom.setTarget(bottom, m_centre->m_motion); }
     double bottom() const { return m_bottom.value(); }
 
-    double heightForWidth(double) const override { return m_bottom.value() + ui::Theme::current().largeSpacing; }
+    double heightForWidth(double) const override { return m_bottom.value() + kShadowPad; }
     ui::SizeF sizeHint() const override { return {0, heightForWidth(0)}; }
 
 private:
@@ -72,42 +134,34 @@ public:
 protected:
     void layout() override
     {
-        const ui::Theme &theme = ui::Theme::current();
         const double width = geometry().width;
-        const double top = theme.largeSpacing;
+        const double top = kMargin;
         ClearButton *clear = m_centre->m_clear;
         const double clearWidth = clear->currentWidth();
-        const double clearX = width - kInset - clearWidth;
-        clear->setGeometry({clearX, top + (kHeaderHeight - clear->buttonHeight()) / 2, clearWidth,
-                            clear->buttonHeight()});
+        const double clearX = kCardX + kCardWidth - clearWidth;
+        clear->setGeometry({clearX, top, clearWidth, clear->buttonHeight()});
 
-        ui::Label *title = m_centre->m_title;
-        title->setFontSize(10.5 * 4 / 3);
-        const ui::SizeF size = title->sizeHint();
-        title->setGeometry({kInset, top + (kHeaderHeight - size.height) / 2,
-                            std::max(0.0, clearX - theme.largeSpacing - kInset), size.height});
+        GlassPill *title = m_centre->m_titlePill;
+        const double maxTitleWidth = std::max(0.0, clearX - 8.0 - kCardX);
+        title->setGeometry({kCardX, top, title->preferredWidth(maxTitleWidth), kPillHeight});
 
-        const double listTop = top + kHeaderHeight + theme.largeSpacing;
-        const ui::RectF list {0, listTop, width, std::max(0.0, geometry().height - listTop)};
+        const double scrollTop = top + kPillHeight;
+        const ui::RectF list {0, scrollTop, width, std::max(0.0, geometry().height - scrollTop)};
         m_centre->m_scroll->setGeometry(list);
 
-        ui::Label *empty = m_centre->m_empty;
-        empty->setFontSize(13.0 * 4 / 3);
-        empty->setColor(ui::color(toolkit::CompositorColor::NotificationCentreEmptyText));
-        const ui::SizeF emptySize = empty->sizeHint();
-        empty->setGeometry({list.x + (list.width - emptySize.width) / 2,
-                            list.y + (list.height - emptySize.height) / 2, emptySize.width, emptySize.height});
+        m_centre->m_empty->setGeometry({kCardX, top, double(kCardWidth), kEmptyHeight});
+        m_centre->invalidateBackdrop();
     }
 
     void paint(ui::Painter &) override
     {
         const uint64_t generation = ui::Theme::generation();
-        if (generation == m_theme)
-            return;
-        m_theme = generation;
-        m_centre->applyGlass();
-        for (Row *row : m_centre->m_rows)
-            row->card()->setSurfaceColor(cardInkColor());
+        if (generation != m_theme) {
+            m_theme = generation;
+            for (Row *row : m_centre->m_rows)
+                row->card()->setSurfaceColor(cardInkColor());
+        }
+        m_centre->syncBackdrop();
     }
 
 private:
@@ -173,10 +227,11 @@ NotificationCentre::Placement NotificationCentre::placementFor(ShellWindow *pare
         return placement;
     const base::Rect screen = output->bounds;
     const base::Rect area = m_shell->workArea(*output);
-    int x = position.x();
-    if (x + kWidth >= screen.x() + screen.width())
-        x = screen.x() + screen.width() - kWidth - kMargin;
-    placement.geometry = base::Rect(x, area.y() + kMargin, kWidth, area.height() - kMargin * 2);
+    int cardX = position.x();
+    if (cardX + kCardWidth + kMargin > screen.x() + screen.width())
+        cardX = screen.x() + screen.width() - kCardWidth - kMargin;
+    cardX = std::max(cardX, screen.x() + kShadowPad);
+    placement.geometry = base::Rect(cardX - kShadowPad, area.y(), kWidth, area.height());
     return placement;
 }
 
@@ -210,7 +265,8 @@ void NotificationCentre::open(ShellWindow *parent, const base::Point &position)
     m_history.updateTime();
     m_scroll->setScrollPosition({0, 0});
     m_window->show();
-    applyGlass();
+    relayout();
+    invalidateBackdrop();
     m_timeTimer.start();
     openChanged();
 }
@@ -248,7 +304,7 @@ void NotificationCentre::retranslate()
 {
     if (!m_window)
         return;
-    m_title->setText(tr("Notification Center"));
+    m_titlePill->setText(tr("Notification Center"));
     m_empty->setText(tr("No Notifications"));
     for (GroupHeader *header : m_headers)
         header->retranslate();
@@ -262,7 +318,7 @@ void NotificationCentre::destroyWindow()
     m_rows.clear();
     m_headers.clear();
     m_content = nullptr;
-    m_title = nullptr;
+    m_titlePill = nullptr;
     m_clear = nullptr;
     m_scroll = nullptr;
     m_list = nullptr;
@@ -288,34 +344,80 @@ void NotificationCentre::build(const Placement &placement)
 
     auto content = std::make_unique<Content>(this);
     m_content = content.get();
-    m_title = content->addChild<ui::Label>(tr("Notification Center"));
+    m_titlePill = content->addChild<GlassPill>(tr("Notification Center"));
     m_clear = content->addChild<ClearButton>(window, ClearButton::Kind::Clear);
+    m_clear->setFloatingGlass(true);
     m_clear->onClicked = [this] { dismissRows([](const Row &) { return true; }); };
-    m_clear->onWidthChanged = [this] { m_content->requestLayout(); };
+    m_clear->onWidthChanged = [this] {
+        m_content->requestLayout();
+        invalidateBackdrop();
+    };
     m_scroll = content->addChild<ui::ScrollView>();
     m_scroll->setElastic(false);
-    m_scroll->setBottomCornerRadius(kRadius);
+    m_scroll->onScrolled = [this] { invalidateBackdrop(); };
     m_list = m_scroll->setContent<List>(this, window);
-    m_empty = content->addChild<ui::Label>(tr("No Notifications"));
-    m_empty->setElide(ui::Label::Elide::None);
+    m_empty = content->addChild<EmptyCard>(tr("No Notifications"));
     m_window->setContentView(std::move(content));
     m_window->resize({double(m_geometry.width()), double(m_geometry.height())});
 
     m_window->onCloseRequested = [this] { close(); };
     m_window->addShortcut(0, ui::key::Escape, [this] { close(); });
-    m_window->onPointerPressed = [this](ui::PointF position, ui::MouseButton) { disarmClears(position); };
+    m_window->onPointerPressed = [this](ui::PointF position, ui::MouseButton button) {
+        if (disarmClears(position))
+            return;
+        if (button == ui::MouseButton::Left && !hitsFloatingElement(position))
+            close();
+    };
 
     resetRows();
 }
 
-void NotificationCentre::applyGlass()
+// Whatever moves the glass also repaints the window, whose paint syncs it once
+// per frame, in the commit that carries that frame.
+void NotificationCentre::invalidateBackdrop()
+{
+    m_backdropDirty = true;
+}
+
+void NotificationCentre::syncBackdrop()
 {
     ShellWindow *window = shellWindow();
-    if (!window)
+    if (!window || !m_content)
         return;
-    const bool dark = ui::Theme::current().darkMode;
-    window->setBackgroundBlur(base::Rect(0, 0, m_geometry.width(), m_geometry.height()), int(kRadius),
-                              dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6));
+    const render::GlassParams glass = floatingGlass();
+    if (!m_backdropDirty && glass == m_backdropGlass)
+        return;
+    m_backdropDirty = false;
+    m_backdropGlass = glass;
+
+    std::vector<render::BackdropItem> items;
+    if (m_liveCount == 0 && m_empty && m_empty->isVisible()) {
+        const base::RectF rect = viewWindowRect(m_empty);
+        if (!rect.isEmpty())
+            items.push_back({rect, kRadius, 1.0f, false, {}});
+    } else {
+        // The renderer gives an aura to the first items only; the title and
+        // Clear pills always show.
+        if (m_titlePill && m_titlePill->isVisible()) {
+            const base::RectF rect = viewWindowRect(m_titlePill);
+            if (!rect.isEmpty())
+                items.push_back({rect, rect.height() / 2.0, 1.0f, true, {}});
+        }
+        if (m_clear && m_clear->isVisible()) {
+            const base::RectF rect = viewWindowRect(m_clear);
+            if (!rect.isEmpty())
+                items.push_back({rect, rect.height() / 2.0, 1.0f, true, {}});
+        }
+        const base::RectF scrollClip = viewWindowRect(m_scroll);
+        if (!scrollClip.isEmpty()) {
+            for (auto it = m_rows.rbegin(); it != m_rows.rend(); ++it)
+                (*it)->appendBackdrop(items, scrollClip);
+            for (const GroupHeader *header : m_headers)
+                header->appendBackdrop(items, scrollClip);
+        }
+    }
+
+    window->setBackgroundBlurItems(items, glass);
 }
 
 NotificationCentre::Row *NotificationCentre::makeRow(int index)
@@ -406,6 +508,7 @@ void NotificationCentre::relayout()
         layoutPass();
     } while (m_layoutDirty && ++passes < 4);
     m_inLayout = false;
+    invalidateBackdrop();
 }
 
 void NotificationCentre::layoutPass()
@@ -422,7 +525,7 @@ void NotificationCentre::layoutPass()
     const double viewTop = m_scroll->scrollPosition().y;
     const double viewBottom = viewTop + m_scroll->geometry().height;
 
-    double y = 0;
+    double y = kListTopPad;
     std::map<std::string, bool> leads;
     std::set<std::string> headers;
     int liveTotal = 0;
@@ -480,10 +583,13 @@ void NotificationCentre::layoutPass()
     m_list->setTargetBottom(y);
     m_scroll->requestLayout();
     m_liveCount = liveTotal;
-    m_clear->setVisible(liveTotal > 0);
-    if (!m_clear->isVisible())
+    const bool hasItems = liveTotal > 0;
+    m_titlePill->setVisible(hasItems);
+    m_clear->setVisible(hasItems);
+    if (!hasItems)
         m_clear->reset();
-    m_empty->setVisible(liveTotal == 0);
+    m_scroll->setVisible(hasItems);
+    m_empty->setVisible(!hasItems);
 }
 
 NotificationCentre::GroupHeader *NotificationCentre::headerFor(const std::string &key)
@@ -581,16 +687,46 @@ void NotificationCentre::commitRemovals()
     m_expanded = std::move(groups);
 }
 
-void NotificationCentre::disarmClears(std::optional<ui::PointF> windowPoint)
+bool NotificationCentre::disarmClears(std::optional<ui::PointF> windowPoint)
 {
     if (!m_window)
-        return;
+        return false;
     const ui::PointF point = windowPoint.value_or(ui::PointF {-1e9, -1e9});
+    bool disarmed = false;
+    const bool clearWasArmed = m_clear->isArmed();
     m_clear->disarmUnless(point);
+    disarmed = disarmed || (clearWasArmed && !m_clear->isArmed());
     for (Row *row : m_rows)
-        row->disarmUnless(point);
+        disarmed = row->disarmUnless(point) || disarmed;
     for (GroupHeader *header : m_headers)
-        header->disarmUnless(point);
+        disarmed = header->disarmUnless(point) || disarmed;
+    return disarmed;
+}
+
+bool NotificationCentre::hitsFloatingElement(ui::PointF windowPoint) const
+{
+    if (m_liveCount == 0)
+        return m_empty && m_empty->isVisible()
+                && m_empty->localRect().contains(m_empty->mapFromWindow(windowPoint));
+    if (m_titlePill && m_titlePill->isVisible()
+        && m_titlePill->localRect().contains(m_titlePill->mapFromWindow(windowPoint)))
+        return true;
+    if (m_clear && m_clear->isVisible()
+        && m_clear->localRect().contains(m_clear->mapFromWindow(windowPoint)))
+        return true;
+    if (m_scroll && m_scroll->geometry().contains(windowPoint)) {
+        if (m_list->heightForWidth(kWidth) > m_scroll->geometry().height && windowPoint.x >= kCardX + kCardWidth)
+            return true;
+        for (const GroupHeader *header : m_headers) {
+            if (header->containsWindowPoint(windowPoint))
+                return true;
+        }
+        for (const Row *row : m_rows) {
+            if (row->containsWindowPoint(windowPoint))
+                return true;
+        }
+    }
+    return false;
 }
 
 } // namespace cutefish::shell

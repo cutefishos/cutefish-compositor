@@ -11,29 +11,18 @@
 #include "core/main_loop.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
-#include "ui/label.h"
+#include "toolkit/compositor_colors.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
-#include "toolkit/compositor_colors.h"
 
 using cutefish::i18n::tr;
 using cutefish::i18n::trn;
 
 namespace cutefish::shell {
 
-static ui::Color cardColor()
-{
-    return ui::color(toolkit::CompositorColor::NotificationCentreCard);
-}
-
 static ui::Color cardInkColor()
 {
-    return ui::Theme::current().secondBackground;
-}
-
-static double smallSpacing()
-{
-    return ui::Theme::current().smallSpacing;
+    return ui::color(toolkit::CompositorColor::NotificationBannerSurface);
 }
 
 // Whole device pixels while gliding, so text draws from its cached coverage.
@@ -50,6 +39,13 @@ static std::string moreText(int count)
     return trn("{n} more notification", "{n} more notifications", count);
 }
 
+static base::RectF viewWindowRect(const ui::View *view)
+{
+    const ui::RectF local = view->localRect();
+    const ui::PointF origin = view->mapToWindow({0, 0});
+    return base::RectF(origin.x, origin.y, local.width, local.height);
+}
+
 class NotificationCentre::Row::Content : public ui::View
 {
 public:
@@ -58,24 +54,45 @@ public:
     {
     }
 
+    ui::RectF visualRect() const override { return floatingGlassVisualRect(localRect(), 1.0); }
+
 protected:
     void paint(ui::Painter &painter) override
     {
         const double width = geometry().width;
         const double frame = m_row->frameHeight();
-        const ui::RoundedShape shape {kRadius, 0, ui::themeCorners()};
-        for (int index = 0; index < 2; ++index) {
+        if (width <= 0 || frame <= 0)
+            return;
+        const bool dark = ui::Theme::current().darkMode;
+
+        // Stacked peek cards behind the lead card, back to front.
+        for (int index = 1; index >= 0; --index) {
             const double opacity = m_row->peekOpacity(index);
-            if (opacity <= 0)
+            if (opacity <= 0.001)
                 continue;
             const int level = index + 1;
-            const double x = level * ui::Theme::current().largeSpacing;
-            const ui::RectF strip {x, frame + index * kPeekStep, width - x * 2, kPeekStep};
+            const double inset = level * 10.0;
+            const double peekBottom = frame + level * kPeekStep;
+            const double peekHeight = std::min(frame, 48.0);
+            const double peekRadius = std::max(8.0, kRadius - level * 2.0);
+            const ui::RectF peekRect {inset, peekBottom - peekHeight, std::max(0.0, width - inset * 2), peekHeight};
+            const ui::RectF stripClip {-24.0, frame - 1.0, width + 48.0, peekBottom - frame + 32.0};
             painter.save();
             painter.multiplyOpacity(opacity);
-            painter.clip(strip);
-            painter.drawRoundedRect({strip.x, strip.bottom() - frame, strip.width, frame}, shape, cardColor());
+            painter.clip(stripClip);
+            paintFloatingGlassChrome(painter, peekRect, peekRadius, ui::themeCorners(), 0.75);
+            painter.fillRoundedRect(peekRect, peekRadius,
+                                    dark ? rgba(0, 0, 0, 0.14 * level) : rgba(0, 0, 0, 0.035 * level),
+                                    ui::themeCorners());
             painter.restore();
+        }
+
+        const ui::RectF cardRect {0, 0, width, frame};
+        paintFloatingGlassChrome(painter, cardRect, kRadius, ui::themeCorners(), 1.0);
+        if (m_row->card()->isHovered() && !m_row->dismissing) {
+            painter.fillRoundedRect(cardRect, kRadius,
+                                    dark ? rgba(1, 1, 1, 0.04) : rgba(1, 1, 1, 0.14),
+                                    ui::themeCorners());
         }
     }
 
@@ -86,12 +103,10 @@ private:
 class CardFrame : public ui::View
 {
 public:
-    CardFrame() { setClipsChildren(true); }
-
-protected:
-    void paint(ui::Painter &painter) override
+    CardFrame()
     {
-        painter.drawRoundedRect(localRect(), {NotificationCentre::kRadius, 0, ui::themeCorners()}, cardColor());
+        setClipsChildren(true);
+        setChildClipRadius(NotificationCentre::kRadius);
     }
 };
 
@@ -110,7 +125,10 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
     m_card->setSurfaceColor(cardInkColor());
     for (auto &peek : m_peeks) {
         peek = std::make_unique<Tween>(window);
-        peek->onChanged = [this] { m_content->requestPaint(); };
+        peek->onChanged = [this] {
+            m_content->requestPaint();
+            m_centre->invalidateBackdrop();
+        };
         peek->snap(0);
     }
     m_opacity.snap(1);
@@ -120,7 +138,10 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
     m_contentY.onChanged = [this] { placeContent(); };
     m_opacity.onChanged = [this] { placeContent(); };
     m_scale.onChanged = [this] { placeContent(); };
-    m_frameHeight.onChanged = [this] { placeContent(); };
+    m_frameHeight.onChanged = [this] {
+        placeContent();
+        m_content->requestPaint();
+    };
 
     m_card->onClicked = [this] {
         if (isStacked())
@@ -134,6 +155,7 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
         else
             m_centre->dismissRows([this](const Row &row) { return &row == this; });
     };
+    m_card->onHoveredChanged = [this] { m_content->requestPaint(); };
     // Deferred: the layout pass writes what the target height reads.
     m_card->onImplicitHeightChanged = [this] { m_centre->scheduleLayout(); };
 
@@ -163,8 +185,6 @@ int NotificationCentre::Row::peekCount() const
     return isStacked() ? std::min(stackCount, 2) : 0;
 }
 
-static constexpr double kCardWidth = NotificationCentre::kWidth - NotificationCentre::kInset * 2;
-
 double NotificationCentre::Row::contentHeight() const
 {
     return m_card->implicitHeight(kCardWidth) + peekCount() * kPeekStep;
@@ -172,7 +192,7 @@ double NotificationCentre::Row::contentHeight() const
 
 double NotificationCentre::Row::targetHeight() const
 {
-    return isOccupying() ? contentHeight() + smallSpacing() * 1.5 : 0;
+    return isOccupying() ? contentHeight() + kCardGap : 0;
 }
 
 void NotificationCentre::Row::setDetailed(bool detailed)
@@ -214,12 +234,13 @@ void NotificationCentre::Row::apply(bool animated)
 
     for (int index = 0; index < 2; ++index) {
         const int level = index + 1;
-        m_peeks[index]->setTarget(index < peekCount() ? 1 - level * 0.3 : 0, animated);
+        m_peeks[index]->setTarget(index < peekCount() ? 1.0 - level * 0.22 : 0.0, animated);
     }
     m_frameHeight.setTarget(m_card->implicitHeight(kCardWidth), animated);
     m_card->setConfirmClose(isStacked());
     m_card->setMoreText(isStacked() ? moreText(stackCount) : "");
     setEnabled(shown);
+    m_content->requestPaint();
     place();
 }
 
@@ -228,9 +249,68 @@ void NotificationCentre::Row::startGoneTimer()
     m_goneTimer.start();
 }
 
-void NotificationCentre::Row::disarmUnless(ui::PointF windowPoint)
+bool NotificationCentre::Row::disarmUnless(ui::PointF windowPoint)
 {
+    const bool wasArmed = m_card->closeButton()->isArmed();
     m_card->disarmUnless(windowPoint);
+    return wasArmed && !m_card->closeButton()->isArmed();
+}
+
+bool NotificationCentre::Row::containsWindowPoint(ui::PointF windowPoint) const
+{
+    if (!isShown() || m_opacity.value() <= 0.001)
+        return false;
+    const ui::PointF local = m_frame->mapFromWindow(windowPoint);
+    const ui::RectF frame = m_frame->localRect();
+    return ui::RectF {frame.x, frame.y, frame.width, frame.height + peekCount() * kPeekStep}.contains(local);
+}
+
+base::RectF NotificationCentre::Row::mappedRect(const ui::RectF &localInContent) const
+{
+    const ui::PointF topLeft = m_content->mapToWindow({localInContent.x, localInContent.y});
+    const ui::PointF bottomRight = m_content->mapToWindow({localInContent.right(), localInContent.bottom()});
+    return base::RectF(topLeft.x, topLeft.y, std::max(0.0, bottomRight.x - topLeft.x),
+                       std::max(0.0, bottomRight.y - topLeft.y));
+}
+
+void NotificationCentre::Row::appendBackdrop(std::vector<render::BackdropItem> &items,
+                                             const base::RectF &scrollClip) const
+{
+    const double opacity = m_opacity.value();
+    const double frame = m_frameHeight.value();
+    if (opacity <= 0.001 || frame <= 0)
+        return;
+    const double width = m_content->geometry().width;
+    const double scale = m_scale.value();
+    const base::RectF leadRect = mappedRect({0, 0, width, frame});
+    if (leadRect.isEmpty())
+        return;
+
+    for (int index = 1; index >= 0; --index) {
+        const double peekAlpha = opacity * peekOpacity(index);
+        if (peekAlpha <= 0.001)
+            continue;
+        const int level = index + 1;
+        const double inset = level * 10.0;
+        const double peekBottom = frame + level * kPeekStep;
+        const double peekHeight = std::min(frame, 48.0);
+        const ui::RectF localPeek {inset, peekBottom - peekHeight, std::max(0.0, width - inset * 2), peekHeight};
+        const base::RectF peekRect = mappedRect(localPeek);
+        if (peekRect.isEmpty())
+            continue;
+        base::RectF clip = scrollClip;
+        if (opacity < 0.999) {
+            clip = clip.intersected(
+                    base::RectF(scrollClip.x(), leadRect.bottom(), scrollClip.width(),
+                                std::max(0.0, scrollClip.bottom() - leadRect.bottom())));
+        }
+        if (clip.isEmpty() || !peekRect.intersects(clip))
+            continue;
+        items.push_back({peekRect, std::max(8.0, kRadius - level * 2.0) * scale, float(peekAlpha), false, clip});
+    }
+
+    if (leadRect.intersects(scrollClip))
+        items.push_back({leadRect, kRadius * scale, float(opacity), false, scrollClip});
 }
 
 void NotificationCentre::Row::place()
@@ -243,7 +323,7 @@ void NotificationCentre::Row::placeContent()
 {
     const double width = kCardWidth;
     const double height = m_card->implicitHeight(width) + peekCount() * kPeekStep;
-    m_content->setGeometry({kInset, pixelAligned(m_contentY), width, height});
+    m_content->setGeometry({kCardX, pixelAligned(m_contentY), width, height});
     m_content->setOpacity(m_opacity.value());
     const double scale = m_scale.value();
     ui::Transform transform;
@@ -255,7 +335,7 @@ void NotificationCentre::Row::placeContent()
     m_content->setTransform(transform);
     m_frame->setGeometry({0, 0, width, m_frameHeight.value()});
     m_card->setGeometry({0, 0, width, m_card->implicitHeight(width)});
-    m_content->requestPaint();
+    m_centre->invalidateBackdrop();
 }
 
 NotificationCentre::GroupHeader::GroupHeader(NotificationCentre *centre, ui::Window *window, std::string groupKey)
@@ -264,13 +344,17 @@ NotificationCentre::GroupHeader::GroupHeader(NotificationCentre *centre, ui::Win
     , m_y(window)
     , m_opacity(window)
 {
-    m_label = addChild<ui::Label>();
-    m_label->setWeight(600);
+    m_namePill = addChild<GlassPill>("");
     m_showLess = addChild<PillButton>(tr("Show Less"));
+    m_showLess->setFloatingGlass(true);
     m_showLess->onClicked = [this] { m_centre->setExpanded(m_groupKey, false); };
     m_clear = addChild<ClearButton>(window, ClearButton::Kind::Clear);
+    m_clear->setFloatingGlass(true);
     m_clear->onClicked = [this] { m_centre->dismissGroup(m_groupKey); };
-    m_clear->onWidthChanged = [this] { requestLayout(); };
+    m_clear->onWidthChanged = [this] {
+        requestLayout();
+        m_centre->invalidateBackdrop();
+    };
 
     m_opacity.snap(0);
     m_y.onChanged = [this] { place(); };
@@ -283,7 +367,8 @@ NotificationCentre::GroupHeader::~GroupHeader() = default;
 
 void NotificationCentre::GroupHeader::setAppName(const std::string &name)
 {
-    m_label->setText(name);
+    m_namePill->setText(name);
+    requestLayout();
 }
 
 void NotificationCentre::GroupHeader::retranslate()
@@ -294,7 +379,7 @@ void NotificationCentre::GroupHeader::retranslate()
 
 double NotificationCentre::GroupHeader::targetHeight() const
 {
-    return kGroupHeaderHeight + smallSpacing() * 1.5;
+    return kPillHeight + kCardGap;
 }
 
 void NotificationCentre::GroupHeader::setShown(bool shown)
@@ -311,9 +396,36 @@ void NotificationCentre::GroupHeader::moveTo(double y, bool animate)
     place();
 }
 
-void NotificationCentre::GroupHeader::disarmUnless(ui::PointF windowPoint)
+bool NotificationCentre::GroupHeader::disarmUnless(ui::PointF windowPoint)
 {
+    const bool wasArmed = m_clear->isArmed();
     m_clear->disarmUnless(windowPoint);
+    return wasArmed && !m_clear->isArmed();
+}
+
+bool NotificationCentre::GroupHeader::containsWindowPoint(ui::PointF windowPoint) const
+{
+    if (!isVisible() || m_opacity.value() <= 0.001)
+        return false;
+    for (const ui::View *child : std::initializer_list<const ui::View *> {m_namePill, m_showLess, m_clear}) {
+        if (child->localRect().contains(child->mapFromWindow(windowPoint)))
+            return true;
+    }
+    return false;
+}
+
+void NotificationCentre::GroupHeader::appendBackdrop(std::vector<render::BackdropItem> &items,
+                                                     const base::RectF &scrollClip) const
+{
+    const double opacity = m_opacity.value();
+    if (!isVisible() || opacity <= 0.001)
+        return;
+    for (const ui::View *child : std::initializer_list<const ui::View *> {m_namePill, m_showLess, m_clear}) {
+        const base::RectF rect = viewWindowRect(child);
+        if (rect.isEmpty() || !rect.intersects(scrollClip))
+            continue;
+        items.push_back({rect, rect.height() / 2.0, float(opacity), true, scrollClip});
+    }
 }
 
 void NotificationCentre::GroupHeader::place()
@@ -326,22 +438,22 @@ void NotificationCentre::GroupHeader::place()
         if (!visible)
             m_clear->reset();
     }
+    m_centre->invalidateBackdrop();
 }
 
 void NotificationCentre::GroupHeader::layout()
 {
-    const double width = geometry().width;
-    const double spacing = smallSpacing();
+    const double spacing = 6.0;
+    const double right = kCardX + kCardWidth;
     const double clearWidth = m_clear->currentWidth();
-    const double clearX = width - kInset - clearWidth;
+    const double clearX = right - clearWidth;
     m_clear->setGeometry({clearX, 0, clearWidth, m_clear->buttonHeight()});
     const double pillWidth = m_showLess->preferredWidth();
     const double pillX = clearX - spacing - pillWidth;
-    m_showLess->setGeometry({pillX, 0, pillWidth, 26});
-    const double left = kInset + spacing;
-    const ui::SizeF size = m_label->sizeHint();
-    m_label->setGeometry({left, (kGroupHeaderHeight - size.height) / 2, std::max(0.0, pillX - spacing - left),
-                          size.height});
+    m_showLess->setGeometry({pillX, 0, pillWidth, kPillHeight});
+    const double maxNameWidth = std::max(0.0, pillX - spacing - kCardX);
+    const double nameWidth = m_namePill->preferredWidth(maxNameWidth);
+    m_namePill->setGeometry({kCardX, 0, nameWidth, kPillHeight});
 }
 
 } // namespace cutefish::shell
