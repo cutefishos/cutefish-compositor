@@ -13,6 +13,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "accelerators/accelerator_controller.h"
+#include "accelerators/custom_shortcuts.h"
 #include "core/logging.h"
 #include "input/dbus_export.h"
 #include "input/xkb_tracker.h"
@@ -61,7 +62,27 @@ AcceleratorService::AcceleratorService(AcceleratorConfiguration *configuration,
     });
 }
 
-AcceleratorService::~AcceleratorService() = default;
+AcceleratorService::~AcceleratorService()
+{
+    m_configuration->setTakenElsewhere({});
+}
+
+void AcceleratorService::setCustomShortcuts(CustomShortcuts *shortcuts)
+{
+    m_customShortcutUpdates = {};
+    m_customShortcuts = shortcuts;
+    m_pendingCustom.reset();
+    m_configuration->setTakenElsewhere([this](const Accelerator &accelerator) {
+        return m_customShortcuts && m_customShortcuts->find(accelerator);
+    });
+    if (!m_customShortcuts)
+        return;
+    m_customShortcutUpdates = m_customShortcuts->changed.connect([this] {
+        acceleratorsChanged();
+        if (m_object)
+            m_object->emitSignal("acceleratorsChanged");
+    });
+}
 
 std::string AcceleratorService::shortcutConvention() const
 {
@@ -118,6 +139,30 @@ bool AcceleratorService::registerService()
                      },
                      base::dbus::ArgumentNames{{"prevent"}, {}});
     object.addMethod("hasCustomAccelerators", [this] { return hasCustomAccelerators(); });
+    object.addMethod("addCustomShortcut",
+                     [this](const std::string &name, const std::string &command) {
+                         return addCustomShortcut(name, command);
+                     },
+                     base::dbus::ArgumentNames{{"name", "command"}, {"result"}});
+    object.addMethod("updateCustomShortcut",
+                     [this](const std::string &id, const std::string &name,
+                            const std::string &command) {
+                         return updateCustomShortcut(id, name, command);
+                     },
+                     base::dbus::ArgumentNames{{"id", "name", "command"}, {"result"}});
+    object.addMethod("removeCustomShortcut",
+                     [this](const std::string &id) { return removeCustomShortcut(id); },
+                     base::dbus::ArgumentNames{{"id"}, {"result"}});
+    object.addMethod("setCustomShortcutAccelerator",
+                     [this](const std::string &id, uint32_t keycode, uint32_t keysym,
+                            uint32_t modifiers) {
+                         return setCustomShortcutAccelerator(id, keycode, keysym, modifiers);
+                     },
+                     base::dbus::ArgumentNames{{"id", "keycode", "keysym", "modifiers"},
+                                               {"result"}});
+    object.addMethod("clearCustomShortcutAccelerator",
+                     [this](const std::string &id) { return clearCustomShortcutAccelerator(id); },
+                     base::dbus::ArgumentNames{{"id"}, {"result"}});
     object.addSignal("acceleratorsChanged", "");
     if (!exported->publish("the shortcuts service"))
         return false;
@@ -126,8 +171,7 @@ bool AcceleratorService::registerService()
 }
 
 // The members in sorted order, as the service has always sent them.
-base::json::Value AcceleratorService::acceleratorToJson(const Accelerator &accelerator,
-                                                        AcceleratorActionId id) const
+base::json::Value AcceleratorService::keyToJson(const Accelerator &accelerator) const
 {
     base::json::Value object = base::json::Value::object();
     object.insert("keyName", keysymName(accelerator.keysym()));
@@ -137,6 +181,13 @@ base::json::Value AcceleratorService::acceleratorToJson(const Accelerator &accel
     object.insert("keyText", keysymText(accelerator.keysym()));
     object.insert("keysym", int64_t(accelerator.keysym()));
     object.insert("modifiers", int64_t(accelerator.modifiers()));
+    return object;
+}
+
+base::json::Value AcceleratorService::acceleratorToJson(const Accelerator &accelerator,
+                                                        AcceleratorActionId id) const
+{
+    base::json::Value object = keyToJson(accelerator);
     const auto defaultId = m_configuration->idForDefaultAccelerator(accelerator);
     object.insert("type", defaultId && toActionId(*defaultId) == id ? "default" : "user");
     return object;
@@ -160,6 +211,21 @@ std::string AcceleratorService::accelerators()
     }
     base::json::Value root = base::json::Value::object();
     root.insert("actions", std::move(actions));
+    if (m_customShortcuts) {
+        base::json::Value::Array custom;
+        for (const CustomShortcut &shortcut : m_customShortcuts->shortcuts()) {
+            base::json::Value::Array keys;
+            if (shortcut.accelerator)
+                keys.push_back(keyToJson(*shortcut.accelerator));
+            base::json::Value entry = base::json::Value::object();
+            entry.insert("accelerators", std::move(keys));
+            entry.insert("command", shortcut.command);
+            entry.insert("id", shortcut.id);
+            entry.insert("name", shortcut.name);
+            custom.push_back(std::move(entry));
+        }
+        root.insert("custom", std::move(custom));
+    }
     return toJsonString(root);
 }
 
@@ -261,19 +327,31 @@ AcceleratorService::maybeHandleNonMetaAccelerator(const Accelerator &accelerator
     if (m_conflictState != ConflictErrorState::AwaitingNonMetaConfirmation)
         m_pending.reset();
 
-    // Applications never see Meta. Under the Command convention they get both
-    // Command and Control as Ctrl, so only the two together are clear of them.
-    const bool clear = m_configuration->convention() == input::ShortcutConvention::Command
-            ? accelerator.isMetaDown() && accelerator.isControlDown()
-            : accelerator.isMetaDown();
-    if (!clear && !isFunctionKeysym(accelerator.keysym())
-        && accelerator.keyState() == Accelerator::KeyState::Pressed) {
+    if (reachesApplications(accelerator)) {
         if (!m_pending || m_pending->action != id || m_pending->accelerator != accelerator) {
             m_pending = PendingAccelerator {accelerator, id};
             return ConflictErrorState::AwaitingNonMetaConfirmation;
         }
     }
     return ConflictErrorState::Standby;
+}
+
+std::optional<std::string> AcceleratorService::customConflict(const Accelerator &accelerator) const
+{
+    const CustomShortcut *holder =
+            m_customShortcuts ? m_customShortcuts->find(accelerator) : nullptr;
+    return holder ? std::optional<std::string>(holder->id) : std::nullopt;
+}
+
+bool AcceleratorService::reachesApplications(const Accelerator &accelerator) const
+{
+    // Applications never see Meta. Under the Command convention they get both
+    // Command and Control as Ctrl, so only the two together are clear of them.
+    const bool clear = m_configuration->convention() == input::ShortcutConvention::Command
+            ? accelerator.isMetaDown() && accelerator.isControlDown()
+            : accelerator.isMetaDown();
+    return !clear && !isFunctionKeysym(accelerator.keysym())
+            && accelerator.keyState() == Accelerator::KeyState::Pressed;
 }
 
 std::string AcceleratorService::result(AcceleratorConfigResult result,
@@ -305,6 +383,11 @@ std::string AcceleratorService::addAccelerator(const std::string &action, uint32
     if (const auto current = m_configuration->acceleratorsForAction(id);
         current && current->size() >= kMaxAcceleratorsAllowed) {
         return result(AcceleratorConfigResult::MaximumAcceleratorsReached);
+    }
+
+    if (const auto holder = customConflict(accelerator)) {
+        m_pending.reset();
+        return result(AcceleratorConfigResult::Conflict, *holder);
     }
 
     if (const auto conflict = preprocessAddAccelerator(id, accelerator))
@@ -360,6 +443,11 @@ std::string AcceleratorService::replaceAccelerator(const std::string &action, ui
     if (!oldId || toActionId(*oldId) != id)
         return result(AcceleratorConfigResult::NotFound);
 
+    if (const auto holder = customConflict(newAccelerator)) {
+        m_pending.reset();
+        return result(AcceleratorConfigResult::Conflict, *holder);
+    }
+
     if (const auto conflict = preprocessAddAccelerator(id, newAccelerator))
         return toJsonString(*conflict);
 
@@ -384,6 +472,82 @@ std::string AcceleratorService::restoreAllDefaults()
     return result(m_configuration->restoreAllDefaults());
 }
 
+std::string AcceleratorService::addCustomShortcut(const std::string &name,
+                                                  const std::string &command)
+{
+    if (!m_customShortcuts)
+        return result(AcceleratorConfigResult::NotFound);
+    base::json::Value object = base::json::Value::object();
+    object.insert("id", m_customShortcuts->add(name, command));
+    object.insert("result", toString(AcceleratorConfigResult::Success));
+    return toJsonString(object);
+}
+
+std::string AcceleratorService::updateCustomShortcut(const std::string &id,
+                                                     const std::string &name,
+                                                     const std::string &command)
+{
+    if (!m_customShortcuts || !m_customShortcuts->update(id, name, command))
+        return result(AcceleratorConfigResult::NotFound);
+    return result(AcceleratorConfigResult::Success);
+}
+
+std::string AcceleratorService::removeCustomShortcut(const std::string &id)
+{
+    m_pendingCustom.reset();
+    if (!m_customShortcuts || !m_customShortcuts->remove(id))
+        return result(AcceleratorConfigResult::NotFound);
+    return result(AcceleratorConfigResult::Success);
+}
+
+std::string AcceleratorService::setCustomShortcutAccelerator(const std::string &id,
+                                                             uint32_t keycode, uint32_t keysym,
+                                                             uint32_t modifiers)
+{
+    if (!m_customShortcuts || !m_customShortcuts->shortcut(id))
+        return result(AcceleratorConfigResult::NotFound);
+    const Accelerator accelerator = resolve(keycode, keysym, modifiers);
+
+    // The lone Meta tap is the launchpad's.
+    if (accelerator.keyState() == Accelerator::KeyState::Released) {
+        m_pendingCustom.reset();
+        return result(AcceleratorConfigResult::KeyNotAllowed);
+    }
+    if (const auto error = validateAccelerator(accelerator)) {
+        m_pendingCustom.reset();
+        return result(*error);
+    }
+
+    // An action keeps its key: the user takes it away there first.
+    if (const AcceleratorAction *action = m_configuration->findAcceleratorAction(accelerator)) {
+        m_pendingCustom.reset();
+        return result(AcceleratorConfigResult::Conflict, acceleratorActionName(*action));
+    }
+    if (const auto holder = customConflict(accelerator); holder && *holder != id) {
+        m_pendingCustom.reset();
+        return result(AcceleratorConfigResult::Conflict, *holder);
+    }
+
+    if (reachesApplications(accelerator)
+        && (!m_pendingCustom || m_pendingCustom->id != id
+            || m_pendingCustom->accelerator != accelerator)) {
+        m_pendingCustom = PendingCustomAccelerator {accelerator, id};
+        return result(AcceleratorConfigResult::NonMetaAcceleratorWarning);
+    }
+
+    m_pendingCustom.reset();
+    m_customShortcuts->setAccelerator(id, accelerator);
+    return result(AcceleratorConfigResult::Success);
+}
+
+std::string AcceleratorService::clearCustomShortcutAccelerator(const std::string &id)
+{
+    m_pendingCustom.reset();
+    if (!m_customShortcuts || !m_customShortcuts->setAccelerator(id, std::nullopt))
+        return result(AcceleratorConfigResult::NotFound);
+    return result(AcceleratorConfigResult::Success);
+}
+
 std::string AcceleratorService::describeKey(uint32_t keycode, uint32_t keysym)
 {
     const Accelerator accelerator = resolve(keycode, keysym, NoModifier);
@@ -404,6 +568,7 @@ void AcceleratorService::preventProcessingAccelerators(bool prevent, const std::
 {
     // The pending state resets whenever the recorder starts or stops.
     m_pending.reset();
+    m_pendingCustom.reset();
     m_conflictState = ConflictErrorState::Standby;
     m_controller->setPreventProcessingAccelerators(prevent);
     setPreventOwner(prevent ? owner : std::string());

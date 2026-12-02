@@ -9,6 +9,7 @@
 #ifndef CUTEFISH_ACCELERATORS_ACCELERATOR_CONFIGURATION_H_
 #define CUTEFISH_ACCELERATORS_ACCELERATOR_CONFIGURATION_H_
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -84,6 +85,9 @@ public:
     AcceleratorConfigResult restoreDefault(AcceleratorActionId id);
     AcceleratorConfigResult restoreAllDefaults();
 
+    // A default the user's own shortcuts hold is left out when defaults are restored.
+    void setTakenElsewhere(std::function<bool(const Accelerator &)> taken);
+
     void setUsePositionalLookup(bool use);
     bool usesPositionalLookup() const { return m_acceleratorToId.usePositionalLookup(); }
 
@@ -108,6 +112,7 @@ private:
     bool hasOverride(AcceleratorActionId id, const Accelerator &accelerator,
                      ModificationAction action) const;
     void restoreDefaultOwner(const Accelerator &accelerator);
+    bool isTakenElsewhere(const Accelerator &accelerator) const;
 
     AcceleratorConfigResult doRemoveAccelerator(AcceleratorActionId id,
                                                 const Accelerator &accelerator,
@@ -124,6 +129,7 @@ private:
     int totalNumberOfModifications() const;
 
     base::Settings m_settings;
+    std::function<bool(const Accelerator &)> m_takenElsewhere;
     input::ShortcutConvention m_convention = input::ShortcutConvention::Pc;
 
     // Action name -> list of {key, modifiers, state, action} objects.

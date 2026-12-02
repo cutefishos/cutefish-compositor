@@ -18,6 +18,7 @@
 #include "accelerators/accelerator_delegate.h"
 #include "accelerators/accelerator_filter.h"
 #include "accelerators/accelerator_service.h"
+#include "accelerators/custom_shortcuts.h"
 #include "accelerators/hot_corner_controller.h"
 #include "accelerators/hot_corner_settings.h"
 #include "accelerators/menu_shortcut.h"
@@ -59,6 +60,7 @@
 #include "session/session_state.h"
 #include "shell/clipboard/clipboard_history.h"
 #include "shell/clipboard/clipboard_picker.h"
+#include "shell/common/app_launcher.h"
 #include "shell/common/task_manager.h"
 #include "shell/controlcenter/control_center.h"
 #include "shell/dock/dock.h"
@@ -441,6 +443,14 @@ void CompositorShell::initAccelerators()
             });
     m_acceleratorController->setUsePositionalLookup(
             accelerators::usesPositionalShortcuts(*m_seat.xkbTracker()));
+    if (!m_options.login) {
+        m_customShortcuts = std::make_unique<accelerators::CustomShortcuts>();
+        m_acceleratorController->setCustomShortcuts(
+                m_customShortcuts.get(), [this](const accelerators::CustomShortcut &shortcut) {
+                    if (m_shell)
+                        m_shell->launcher().launchCommand({"/bin/sh", "-c", shortcut.command}, {}, {});
+                });
+    }
 
     // It takes the pointer and the keys from the windows after the accelerators.
     if (!m_options.login) {
@@ -459,6 +469,7 @@ void CompositorShell::initAccelerators()
     m_acceleratorService = std::make_unique<accelerators::AcceleratorService>(
             m_acceleratorConfiguration.get(), m_acceleratorController.get(),
             m_seat.xkbTracker());
+    m_acceleratorService->setCustomShortcuts(m_customShortcuts.get());
     m_acceleratorService->registerService();
 
     if (!m_options.login) {
