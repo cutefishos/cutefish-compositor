@@ -412,7 +412,7 @@ double DockWindow::cornerRadius() const
     const DockSettings &settings = m_dock->settings();
     const bool bottom = settings.direction() == DockSettings::Bottom;
     const double thickness = bottom ? m_restPanelRect.height() : m_restPanelRect.width();
-    const double baseRadius = settings.style() == DockSettings::Docked ? 16.0 : 28.0;
+    const double baseRadius = settings.style() == DockSettings::Docked ? 20.0 : 28.0;
     return (thickness > 0 ? thickness : m_metrics.thickness()) * baseRadius / 86.0;
 }
 

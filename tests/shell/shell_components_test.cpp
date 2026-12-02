@@ -467,7 +467,7 @@ TEST_F(ShellComponentsTest, TheDockedStyleSitsFlushOnEachEdgeWithInnerCornersOnl
     EXPECT_EQ(base::Rect(0, kMenuBar, 1440, 960 - kMenuBar - 87), manager.workAreaFor(nullptr));
     const base::Rect bottomPanel = dock->panelRect();
     EXPECT_EQ(89, bottomPanel.bottom());
-    EXPECT_EQ(16, surface->backgroundBlurRadius());
+    EXPECT_EQ(20, surface->backgroundBlurRadius());
     const base::Rect bottomBlur = surface->backgroundBlurRect();
     EXPECT_EQ(bottomPanel.left(), bottomBlur.left());
     EXPECT_EQ(bottomPanel.right(), bottomBlur.right());
