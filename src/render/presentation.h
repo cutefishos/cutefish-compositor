@@ -117,6 +117,8 @@ struct PresentationParticipant {
 class PresentationSubmission
 {
 public:
+    bool empty() const { return m_participants.empty(); }
+
     void add(const std::shared_ptr<PresentationContent>& content, bool zeroCopy)
     {
         if (!content)

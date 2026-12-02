@@ -433,3 +433,29 @@ TEST_F(PresentationTest, HidingParentDiscardsUnsubmittedChild)
     EXPECT_FALSE(results[0].valid());
 }
 } // namespace
+
+TEST_F(PresentationTest, AOnePixelHoleInTiledOcclusionStillPresents)
+{
+    std::vector<scene::Node *> covers;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            auto tile = std::make_unique<scene::ColorNode>(render::Color {0, 0, 0, 1});
+            tile->setGeometry({x, y, 1, 1});
+            covers.push_back(scene.root()->addChild(std::move(tile)));
+        }
+    }
+    for (unsigned i = 0; i < covers.size(); ++i) {
+        auto *tile = covers[(i * 73) % covers.size()];
+        const bool hole = i % 2 != 0;
+        tile->setVisible(!hole);
+        request();
+        surface->commit();
+        auto submission = draw();
+        surface->abandonUnsubmittedPresentation(submission);
+        tracker.submitted(i + 1, std::move(submission));
+        complete(i + 1, i + 1);
+        ASSERT_EQ(results.size(), i + 1);
+        ASSERT_EQ(results.back().valid(), hole) << i;
+        tile->setVisible(true);
+    }
+}
