@@ -48,13 +48,15 @@ void SurfaceNode::setOpaque(bool opaque)
 }
 
 void SurfaceNode::setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass,
-                                    const ui::Path &shape)
+                                    const ui::Path &shape, const std::vector<render::BackdropItem> &items)
 {
-    if (m_blurRect == rect && m_blurRadius == radius && m_glass == glass && m_blurShape == shape)
+    if (m_blurRect == rect && m_blurRadius == radius && m_glass == glass && m_blurShape == shape
+        && m_blurItems == items)
         return;
     m_blurRect = rect;
     m_blurRadius = radius;
     m_blurShape = shape;
+    m_blurItems = items;
     m_glass = glass;
     notifyChanged();
 }
@@ -115,6 +117,18 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
         return;
     if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
         return;
+    if (!m_blurItems.empty()) {
+        std::vector<render::BackdropItem> items = m_blurItems;
+        const base::PointF origin(absoluteGeometry.topLeft());
+        for (render::BackdropItem &item : items) {
+            item.rect.translate(origin);
+            if (!item.clip.isEmpty())
+                item.clip.translate(origin);
+        }
+        renderer.drawBackgroundBlurItems(m_blurRect.translated(absoluteGeometry.topLeft()), items,
+                                         absoluteGeometry, m_glass, damageId());
+        return;
+    }
     renderer.drawBackgroundBlur(m_blurRect.translated(absoluteGeometry.topLeft()), m_blurRadius, absoluteGeometry,
                                 m_glass, m_blurShape.translated(absoluteGeometry.x(), absoluteGeometry.y()),
                                 damageId());

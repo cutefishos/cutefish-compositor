@@ -304,6 +304,27 @@ void Surface::setBackgroundBlur(const base::Rect &rect, int radius)
 {
     m_pending.basicState.blurRect = rect;
     m_pending.basicState.blurRadius = radius;
+    m_pending.basicState.blurItems.clear();
+}
+
+void Surface::setBackgroundBlurItems(const std::vector<render::BackdropItem> &items)
+{
+    m_pending.basicState.blurItems = items;
+    m_pending.basicState.blurRadius = 0;
+    m_pending.basicState.blurShape = {};
+    base::RectF bounds;
+    for (const render::BackdropItem &item : items) {
+        if (item.opacity <= 0.001f || item.rect.isEmpty())
+            continue;
+        const base::RectF visible = item.clip.isEmpty() ? item.rect : item.rect.intersected(item.clip);
+        if (visible.isEmpty())
+            continue;
+        bounds = bounds.isEmpty() ? visible : bounds.united(visible);
+    }
+    const double spread = std::max(0.0, double(m_pending.basicState.glass.auraSpread));
+    if (!bounds.isEmpty() && spread > 0)
+        bounds = bounds.adjusted(-spread, -spread, spread, spread);
+    m_pending.basicState.blurRect = bounds.isEmpty() ? base::Rect() : bounds.toEnclosingRect();
 }
 
 ui::Path Surface::backgroundBlurShape() const
@@ -677,7 +698,7 @@ void Surface::applyCachedState()
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());
         m_node->setBackgroundBlur(backgroundBlurRect(), backgroundBlurRadius(), glass(),
-                                  backgroundBlurShape());
+                                  backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
     }
@@ -1106,7 +1127,7 @@ void Surface::setPosition(const base::Point &position)
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());
         m_node->setBackgroundBlur(backgroundBlurRect(), backgroundBlurRadius(), glass(),
-                                  backgroundBlurShape());
+                                  backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
     }

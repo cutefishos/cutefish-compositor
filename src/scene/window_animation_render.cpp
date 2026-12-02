@@ -356,16 +356,36 @@ void WindowAnimation::drawPresentedBlurs(render::Renderer &renderer, const Sampl
                 glass.displacement *= float(scale);
                 glass.ambientOcclusionRadius *= float(scale);
                 glass.plainSigma *= float(scale);
+                glass.auraSpread *= float(scale);
                 glass.opacity *= value.opacity;
-                const ui::Path &shape = surface->backgroundBlurShape();
-                renderer.drawBackgroundBlur(
-                        transform.mapRect(base::RectF(surface->backgroundBlurRect().translated(
-                                                  geometry.topLeft())))
-                                .toEnclosingRect(),
-                        base::roundToInt(surface->backgroundBlurRadius() * scale),
-                        transform.mapRect(base::RectF(geometry)).toEnclosingRect(), glass,
-                        shape.isEmpty() ? ui::Path()
-                                        : shape.translated(geometry.x(), geometry.y()).transformed(transform));
+                const auto &items = surface->backgroundBlurItems();
+                if (!items.empty()) {
+                    std::vector<render::BackdropItem> mapped;
+                    mapped.reserve(items.size());
+                    const base::PointF origin(geometry.topLeft());
+                    for (render::BackdropItem item : items) {
+                        item.rect = transform.mapRect(item.rect.translated(origin));
+                        item.radius *= scale;
+                        if (!item.clip.isEmpty())
+                            item.clip = transform.mapRect(item.clip.translated(origin));
+                        mapped.push_back(item);
+                    }
+                    renderer.drawBackgroundBlurItems(
+                            transform.mapRect(base::RectF(surface->backgroundBlurRect().translated(
+                                                      geometry.topLeft())))
+                                    .toEnclosingRect(),
+                            mapped, transform.mapRect(base::RectF(geometry)).toEnclosingRect(), glass);
+                } else {
+                    const ui::Path &shape = surface->backgroundBlurShape();
+                    renderer.drawBackgroundBlur(
+                            transform.mapRect(base::RectF(surface->backgroundBlurRect().translated(
+                                                      geometry.topLeft())))
+                                    .toEnclosingRect(),
+                            base::roundToInt(surface->backgroundBlurRadius() * scale),
+                            transform.mapRect(base::RectF(geometry)).toEnclosingRect(), glass,
+                            shape.isEmpty() ? ui::Path()
+                                            : shape.translated(geometry.x(), geometry.y()).transformed(transform));
+                }
             }
             visit(*child);
         }

@@ -1059,3 +1059,50 @@ TEST_F(OpaqueBlurPixelTest, WindowSnapshotCombinesOpaqueOutputAndTransparentLaye
     EXPECT_NEAR(channel(actual, 420, 300), 40, 5);
     EXPECT_NEAR(channel(actual, 480, 300), 215, 5);
 }
+
+TEST_F(ShadowPixelTest, GlassItemsRenderContourAuraAndFloatingCards)
+{
+    renderer->clear({0, 0, 0, 1});
+    const base::Rect bounds(200, 20, 400, 260);
+    render::GlassParams glass = bareGlass();
+    glass.blurSigma = 6;
+    glass.tintRed = 1;
+    glass.tintGreen = 1;
+    glass.tintBlue = 1;
+    glass.tintAlpha = 0.6f;
+    glass.auraSpread = 32;
+    glass.auraTint[0] = 1;
+    glass.auraTint[1] = 1;
+    glass.auraTint[2] = 1;
+    glass.auraTint[3] = 0.25f;
+
+    render::BackdropItem pill;
+    pill.rect = base::RectF(240, 56, 120, 28);
+    pill.radius = 14;
+    pill.circular = true;
+    pill.opacity = 1.0f;
+
+    render::BackdropItem card;
+    card.rect = base::RectF(240, 104, 320, 120);
+    card.radius = 20;
+    card.opacity = 1.0f;
+
+    renderer->drawBackgroundBlurItems(bounds, {pill, card}, bounds, glass);
+    const auto actual = pixels();
+    // Beyond the 32px contour aura stays untouched black.
+    EXPECT_EQ(channel(actual, 204, 160), 0);
+    EXPECT_EQ(channel(actual, 400, 262), 0);
+    // Contour aura outside the card's left edge fades smoothly from near-card to far-outer.
+    const int nearLeft = channel(actual, 234, 160);
+    const int midLeft = channel(actual, 224, 160);
+    EXPECT_GT(nearLeft, midLeft);
+    EXPECT_GT(midLeft, 0);
+    EXPECT_LT(nearLeft, 70);
+    // Rounded contour at outer corner: diagonal corner of the expanded bbox stays black (no right angle).
+    EXPECT_EQ(channel(actual, 212, 226), 0);
+    // Floating glass card and pill reach the 0.6 white glass tint.
+    EXPECT_NEAR(channel(actual, 400, 160), 153, 4);
+    EXPECT_NEAR(channel(actual, 300, 70), 153, 4);
+    // Pill corners stay circular: bounding box corner is aura, not pill glass.
+    EXPECT_LT(channel(actual, 241, 57), 80);
+}

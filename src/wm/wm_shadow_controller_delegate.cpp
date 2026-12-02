@@ -30,7 +30,8 @@ bool WmShadowControllerDelegate::shouldShowShadowForWindow(const Window *window)
 
     if (window->isPopup()) {
         const auto *surface = window->rootSurface();
-        return surface && (!surface->backgroundBlurRect().isEmpty() || !surface->bodyShape().isEmpty());
+        return surface && surface->backgroundBlurItems().empty()
+                && (!surface->backgroundBlurRect().isEmpty() || !surface->bodyShape().isEmpty());
     }
 
     switch (window->role()) {

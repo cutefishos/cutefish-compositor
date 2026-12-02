@@ -19,6 +19,7 @@ uniform float uSaturation;
 // Intensity, and one logical pixel in device pixels.
 uniform vec2 uRim;
 uniform vec4 uTint;
+uniform float uOpacity;
 // In device pixels; a client shape masks the quad.
 uniform vec4 uLens;
 uniform sampler2D uShape;
@@ -178,5 +179,5 @@ void shade() {
     // The clip's coverage masks the result, so the lens does not antialias its
     // own curved silhouette.
     float mask = uHasShape > 0.5 ? texture2D(uShape, vTexCoord).a : 1.0;
-    gl_FragColor = vec4(max(color, vec3(0.0)), 1.0) * mask;
+    gl_FragColor = vec4(max(color, vec3(0.0)), 1.0) * (mask * uOpacity);
 }

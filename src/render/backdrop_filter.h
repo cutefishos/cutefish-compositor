@@ -44,13 +44,15 @@ public:
     // changed; the others' results are dropped.
     void beginPass(uint64_t scope, const std::vector<KeptBackdrop> &fresh);
     // `lens` is the exact device rectangle; with a `scope`, the result is kept
-    // for the next pass, by `owner`.
+    // for the next pass, by `owner`. Non-empty `items` (in device coordinates)
+    // share the captured blur and draw one glass lens per item.
     void draw(Renderer &renderer, const base::RectF &lens, int radius, const base::Rect &clip,
               const GlassParams &glass, double scale, const ui::Path &shape,
               const std::vector<BackdropSource> &sources, std::vector<RoundedShape> &clips,
               const std::function<void(const base::RectF &, float *)> &quadFor,
               const std::function<void(const GlProgram &)> &applyRoundedClip,
-              uint64_t scope = 0, uint64_t owner = 0);
+              uint64_t scope = 0, uint64_t owner = 0,
+              const std::vector<BackdropItem> &items = {});
 
 private:
     struct User {

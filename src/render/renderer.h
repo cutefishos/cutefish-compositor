@@ -273,6 +273,13 @@ public:
     {
     }
 
+    // Shares one backdrop blur across `bounds` and draws one glass lens per item.
+    virtual void drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
+                                         const base::Rect &clip, const GlassParams &glass = {},
+                                         uint64_t owner = 0)
+    {
+    }
+
     virtual bool keepsBackdrop(uint64_t /*scope*/, uint64_t /*owner*/) const { return false; }
     // Empty when none; nothing for a blur drawn from scratch.
     virtual std::optional<base::Rect> keptBackdropChange(uint64_t /*scope*/, uint64_t /*owner*/) const

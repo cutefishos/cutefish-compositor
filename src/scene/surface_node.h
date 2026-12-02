@@ -56,7 +56,8 @@ public:
 
     // `shape` is surface-local; empty for the rounded rectangle.
     void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
-                           const ui::Path &shape = {});
+                           const ui::Path &shape = {},
+                           const std::vector<render::BackdropItem> &items = {});
 
     bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
     bool readsBackgroundBlur() const
@@ -67,6 +68,7 @@ public:
     int backgroundBlurRadius() const { return m_blurRadius; }
     const render::GlassParams &glass() const { return m_glass; }
     const ui::Path &backgroundBlurShape() const { return m_blurShape; }
+    const std::vector<render::BackdropItem> &backgroundBlurItems() const { return m_blurItems; }
 
     // Surface-local; drawn before this surface's own content.
     void setSubsurfaceBlur(const base::Rect &rect, int radius, const ui::Path &shape = {},
@@ -150,6 +152,7 @@ private:
     int m_blurRadius = 0;
     bool m_hiddenWithWindow = false;
     ui::Path m_blurShape;
+    std::vector<render::BackdropItem> m_blurItems;
     render::GlassParams m_glass;
     float m_alpha = 1.0f;
     bool m_opaque = false;

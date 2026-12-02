@@ -14,6 +14,11 @@ uniform float uHasShape;
 uniform vec4 uFillTint;
 uniform float uFillMode;
 uniform vec4 uFillColor;
+// Contour-hugging soft blurred aura around each BackdropItem (quad-local device pixels).
+uniform int uAuraCount;
+uniform float uAuraSpread;
+uniform vec4 uAuraRects[24];
+uniform vec2 uAuraParams[24];
 
 float lum(vec3 c) {
     return dot(c, vec3(0.3, 0.59, 0.11));
@@ -92,9 +97,26 @@ vec3 blend(vec3 b, vec3 s, float mode) {
     return setLum(b, lum(s));
 }
 
+float itemDistance(vec2 p, vec4 rect, float radius) {
+    vec2 halfSize = rect.zw * 0.5;
+    float r = clamp(radius, 0.0, min(halfSize.x, halfSize.y));
+    vec2 delta = abs(p - rect.xy - halfSize) - (halfSize - vec2(r));
+    return length(max(delta, vec2(0.0))) + min(max(delta.x, delta.y), 0.0) - r;
+}
+
 void shade() {
     float mask;
-    if (uHasShape > 0.5) {
+    if (uAuraCount > 0 && uAuraSpread > 0.0) {
+        vec2 point = vTexCoord * uSize;
+        mask = 0.0;
+        for (int i = 0; i < 24; ++i) {
+            if (i >= uAuraCount)
+                break;
+            float d = itemDistance(point, uAuraRects[i], uAuraParams[i].x);
+            float t = smoothstep(0.0, uAuraSpread, uAuraSpread - d);
+            mask = max(mask, t * t * uAuraParams[i].y);
+        }
+    } else if (uHasShape > 0.5) {
         mask = texture2D(uShape, vTexCoord).a;
     } else {
         vec2 point = vTexCoord * uSize;
@@ -111,6 +133,8 @@ void shade() {
         vec3 mixed = (1.0 - color.a) * uFillColor.rgb + color.a * blend(backdrop, uFillColor.rgb, uFillMode);
         color = vec4(uFillColor.a * mixed + (1.0 - uFillColor.a) * color.rgb,
                      uFillColor.a + color.a * (1.0 - uFillColor.a));
+    } else if (uFillTint.a > 0.0) {
+        color = uFillTint + color * (1.0 - uFillTint.a);
     }
     gl_FragColor = color * mask * uOpacity;
 }

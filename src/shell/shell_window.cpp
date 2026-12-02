@@ -356,6 +356,15 @@ void ShellWindow::setBackgroundBlur(const base::Rect &rect, int radius,
         commit();
 }
 
+void ShellWindow::setBackgroundBlurItems(const std::vector<render::BackdropItem> &items,
+                                         const render::GlassParams &glass)
+{
+    m_surface->setGlass(glass);
+    m_surface->setBackgroundBlurItems(items);
+    if (m_shown)
+        commit();
+}
+
 void ShellWindow::show()
 {
     if (m_shown || m_size.isEmpty() || !m_window)

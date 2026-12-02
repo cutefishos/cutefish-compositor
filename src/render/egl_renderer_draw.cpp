@@ -582,4 +582,62 @@ void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const
             backdropScope, owner);
 }
 
+void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
+                                          const base::Rect &clip, const GlassParams &glass, uint64_t owner)
+{
+    if (!m_current || !m_backdrop || items.empty() || bounds.isEmpty())
+        return;
+    const double scale = rasterScale();
+    const auto coverage = [scale](const base::Rect &rect) {
+        return base::RectF(base::PointF(rect.topLeft()) * scale, base::SizeF(rect.size()) * scale).toEnclosingRect();
+    };
+    ScopedValue clips(m_roundedClips);
+    for (auto &shape : m_roundedClips) {
+        shape.bounds = base::RectF(shape.bounds.topLeft() * scale, shape.bounds.size() * scale);
+        shape.radius *= scale;
+    }
+    const auto sources = m_pass.backdropSources(scale, outputContext().transform);
+    const base::PointF offset = m_pass.offset();
+    const base::PointF snap = pixelAligned(clip.topLeft()) - base::PointF(clip.topLeft());
+
+    std::vector<BackdropItem> deviceItems;
+    deviceItems.reserve(items.size());
+    for (const BackdropItem &item : items) {
+        BackdropItem scaled;
+        scaled.rect = base::RectF((item.rect.topLeft() + snap) * scale, item.rect.size() * scale);
+        scaled.radius = item.radius * scale;
+        scaled.opacity = item.opacity;
+        scaled.circular = item.circular;
+        if (!item.clip.isEmpty())
+            scaled.clip = base::RectF((item.clip.topLeft() + snap) * scale, item.clip.size() * scale);
+        deviceItems.push_back(scaled);
+    }
+
+    struct RestoreGeometry {
+        EglRenderer &renderer;
+        GlRenderPass &pass;
+        base::PointF offset;
+        double scale;
+
+        ~RestoreGeometry()
+        {
+            pass.setGeometry(pass.viewport(), offset);
+            renderer.setRasterScale(scale);
+        }
+    } restore {*this, m_pass, offset, scale};
+
+    m_pass.setGeometry(m_pass.viewport(), offset * scale);
+    setRasterScale(1);
+    m_backdrop->draw(
+            *this, base::RectF((bounds.topLeft() + snap) * scale, base::SizeF(bounds.size()) * scale), 0,
+            coverage(clip), glass, scale, {}, sources, m_roundedClips,
+            [this](const base::RectF &rect, float *vertices) {
+                quadFor(rect.translated(-m_pass.offset()), vertices);
+            },
+            [this](const GlProgram &program) {
+                applyRoundedClip(program);
+            },
+            backdropScope, owner, deviceItems);
+}
+
 } // namespace cutefish::render

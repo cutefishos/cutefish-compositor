@@ -90,6 +90,9 @@ public:
     void drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,
                             const GlassParams &glass = {}, const ui::Path &shape = {},
                             uint64_t owner = 0) override;
+    void drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
+                                 const base::Rect &clip, const GlassParams &glass = {},
+                                 uint64_t owner = 0) override;
     void drawTexture(Texture *texture, const base::Rect &target, float alpha) override;
     void drawTextureMapped(Texture *texture, const base::Rect &target, float alpha,
                            const base::AffineTransform &mapping) override;

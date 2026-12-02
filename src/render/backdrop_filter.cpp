@@ -383,7 +383,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                           std::vector<RoundedShape> &clips,
                           const std::function<void(const base::RectF &, float *)> &quadFor,
                           const std::function<void(const GlProgram &)> &applyRoundedClip,
-                          uint64_t scope, uint64_t owner)
+                          uint64_t scope, uint64_t owner,
+                          const std::vector<BackdropItem> &items)
 {
     assert(!sources.empty());
     const BackdropSource &target = sources.back();
@@ -546,7 +547,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                             sampledTexels))
         return;
 
-    const auto drawQuad = [&](const GlProgram &program, Texture *input, const base::Rect &target,
+    const auto drawQuad = [&](const GlProgram &program, Texture *input, const base::RectF &target,
                               bool inverted, const base::SizeF &share = {1, 1}) {
         const auto *texture = static_cast<GlTexture *>(input);
         float vertices[8];
@@ -614,59 +615,154 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     glScissor(scissor.x(), scissor.y(), std::max(0, scissor.width()),
               std::max(0, scissor.height()));
     clips = restoreClips.saved;
-    if (glass.enabled && !shaped) {
-        clips.push_back(
-                {base::RectF(bounds),
-                 double(std::clamp(radius, 0, std::min(bounds.width(), bounds.height()) / 2))});
-    }
     const GlProgram &program = glass.enabled ? m_glassProgram : m_blurMaskProgram;
     glUseProgram(program);
-    applyRoundedClip(program);
     const float u = float(used.width());
     const float v = float(used.height());
-    glUniform4f(program.uniform("uSampleRect"),
-                float(bounds.x() - coverage.x()) / coverage.width() * u,
-                float(bounds.y() - coverage.y()) / coverage.height() * v,
-                float(bounds.width()) / coverage.width() * u,
-                float(bounds.height()) / coverage.height() * v);
     setGaussianClamp(program, texels, allocated);
-    glUniform2f(program.uniform("uSize"), bounds.width(), bounds.height());
-    glUniform1f(program.uniform("uRadius"),
-                std::clamp(radius, 0, std::min(lens.width(), lens.height()) / 2));
     if (!glass.enabled) {
-        glUniform1f(program.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
+        glUniform1i(program.uniform("uAuraCount"), 0);
+        glUniform1f(program.uniform("uAuraSpread"), 0);
         glUniform4f(program.uniform("uFillTint"), glass.fillTint[0], glass.fillTint[1], glass.fillTint[2],
                     glass.fillTint[3]);
         glUniform1f(program.uniform("uFillMode"), float(glass.fillMode));
         glUniform4f(program.uniform("uFillColor"), glass.fillColor[0], glass.fillColor[1], glass.fillColor[2],
                     glass.fillColor[3]);
-    }
-    if (glass.enabled) {
+    } else {
         applyGlassMaterial(program, glass, coverage.size(), scale);
         glUniform2f(program.uniform("uBackdropSize"), reduced.width(), reduced.height());
-        glUniform4f(program.uniform("uLens"), lens.x() - bounds.x(), lens.y() - bounds.y(),
-                    lens.width(), lens.height());
-    }
-    glUniform1f(program.uniform("uHasShape"), shaped ? 1 : 0);
-    if (shaped) {
-        const base::PointF origin = ui::toBase(shape.boundingRect()).topLeft();
-        Texture *shapeMask =
-                mask(renderer, user, shape.translated(-origin.x(), -origin.y()),
-                     {scale, origin * scale - base::PointF(bounds.topLeft()), bounds.size()});
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, shapeMask ? static_cast<GlTexture *>(shapeMask)->name() : 0);
-        glUniform1i(program.uniform("uShape"), 1);
-        glActiveTexture(GL_TEXTURE0);
     }
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    drawQuad(program, result.get(), bounds, false);
-    glDisable(GL_BLEND);
-    if (shaped) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glActiveTexture(GL_TEXTURE0);
+    if (!items.empty()) {
+        const base::Rect targetRect(target.offset.toPoint(), target.oriented());
+        const float auraSpread = float(glass.auraSpread * scale);
+        if (auraSpread > 0.0f && !opaque) {
+            float auraRects[24 * 4];
+            float auraParams[24 * 2];
+            int auraCount = 0;
+            for (const BackdropItem &item : items) {
+                if (auraCount >= 24)
+                    break;
+                const float opacity = std::clamp(item.opacity, 0.0f, 1.0f);
+                if (opacity <= 0.001f || item.rect.isEmpty())
+                    continue;
+                const base::RectF visible = item.clip.isEmpty() ? item.rect : item.rect.intersected(item.clip);
+                if (visible.isEmpty())
+                    continue;
+                const double itemRadius =
+                        std::clamp(item.radius, 0.0, std::min(visible.width(), visible.height()) * 0.5);
+                auraRects[auraCount * 4] = float(visible.x() - bounds.x());
+                auraRects[auraCount * 4 + 1] = float(visible.y() - bounds.y());
+                auraRects[auraCount * 4 + 2] = float(visible.width());
+                auraRects[auraCount * 4 + 3] = float(visible.height());
+                auraParams[auraCount * 2] = float(itemRadius);
+                auraParams[auraCount * 2 + 1] = opacity;
+                ++auraCount;
+            }
+            if (auraCount > 0) {
+                glUseProgram(m_blurMaskProgram);
+                clips = restoreClips.saved;
+                applyRoundedClip(m_blurMaskProgram);
+                setGaussianClamp(m_blurMaskProgram, texels, allocated);
+                glUniform4f(m_blurMaskProgram.uniform("uSampleRect"),
+                            float(bounds.x() - coverage.x()) / coverage.width() * u,
+                            float(bounds.y() - coverage.y()) / coverage.height() * v,
+                            float(bounds.width()) / coverage.width() * u,
+                            float(bounds.height()) / coverage.height() * v);
+                glUniform2f(m_blurMaskProgram.uniform("uSize"), float(bounds.width()), float(bounds.height()));
+                glUniform1f(m_blurMaskProgram.uniform("uRadius"), 0);
+                glUniform1f(m_blurMaskProgram.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
+                glUniform1f(m_blurMaskProgram.uniform("uHasShape"), 0);
+                const float ta = std::clamp(glass.auraTint[3], 0.0f, 1.0f);
+                glUniform4f(m_blurMaskProgram.uniform("uFillTint"), glass.auraTint[0] * ta,
+                            glass.auraTint[1] * ta, glass.auraTint[2] * ta, ta);
+                glUniform1f(m_blurMaskProgram.uniform("uFillMode"), 0);
+                glUniform4f(m_blurMaskProgram.uniform("uFillColor"), 0, 0, 0, 0);
+                glUniform1i(m_blurMaskProgram.uniform("uAuraCount"), auraCount);
+                glUniform1f(m_blurMaskProgram.uniform("uAuraSpread"), auraSpread);
+                glUniform4fv(m_blurMaskProgram.uniform("uAuraRects"), auraCount, auraRects);
+                glUniform2fv(m_blurMaskProgram.uniform("uAuraParams"), auraCount, auraParams);
+                drawQuad(m_blurMaskProgram, result.get(), bounds, false);
+                glUniform1i(m_blurMaskProgram.uniform("uAuraCount"), 0);
+                glUseProgram(program);
+            }
+        }
+        glUniform1f(program.uniform("uHasShape"), 0);
+        for (const BackdropItem &item : items) {
+            const float opacity = std::clamp(glass.opacity * item.opacity, 0.0f, 1.0f);
+            if (opacity <= 0.001f || item.rect.isEmpty())
+                continue;
+            base::Rect itemScissor = scissor;
+            if (!item.clip.isEmpty()) {
+                itemScissor = itemScissor.intersected(
+                        target.framebufferRect(item.clip.toEnclosingRect().intersected(targetRect)));
+            }
+            if (itemScissor.intersected(target.framebufferRect(item.rect.toEnclosingRect())).isEmpty())
+                continue;
+            glScissor(itemScissor.x(), itemScissor.y(), std::max(0, itemScissor.width()),
+                      std::max(0, itemScissor.height()));
+            const double itemRadius =
+                    std::clamp(item.radius, 0.0, std::min(item.rect.width(), item.rect.height()) * 0.5);
+            clips = restoreClips.saved;
+            if (glass.enabled)
+                clips.push_back({item.rect, itemRadius});
+            applyRoundedClip(program);
+            if (item.circular)
+                glUniform1f(program.uniform("uContinuousCorners"), 0.0f);
+            glUniform4f(program.uniform("uSampleRect"),
+                        float(item.rect.x() - coverage.x()) / coverage.width() * u,
+                        float(item.rect.y() - coverage.y()) / coverage.height() * v,
+                        float(item.rect.width()) / coverage.width() * u,
+                        float(item.rect.height()) / coverage.height() * v);
+            glUniform2f(program.uniform("uSize"), float(item.rect.width()), float(item.rect.height()));
+            glUniform1f(program.uniform("uRadius"), float(itemRadius));
+            glUniform1f(program.uniform("uOpacity"), opacity);
+            if (glass.enabled)
+                glUniform4f(program.uniform("uLens"), 0, 0, float(item.rect.width()), float(item.rect.height()));
+            drawQuad(program, result.get(), item.rect, false);
+            if (item.circular)
+                glUniform1f(program.uniform("uContinuousCorners"), continuousCorners() ? 1.0f : 0.0f);
+        }
+    } else {
+        if (glass.enabled && !shaped) {
+            clips.push_back(
+                    {base::RectF(bounds),
+                     double(std::clamp(radius, 0, std::min(bounds.width(), bounds.height()) / 2))});
+        }
+        applyRoundedClip(program);
+        glUniform4f(program.uniform("uSampleRect"),
+                    float(bounds.x() - coverage.x()) / coverage.width() * u,
+                    float(bounds.y() - coverage.y()) / coverage.height() * v,
+                    float(bounds.width()) / coverage.width() * u,
+                    float(bounds.height()) / coverage.height() * v);
+        glUniform2f(program.uniform("uSize"), bounds.width(), bounds.height());
+        glUniform1f(program.uniform("uRadius"),
+                    std::clamp(radius, 0, std::min(lens.width(), lens.height()) / 2));
+        glUniform1f(program.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
+        if (glass.enabled) {
+            glUniform4f(program.uniform("uLens"), lens.x() - bounds.x(), lens.y() - bounds.y(),
+                        lens.width(), lens.height());
+        }
+        glUniform1f(program.uniform("uHasShape"), shaped ? 1 : 0);
+        if (shaped) {
+            const base::PointF origin = ui::toBase(shape.boundingRect()).topLeft();
+            Texture *shapeMask =
+                    mask(renderer, user, shape.translated(-origin.x(), -origin.y()),
+                         {scale, origin * scale - base::PointF(bounds.topLeft()), bounds.size()});
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, shapeMask ? static_cast<GlTexture *>(shapeMask)->name() : 0);
+            glUniform1i(program.uniform("uShape"), 1);
+            glActiveTexture(GL_TEXTURE0);
+        }
+        drawQuad(program, result.get(), bounds, false);
+        if (shaped) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE0);
+        }
     }
+    glDisable(GL_BLEND);
     result->label = "glass";
     if (textures) {
         for (Texture *texture : {textures->capture.get(), textures->opaqueCapture.get(), textures->source.get(),

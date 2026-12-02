@@ -45,6 +45,8 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
         if (!window.isPopup() && window.role() == WindowRole::Panel)
             return state;
         const auto *surface = window.rootSurface();
+        if (surface && !surface->backgroundBlurItems().empty())
+            return state;
         const base::Point origin = state.surfaceOrigin;
         const ui::Path path = surface ? surface->backgroundBlurShape() : ui::Path();
         if (!path.isEmpty()) {
