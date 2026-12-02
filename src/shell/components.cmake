@@ -100,6 +100,7 @@ add_library(cutefish-shell-notification-view STATIC
     src/shell/notification/notification_card.h
     src/shell/notification/notification_centre.cpp
     src/shell/notification/notification_centre.h
+    src/shell/notification/notification_centre_items.cpp
     src/shell/notification/notification_controls.cpp
     src/shell/notification/notification_controls.h
     src/shell/notification/notification_motion.cpp
