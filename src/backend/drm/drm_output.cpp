@@ -40,6 +40,10 @@ namespace {
 // Mesa's GBM surfaces hold up to four colour buffers.
 constexpr int kSwapBuffers = 4;
 constexpr int kAcquireDrainTimeoutMs = 100;
+constexpr unsigned kFastRepliesToWait = 2;
+constexpr unsigned kFastReplyRetryRefreshes = 64;
+constexpr auto kFastReplyWait = std::chrono::microseconds(350);
+constexpr auto kFastReplySlack = std::chrono::microseconds(50);
 
 // A mode without timings has no rate and gets 60 Hz; llround(inf) is undefined.
 render::OutputScheduler::Duration framePeriod(double hz)
@@ -855,7 +859,9 @@ void DrmOutput::releaseScanoutBuffers()
 
 std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
 {
-    m_feedbackUntil = m_replyBy = {};
+    m_feedbackUntil = m_replyBy = m_fastReplyBy = {};
+    m_consecutiveFastReplies = 0;
+    m_fastReplyFrameDue = m_fastReplyRetry = {};
     m_promptReply = false;
     m_averageSubmitTime = {};
     m_repaintAfterRejection = false;
@@ -918,11 +924,15 @@ void DrmOutput::scheduleFrame(Reason reason)
     // Time the replacement of the exact content that received feedback.
     // Unrelated surface commits must not count as a prompt response.
     if (m_replyBy != render::OutputScheduler::Time {}) {
-        if (m_now() > m_replyBy) {
+        const auto now = m_now();
+        if (now > m_replyBy) {
             m_promptReply = false;
+            m_consecutiveFastReplies = 0;
             m_replyBy = {};
         } else if (auto source = m_feedbackSource.lock(); source && source->superseded()) {
             m_promptReply = true;
+            m_consecutiveFastReplies = now <= m_fastReplyBy
+                    ? std::min(kFastRepliesToWait, m_consecutiveFastReplies + 1) : 0;
             m_replyBy = {};
         }
     }
@@ -994,7 +1004,16 @@ void DrmOutput::finishSubmittedFrame(uint64_t frame, bool compositorChange,
     frameDrawn(frame, aimedNs());
     if (compositorChange && compositorFrameDrawn)
         compositorFrameDrawn();
-    const auto took = m_now() - started;
+    const auto now = m_now();
+    if (m_fastReplyFrameDue != render::OutputScheduler::Time {}) {
+        const auto period = m_scheduler.period();
+        // A late submission after choosing to wait consumes the next refresh's
+        // margin. Give the other surfaces time to recover their cadence.
+        if (now + period / 18 >= m_fastReplyFrameDue)
+            m_fastReplyRetry = now + kFastReplyRetryRefreshes * period;
+        m_fastReplyFrameDue = {};
+    }
+    const auto took = now - started;
     // A lone dispatch stall can saturate the peak-based draw budget. Only
     // adjust the pacing of an output that repeatedly takes time to submit.
     m_averageSubmitTime += (std::clamp(took, render::OutputScheduler::Duration::zero(),
@@ -1008,6 +1027,7 @@ void DrmOutput::finishSubmittedFrame(uint64_t frame, bool compositorChange,
 
 void DrmOutput::finishFailedFrame(uint64_t frame, bool repairing)
 {
+    m_fastReplyFrameDue = {};
     std::erase(m_outstanding, frame);
     if (repairing && !m_repaintAfterRejection)
         m_scheduler.skipped(frame); // Policy cancelled the repair, not a KMS failure.
@@ -1027,6 +1047,7 @@ void DrmOutput::wakeup()
                                                 .count())
                 || m_forceFrame || m_repaintAfterRejection);
     if (frame && !drawn) {
+        m_fastReplyFrameDue = {};
         m_repaintAfterRejection = false;
         m_scheduler.skipped(frame);
     } else if (frame) {
@@ -1439,6 +1460,7 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
     if (m_replyBy != render::OutputScheduler::Time {}) {
         m_replyBy = {};
         m_promptReply = false;
+        m_consecutiveFastReplies = 0;
     }
     if (frame == m_bufferFrame && m_pendingFrame.composited && !m_queuedFrame
         && presented && !m_unsynced && !m_forceFrame && !m_secureScanout
@@ -1452,11 +1474,26 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
                 m_feedbackSource = source;
                 // A reply can be measured even when this frame has no slack to
                 // wait for it. Keep measurement independent of the draw timer.
+                const auto replyWait = std::min(render::OutputScheduler::Duration(kFastReplyWait),
+                                                period / 12);
+                if (*presented > m_fastReplyBy + 2 * period)
+                    m_consecutiveFastReplies = 0;
+                const bool recentlyFast = m_consecutiveFastReplies == kFastRepliesToWait;
                 m_replyBy = observeUntil;
+                m_fastReplyBy = *presented + replyWait - kFastReplySlack;
                 // A high peak can be a CPU scheduling stall. Wait for new content
                 // only while recent submissions leave most of the period free.
-                if (m_promptReply && m_averageSubmitTime < period / 4)
+                if (m_promptReply && m_averageSubmitTime < period / 4) {
                     m_feedbackUntil = *presented + period / 3;
+                } else if (recentlyFast && now >= m_fastReplyRetry
+                           && now < *presented + replyWait
+                           && m_averageSubmitTime < period * 2 / 3
+                           && period <= std::chrono::milliseconds(5)) {
+                    // A short, demonstrated turnaround can be absorbed with
+                    // substantially less delay than the normal reply window.
+                    m_feedbackUntil = *presented + replyWait;
+                    m_fastReplyFrameDue = *presented + period;
+                }
             }
         }
     }
