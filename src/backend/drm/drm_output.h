@@ -396,10 +396,17 @@ private:
     std::function<bool(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     std::weak_ptr<render::PresentationContent> m_feedbackSource;
-    render::OutputScheduler::Time m_feedbackUntil {}, m_replyBy {}, m_fastReplyBy {};
+    render::OutputScheduler::Time m_feedbackUntil {}, m_feedbackPresented {}, m_replyBy {},
+            m_fastReplyBy {};
     render::OutputScheduler::Time m_fastReplyFrameDue {}, m_fastReplyRetry {};
+    render::OutputScheduler::Time m_adaptiveReplyFrameDue {}, m_adaptiveReplyRetry {};
+    render::OutputScheduler::Time m_wakeupTarget {};
     render::OutputScheduler::Duration m_averageSubmitTime {};
+    render::OutputScheduler::Duration m_replyEstimate {};
+    render::OutputScheduler::Duration m_averageWakeupLag {};
     unsigned m_consecutiveFastReplies = 0;
+    unsigned m_adaptiveBackoffRefreshes = 80;
+    unsigned m_adaptiveCleanFrames = 0;
     bool m_promptReply = false;
     bool m_forceFrame = true;
     // The queued draw consumed its demand, but its KMS commit never landed.

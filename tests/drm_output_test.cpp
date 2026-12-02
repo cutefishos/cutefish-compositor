@@ -2758,3 +2758,124 @@ TEST_F(DrmAsyncAcquireTest, DisableAndDestructionWhilePendingLeaveNoDanglingWatc
     drm.reset();
     test::processPendingEvents();
 }
+
+TEST_F(DrmOutputTest, AdaptiveReplyWaitHoldsAndBacksOffUnderHighRefreshLoad)
+{
+    auto config = initialConfig;
+    config.mode.hdisplay = 16;
+    config.mode.vdisplay = 16;
+    config.mode.htotal = 20;
+    config.mode.vtotal = 20;
+    config.mode.clock = 96; // 240 Hz (period = 4.167 ms)
+
+    auto fakeNow = std::chrono::steady_clock::time_point(std::chrono::seconds(10));
+    std::chrono::steady_clock::duration simulatedSubmit {};
+    auto highHz = std::make_unique<Output>(
+            &device, config, [&] { return active; }, true,
+            [&] { return fakeNow; });
+    auto target = createTarget({16, 16});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(highHz->init(
+            egl.get(), std::move(target), [&] { return acquireBuffer(); },
+            [&](base::Size size) { return createTarget(size); }));
+    highHz->presentationOutput = output.presentation;
+    highHz->presentationSubmitted = [&](const auto &submission) {
+        compositor.abandonUnsubmittedPresentation(base::Rect(highHz->size()), submission);
+    };
+    highHz->setPrepareCallback([&](render::Renderer &renderer, uint64_t frame) {
+        renderer.setOutputContext(
+                {output.name, base::Rect(highHz->size()), highHz->size(), 1, 0, frame});
+        compositor.updateTextures(renderer);
+        compositor.frameSubmitted(frame);
+    });
+    highHz->setRenderCallback([&](render::Renderer &renderer, uint64_t) {
+        scene.render(renderer);
+        fakeNow += simulatedSubmit;
+    });
+
+    const auto flipAt = [&](size_t index, std::chrono::steady_clock::time_point ts, uint32_t seq) {
+        ASSERT_LT(index, events.size());
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                ts.time_since_epoch())
+                                .count();
+        Output::dispatchPageFlip(events[index], uint32_t(us / 1000000), uint32_t(us % 1000000),
+                                 seq);
+    };
+
+    ASSERT_TRUE(highHz->enable());
+    const auto period = std::chrono::microseconds(4167);
+    auto vblank = fakeNow;
+    flipAt(0, vblank, 1);
+
+    // Push the scheduler's draw budget to the full period (simulating GPU-load
+    // pacing where background damage at vblank would otherwise draw at once),
+    // while training > period/4 average submit time and ~900 us reply.
+    simulatedSubmit = std::chrono::microseconds(2100);
+    uint32_t seq = 2;
+    for (int i = 0; i < 2; ++i) {
+        fakeNow += (i == 0 ? period + period * 2 / 3 : period / 2);
+        update();
+        highHz->scheduleFrame(Output::Reason::Surface);
+        const size_t expected = events.size() + 1;
+        ASSERT_TRUE(waitEvents(expected));
+        fakeNow += 2 * period;
+        vblank = fakeNow;
+        flipAt(expected - 1, vblank, seq++);
+    }
+    for (int i = 0; i < 4; ++i) {
+        fakeNow += std::chrono::microseconds(900);
+        update();
+        highHz->scheduleFrame(Output::Reason::Surface);
+        const size_t expected = events.size() + 1;
+        ASSERT_TRUE(waitEvents(expected));
+        // Competing background repaint is already queued when the flip lands,
+        // matching a moving background window while waiting for foreground.
+        highHz->scheduleFrame(Output::Reason::Scene);
+        vblank = fakeNow;
+        flipAt(expected - 1, vblank, seq++);
+    }
+
+    // Past drawPoint (<= 700 us) but before adaptiveWait (~1050 us), with no
+    // foreground reply yet: adaptive wait holds the competing background frame.
+    const size_t beforeWait = events.size();
+    fakeNow += std::chrono::microseconds(750);
+    test::processPendingEvents();
+    EXPECT_EQ(events.size(), beforeWait);
+
+    // Once the foreground client replies at 900 us, the held frame draws at once.
+    fakeNow += std::chrono::microseconds(150);
+    update();
+    highHz->scheduleFrame(Output::Reason::Surface);
+    ASSERT_TRUE(waitEvents(beforeWait + 1));
+
+    // Force the next waited frame to finish inside the scanout latch margin
+    // (900 us reply + 3.15 ms submit = 4.05 ms >= period - period/18),
+    // triggering progressive adaptive backoff on the following refresh.
+    highHz->scheduleFrame(Output::Reason::Scene);
+    vblank = fakeNow;
+    flipAt(beforeWait, vblank, seq++);
+    fakeNow += std::chrono::microseconds(750);
+    test::processPendingEvents();
+    EXPECT_EQ(events.size(), beforeWait + 1);
+    simulatedSubmit = std::chrono::microseconds(3150);
+    fakeNow += std::chrono::microseconds(150);
+    update();
+    highHz->scheduleFrame(Output::Reason::Surface);
+    ASSERT_TRUE(waitEvents(beforeWait + 2));
+
+    // Next refresh is in backoff: once past drawPoint (<= 850 us), competing
+    // background damage draws immediately without waiting for a foreground reply.
+    simulatedSubmit = std::chrono::microseconds(1500);
+    highHz->scheduleFrame(Output::Reason::Scene);
+    vblank = fakeNow;
+    flipAt(beforeWait + 1, vblank, seq++);
+    fakeNow += std::chrono::microseconds(860);
+    highHz->scheduleFrame(Output::Reason::Scene);
+    ASSERT_TRUE(test::runUntil([&] { return events.size() >= beforeWait + 3; },
+                               std::chrono::milliseconds(5)));
+    flipAt(beforeWait + 2, fakeNow, seq++);
+
+    highHz->disable();
+    highHz.reset();
+    EXPECT_EQ(released, acquired);
+}

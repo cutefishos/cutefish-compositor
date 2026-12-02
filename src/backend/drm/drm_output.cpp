@@ -44,6 +44,11 @@ constexpr unsigned kFastRepliesToWait = 2;
 constexpr unsigned kFastReplyRetryRefreshes = 64;
 constexpr auto kFastReplyWait = std::chrono::microseconds(350);
 constexpr auto kFastReplySlack = std::chrono::microseconds(50);
+constexpr auto kAdaptiveReplyHeadroom = std::chrono::microseconds(150);
+constexpr unsigned kAdaptiveReplyMinBackoff = 80;
+constexpr unsigned kAdaptiveReplyMaxBackoff = 240;
+constexpr unsigned kAdaptiveReplyRecoveryFrames = 64;
+constexpr auto kMaxHealthyWakeupLag = std::chrono::microseconds(200);
 
 // A mode without timings has no rate and gets 60 Hz; llround(inf) is undefined.
 render::OutputScheduler::Duration framePeriod(double hz)
@@ -859,11 +864,17 @@ void DrmOutput::releaseScanoutBuffers()
 
 std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
 {
-    m_feedbackUntil = m_replyBy = m_fastReplyBy = {};
+    m_feedbackUntil = m_feedbackPresented = m_replyBy = m_fastReplyBy = {};
     m_consecutiveFastReplies = 0;
     m_fastReplyFrameDue = m_fastReplyRetry = {};
+    m_adaptiveReplyFrameDue = m_adaptiveReplyRetry = {};
+    m_adaptiveBackoffRefreshes = kAdaptiveReplyMinBackoff;
+    m_adaptiveCleanFrames = 0;
+    m_wakeupTarget = {};
     m_promptReply = false;
     m_averageSubmitTime = {};
+    m_replyEstimate = {};
+    m_averageWakeupLag = {};
     m_repaintAfterRejection = false;
     if (m_queuedFrame) {
         retire(m_queuedFrame->submitted, render::SyncFence());
@@ -933,6 +944,17 @@ void DrmOutput::scheduleFrame(Reason reason)
             m_promptReply = true;
             m_consecutiveFastReplies = now <= m_fastReplyBy
                     ? std::min(kFastRepliesToWait, m_consecutiveFastReplies + 1) : 0;
+            if (m_feedbackPresented != render::OutputScheduler::Time {}
+                && now >= m_feedbackPresented) {
+                const auto replyDelay = now - m_feedbackPresented;
+                if (m_replyEstimate == render::OutputScheduler::Duration::zero()
+                    || replyDelay >= m_replyEstimate) {
+                    m_replyEstimate = replyDelay;
+                } else {
+                    m_replyEstimate -= (m_replyEstimate - replyDelay) / 8;
+                }
+            }
+            m_feedbackUntil = {};
             m_replyBy = {};
         }
     }
@@ -964,16 +986,21 @@ void DrmOutput::armWakeup()
     // A competing repaint can be due before a presentation-paced client
     // returns its next commit. As soon as that content changes, draw normally.
     if (m_feedbackUntil != render::OutputScheduler::Time {} && !m_forceFrame
-        && !m_secureScanout && !m_repaintAfterRejection && m_now() < m_feedbackUntil) {
-        const auto source = m_feedbackSource.lock();
-        if (source && !source->superseded()) {
-            const auto target = std::max(*deadline, m_feedbackUntil);
-            if (!m_wakeup.isActive() || m_armedDeadline != target) {
-                m_armedDeadline = target;
-                m_wakeup.start(std::max(target - m_now(),
-                                        render::OutputScheduler::Duration::zero()));
+        && !m_secureScanout && !m_repaintAfterRejection) {
+        const auto now = m_now();
+        if (now < m_feedbackUntil) {
+            const auto source = m_feedbackSource.lock();
+            if (source && !source->superseded()) {
+                const auto target = std::max(*deadline, m_feedbackUntil);
+                if (!m_wakeup.isActive() || m_armedDeadline != target) {
+                    m_armedDeadline = target;
+                    const auto delay = std::max(target - now,
+                                                render::OutputScheduler::Duration::zero());
+                    m_wakeupTarget = now + delay;
+                    m_wakeup.start(delay);
+                }
+                return;
             }
-            return;
         }
     }
     // Damage cannot push a deadline back; a flip that moved the slots can
@@ -983,9 +1010,12 @@ void DrmOutput::armWakeup()
     m_armedDeadline = *deadline;
     // Rounded down: OutputScheduler::begin() takes a wakeup within its slack
     // of the deadline, where rounding up would start the frame late.
-    const auto remaining = *deadline - m_now();
+    const auto now = m_now();
+    const auto remaining = *deadline - now;
     const auto ms = std::chrono::floor<std::chrono::milliseconds>(remaining).count();
-    m_wakeup.start(std::chrono::milliseconds(std::max<int64_t>(0, ms)));
+    const auto delay = std::chrono::milliseconds(std::max<int64_t>(0, ms));
+    m_wakeupTarget = now + delay;
+    m_wakeup.start(delay);
 }
 
 uint64_t DrmOutput::aimedNs() const
@@ -1005,13 +1035,27 @@ void DrmOutput::finishSubmittedFrame(uint64_t frame, bool compositorChange,
     if (compositorChange && compositorFrameDrawn)
         compositorFrameDrawn();
     const auto now = m_now();
+    const auto period = m_scheduler.period();
     if (m_fastReplyFrameDue != render::OutputScheduler::Time {}) {
-        const auto period = m_scheduler.period();
         // A late submission after choosing to wait consumes the next refresh's
         // margin. Give the other surfaces time to recover their cadence.
         if (now + period / 18 >= m_fastReplyFrameDue)
             m_fastReplyRetry = now + kFastReplyRetryRefreshes * period;
         m_fastReplyFrameDue = {};
+    }
+    if (m_adaptiveReplyFrameDue != render::OutputScheduler::Time {}) {
+        // Back off progressively when an adaptive wait lands inside or past the
+        // scanout latch margin, protecting background cadence under GPU spikes.
+        if (now + period / 18 >= m_adaptiveReplyFrameDue) {
+            m_adaptiveReplyRetry = now + m_adaptiveBackoffRefreshes * period;
+            m_adaptiveBackoffRefreshes =
+                    std::min(kAdaptiveReplyMaxBackoff, m_adaptiveBackoffRefreshes * 2);
+            m_adaptiveCleanFrames = 0;
+        } else if (++m_adaptiveCleanFrames >= kAdaptiveReplyRecoveryFrames) {
+            m_adaptiveBackoffRefreshes = kAdaptiveReplyMinBackoff;
+            m_adaptiveCleanFrames = 0;
+        }
+        m_adaptiveReplyFrameDue = {};
     }
     const auto took = now - started;
     // A lone dispatch stall can saturate the peak-based draw budget. Only
@@ -1028,6 +1072,7 @@ void DrmOutput::finishSubmittedFrame(uint64_t frame, bool compositorChange,
 void DrmOutput::finishFailedFrame(uint64_t frame, bool repairing)
 {
     m_fastReplyFrameDue = {};
+    m_adaptiveReplyFrameDue = {};
     std::erase(m_outstanding, frame);
     if (repairing && !m_repaintAfterRejection)
         m_scheduler.skipped(frame); // Policy cancelled the repair, not a KMS failure.
@@ -1038,6 +1083,13 @@ void DrmOutput::finishFailedFrame(uint64_t frame, bool repairing)
 
 void DrmOutput::wakeup()
 {
+    if (m_wakeupTarget != render::OutputScheduler::Time {}) {
+        const auto lag = std::clamp(m_now() - m_wakeupTarget,
+                                    render::OutputScheduler::Duration::zero(),
+                                    m_scheduler.period());
+        m_averageWakeupLag += (lag - m_averageWakeupLag) / 8;
+        m_wakeupTarget = {};
+    }
     const auto frame = m_scheduler.begin();
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
     const bool drawn = frame && canSubmitFrame()
@@ -1048,6 +1100,7 @@ void DrmOutput::wakeup()
                 || m_forceFrame || m_repaintAfterRejection);
     if (frame && !drawn) {
         m_fastReplyFrameDue = {};
+        m_adaptiveReplyFrameDue = {};
         m_repaintAfterRejection = false;
         m_scheduler.skipped(frame);
     } else if (frame) {
@@ -1472,6 +1525,7 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         if (*presented <= now && now < observeUntil) {
             if (auto source = m_pendingFrame.presentation.singleFeedbackSource()) {
                 m_feedbackSource = source;
+                m_feedbackPresented = *presented;
                 // A reply can be measured even when this frame has no slack to
                 // wait for it. Keep measurement independent of the draw timer.
                 const auto replyWait = std::min(render::OutputScheduler::Duration(kFastReplyWait),
@@ -1493,6 +1547,23 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
                     // substantially less delay than the normal reply window.
                     m_feedbackUntil = *presented + replyWait;
                     m_fastReplyFrameDue = *presented + period;
+                } else if (m_promptReply && now >= m_adaptiveReplyRetry
+                           && period <= std::chrono::milliseconds(5)
+                           && m_replyEstimate > render::OutputScheduler::Duration::zero()
+                           && m_averageWakeupLag < kMaxHealthyWakeupLag) {
+                    // Under steady high-refresh GPU load, wait for the client's
+                    // measured reply turnaround only while average submit time
+                    // leaves margin before the next refresh latch.
+                    const auto adaptiveWait =
+                            std::min(period / 3, m_replyEstimate + kAdaptiveReplyHeadroom);
+                    const auto commitMargin = std::max(
+                            period / 8,
+                            render::OutputScheduler::Duration(std::chrono::microseconds(500)));
+                    if (now < *presented + adaptiveWait
+                        && m_averageSubmitTime + adaptiveWait + commitMargin < period) {
+                        m_feedbackUntil = *presented + adaptiveWait;
+                        m_adaptiveReplyFrameDue = *presented + period;
+                    }
                 }
             }
         }
