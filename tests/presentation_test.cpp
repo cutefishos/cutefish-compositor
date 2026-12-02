@@ -459,3 +459,31 @@ TEST_F(PresentationTest, AOnePixelHoleInTiledOcclusionStillPresents)
         tile->setVisible(true);
     }
 }
+
+TEST(PresentationNumeric, OnlyOneStillCurrentFeedbackSourceCanPaceTheNextDraw)
+{
+    auto first = std::make_shared<render::PresentationContent>();
+    auto other = std::make_shared<render::PresentationContent>();
+    render::PresentationSubmission submission;
+    submission.add(first, false);
+    submission.add(other, false);
+    EXPECT_FALSE(submission.singleFeedbackSource());
+    int presented = 0;
+    first->add([&](const auto &r) { presented += r.valid(); });
+    EXPECT_EQ(submission.singleFeedbackSource(), first);
+    other->add([&](const auto &r) { presented += r.valid(); });
+    EXPECT_FALSE(submission.singleFeedbackSource());
+    scene::SurfaceNode node;
+    node.setPresentationContent(first);
+    node.setPresentationContent(first);
+    EXPECT_FALSE(first->superseded());
+    node.setPresentationContent(other);
+    EXPECT_TRUE(first->superseded());
+    EXPECT_EQ(submission.singleFeedbackSource(), other);
+    node.setPresentationContent(nullptr);
+    EXPECT_FALSE(submission.singleFeedbackSource());
+    render::PresentationResult flip;
+    flip.presented = true;
+    submission.complete(flip);
+    EXPECT_EQ(presented, 2);
+}

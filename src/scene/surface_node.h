@@ -45,6 +45,8 @@ public:
 
     void setPresentationContent(std::shared_ptr<render::PresentationContent> content)
     {
+        if (m_presentationContent && m_presentationContent != content)
+            m_presentationContent->supersede();
         m_presentationContent = std::move(content);
     }
 

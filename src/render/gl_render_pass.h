@@ -115,6 +115,7 @@ private:
 
     std::shared_ptr<EglContext> m_context;
     int m_maxTextureSize = 0;
+    std::optional<bool> m_topDownCapture;
     base::Size m_viewport;
     base::PointF m_offset;
     std::array<int, 4> m_glViewport = {0, 0, 0, 0};

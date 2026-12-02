@@ -1117,3 +1117,23 @@ TEST_F(ScheduledSceneTest, ShadowTransitionsRequestOneRepaintAndSettle)
     wm.destroyWindow(window);
     settle();
 }
+
+TEST_F(SchedulerTest, OnlyAnAimOnTheKnownGridCanSuppressThePendingWakeup)
+{
+    scheduler.setMaxPendingFrames(2);
+    scheduler.resume();
+    submit();
+    EXPECT_FALSE(scheduler.waitsForPendingVblank());
+    now += 10ms;
+    ASSERT_TRUE(scheduler.complete(std::exchange(pending, 0), now));
+    scheduler.request(Reason::Surface);
+    now = *scheduler.deadline();
+    submit();
+    EXPECT_TRUE(scheduler.waitsForPendingVblank());
+    scheduler.request(Reason::Scene);
+    now = *scheduler.deadline();
+    EXPECT_EQ(scheduler.begin(), 0u);
+    ASSERT_TRUE(scheduler.complete(std::exchange(pending, 0), now));
+    EXPECT_FALSE(scheduler.waitsForPendingVblank());
+    ASSERT_TRUE(scheduler.deadline());
+}

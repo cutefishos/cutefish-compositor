@@ -7,6 +7,7 @@
 #include <GLES3/gl3.h>
 // Extension declarations require the core GL types first.
 #include <GLES2/gl2ext.h>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -141,13 +142,24 @@ std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, 
     return std::make_unique<GlTexture>(name, size, PixelFormat::Rgba8888, GL_TEXTURE_2D, context);
 }
 
+// Convert the red and blue bytes of one RGBA pixel, regardless of alignment.
+uint32_t swappedRedBlue(const uint8_t *bytes)
+{
+    uint32_t pixel;
+    std::memcpy(&pixel, bytes, sizeof(pixel));
+    constexpr uint32_t redBlue = std::endian::native == std::endian::little
+            ? 0x00ff00ffu : 0xff00ff00u;
+    return (pixel & ~redBlue) | std::rotl(pixel & redBlue, 16);
+}
+
 class GlPendingImage : public PendingImage
 {
 public:
-    GlPendingImage(std::shared_ptr<EglContext> context, GLuint buffer, const base::Size &size)
+    GlPendingImage(std::shared_ptr<EglContext> context, GLuint buffer, const base::Size &size, bool bottomUp)
         : m_context(std::move(context))
         , m_buffer(buffer)
         , m_size(size)
+        , m_bottomUp(bottomUp)
     {
     }
 
@@ -184,26 +196,25 @@ public:
             // Keep the contiguous PBO read: mappings may be uncached. Flip
             // rows and swap red/blue in owned CPU memory, without extra images.
             uint8_t *data = image.bits();
-            for (int y = 0; y < m_size.height() / 2; ++y) {
+            const int pairs = m_bottomUp ? m_size.height() / 2 : 0;
+            for (int y = 0; y < pairs; ++y) {
                 uint8_t *top = data + size_t(y) * image.stride();
                 uint8_t *bottom = data + size_t(m_size.height() - 1 - y) * image.stride();
                 for (int x = 0; x < m_size.width(); ++x) {
                     const size_t i = size_t(x) * 4;
-                    const uint8_t r = top[i], g = top[i + 1], b = top[i + 2], a = top[i + 3];
-                    top[i] = bottom[i + 2];
-                    top[i + 1] = bottom[i + 1];
-                    top[i + 2] = bottom[i];
-                    top[i + 3] = bottom[i + 3];
-                    bottom[i] = b;
-                    bottom[i + 1] = g;
-                    bottom[i + 2] = r;
-                    bottom[i + 3] = a;
+                    const uint32_t first = swappedRedBlue(top + i);
+                    const uint32_t last = swappedRedBlue(bottom + i);
+                    std::memcpy(top + i, &last, sizeof(last));
+                    std::memcpy(bottom + i, &first, sizeof(first));
                 }
             }
-            if (m_size.height() % 2) {
-                uint8_t *middle = data + size_t(m_size.height() / 2) * image.stride();
-                for (int x = 0; x < m_size.width(); ++x)
-                    std::swap(middle[size_t(x) * 4], middle[size_t(x) * 4 + 2]);
+            for (int y = pairs; y < m_size.height() - pairs; ++y) {
+                uint8_t *row = data + size_t(y) * image.stride();
+                for (int x = 0; x < m_size.width(); ++x) {
+                    uint8_t *bytes = row + size_t(x) * 4;
+                    const uint32_t pixel = swappedRedBlue(bytes);
+                    std::memcpy(bytes, &pixel, sizeof(pixel));
+                }
             }
             m_image = std::move(image);
         }
@@ -214,6 +225,7 @@ private:
     std::shared_ptr<EglContext> m_context;
     GLuint m_buffer;
     base::Size m_size;
+    bool m_bottomUp;
     bool m_taken = false;
     ui::Bitmap m_image;
 };
@@ -277,6 +289,14 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
         return nullptr;
     auto texture = allocate(m_context, size, GL_NEAREST);
     Framebuffer framebuffer(texture->name());
+    // Match the window-system row order when filtering the capture. Opposite
+    // blit directions can round the same background sample differently.
+    static const auto setParameter = reinterpret_cast<PFNGLFRAMEBUFFERPARAMETERIMESAPROC>(
+            eglGetProcAddress("glFramebufferParameteriMESA"));
+    if (!m_topDownCapture.has_value())
+        m_topDownCapture = setParameter && m_context->supportsGl("GL_MESA_framebuffer_flip_y");
+    if (*m_topDownCapture)
+        setParameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, GL_TRUE);
     if (!framebuffer.complete())
         return nullptr;
     ScopedValue viewport(m_viewport);
@@ -295,8 +315,8 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
     renderer.capturing = true;
     renderer.clear({0, 0, 0, 0});
     paint();
-    // Rows are bottom-up, as with every render into a texture here.
-    texture->inverted = true;
+    // The flip belongs to this framebuffer. A new attachment reads the stored rows.
+    texture->inverted = !*m_topDownCapture;
     return texture;
 }
 
@@ -318,7 +338,9 @@ ui::Bitmap GlRenderPass::captureImage(Renderer &renderer, const OutputRenderCont
     glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
     if (glGetError() != GL_NO_ERROR)
         return {};
-    return image.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+    if (texture->inverted)
+        image = image.mirrored(false, true);
+    return image.converted(ui::Bitmap::Format::Argb32Premultiplied);
 }
 
 std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
@@ -338,7 +360,7 @@ std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
         return nullptr;
     GLuint buffer = 0;
     glGenBuffers(1, &buffer);
-    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size);
+    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size, texture->inverted);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
     glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(size.width()) * size.height() * 4, nullptr,
                  GL_STREAM_READ);
@@ -386,7 +408,7 @@ std::shared_ptr<PendingImage> GlRenderPass::readFramebuffer(unsigned int framebu
         return nullptr;
     GLuint buffer = 0;
     glGenBuffers(1, &buffer);
-    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size);
+    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size, true);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
     glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(size.width()) * size.height() * 4, nullptr,
                  GL_STREAM_READ);
@@ -426,8 +448,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
         Framebuffer framebuffer(name);
         complete = framebuffer.complete();
         if (complete) {
-            // Sampling the bottom-up capture as top-down lands it top-down in
-            // the target's memory.
+            // Write the first image row to the first row in DMA-BUF memory.
             OutputRenderContext flat;
             flat.outputId = context.outputId;
             flat.logicalViewport = base::Rect(base::Point(), size);
@@ -443,7 +464,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
             m_blendMode = BlendMode::Copy;
             setGlViewport(0, 0, size.width(), size.height());
             glDisable(GL_SCISSOR_TEST);
-            texture->inverted = false;
+            texture->inverted = !texture->inverted;
             renderer.drawTexture(texture.get(), base::Rect(base::Point(), size));
             glFlush();
         }

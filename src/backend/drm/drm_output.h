@@ -395,6 +395,10 @@ private:
     std::function<void(render::Renderer &, uint64_t)> m_prepareCallback;
     std::function<bool(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
+    std::weak_ptr<render::PresentationContent> m_feedbackSource;
+    render::OutputScheduler::Time m_feedbackUntil {}, m_replyBy {};
+    render::OutputScheduler::Duration m_averageSubmitTime {};
+    bool m_promptReply = false;
     bool m_forceFrame = true;
     // The queued draw consumed its demand, but its KMS commit never landed.
     bool m_repaintAfterRejection = false;

@@ -82,6 +82,14 @@ public:
     // double buffering.
     void setMaxPendingFrames(unsigned count);
 
+    // With an aim exactly on this vblank grid, begin() would reject every
+    // wakeup until a flip changes the grid or releases the pending frame.
+    bool waitsForPendingVblank() const
+    {
+        return m_vblank && !m_pending.empty()
+                && (m_pending.back().aimed - *m_vblank) % m_period == Duration::zero();
+    }
+
     unsigned pendingFrames() const { return unsigned(m_pending.size()); }
 
     // The nominal slot start, never when the wakeup ran.

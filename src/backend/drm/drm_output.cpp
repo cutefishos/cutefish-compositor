@@ -855,6 +855,9 @@ void DrmOutput::releaseScanoutBuffers()
 
 std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
 {
+    m_feedbackUntil = m_replyBy = {};
+    m_promptReply = false;
+    m_averageSubmitTime = {};
     m_repaintAfterRejection = false;
     if (m_queuedFrame) {
         retire(m_queuedFrame->submitted, render::SyncFence());
@@ -912,6 +915,17 @@ void DrmOutput::scheduleFrame(Reason reason)
 {
     if (m_retiring || m_blanked)
         return;
+    // Time the replacement of the exact content that received feedback.
+    // Unrelated surface commits must not count as a prompt response.
+    if (m_replyBy != render::OutputScheduler::Time {}) {
+        if (m_now() > m_replyBy) {
+            m_promptReply = false;
+            m_replyBy = {};
+        } else if (auto source = m_feedbackSource.lock(); source && source->superseded()) {
+            m_promptReply = true;
+            m_replyBy = {};
+        }
+    }
     if (reason == Reason::Startup || reason == Reason::Resume)
         m_forceFrame = true;
     // A new positive hint can advance a deadline. Once one is pending, later
@@ -932,9 +946,25 @@ void DrmOutput::warmUp()
 void DrmOutput::armWakeup()
 {
     const auto deadline = m_scheduler.deadline();
-    if (!deadline) {
+    if (!deadline || (m_averageSubmitTime >= m_scheduler.period() / 3
+                      && m_scheduler.waitsForPendingVblank())) {
         m_wakeup.stop();
         return;
+    }
+    // A competing repaint can be due before a presentation-paced client
+    // returns its next commit. As soon as that content changes, draw normally.
+    if (m_feedbackUntil != render::OutputScheduler::Time {} && !m_forceFrame
+        && !m_secureScanout && !m_repaintAfterRejection && m_now() < m_feedbackUntil) {
+        const auto source = m_feedbackSource.lock();
+        if (source && !source->superseded()) {
+            const auto target = std::max(*deadline, m_feedbackUntil);
+            if (!m_wakeup.isActive() || m_armedDeadline != target) {
+                m_armedDeadline = target;
+                m_wakeup.start(std::max(target - m_now(),
+                                        render::OutputScheduler::Duration::zero()));
+            }
+            return;
+        }
     }
     // Damage cannot push a deadline back; a flip that moved the slots can
     // bring it forward.
@@ -965,6 +995,10 @@ void DrmOutput::finishSubmittedFrame(uint64_t frame, bool compositorChange,
     if (compositorChange && compositorFrameDrawn)
         compositorFrameDrawn();
     const auto took = m_now() - started;
+    // A lone dispatch stall can saturate the peak-based draw budget. Only
+    // adjust the pacing of an output that repeatedly takes time to submit.
+    m_averageSubmitTime += (std::clamp(took, render::OutputScheduler::Duration::zero(),
+                                      m_scheduler.period()) - m_averageSubmitTime) / 8;
     if (took > m_scheduler.period()) {
         CF_DEBUG(cfDrm) << "Composited frame" << frame << "for" << m_config.name << "in"
                         << std::chrono::duration<double, std::milli>(took).count()
@@ -1394,12 +1428,6 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         CF_INFO(cfDrm) << m_config.name << "has no vblank; pacing at" << pacingRate()
                        << "Hz instead of the mode's" << refreshRate();
     }
-    m_presentations.complete(frame, seconds, microseconds, sequence, m_monotonicClock,
-                             pacingRate(), presentationOutput);
-    const uint32_t timeMs = seconds * 1000u + microseconds / 1000u;
-    ++m_completions;
-    m_lastSequence = sequence;
-    m_lastTimeMs = timeMs;
     // std::steady_clock is CLOCK_MONOTONIC on Linux, the clock a monotonic
     // DRM device stamps its events with.
     std::optional<render::OutputScheduler::Time> presented;
@@ -1407,6 +1435,37 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         presented = render::OutputScheduler::Time(std::chrono::seconds(seconds)
                                                   + std::chrono::microseconds(microseconds));
     }
+    m_feedbackUntil = {};
+    if (m_replyBy != render::OutputScheduler::Time {}) {
+        m_replyBy = {};
+        m_promptReply = false;
+    }
+    if (frame == m_bufferFrame && m_pendingFrame.composited && !m_queuedFrame
+        && presented && !m_unsynced && !m_forceFrame && !m_secureScanout
+        && !m_repaintAfterRejection && m_scheduler.drawBudget() >= m_scheduler.period() * 2 / 3
+        && (m_scheduler.deadline() || m_scheduler.state() == render::OutputScheduler::State::FlipPending)) {
+        const auto now = m_now();
+        const auto period = m_scheduler.period();
+        const auto observeUntil = *presented + period / 2;
+        if (*presented <= now && now < observeUntil) {
+            if (auto source = m_pendingFrame.presentation.singleFeedbackSource()) {
+                m_feedbackSource = source;
+                // A reply can be measured even when this frame has no slack to
+                // wait for it. Keep measurement independent of the draw timer.
+                m_replyBy = observeUntil;
+                // A high peak can be a CPU scheduling stall. Wait for new content
+                // only while recent submissions leave most of the period free.
+                if (m_promptReply && m_averageSubmitTime < period / 4)
+                    m_feedbackUntil = *presented + period / 3;
+            }
+        }
+    }
+    m_presentations.complete(frame, seconds, microseconds, sequence, m_monotonicClock,
+                             pacingRate(), presentationOutput);
+    const uint32_t timeMs = seconds * 1000u + microseconds / 1000u;
+    ++m_completions;
+    m_lastSequence = sequence;
+    m_lastTimeMs = timeMs;
     finishFlip(frame, timeMs, presented);
 }
 
