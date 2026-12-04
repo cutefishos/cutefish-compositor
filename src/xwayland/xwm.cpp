@@ -154,6 +154,7 @@ const char *const atomNames[] = {"WL_SURFACE_SERIAL",
                                  "_NET_WM_WINDOW_TYPE_COMBO",
                                  "_NET_WM_WINDOW_TYPE_DND",
                                  "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+                                 "_NET_WM_WINDOW_TYPE_SPLASH",
                                  "_MOTIF_WM_HINTS",
                                  "_GTK_FRAME_EXTENTS",
                                  "_NET_FRAME_EXTENTS",
@@ -394,6 +395,24 @@ std::string Xwm::displayTitle(const X11Window &w)
 std::string Xwm::applicationId(const X11Window &w)
 {
     return lowerLatin1ToUtf8(w.clazz.empty() ? w.leaderClass : w.clazz);
+}
+
+bool Xwm::preserveClientExterior(const X11Window &w)
+{
+    if (w.decorated || !w.extents.isNull())
+        return false;
+    if (!(w.transient || w.utility || w.dialog || w.skipTaskbar || w.above || w.boundingShape))
+        return false;
+    return w.boundingShape || (w.surface && !w.surface->isFullyOpaque());
+}
+
+bool Xwm::disableAnimation(const X11Window &w)
+{
+    if (preserveClientExterior(w))
+        return true;
+    return !w.decorated
+            && (w.utility || w.skipTaskbar || w.above || w.boundingShape
+                || (w.transient && !w.modal));
 }
 
 Xwm::Xwm(wm::WindowManager *manager, SurfaceAssociation *association)
@@ -1257,7 +1276,8 @@ void Xwm::properties(X11Window &w, std::vector<xcb_atom_t> atoms)
                                    {"_NET_WM_WINDOW_TYPE_MENU", "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
                                     "_NET_WM_WINDOW_TYPE_POPUP_MENU", "_NET_WM_WINDOW_TYPE_TOOLTIP",
                                     "_NET_WM_WINDOW_TYPE_COMBO", "_NET_WM_WINDOW_TYPE_DND",
-                                    "_NET_WM_WINDOW_TYPE_NOTIFICATION"})
+                                    "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+                                    "_NET_WM_WINDOW_TYPE_SPLASH"})
                                   w.popup |= words[i] == atom(name);
                               w.dragIcon = words[i] == atom("_NET_WM_WINDOW_TYPE_DND");
                               if (w.popup)
@@ -1459,6 +1479,7 @@ void Xwm::properties(X11Window &w, std::vector<xcb_atom_t> atoms)
             w.window->setMinimumSize(hintFromX(w, w.minimum));
             w.window->setMaximumSize(w.maximum.isEmpty() ? base::Size() : hintFromX(w, w.maximum));
             w.window->setDecorated(w.decorated);
+            w.window->setPreserveClientExterior(preserveClientExterior(w));
             w.window->setOpacity(w.opacity);
             w.window->setFocusPolicy(w.input || w.takeFocus ? wm::FocusPolicy::Normal
                                                             : wm::FocusPolicy::NoFocus);
@@ -1505,6 +1526,7 @@ void Xwm::present(X11Window &w)
         return;
     }
     if (w.window) {
+        w.window->setPreserveClientExterior(preserveClientExterior(w));
         const auto edge = m_manager->eventHandler()->draggedWindow() == w.window
                 ? m_manager->eventHandler()->draggedEdge()
                 : wm::ResizeEdge::None;
@@ -1522,6 +1544,8 @@ void Xwm::present(X11Window &w)
     init.applicationId = applicationId(w);
     init.processId = ownerPid(w);
     init.decorated = w.decorated;
+    init.preserveClientExterior = preserveClientExterior(w);
+    init.disableAnimation = disableAnimation(w);
     init.requestedSize = exterior(w).inset(w.surface->contentSize());
     init.minimumSize = hintFromX(w, w.minimum);
     init.maximumSize = w.maximum.isEmpty() ? base::Size() : hintFromX(w, w.maximum);
@@ -1797,6 +1821,7 @@ void Xwm::synchronize(X11Window &w)
 
 void Xwm::focus(X11Window &w, bool active)
 {
+    bool x11TakingFocus = false;
     if (active) {
         w.demandsAttention = false;
         uint32_t mode = XCB_STACK_MODE_ABOVE;
@@ -1804,10 +1829,21 @@ void Xwm::focus(X11Window &w, bool active)
         // Obtain X server time without blocking; WM_TAKE_FOCUS forbids CurrentTime.
         property(m_support, "_CUTEFISH_FOCUS_TIMESTAMP", XCB_ATOM_INTEGER, {w.id});
     } else {
-        xcb_set_input_focus(m_connection, XCB_INPUT_FOCUS_POINTER_ROOT, XCB_NONE, XCB_CURRENT_TIME);
+        // When switching between X11 windows, let the incoming window's timestamp reply move X11
+        // focus directly instead of pulsing through XCB_NONE (which dismisses transient popups).
+        wm::Window *current = m_manager->activation()->activeWindow();
+        x11TakingFocus = current
+                && std::any_of(m_windows.begin(), m_windows.end(), [current](const auto &entry) {
+                       return entry.second->window == current
+                               && (entry.second->input || entry.second->takeFocus);
+                   });
+        if (!x11TakingFocus)
+            xcb_set_input_focus(m_connection, XCB_INPUT_FOCUS_POINTER_ROOT, XCB_NONE,
+                                XCB_CURRENT_TIME);
     }
     synchronize(w);
-    roots();
+    if (!x11TakingFocus)
+        roots();
     xcb_flush(m_connection);
 }
 

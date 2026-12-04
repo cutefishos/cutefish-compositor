@@ -563,6 +563,20 @@ void Window::setClientInputInsets(const Insets &insets)
     });
 }
 
+void Window::setPreserveClientExterior(bool preserve)
+{
+    if (preserve == m_preserveClientExterior)
+        return;
+    m_preserveClientExterior = preserve;
+    if (preserve) {
+        if (auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node))
+            animation->setStyle(scene::WindowAnimation::Style::None);
+    }
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowClientDecorationChanged(this);
+    });
+}
+
 void Window::setMinimizedSnapshot(const ui::Bitmap &snapshot)
 {
     if (snapshot.isNull() && m_minimizedSnapshot.isNull())
