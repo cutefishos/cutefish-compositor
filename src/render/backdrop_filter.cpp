@@ -69,9 +69,26 @@ void BackdropFilter::releaseUnshown()
     const auto unshown = [this](const auto &entry) {
         return isUnshown(entry.users);
     };
-    m_scratch.remove_if(unshown);
+    // A shown surface also leaves the sets of sizes it no longer has, such as
+    // each frame of a resize.
+    m_scratch.remove_if([&](const Scratch &entry) {
+        return unshown(entry) || !fitsKept(entry);
+    });
     m_masks.remove_if(unshown);
     m_mayHoldUnshown = false;
+}
+
+bool BackdropFilter::fitsKept(const Scratch &scratch) const
+{
+    if (scratch.users.anonymous)
+        return true;
+    return std::any_of(m_kept.begin(), m_kept.end(), [&](const Kept &entry) {
+        return entry.allocated == scratch.size
+                && (scratch.coverage.isEmpty() || scratch.coverage == entry.coverage.size())
+                && std::find(scratch.users.users.begin(), scratch.users.users.end(),
+                             User {entry.scope, entry.owner})
+                != scratch.users.users.end();
+    });
 }
 
 bool BackdropFilter::hasKept(const User &user) const
@@ -166,6 +183,11 @@ BackdropFilter::Scratch &BackdropFilter::scratch(const User &user, const base::S
         if (m_scratch.size() == kCachedSizes)
             m_scratch.pop_back();
         m_scratch.push_front({coverage, size});
+        // A size the user's kept blur does not have yet leaves the old set behind.
+        if (std::any_of(m_kept.begin(), m_kept.end(), [&](const Kept &entry) {
+                return entry.scope == user.scope && entry.owner == user.owner && !entry.allocated.isEmpty();
+            }))
+            m_mayHoldUnshown = true;
     } else {
         m_scratch.splice(m_scratch.begin(), m_scratch, found);
     }

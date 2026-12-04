@@ -119,6 +119,8 @@ private:
     bool blitReduced(const BackdropSource &source, const base::Rect &coverage,
                      const base::Size &reduced, unsigned int destination);
     Texture *mask(Renderer &renderer, const User &user, const ui::Path &shape, const ShapeRaster &raster);
+    // Whether a set still matches the size one of its users keeps a blur at.
+    bool fitsKept(const Scratch &scratch) const;
     bool hasKept(const User &user) const;
     void addUser(Users &users, const User &user) const;
     bool isUnshown(const Users &users) const;

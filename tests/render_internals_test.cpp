@@ -498,6 +498,20 @@ TEST_F(BackdropRelease, ABlurThatKeepsNothingAgesByFramesOnly)
     EXPECT_TRUE(waitForHolding(1, 1));
 }
 
+TEST_F(BackdropRelease, SetsOfSizesAShownSurfaceLeftAreReleasedOnceFramesStop)
+{
+    frame(output.get(), 1, {{7, {10, 10, 40, 24}}});
+    frame(output.get(), 1, {{7, {10, 10, 60, 32}}});
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    EXPECT_EQ(holding().scratch, 3u);
+    EXPECT_TRUE(EglRendererTestAccess::backdropReleaseArmed(*renderer));
+    EXPECT_TRUE(test::runUntil([&] { return holding().scratch == 1; }));
+    EXPECT_EQ(holding().kept, 1u);
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    EXPECT_EQ(holding().scratch, 1u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(BackdropRelease, AnOutputThatStillShowsItsSurfaceKeepsItsTextures)
 {
     auto second = makeTarget();
