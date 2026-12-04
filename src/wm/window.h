@@ -171,6 +171,10 @@ public:
         return m_clientExteriorInsets.left > 0 && m_clientExteriorInsets.top > 0;
     }
 
+    bool preservesClientExterior() const { return m_preserveClientExterior; }
+
+    void setPreserveClientExterior(bool preserve);
+
     // How far the committed input region stays inside the surface on each edge.
     Insets clientInputInsets() const { return m_clientInputInsets; }
 
@@ -343,6 +347,7 @@ private:
     bool m_presentationHidden = false;
     Insets m_clientExteriorInsets;
     Insets m_clientInputInsets;
+    bool m_preserveClientExterior = false;
     base::Size m_minimumSize {1, 1};
     base::Size m_maximumSize;
     bool m_resizable = true;

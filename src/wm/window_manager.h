@@ -83,6 +83,8 @@ struct WindowInit {
     std::string applicationId;
     int64_t processId = 0;
     bool decorated = false;
+    bool preserveClientExterior = false;
+    bool disableAnimation = false;
     base::Size minimumSize {1, 1};
     base::Size maximumSize;
     FocusPolicy focusPolicy = FocusPolicy::Normal;
