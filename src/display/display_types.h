@@ -234,6 +234,10 @@ struct AppliedConfiguration {
     std::vector<DisplaySnapshot> physicalDisplays;
     std::vector<LogicalDisplay> logicalDisplays;
     std::vector<DisplayPlacement> placements;
+
+    // `logical` on `destination` in device pixels, upright as `logical` is;
+    // empty while that display's mode is unknown.
+    base::Size pixelSize(const LogicalDisplay &logical, const DisplayId &destination) const;
 };
 
 enum class DisplayErrorCode : uint32_t {
