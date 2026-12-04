@@ -126,6 +126,16 @@ void withoutNetworkManager()
     networkmanager::Client::setInstanceBus(base::dbus::Connection::session(core::mainLoop()));
 }
 
+size_t poFileCount()
+{
+    size_t count = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(CUTEFISH_PO_DIR)) {
+        if (entry.path().extension() == ".po")
+            ++count;
+    }
+    return count;
+}
+
 std::vector<std::string> translationsOf(const std::string &msgid)
 {
     std::vector<std::string> translations;
@@ -560,7 +570,9 @@ TEST(AuthUiTest, TheUnlockPromptSitsWhereThePasswordFieldWas)
 TEST(AuthUiTest, TheUnlockPromptFitsInEveryLanguage)
 {
     const std::vector<std::string> texts = translationsOf("Press Enter to unlock");
-    ASSERT_EQ(texts.size(), 19u);
+    const size_t expected = poFileCount();
+    ASSERT_GT(expected, 0u);
+    ASSERT_EQ(texts.size(), expected);
     for (double scale : {1.0, 2.0}) {
         scene::Node root;
         session::SecureContainer secure(&root);
