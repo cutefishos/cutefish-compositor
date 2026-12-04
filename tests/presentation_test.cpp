@@ -433,3 +433,57 @@ TEST_F(PresentationTest, HidingParentDiscardsUnsubmittedChild)
     EXPECT_FALSE(results[0].valid());
 }
 } // namespace
+
+TEST_F(PresentationTest, AOnePixelHoleInTiledOcclusionStillPresents)
+{
+    std::vector<scene::Node *> covers;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            auto tile = std::make_unique<scene::ColorNode>(render::Color {0, 0, 0, 1});
+            tile->setGeometry({x, y, 1, 1});
+            covers.push_back(scene.root()->addChild(std::move(tile)));
+        }
+    }
+    for (unsigned i = 0; i < covers.size(); ++i) {
+        auto *tile = covers[(i * 73) % covers.size()];
+        const bool hole = i % 2 != 0;
+        tile->setVisible(!hole);
+        request();
+        surface->commit();
+        auto submission = draw();
+        surface->abandonUnsubmittedPresentation(submission);
+        tracker.submitted(i + 1, std::move(submission));
+        complete(i + 1, i + 1);
+        ASSERT_EQ(results.size(), i + 1);
+        ASSERT_EQ(results.back().valid(), hole) << i;
+        tile->setVisible(true);
+    }
+}
+
+TEST(PresentationNumeric, OnlyOneStillCurrentFeedbackSourceCanPaceTheNextDraw)
+{
+    auto first = std::make_shared<render::PresentationContent>();
+    auto other = std::make_shared<render::PresentationContent>();
+    render::PresentationSubmission submission;
+    submission.add(first, false);
+    submission.add(other, false);
+    EXPECT_FALSE(submission.singleFeedbackSource());
+    int presented = 0;
+    first->add([&](const auto &r) { presented += r.valid(); });
+    EXPECT_EQ(submission.singleFeedbackSource(), first);
+    other->add([&](const auto &r) { presented += r.valid(); });
+    EXPECT_FALSE(submission.singleFeedbackSource());
+    scene::SurfaceNode node;
+    node.setPresentationContent(first);
+    node.setPresentationContent(first);
+    EXPECT_FALSE(first->superseded());
+    node.setPresentationContent(other);
+    EXPECT_TRUE(first->superseded());
+    EXPECT_EQ(submission.singleFeedbackSource(), other);
+    node.setPresentationContent(nullptr);
+    EXPECT_FALSE(submission.singleFeedbackSource());
+    render::PresentationResult flip;
+    flip.presented = true;
+    submission.complete(flip);
+    EXPECT_EQ(presented, 2);
+}

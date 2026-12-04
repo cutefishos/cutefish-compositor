@@ -741,7 +741,15 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
                 // Output sessions of the same output share one paint.
                 auto &cached = captures[session->cursors ? 1 : 0];
                 if (!cached.later && cached.image.isNull()) {
-                    cached.later = renderer.captureFrameLater(paint);
+                    const Composited composited =
+                            painters.composited ? painters.composited() : Composited::Unusable;
+                    const bool exactOutput = painters.scene
+                            && ((composited == Composited::WithoutCursor && !session->cursors)
+                                || (composited == Composited::WithCursor && session->cursors));
+                    if (exactOutput)
+                        cached.later = renderer.readOutputFrameLater();
+                    if (!cached.later)
+                        cached.later = renderer.captureFrameLater(paint);
                     if (!cached.later)
                         cached.image = renderer.captureFrame(paint);
                 }

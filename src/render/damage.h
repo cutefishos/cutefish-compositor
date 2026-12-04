@@ -62,39 +62,60 @@ inline BackdropReach backdropReach(const GlassParams &glass, double scale)
             int(std::ceil((2 * reach + 4) * texel))};
 }
 
+// Map a non-empty rectangle already clipped to the logical viewport.
+inline base::Rect physicalDamageRect(const base::Rect &rect, const OutputRenderContext &context,
+                                     const base::Rect &content, double overhang)
+{
+    base::RectF local(rect.translated(-context.logicalViewport.topLeft()));
+    local = base::RectF(local.topLeft() * context.scale,
+                   local.size() * context.scale + base::SizeF(overhang, overhang));
+    const double w = content.width(), h = content.height();
+    switch (context.transform) {
+    case 1:
+        local = base::RectF(local.y(), h - local.x() - local.width(), local.height(), local.width());
+        break;
+    case 2:
+        local = base::RectF(w - local.x() - local.width(), h - local.y() - local.height(),
+                       local.width(), local.height());
+        break;
+    case 3:
+        local = base::RectF(w - local.y() - local.height(), local.x(), local.height(),
+                       local.width());
+        break;
+    }
+    // Enclose after transforming; adjacent fractional edges must never lose pixels.
+    return local.translated(content.topLeft()).toEnclosingRect().intersected(content);
+}
+
+inline base::Rect physicalDamage(const base::Rect &damage, const OutputRenderContext &context,
+                                 const base::Size &targetSize)
+{
+    const base::Rect target(base::Point(), targetSize);
+    if (context.transform > 3 || context.scale <= 0)
+        return target;
+    const base::Rect clipped = damage.intersected(context.logicalViewport);
+    if (clipped.isEmpty())
+        return {};
+    const base::Rect content = context.nativeContentRect.isEmpty() ? target : context.nativeContentRect;
+    // Native-density draws can round one pixel past the enclosing far edge.
+    const double overhang = context.scale == std::floor(context.scale) ? 0 : 1;
+    return physicalDamageRect(clipped, context, content, overhang).intersected(target);
+}
+
 inline base::Rect physicalDamage(const base::Region &damage, const OutputRenderContext &context,
-                            const base::Size &targetSize)
+                                 const base::Size &targetSize)
 {
     const base::Rect target(base::Point(), targetSize);
     const base::Rect content = context.nativeContentRect.isEmpty() ? target : context.nativeContentRect;
     if (context.transform > 3 || context.scale <= 0)
         return target;
-    // drawTextureMapped rounds a native-density texture's origin and size
-    // apart, which can reach one pixel past the enclosing rect on the far side.
     const double overhang = context.scale == std::floor(context.scale) ? 0 : 1;
-    base::Region result;
-    for (const base::Rect &rect : damage.intersected(context.logicalViewport)) {
-        base::RectF local(rect.translated(-context.logicalViewport.topLeft()));
-        local = base::RectF(local.topLeft() * context.scale,
-                       local.size() * context.scale + base::SizeF(overhang, overhang));
-        const double w = content.width(), h = content.height();
-        switch (context.transform) {
-        case 1:
-            local = base::RectF(local.y(), h - local.x() - local.width(), local.height(), local.width());
-            break;
-        case 2:
-            local = base::RectF(w - local.x() - local.width(), h - local.y() - local.height(),
-                           local.width(), local.height());
-            break;
-        case 3:
-            local = base::RectF(w - local.y() - local.height(), local.x(), local.height(),
-                           local.width());
-            break;
-        }
-        // Enclose after transforming; adjacent fractional edges must never lose pixels.
-        result += local.translated(content.topLeft()).toEnclosingRect().intersected(content);
-    }
-    return result.boundingRect().intersected(target);
+    // Only the enclosing rectangle is consumed. Keep each mapped rectangle's
+    // clipping and rounding, without constructing its full pixel-set union.
+    base::Rect result;
+    for (const base::Rect &rect : damage.intersected(context.logicalViewport))
+        result = result.united(physicalDamageRect(rect, context, content, overhang));
+    return result.intersected(target);
 }
 
 // None for flips.

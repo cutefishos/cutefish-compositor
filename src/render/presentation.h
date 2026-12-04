@@ -96,6 +96,8 @@ public:
 
     void add(Callback callback) { m_callbacks.push_back(std::move(callback)); }
 
+    void supersede() { m_superseded = true; }
+    bool superseded() const { return m_superseded; }
     bool isPending() const { return !m_callbacks.empty(); }
 
     void complete(const PresentationResult& result)
@@ -107,6 +109,7 @@ public:
 
 private:
     std::vector<Callback> m_callbacks;
+    bool m_superseded = false;
 };
 
 struct PresentationParticipant {
@@ -117,6 +120,22 @@ struct PresentationParticipant {
 class PresentationSubmission
 {
 public:
+    // Several independent producers have no common next commit to wait for.
+    std::shared_ptr<PresentationContent> singleFeedbackSource() const
+    {
+        std::shared_ptr<PresentationContent> source;
+        for (const auto &p : m_participants) {
+            if (!p.content->isPending() || p.content->superseded())
+                continue;
+            if (source)
+                return {};
+            source = p.content;
+        }
+        return source;
+    }
+
+    bool empty() const { return m_participants.empty(); }
+
     void add(const std::shared_ptr<PresentationContent>& content, bool zeroCopy)
     {
         if (!content)

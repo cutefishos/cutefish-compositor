@@ -279,6 +279,17 @@ std::shared_ptr<PendingImage> EglRenderer::captureFrameLater(const std::function
     return m_pass.readBack(*this, outputContext(), m_current->size(), paint);
 }
 
+std::shared_ptr<PendingImage> EglRenderer::readOutputFrameLater()
+{
+    if (!m_current || capturing)
+        return nullptr;
+    std::optional<bool> uncached;
+    auto &supported = m_frameFramebuffer ? uncached : m_current->m_directReadbackFormat;
+    if (supported == false)
+        return nullptr;
+    return m_pass.readFramebuffer(m_frameFramebuffer, m_current->size(), supported);
+}
+
 std::shared_ptr<PendingImage> EglRenderer::captureImageLater(const OutputRenderContext &context,
                                                              const base::Size &size,
                                                              const std::function<void()> &paint)
@@ -499,9 +510,16 @@ bool EglRenderer::repaints(const base::Rect &logical) const
 
 bool EglRenderer::endFrame()
 {
+    return endFrame(nullptr);
+}
+
+bool EglRenderer::endFrame(SyncFence *swapFence)
+{
     if (!m_current)
         return false;
     const bool ok = m_current->swap(m_swapState);
+    if (ok && swapFence)
+        *swapFence = m_fences.release(true);
     ++m_framesEnded;
     if (m_backdrop) {
         m_backdrop->frameEnded();
@@ -555,9 +573,8 @@ void EglRenderer::tintFrame(const ColorTransform &transform)
 {
     if (!m_current || transform.isIdentity())
         return;
-    GLint viewport[4];
-    glGetIntegerv(GL_VIEWPORT, viewport);
-    glViewport(0, 0, m_current->size().width(), m_current->size().height());
+    const auto savedViewport = m_pass.glViewportRect();
+    m_pass.setGlViewport(0, 0, m_current->size().width(), m_current->size().height());
     glDisable(GL_SCISSOR_TEST);
     static constexpr float vertices[] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glUseProgram(m_colorProgram);
@@ -572,7 +589,7 @@ void EglRenderer::tintFrame(const ColorTransform &transform)
     glDisable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
-    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    m_pass.setGlViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
     if (m_repaint)
         applyRepaint(*m_repaint);
 }
@@ -609,8 +626,8 @@ bool EglRenderer::beginFrame(RenderTarget *target)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
     m_frameFramebuffer = static_cast<unsigned int>(framebuffer);
     m_pass.setGeometry(content.size(), outputContext().logicalViewport.topLeft());
-    glViewport(content.x(), eglTarget->size().height() - content.y() - content.height(),
-               content.width(), content.height());
+    m_pass.setGlViewport(content.x(), eglTarget->size().height() - content.y() - content.height(),
+                         content.width(), content.height());
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     m_repaint.reset();

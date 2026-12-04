@@ -119,7 +119,6 @@ base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std:
 
 bool EglRenderTarget::swap(EglSwapState &state)
 {
-    glFlush();
     bool ok = false;
     if (m_damagePrepared && m_swapBuffersWithDamage && state.damageEnabled()) {
         EGLint rect[] = {m_frameDamage.x(),

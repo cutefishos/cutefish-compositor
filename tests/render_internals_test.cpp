@@ -264,6 +264,48 @@ TEST_F(RenderInternals, APartialUploadTakesOnlyItsDamageFromPaddedRows)
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
+TEST_F(RenderInternals, ScatteredUploadsKeepUntouchedTexelsAndClipToTheBuffer)
+{
+    const base::Size size(1024, 768);
+    const base::Rect bounds(base::Point(), size);
+    for (int count : {17, 64}) {
+        SCOPED_TRACE(count);
+        // Exercise native row-length and byte-stride repacking. Padding is not image data.
+        const int stride = size.width() * 4 + (count == 17 ? 12 : 13);
+        std::vector<uint8_t> oldPixels(size_t(stride) * size.height(), 0x55);
+        auto newPixels = oldPixels;
+        for (int y = 0; y < size.height(); ++y) {
+            for (int x = 0; x < size.width(); ++x) {
+                const size_t i = size_t(y) * stride + size_t(x) * 4;
+                std::memcpy(&oldPixels[i], "\xff\0\0\xff", 4);
+                std::memcpy(&newPixels[i], "\0\0\xff\xff", 4);
+            }
+        }
+        auto texture = renderer->createTexture(size, oldPixels.data(), stride, PixelFormat::Rgba8888);
+        ASSERT_TRUE(texture);
+        std::vector<base::Rect> rects;
+        for (int i = 0; i < count; ++i)
+            rects.emplace_back(-2 + i * size.width() / (count - 1),
+                               i * (size.height() - 1) / (count - 1), 5, 3);
+        const auto damage = base::Region::fromRects(rects);
+        ASSERT_EQ(damage.intersected(bounds).rectCount(), size_t(count));
+        ASSERT_TRUE(renderer->updateTexture(texture.get(), newPixels.data(), stride,
+                                            PixelFormat::Rgba8888, damage));
+        const auto image = renderer->renderToImage(size, [&] {
+            renderer->drawTextureF(texture.get(), base::RectF(bounds), 1);
+        });
+        ASSERT_EQ(image.size(), size);
+        std::vector<uint32_t> expected(size.area(), test::kRed);
+        for (const auto &rect : damage.intersected(bounds))
+            for (int y = rect.y(); y < rect.bottom(); ++y)
+                std::fill_n(expected.begin() + size_t(y) * size.width() + rect.x(), rect.width(), test::kBlue);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                ASSERT_EQ(image.pixel(x, y), expected[size_t(y) * size.width() + x]) << x << ',' << y;
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    }
+}
+
 TEST_F(RenderInternals, TransformedTextureKeepsAFrameUprightAcrossOutputRotations)
 {
     const uint8_t pixels[] = {255, 0, 0, 255, 0, 0, 255, 255};

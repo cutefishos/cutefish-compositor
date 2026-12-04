@@ -507,6 +507,39 @@ TEST(Damage, FractionalTranslatedAndRotatedPhysicalCoverage)
     EXPECT_TRUE(render::physicalDamage(base::Rect(500, 500, 1, 1), context, {120, 120}).isEmpty());
 }
 
+TEST(Damage, PhysicalCoverageClipsSeparatePiecesBeforeTakingTheirBounds)
+{
+    render::OutputRenderContext context {"test", base::Rect(0, 0, 100, 80), {}, 1.5};
+    const base::Size target(150, 120);
+    // Their bounding rectangle crosses the output, but neither piece does.
+    const base::Region outside {base::Rect(-20, 10, 10, 10), base::Rect(110, 10, 10, 10)};
+    EXPECT_TRUE(render::physicalDamage(outside, context, target).isEmpty());
+    const base::Region crossing {base::Rect(-2, 3, 4, 2), base::Rect(98, 75, 4, 2)};
+    EXPECT_EQ(render::physicalDamage(crossing, context, target), base::Rect(0, 4, 150, 113));
+    // Clipping in native coordinates must also precede taking the bounds.
+    context.nativeContentRect = {10, 15, 30, 25};
+    const base::Region beyondContent {base::Rect(30, 2, 2, 2), base::Rect(2, 30, 2, 2)};
+    EXPECT_TRUE(render::physicalDamage(beyondContent, context, {60, 50}).isEmpty());
+}
+
+TEST(Damage, SingleRectPhysicalCoverageKeepsFallbacksAndFractionalEdges)
+{
+    for (const double scale : {0.0, -1.0, 0.5, 1.0, 1.25, 1.5, 2.0}) {
+        for (uint32_t transform = 0; transform < 8; ++transform) {
+            render::OutputRenderContext context {"test", base::Rect(-40, 30, 24, 20), {}, scale,
+                                                 transform};
+            context.nativeContentRect = {3, 5, 31, 27};
+            for (const base::Rect &rect : {base::Rect(), base::Rect(-41, 29, 2, 2),
+                                          base::Rect(-20, 48, 10, 10), base::Rect(80, 80, 2, 2)}) {
+                EXPECT_EQ(render::physicalDamage(rect, context, {40, 36}),
+                          render::physicalDamage(base::Region(rect), context, {40, 36}));
+                if (transform > 3 || scale <= 0)
+                    EXPECT_EQ(render::physicalDamage(rect, context, {40, 36}), base::Rect(0, 0, 40, 36));
+            }
+        }
+    }
+}
+
 TEST(Damage, LogicalRepaintTakesInEverythingThatReachesTheRepaint)
 {
     for (const double scale : {1.0, 1.25, 1.5, 1.75, 2.0}) {

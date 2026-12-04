@@ -46,7 +46,20 @@ std::optional<int64_t> SyncFence::signalTimeNs() const
 {
     if (!m_fd.isValid())
         return std::nullopt;
+    // Swap completion normally has one fence. Ask for its timestamp directly
+    // and query the count only when the kernel rejects the one-entry buffer.
+    sync_fence_info single = {};
     sync_file_info info = {};
+    info.num_fences = 1;
+    info.sync_fence_info = reinterpret_cast<uint64_t>(&single);
+    if (::ioctl(m_fd.get(), SYNC_IOC_FILE_INFO, &info) == 0) {
+        if (info.status == 1 && info.num_fences == 1)
+            return int64_t(single.timestamp_ns);
+        return std::nullopt;
+    }
+    if (errno != EINVAL)
+        return std::nullopt;
+    info = {};
     if (::ioctl(m_fd.get(), SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1
         || info.num_fences == 0)
         return std::nullopt;

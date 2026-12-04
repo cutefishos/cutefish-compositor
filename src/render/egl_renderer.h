@@ -54,6 +54,7 @@ public:
     void setOutputContext(OutputRenderContext context) override;
     bool beginFrame(RenderTarget *target) override;
     bool endFrame() override;
+    bool endFrame(SyncFence *swapFence);
     void cancelFrame() override;
     void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples) override;
     bool repaints(const base::Rect &logical) const override;
@@ -111,6 +112,7 @@ public:
     ui::Bitmap captureImage(const OutputRenderContext &context, const base::Size &size,
                         const std::function<void()> &paint) override;
     std::shared_ptr<PendingImage> captureFrameLater(const std::function<void()> &paint) override;
+    std::shared_ptr<PendingImage> readOutputFrameLater() override;
     std::shared_ptr<PendingImage> captureImageLater(const OutputRenderContext &context,
                                                     const base::Size &size,
                                                     const std::function<void()> &paint) override;
@@ -176,17 +178,20 @@ private:
         GLint continuousCorners = -1;
         struct State {
             int count = 0;
+            int uploadedClips = 0;
             float bounds[16 * 4] = {};
             float radii[16 * 2] = {};
-            GLint viewport[4] = {};
+            int viewport[4] = {};
             uint32_t transform = 0;
             float outline[4] = {};
             float outlineRadii[2] = {};
             float outlineWidth = 0;
             float continuous = 0;
-            bool operator==(const State &) const = default;
+            bool activeStateUploaded = false;
+            bool outlineUploaded = false;
         };
-        std::optional<State> uploaded;
+        bool uploaded = false;
+        State state;
     };
     ClipUniforms &clipUniforms(const GlProgram &program);
 
