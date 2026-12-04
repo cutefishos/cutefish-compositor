@@ -8,14 +8,21 @@
 
 namespace cutefish::scene {
 
-WallpaperPicture::WallpaperPicture(ui::Bitmap image, ui::Bitmap barStrip)
+WallpaperPicture::WallpaperPicture(ui::Bitmap image, ui::Bitmap barStrip, int barRows)
     : m_size(image.size())
     , m_image(std::move(image))
     , m_barStrip(std::move(barStrip))
+    , m_barRows(barRows)
 {
 }
 
 WallpaperPicture::~WallpaperPicture() = default;
+
+void WallpaperPicture::setBarStrip(ui::Bitmap barStrip, int barRows)
+{
+    m_barStrip = std::move(barStrip);
+    m_barRows = barRows;
+}
 
 render::Texture *WallpaperPicture::texture(render::Renderer &renderer)
 {

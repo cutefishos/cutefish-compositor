@@ -119,12 +119,18 @@ uint32_t settingColor(std::string_view text)
     return a << 24 | premultiply(r) << 16 | premultiply(g) << 8 | premultiply(b);
 }
 
+base::Size devicePixels(const SecureOutput &output)
+{
+    if (!output.pixelSize.isEmpty())
+        return output.pixelSize;
+    return base::Size(std::max(1, base::roundToInt(output.bounds.width() * output.scale)),
+                      std::max(1, base::roundToInt(output.bounds.height() * output.scale)));
+}
+
 // On a worker thread.
-ui::Bitmap loadWallpaper(const std::string &settingsFile, const base::Size &size, double scale)
+ui::Bitmap loadWallpaper(const std::string &settingsFile, const base::Size &target)
 {
     const base::Settings settings(settingsFile);
-    const base::Size target(std::max(1, base::roundToInt(size.width() * scale)),
-                            std::max(1, base::roundToInt(size.height() * scale)));
     ui::Bitmap image;
     if (settings.intValue("Appearance/BackgroundType", 0) == 0) {
         const std::string path =
@@ -150,7 +156,7 @@ ui::Bitmap loadWallpaper(const std::string &settingsFile, const base::Size &size
 class WallpaperNode final : public scene::Node
 {
 public:
-    WallpaperNode(const SecureContainer *container, const base::Size &size, double scale, bool fadesIn,
+    WallpaperNode(const SecureContainer *container, const SecureOutput &output, bool fadesIn,
                   std::function<void()> onLoaded)
         : Node("lock-wallpaper")
         , m_container(container)
@@ -158,13 +164,13 @@ public:
         , m_onLoaded(std::move(onLoaded))
         , m_covered(core::mainLoop())
     {
+        const base::Size size = output.bounds.size();
+        const base::Size target = devicePixels(output);
         setGeometry(base::Rect(size));
         const SecureContainer::PictureLoader &loader = container->pictureLoader();
         const std::string picture = container->picture();
         if (loader && !picture.empty()) {
             // The desktop's decode of the same picture at the same size.
-            const base::Size target(std::max(1, base::roundToInt(size.width() * scale)),
-                                    std::max(1, base::roundToInt(size.height() * scale)));
             m_request = loader(picture, size, target, [this](const std::shared_ptr<scene::WallpaperPicture> &shared) {
                 m_shared = shared;
                 loaded();
@@ -172,9 +178,7 @@ public:
             return;
         }
         m_loader = base::ThreadPool::global().run(
-                [settingsFile = container->settingsFile(), size, scale] {
-                    return loadWallpaper(settingsFile, size, scale);
-                },
+                [settingsFile = container->settingsFile(), target] { return loadWallpaper(settingsFile, target); },
                 [this](ui::Bitmap image) {
                     m_image = std::move(image);
                     loaded();
@@ -524,8 +528,7 @@ void SecureContainer::rebuildShield(bool crossfade)
         }
         if (core::mainLoop())
             shield->addChild(
-                    std::make_unique<WallpaperNode>(this, m_outputs[i].bounds.size(),
-                                                    m_outputs[i].scale, shown, [this] { wallpaperLoaded(); }));
+                    std::make_unique<WallpaperNode>(this, m_outputs[i], shown, [this] { wallpaperLoaded(); }));
     }
 }
 

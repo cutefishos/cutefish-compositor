@@ -97,7 +97,10 @@ private:
     void updateGradient();
     void readServicesSettings();
     void reloadAppearance();
-    static std::string sampleKey(const std::string &path, const base::Size &size);
+    void restrip(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture);
+    // The bar's height in device pixels on an output of `size` at `deviceSize`.
+    static int barRowsFor(const base::Size &size, const base::Size &deviceSize);
+    static std::string sampleKey(const std::string &path, const base::Size &size, int barRows);
 
     Shell *m_shell;
     WallpaperCache m_cache;

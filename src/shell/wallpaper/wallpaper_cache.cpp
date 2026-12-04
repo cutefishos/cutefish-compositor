@@ -261,7 +261,8 @@ std::shared_ptr<void> WallpaperCache::loadPicture(const std::string &path, const
             // Decoded for its pixels alone, it has no strip yet, and no texture either.
             if (it->second->barStrip().isNull() && !it->second->image().isNull()) {
                 const ui::Bitmap image = it->second->image();
-                it->second = std::make_shared<scene::WallpaperPicture>(image, BarBackdrop::strip(image, barRows));
+                it->second =
+                        std::make_shared<scene::WallpaperPicture>(image, BarBackdrop::strip(image, barRows), barRows);
             }
             const std::shared_ptr<scene::WallpaperPicture> picture = it->second;
             scheduleExpiry(true);
@@ -317,15 +318,16 @@ void WallpaperCache::finish(const Key &key, const Decoded &decoded)
         return;
     std::vector<std::weak_ptr<Request>> requests = std::move(it->second.requests);
     ui::Bitmap barStrip = decoded.barStrip;
-    if (it->second.barRows > 0 && it->second.barRows != it->second.jobRows)
-        barStrip = BarBackdrop::strip(decoded.image, it->second.barRows);
+    const int barRows = it->second.barRows;
+    if (barRows > 0 && barRows != it->second.jobRows)
+        barStrip = BarBackdrop::strip(decoded.image, barRows);
     it->second.job.detach();
     m_inFlight.erase(it);
 
     // A decode asked for again after its picture was uploaded leaves that picture in place.
     std::shared_ptr<scene::WallpaperPicture> picture = cached(key.path, base::Size(key.width, key.height));
     if (!picture && !decoded.image.isNull()) {
-        picture = std::make_shared<scene::WallpaperPicture>(decoded.image, barStrip);
+        picture = std::make_shared<scene::WallpaperPicture>(decoded.image, barStrip, barRows);
         m_pictures.emplace_front(key, picture);
         while (int(m_pictures.size()) > kMaxCachedImages)
             m_pictures.pop_back();

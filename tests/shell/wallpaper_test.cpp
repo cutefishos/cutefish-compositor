@@ -20,6 +20,7 @@
 #include "compositor/compositor.h"
 #include "compositor/output_scale.h"
 #include "compositor/surface.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -509,6 +510,59 @@ TEST_F(WallpaperTest, WithNothingUpAnUnreadablePictureShowsTheColour)
     EXPECT_EQ(nullptr, node()->picture());
     EXPECT_FLOAT_EQ(0x33 / 255.0f, node()->color().r);
     EXPECT_FLOAT_EQ(0x99 / 255.0f, node()->color().b);
+}
+
+TEST_F(WallpaperTest, AFractionalScaleShowsOnePictureAtTheModesPixels)
+{
+    const base::Size pixels(2160, 1440);
+    const display::DisplayId id("edp");
+    display::DisplaySnapshot physical;
+    physical.sessionId = id;
+    physical.persistentKey = "edid-edp";
+    physical.portKey = "port-edp";
+    physical.connectorName = "eDP-1";
+    physical.devicePath = "/dev/dri/card0";
+    physical.physicalSizeMm = {300, 200};
+    physical.modes = {{pixels, 60000, 148500, pixels.width() + 100, pixels.height() + 50, 0, "mode", true}};
+    physical.currentMode = physical.modes.front();
+    display::DisplayManager displays;
+    struct Detach {
+        wm::WindowManager &manager;
+        ~Detach() { manager.setDisplayManager(nullptr); }
+    } detach {manager};
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1, {physical}}));
+    uint64_t revision = 0;
+    const auto apply = [&](const base::Rect &bounds, uint32_t scale) {
+        const display::LogicalDisplay logical {id,     {id}, "eDP-1", bounds, bounds,
+                                               *compositor::OutputScale::fromNumerator(scale),
+                                               display::DisplayRotation::Normal, true};
+        return displays.installApplied({"instance", 1, ++revision, {physical}, {logical}, {}});
+    };
+
+    // At login the display is applied at 1 before the saved 1.75, whose 1235
+    // logical columns times 1.75 round to 2161.
+    ASSERT_TRUE(apply(base::Rect(0, 0, 2160, 1440), 120));
+    manager.setDisplayManager(&displays);
+    const std::string path = writePicture(directory, "grain.png", 64, 64, 0xff606060u);
+    showPicture(path);
+    ASSERT_TRUE(apply(base::Rect(0, 0, 1235, 823), 210));
+    ASSERT_EQ(1u, shell->outputs().size());
+    EXPECT_EQ(pixels, shell->outputs().front().pixelSize);
+
+    scene::WallpaperNode *node = wallpaper->node("eDP-1");
+    ASSERT_NE(nullptr, node);
+    ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady() && wallpaper->isJudged(); },
+                               std::chrono::seconds(10)));
+    ASSERT_NE(nullptr, node->picture());
+    EXPECT_EQ(pixels, node->picture()->size());
+    EXPECT_EQ(56, node->picture()->barRows());
+    EXPECT_EQ(node->picture(), wallpaper->cache().cached(path, pixels));
+    EXPECT_EQ(nullptr, wallpaper->cache().cached(path, {2161, 1440}));
+
+    // A scale change at the same pixels judges the bar again from a strip of its new height.
+    ASSERT_TRUE(apply(base::Rect(0, 0, 1440, 960), 180));
+    ASSERT_TRUE(test::runUntil([&] { return node->picture()->barRows() == 48; }, std::chrono::seconds(10)));
+    EXPECT_EQ(node->picture(), wallpaper->cache().cached(path, pixels));
 }
 
 TEST_F(WallpaperTest, AColourOrNothing)

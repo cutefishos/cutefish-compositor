@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include "base/dbus.h"
 #include "base/settings.h"
@@ -255,16 +256,24 @@ void Shell::updateOutputs()
     std::vector<Output> outputs;
     const display::DisplayManager *displays = displayManager();
     if (displays && displays->applied()) {
-        for (const auto &logical : displays->applied()->logicalDisplays) {
+        const display::AppliedConfiguration &applied = *displays->applied();
+        for (const auto &logical : applied.logicalDisplays) {
             if (logical.bounds.isEmpty())
                 continue;
-            outputs.push_back(
-                    {logical.waylandName, logical.bounds, logical.scale.value(), logical.primary});
+            outputs.push_back({logical.waylandName, logical.bounds, logical.scale.value(), logical.primary,
+                               logical.destinations.empty()
+                                       ? base::Size()
+                                       : applied.pixelSize(logical, logical.destinations.front())});
         }
     }
     if (outputs.empty()) {
         for (const wm::WindowManager::OutputArea &area : windowManager()->outputAreas())
             outputs.push_back({{}, area.bounds, area.scale, outputs.empty()});
+    }
+    for (Output &output : outputs) {
+        if (output.pixelSize.isEmpty())
+            output.pixelSize = base::Size(int(std::lround(output.bounds.width() * output.scale)),
+                                          int(std::lround(output.bounds.height() * output.scale)));
     }
     std::stable_partition(outputs.begin(), outputs.end(),
                           [](const Output &output) { return output.primary; });

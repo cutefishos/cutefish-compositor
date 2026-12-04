@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 
 #include "base/file.h"
+#include "compositor/output_scale.h"
+#include "display/display_types.h"
 #include "fake_renderer.h"
 #include "loop_test_util.h"
 #include "scene/node.h"
@@ -33,7 +35,7 @@ std::shared_ptr<scene::WallpaperPicture> makePicture(uint32_t argb)
     image.fill(argb);
     ui::Bitmap barStrip(256, 10, ui::Bitmap::Format::Argb32Premultiplied);
     barStrip.fill(argb);
-    return std::make_shared<scene::WallpaperPicture>(image, barStrip);
+    return std::make_shared<scene::WallpaperPicture>(image, barStrip, 10);
 }
 
 class LockWallpaperTest : public testing::Test
@@ -42,8 +44,9 @@ protected:
     void SetUp() override
     {
         scene.setSize(kOutput.size());
-        secure.setPictureLoader([this](const std::string &path, const base::Size &, const base::Size &,
+        secure.setPictureLoader([this](const std::string &path, const base::Size &, const base::Size &deviceSize,
                                        std::function<void(const std::shared_ptr<scene::WallpaperPicture> &)> done) {
+            asked = deviceSize;
             const auto shown = desktop.find(path);
             done(shown != desktop.end() ? shown->second : nullptr);
             return std::shared_ptr<void>();
@@ -97,6 +100,7 @@ protected:
     session::SecureContainer secure {secureNode};
     session::SessionController controller {&secure, nullptr};
     std::map<std::string, std::shared_ptr<scene::WallpaperPicture>> desktop;
+    base::Size asked;
 };
 
 } // namespace
@@ -141,4 +145,38 @@ TEST_F(LockWallpaperTest, APictureReplacedWhileLockedStaysUpUntilUnlocked)
     unlock();
     EXPECT_TRUE(old.expired());
     EXPECT_EQ(desktop[picturePath("/b.jpg")], secure.wallpaperPicture(kOutputName));
+}
+
+TEST_F(LockWallpaperTest, ItAsksForTheOutputsPixelsAtAFractionalScale)
+{
+    showOnDesktop("/a.jpg", 0xff336699u);
+    secure.setSettingsFile(settings, false);
+    secure.setOutputs({{kOutputName, base::Rect(0, 0, 1235, 823), 1.75, true, base::Size(2160, 1440)}});
+    EXPECT_EQ(base::Size(2160, 1440), asked);
+    secure.setOutputs({{kOutputName, base::Rect(0, 0, 1235, 823), 1.75, true}});
+    EXPECT_EQ(base::Size(2161, 1440), asked);
+}
+
+TEST_F(LockWallpaperTest, AMirrorsShieldsAllAskForTheFirstDestinationsPixels)
+{
+    const auto physical = [](const char *name, const base::Size &pixels) {
+        display::DisplaySnapshot snapshot;
+        snapshot.sessionId = display::DisplayId(name);
+        snapshot.currentMode = display::DisplayMode {pixels};
+        return snapshot;
+    };
+    display::LogicalDisplay logical;
+    logical.id = display::DisplayId("panel");
+    logical.destinations = {display::DisplayId("panel"), display::DisplayId("projector")};
+    logical.waylandName = kOutputName;
+    logical.bounds = base::Rect(0, 0, 1235, 823);
+    logical.scale = *compositor::OutputScale::fromNumerator(210);
+    logical.primary = true;
+    display::AppliedConfiguration applied;
+    applied.physicalDisplays = {physical("panel", {2160, 1440}), physical("projector", {1920, 1080})};
+    applied.logicalDisplays = {logical};
+    controller.setDisplayConfiguration(applied);
+    ASSERT_EQ(2u, secure.outputs().size());
+    for (const session::SecureOutput &output : secure.outputs())
+        EXPECT_EQ(base::Size(2160, 1440), output.pixelSize) << output.name;
 }

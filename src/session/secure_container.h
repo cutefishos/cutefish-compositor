@@ -34,6 +34,8 @@ struct SecureOutput {
     // Device pixels per logical pixel, for content drawn at the output's density.
     double scale = 1;
     bool primary = false;
+    // Its device pixels when the mode is known: `bounds` times `scale` only rounds to them.
+    base::Size pixelSize;
 
     friend bool operator==(const SecureOutput &, const SecureOutput &) = default;
 };

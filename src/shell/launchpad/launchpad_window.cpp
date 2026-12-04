@@ -65,8 +65,7 @@ void LaunchpadWindow::updateGeometry()
         return;
     m_window->setOutput(output->name);
     m_window->setGeometry(output->bounds);
-    m_wallpaper->setSurfaceSize(base::Size(int(std::lround(output->bounds.width() * output->scale)),
-                                           int(std::lround(output->bounds.height() * output->scale))));
+    m_wallpaper->setSurfaceSize(output->pixelSize);
 
     LaunchpadMetrics::Margins margins;
     const base::Rect dock = m_dock && m_dock->primaryGeometry ? m_dock->primaryGeometry() : base::Rect();

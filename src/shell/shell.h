@@ -90,6 +90,8 @@ public:
         base::Rect bounds;
         double scale = 1;
         bool primary = false;
+        // Its device pixels: the mode's, which `bounds` times `scale` only rounds to.
+        base::Size pixelSize;
 
         bool operator==(const Output &) const = default;
     };
