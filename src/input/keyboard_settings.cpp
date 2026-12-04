@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 
 #include "core/preferences.h"
 #include "input/dbus_export.h"
@@ -51,6 +52,10 @@ KeyboardSettings::KeyboardSettings(const std::string &settingsFile)
                                           kDefaultKeyRepeatIntervalMs, kMinRepeatIntervalMs,
                                           kMaxRepeatIntervalMs);
     m_layout = m_settings.stringValue("Keyboard/layout");
+    m_layouts = m_settings.stringListValue("Keyboard/layouts");
+    if (m_layouts.empty() && !m_layout.empty())
+        m_layouts.push_back(m_layout);
+    m_layoutSwitchShortcut = m_settings.stringValue("Keyboard/layoutSwitchShortcut", "Super+Space");
     if (m_settings.stringValue("Keyboard/shortcutConvention") == pcConvention)
         m_shortcutConvention = ShortcutConvention::Pc;
 }
@@ -71,6 +76,8 @@ bool KeyboardSettings::registerService()
     object.addProperty("repeatDelay", [this] { return int32_t(m_repeatDelay); });
     object.addProperty("repeatInterval", [this] { return int32_t(m_repeatInterval); });
     object.addProperty("layout", [this] { return layout(); });
+    object.addProperty("layouts", [this] { return m_layouts; });
+    object.addProperty("layoutSwitchShortcut", [this] { return m_layoutSwitchShortcut; });
     object.addProperty("shortcutConvention", [this] { return shortcutConventionName(); });
     object.addMethod("setRepeatEnabled", [this](bool enabled) { setRepeatEnabled(enabled); },
                      base::dbus::ArgumentNames{{"enabled"}, {}});
@@ -82,12 +89,17 @@ bool KeyboardSettings::registerService()
                      base::dbus::ArgumentNames{{"milliseconds"}, {}});
     object.addMethod("setLayout", [this](const std::string &name) { return setLayout(name); },
                      base::dbus::ArgumentNames{{"name"}, {"result"}});
+    object.addMethod("setLayouts", [this](const std::vector<std::string> &layouts) { return setLayouts(layouts); },
+                     base::dbus::ArgumentNames{{"layouts"}, {"result"}});
+    object.addMethod("setLayoutSwitchShortcut", [this](const std::string &shortcut) {
+        return setLayoutSwitchShortcut(shortcut);
+    }, base::dbus::ArgumentNames{{"shortcut"}, {"result"}});
     object.addMethod("setShortcutConvention",
                      [this](const std::string &name) { return setShortcutConvention(name); },
                      base::dbus::ArgumentNames{{"name"}, {"result"}});
     for (const char *member : {"repeatEnabledChanged", "repeatDelayChanged",
                                "repeatIntervalChanged", "layoutChanged",
-                               "shortcutConventionChanged"})
+                               "layoutsChanged", "layoutSwitchShortcutChanged", "shortcutConventionChanged"})
         object.addSignal(member, "");
     if (!exported->publish("keyboard settings"))
         return false;
@@ -169,9 +181,55 @@ bool KeyboardSettings::setLayout(const std::string &name)
     if (!m_applier || !m_applier(name))
         return false;
     m_layout = name;
+    if (m_layouts.empty() || std::find(m_layouts.begin(), m_layouts.end(), name) == m_layouts.end())
+        m_layouts = name.empty() ? std::vector<std::string>() : std::vector<std::string>{name};
     save("layout", name.empty() ? std::nullopt : std::optional(name));
     notify(layoutChanged, "layoutChanged");
     return true;
+}
+
+bool KeyboardSettings::setLayouts(const std::vector<std::string> &layouts)
+{
+    std::vector<std::string> unique;
+    for (const auto &name : layouts)
+        if (!name.empty() && std::find(unique.begin(), unique.end(), name) == unique.end())
+            unique.push_back(name);
+    if (unique.empty())
+        return false;
+    for (const auto &name : unique)
+        if (!m_applier || !m_applier(name))
+            return false;
+    m_layouts = std::move(unique);
+    if (std::find(m_layouts.begin(), m_layouts.end(), m_layout) == m_layouts.end())
+        m_layout = m_layouts.front();
+    if (!m_applier || !m_applier(m_layout))
+        return false;
+    save("layouts", std::optional(m_layouts));
+    save("layout", std::optional(m_layout));
+    notify(layoutChanged, "layoutChanged");
+    notify(layoutChanged, "layoutsChanged");
+    return true;
+}
+
+bool KeyboardSettings::setLayoutSwitchShortcut(const std::string &shortcut)
+{
+    if (shortcut != "Super+Space" && shortcut != "Alt+Shift" && shortcut != "Ctrl+Space" && shortcut != "CapsLock")
+        return false;
+    if (m_layoutSwitchShortcut == shortcut)
+        return true;
+    m_layoutSwitchShortcut = shortcut;
+    save("layoutSwitchShortcut", std::optional(shortcut));
+    notify(layoutChanged, "layoutSwitchShortcutChanged");
+    return true;
+}
+
+bool KeyboardSettings::cycleLayout()
+{
+    if (m_layouts.size() < 2)
+        return false;
+    const auto it = std::find(m_layouts.begin(), m_layouts.end(), m_layout);
+    const auto next = it == m_layouts.end() || std::next(it) == m_layouts.end() ? m_layouts.begin() : std::next(it);
+    return setLayout(*next);
 }
 
 bool KeyboardSettings::setShortcutConvention(const std::string &name)

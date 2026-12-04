@@ -9,6 +9,7 @@
 #define CUTEFISH_ACCELERATORS_ACCELERATOR_COMMANDS_H_
 
 #include "accelerators/accelerator_actions.h"
+#include <functional>
 
 namespace cutefish::session {
 class ScreenSaverService;
@@ -31,6 +32,7 @@ struct CommandContext {
     session::SessionController *session = nullptr;
     session::ScreenSaverService *screenSaver = nullptr;
     AcceleratorDelegate *delegate = nullptr;
+    std::function<void()> switchKeyboardLayout;
 };
 
 namespace commands {
@@ -86,7 +88,8 @@ void microphoneMuteToggle(const CommandContext &context);
 void brightnessDown(const CommandContext &context);
 void brightnessUp(const CommandContext &context);
 void keyboardBrightnessDown(const CommandContext &context);
-void keyboardBrightnessUp(const CommandContext &context);
+  void keyboardBrightnessUp(const CommandContext &context);
+  void switchKeyboardLayout(const CommandContext &context);
 
 } // namespace commands
 } // namespace cutefish::accelerators

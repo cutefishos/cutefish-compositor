@@ -313,6 +313,12 @@ void keyboardBrightnessUp(const CommandContext &context)
     context.delegate->keyboardBrightnessUp();
 }
 
+void switchKeyboardLayout(const CommandContext &context)
+{
+    if (context.switchKeyboardLayout)
+        context.switchKeyboardLayout();
+}
+
 void activateDesk(const CommandContext &context, bool activateLeft)
 {
     context.windowManager->desks()->activateAdjacentDesk(activateLeft,

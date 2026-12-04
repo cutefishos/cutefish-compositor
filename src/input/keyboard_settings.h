@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/settings.h"
 #include "base/signal.h"
@@ -55,6 +56,11 @@ public:
     void setRepeatInterval(int milliseconds);
     // An empty name goes back to the default.
     bool setLayout(const std::string &name);
+    std::vector<std::string> layouts() const { return m_layouts; }
+    bool setLayouts(const std::vector<std::string> &layouts);
+    const std::string &layoutSwitchShortcut() const { return m_layoutSwitchShortcut; }
+    bool setLayoutSwitchShortcut(const std::string &shortcut);
+    bool cycleLayout();
     // False for a name that is not a convention.
     bool setShortcutConvention(const std::string &name);
 
@@ -76,6 +82,8 @@ private:
     int m_repeatDelay = 0;
     int m_repeatInterval = 0;
     std::string m_layout;
+    std::vector<std::string> m_layouts;
+    std::string m_layoutSwitchShortcut;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
     std::unique_ptr<DBusExport> m_object;
 };
