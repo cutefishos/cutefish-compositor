@@ -325,17 +325,33 @@ bool DrmOutput::isSecureConfiguration(const std::vector<PlaneContent> &planes)
 
 gbm_surface *DrmOutput::createSurface(const base::Size &size) const
 {
-    const auto create = [&](bool linear) {
+    const auto create = [&](uint32_t flags) {
         return gbm_surface_create(m_backend->gbmDevice(), size.width(), size.height(),
-                                  m_backend->format(),
-                                  GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING
-                                          | (linear ? GBM_BO_USE_LINEAR : 0));
+                                  m_backend->format(), flags);
     };
+    const uint32_t scanoutFlags = GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING;
     // Linear is the one layout every scanout device imports from another GPU.
     const bool foreign = m_backend->usesForeignRenderer();
-    gbm_surface *surface = create(m_linearBuffers || foreign);
+    gbm_surface *surface =
+            create(scanoutFlags | ((m_linearBuffers || foreign) ? GBM_BO_USE_LINEAR : 0));
     if (!surface && foreign && !m_linearBuffers)
-        surface = create(false);
+        surface = create(scanoutFlags);
+    // Some GBM backends (such as nvidia-drm) reject implicit-modifier surface
+    // allocation with SCANOUT | RENDERING, so try explicit primary-plane
+    // modifiers and narrower usage flags before giving up.
+    if (!surface && !m_linearBuffers) {
+        const auto formats = primaryPlaneFormats();
+        if (const auto it = formats.find(m_backend->format());
+            it != formats.end() && !it->second.empty()) {
+            surface = gbm_surface_create_with_modifiers(
+                    m_backend->gbmDevice(), size.width(), size.height(), m_backend->format(),
+                    it->second.data(), static_cast<unsigned int>(it->second.size()));
+        }
+    }
+    if (!surface && !m_linearBuffers)
+        surface = create(GBM_BO_USE_RENDERING);
+    if (!surface && !m_linearBuffers)
+        surface = create(0);
     return surface;
 }
 
