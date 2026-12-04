@@ -1821,6 +1821,7 @@ void Xwm::synchronize(X11Window &w)
 
 void Xwm::focus(X11Window &w, bool active)
 {
+    bool x11TakingFocus = false;
     if (active) {
         w.demandsAttention = false;
         uint32_t mode = XCB_STACK_MODE_ABOVE;
@@ -1828,10 +1829,21 @@ void Xwm::focus(X11Window &w, bool active)
         // Obtain X server time without blocking; WM_TAKE_FOCUS forbids CurrentTime.
         property(m_support, "_CUTEFISH_FOCUS_TIMESTAMP", XCB_ATOM_INTEGER, {w.id});
     } else {
-        xcb_set_input_focus(m_connection, XCB_INPUT_FOCUS_POINTER_ROOT, XCB_NONE, XCB_CURRENT_TIME);
+        // When switching between X11 windows, let the incoming window's timestamp reply move X11
+        // focus directly instead of pulsing through XCB_NONE (which dismisses transient popups).
+        wm::Window *current = m_manager->activation()->activeWindow();
+        x11TakingFocus = current
+                && std::any_of(m_windows.begin(), m_windows.end(), [current](const auto &entry) {
+                       return entry.second->window == current
+                               && (entry.second->input || entry.second->takeFocus);
+                   });
+        if (!x11TakingFocus)
+            xcb_set_input_focus(m_connection, XCB_INPUT_FOCUS_POINTER_ROOT, XCB_NONE,
+                                XCB_CURRENT_TIME);
     }
     synchronize(w);
-    roots();
+    if (!x11TakingFocus)
+        roots();
     xcb_flush(m_connection);
 }
 
