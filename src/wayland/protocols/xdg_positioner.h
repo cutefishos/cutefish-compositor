@@ -43,6 +43,7 @@ public:
     void setAnchor(uint32_t anchor);
     void setGravity(uint32_t gravity);
     void setAdjustment(uint32_t adjustment) { m_adjustment = adjustment; }
+    void addAdjustment(uint32_t adjustment) { m_adjustment |= adjustment; }
     void setOffset(const base::Point& offset) { m_offset = offset; }
 
     base::Size size() const { return m_size; }
