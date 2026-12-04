@@ -13,6 +13,7 @@
 #include "core/logging.h"
 #include "input/xkb_tracker.h"
 #include "scene/node.h"
+#include "scene/wallpaper_picture.h"
 #include "session/session_controller.h"
 #include "shell/wallpaper/bar_backdrop.h"
 #include "toolkit/toolkit_host.h"
@@ -480,7 +481,10 @@ void AuthUi::refreshStatus(const session::SecureOutput &target)
 void AuthUi::judgeBackdrop()
 {
     const auto *secure = m_session->secureContainer();
-    const ui::Bitmap image = secure->wallpaperImage(m_panelOutput);
+    const std::shared_ptr<scene::WallpaperPicture> picture = secure->wallpaperPicture(m_panelOutput);
+    // Shared with the desktop, only the strip its bar is judged from is kept.
+    const bool strip = picture != nullptr;
+    const ui::Bitmap image = strip ? picture->barStrip() : secure->wallpaperImage(m_panelOutput);
     if (image.isNull()) {
         if (!m_judged)
             m_status->setLightContents(ui::Theme::current().darkMode);
@@ -497,8 +501,9 @@ void AuthUi::judgeBackdrop()
     }
     const int barHeight = int(std::lround(AuthStatus::kHeight * image.height() / outputHeight));
     m_judgement = base::ThreadPool::global().run(
-            [image, barHeight] {
-                return shell::BarBackdrop::styleForSample(shell::BarBackdrop::sampleImage(image, barHeight));
+            [image, barHeight, strip] {
+                return shell::BarBackdrop::styleForSample(strip ? shell::BarBackdrop::sampleStrip(image)
+                                                                : shell::BarBackdrop::sampleImage(image, barHeight));
             },
             [this](shell::BarBackdrop::Style style) {
                 m_judged = true;

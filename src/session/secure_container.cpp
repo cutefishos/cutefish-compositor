@@ -13,6 +13,7 @@
 #include "core/main_loop.h"
 #include "core/preferences.h"
 #include "scene/node.h"
+#include "scene/wallpaper_picture.h"
 #include "ui/bitmap.h"
 #include <algorithm>
 #include <chrono>
@@ -164,9 +165,8 @@ public:
             // The desktop's decode of the same picture at the same size.
             const base::Size target(std::max(1, base::roundToInt(size.width() * scale)),
                                     std::max(1, base::roundToInt(size.height() * scale)));
-            m_request = loader(picture, target, [this](const ui::Bitmap &image) {
-                m_image = image;
-                m_format = render::PixelFormat::Bgra8888;
+            m_request = loader(picture, size, target, [this](const std::shared_ptr<scene::WallpaperPicture> &shared) {
+                m_shared = shared;
                 loaded();
             });
             return;
@@ -187,7 +187,16 @@ public:
 
     const ui::Bitmap &image() const { return m_image; }
 
-    void releaseRenderResources() override { m_texture.reset(); }
+    const std::shared_ptr<scene::WallpaperPicture> &shared() const { return m_shared; }
+
+    void releaseOwnTexture() { m_texture.reset(); }
+
+    void releaseRenderResources() override
+    {
+        m_texture.reset();
+        if (m_shared)
+            m_shared->releaseTexture();
+    }
 
     void render(render::Renderer &renderer) const override
     {
@@ -199,12 +208,17 @@ public:
 protected:
     void paint(render::Renderer &renderer, const base::Rect &bounds) const override
     {
+        if (m_shared) {
+            if (render::Texture *texture = m_shared->texture(renderer))
+                renderer.drawTexture(texture, bounds, m_container->sample(renderer).backdrop * float(fade(renderer)));
+            return;
+        }
         if (m_image.isNull())
             return;
         if (!m_texture)
             m_texture = render::labelled(renderer.createTexture(m_image.size(),
                                                                 m_image.constBits(), int(m_image.stride()),
-                                                                m_format),
+                                                                render::PixelFormat::Rgba8888),
                                          "lock wallpaper");
         if (m_texture)
             renderer.drawTexture(m_texture.get(), bounds,
@@ -216,7 +230,7 @@ private:
     {
         m_loaded = true;
         // One that cannot be read leaves the wallpaper below it up.
-        if (m_fadesIn && !m_image.isNull()) {
+        if (m_fadesIn && (m_shared || !m_image.isNull())) {
             m_fadeStart = steadyNow();
             m_covered.setSingleShot(true);
             m_covered.onTimeout = [this] { removeBelow(); };
@@ -247,8 +261,8 @@ private:
     std::function<void()> m_onLoaded;
     base::Job m_loader;
     std::shared_ptr<void> m_request;
+    std::shared_ptr<scene::WallpaperPicture> m_shared;
     ui::Bitmap m_image;
-    render::PixelFormat m_format = render::PixelFormat::Rgba8888;
     bool m_loaded = false;
     std::optional<double> m_fadeStart;
     base::Timer m_covered;
@@ -313,9 +327,17 @@ void SecureContainer::setBlocked(bool blocked)
     if (blocked) {
         refreshWallpaper();
     } else {
-        // Nothing draws the shield until the next lock, which uploads its
-        // pictures again in its first frame; their decodes stay.
-        m_shield->releaseRenderResources();
+        // Nothing draws the shield until the next lock, which uploads its own
+        // pictures again in its first frame: their decodes stay, and a picture
+        // shared with the desktop stays uploaded.
+        for (scene::ColorNode *shield : m_shieldRects) {
+            for (scene::Node *child : shield->children()) {
+                if (auto *wallpaper = dynamic_cast<WallpaperNode *>(child))
+                    wallpaper->releaseOwnTexture();
+            }
+        }
+        // A change made while locked replaces the picture it kept up.
+        refreshWallpaper();
     }
 }
 
@@ -404,6 +426,21 @@ bool SecureContainer::isWallpaperReady() const
     });
 }
 
+std::shared_ptr<scene::WallpaperPicture> SecureContainer::wallpaperPicture(const std::string &output) const
+{
+    for (size_t i = 0; i < m_outputs.size() && i < m_shieldRects.size(); ++i) {
+        if (m_outputs[i].name != output)
+            continue;
+        const auto &children = m_shieldRects[i]->children();
+        for (auto it = children.rbegin(); it != children.rend(); ++it) {
+            const auto *wallpaper = dynamic_cast<const WallpaperNode *>(*it);
+            if (wallpaper && wallpaper->isLoaded() && (wallpaper->shared() || !wallpaper->image().isNull()))
+                return wallpaper->shared();
+        }
+    }
+    return nullptr;
+}
+
 ui::Bitmap SecureContainer::wallpaperImage(const std::string &output) const
 {
     for (size_t i = 0; i < m_outputs.size() && i < m_shieldRects.size(); ++i) {
@@ -412,7 +449,7 @@ ui::Bitmap SecureContainer::wallpaperImage(const std::string &output) const
         const auto &children = m_shieldRects[i]->children();
         for (auto it = children.rbegin(); it != children.rend(); ++it) {
             const auto *wallpaper = dynamic_cast<const WallpaperNode *>(*it);
-            if (wallpaper && wallpaper->isLoaded() && !wallpaper->image().isNull())
+            if (wallpaper && wallpaper->isLoaded() && (wallpaper->shared() || !wallpaper->image().isNull()))
                 return wallpaper->image();
         }
     }

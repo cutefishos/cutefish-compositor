@@ -92,7 +92,7 @@ protected:
 
 TEST_F(WallpaperPixels, ThePictureCoversTheOutputPixelForPixel)
 {
-    wallpaper->setPicture(picture);
+    wallpaper->setPicture(std::make_shared<scene::WallpaperPicture>(picture, ui::Bitmap()));
     const ui::Bitmap image = paint();
     ASSERT_FALSE(image.isNull());
     EXPECT_EQ(0xff808080u, image.pixel(0, 0));
@@ -112,7 +112,7 @@ TEST_F(WallpaperPixels, TheColourShowsWithoutAPicture)
 
 TEST_F(WallpaperPixels, TheGradientFadesAlongWallpaperQmlsStops)
 {
-    wallpaper->setPicture(picture);
+    wallpaper->setPicture(std::make_shared<scene::WallpaperPicture>(picture, ui::Bitmap()));
     wallpaper->setGradient(scene::WallpaperNode::Gradient {{0, 0, 0, 77}, kGradientHeight});
     const ui::Bitmap image = paint();
     const int rows = int(std::lround(kGradientHeight * 1.5));
@@ -130,7 +130,7 @@ TEST_F(WallpaperPixels, TheGradientFadesAlongWallpaperQmlsStops)
 
 TEST_F(WallpaperPixels, TheOverviewDarkensItInPlace)
 {
-    wallpaper->setPicture(picture);
+    wallpaper->setPicture(std::make_shared<scene::WallpaperPicture>(picture, ui::Bitmap()));
     wallpaper->setGradient(scene::WallpaperNode::Gradient {{0, 0, 0, 77}, kGradientHeight});
     overview->setBackdrop({wallpaper});
     overview->jumpTo(1);
@@ -146,7 +146,7 @@ TEST_F(WallpaperPixels, TheOverviewDarkensItInPlace)
 
 TEST_F(WallpaperPixels, ADeskPreviewDrawsItSmall)
 {
-    wallpaper->setPicture(picture);
+    wallpaper->setPicture(std::make_shared<scene::WallpaperPicture>(picture, ui::Bitmap()));
     renderer->setOutputContext({"out", kViewport, kNative, 1.5, 0, 1});
     renderer->clear({1, 0, 1, 1});
     wallpaper->renderMapped(*renderer, base::RectF(0, 0, 16, 8));

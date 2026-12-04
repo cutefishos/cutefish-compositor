@@ -511,7 +511,7 @@ TEST_F(LaunchpadWindowTest, ThePictureIsTheDesktopsDecodeShrunkAndBlurred)
     }));
     EXPECT_EQ(180, launchpadWindow->wallpaper().image().width());
     EXPECT_EQ(120, launchpadWindow->wallpaper().image().height());
-    EXPECT_FALSE(wallpaper->cache().cached(directory.filePath("grey.png"), kOutput.size()).isNull());
+    EXPECT_NE(nullptr, wallpaper->cache().cached(directory.filePath("grey.png"), kOutput.size()));
     EXPECT_EQ((ui::Color {77, 77, 77, 255}), launchpadWindow->wallpaper().backdropColor());
 }
 

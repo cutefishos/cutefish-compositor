@@ -303,6 +303,8 @@ add_library(cutefish-scene STATIC
     src/scene/surface_node.h
     src/scene/wallpaper_node.cpp
     src/scene/wallpaper_node.h
+    src/scene/wallpaper_picture.cpp
+    src/scene/wallpaper_picture.h
     src/scene/overlay_candidate.cpp
     src/scene/overlay_candidate.h
     src/render/cursor_sink.h

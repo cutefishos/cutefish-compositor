@@ -9,7 +9,7 @@
 #include <optional>
 
 #include "scene/node.h"
-#include "ui/bitmap.h"
+#include "scene/wallpaper_picture.h"
 
 namespace cutefish::scene {
 
@@ -19,9 +19,9 @@ public:
     WallpaperNode();
     ~WallpaperNode() override;
 
-    // Premultiplied 0xAARRGGBB covering the node; null shows the colour instead.
-    void setPicture(const ui::Bitmap &picture);
-    const ui::Bitmap &picture() const { return m_picture; }
+    // Covering the node; null shows the colour instead.
+    void setPicture(std::shared_ptr<WallpaperPicture> picture);
+    const std::shared_ptr<WallpaperPicture> &picture() const { return m_picture; }
     void setColor(const render::Color &color);
     render::Color color() const { return m_color; }
 
@@ -49,13 +49,10 @@ private:
     render::Texture *gradientTexture(render::Renderer &renderer) const;
     void paintInto(render::Renderer &renderer, const base::RectF &target, bool mapped) const;
 
-    ui::Bitmap m_picture;
+    std::shared_ptr<WallpaperPicture> m_picture;
     render::Color m_color {0, 0, 0, 1};
     std::optional<Gradient> m_gradient;
 
-    mutable std::unique_ptr<render::Texture> m_pictureTexture;
-    mutable const render::Renderer *m_pictureRenderer = nullptr;
-    mutable bool m_pictureStale = true;
     mutable std::unique_ptr<render::Texture> m_gradientTexture;
     mutable const render::Renderer *m_gradientRenderer = nullptr;
     mutable std::optional<Gradient> m_gradientDrawn;

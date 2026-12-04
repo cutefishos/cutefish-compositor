@@ -118,6 +118,40 @@ TEST(WallpaperCacheTest, CropsTheMiddleOfWhatCoversTheScreen)
     EXPECT_TRUE(shell::WallpaperCache::decode(directory.filePath("missing.png"), {60, 60}).isNull());
 }
 
+TEST(WallpaperCacheTest, APictureKeepsTheStripItsBarIsJudgedFrom)
+{
+    test::TemporaryDirectory directory;
+    const base::Size device(1080, 720);
+    const int barRows = 48;
+    ui::Bitmap image(512, 384, ui::Bitmap::Format::Argb32Premultiplied);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            // Grain a few pixels across, as in leaves or rock, over a sky.
+            uint32_t hash = uint32_t(x / 3) * 2654435761u ^ uint32_t(y / 3) * 2246822519u;
+            hash ^= hash >> 15;
+            const uint32_t level = y < 40 ? 0x80 + (hash & 0x3f) : 0x30 + (hash & 0x7f);
+            image.setPixel(x, y, 0xff000000u | level << 16 | (level + 0x20) << 8 | level / 2);
+        }
+    }
+    const std::string path = directory.filePath("grain.png");
+    ASSERT_TRUE(image.savePng(path));
+
+    shell::WallpaperCache cache(directory.filePath("cache"));
+    std::shared_ptr<scene::WallpaperPicture> picture;
+    const std::shared_ptr<void> request = cache.loadPicture(
+            path, device, barRows, [&](const std::shared_ptr<scene::WallpaperPicture> &loaded) { picture = loaded; });
+    ASSERT_TRUE(test::runUntil([&] { return picture != nullptr; }, std::chrono::seconds(10)));
+    const shell::BarBackdrop::Sample whole =
+            shell::BarBackdrop::sampleImage(shell::WallpaperCache::decode(path, device), barRows);
+    const shell::BarBackdrop::Sample kept = shell::BarBackdrop::sampleStrip(picture->barStrip());
+    ASSERT_TRUE(kept.valid);
+    EXPECT_DOUBLE_EQ(whole.red, kept.red);
+    EXPECT_DOUBLE_EQ(whole.green, kept.green);
+    EXPECT_DOUBLE_EQ(whole.blue, kept.blue);
+    EXPECT_DOUBLE_EQ(whole.detail, kept.detail);
+    EXPECT_LE(picture->barStrip().sizeInBytes(), size_t(16 * 1024));
+}
+
 TEST(WallpaperCacheTest, SharesOneDecodeAndKeepsItForTheNextSession)
 {
     test::TemporaryDirectory directory;
@@ -134,11 +168,11 @@ TEST(WallpaperCacheTest, SharesOneDecodeAndKeepsItForTheNextSession)
         ui::Bitmap third;
         const std::shared_ptr<void> c = cache.load(path, {32, 24}, [&](const ui::Bitmap &image) { third = image; });
         EXPECT_EQ(first.constBits(), third.constBits());
-        EXPECT_EQ(first.constBits(), cache.cached(path, {32, 24}).constBits());
+        EXPECT_EQ(first.constBits(), cache.cached(path, {32, 24})->image().constBits());
         bool heard = false;
         std::shared_ptr<void> dropped = cache.load(path, {16, 12}, [&](const ui::Bitmap &) { heard = true; });
         dropped.reset();
-        ASSERT_TRUE(test::runUntil([&] { return !cache.cached(path, {16, 12}).isNull(); }));
+        ASSERT_TRUE(test::runUntil([&] { return cache.cached(path, {16, 12}) != nullptr; }));
         EXPECT_FALSE(heard);
     }
     ASSERT_TRUE(test::runUntil([&] { return filesIn(cacheDirectory).size() == 2; }));
@@ -211,8 +245,8 @@ TEST(WallpaperCacheTest, APictureNoScreenShowsLeavesMemoryAfterTheDelay)
 {
     test::TemporaryDirectory directory;
     ExpiringCache expiring(directory, std::chrono::milliseconds(50));
-    ASSERT_FALSE(expiring.cache.cached(expiring.path, expiring.size).isNull());
-    EXPECT_TRUE(test::runUntil([&] { return expiring.cache.cached(expiring.path, expiring.size).isNull(); }));
+    ASSERT_NE(nullptr, expiring.cache.cached(expiring.path, expiring.size));
+    EXPECT_TRUE(test::runUntil([&] { return !expiring.cache.cached(expiring.path, expiring.size); }));
 }
 
 TEST(WallpaperCacheTest, APictureOnShowStays)
@@ -222,11 +256,11 @@ TEST(WallpaperCacheTest, APictureOnShowStays)
     expiring.cache.setShown({{expiring.path, expiring.size}});
     const std::string other = writePicture(directory, "dark.png", 64, 48, 0xff202020u);
     ASSERT_FALSE(loadNow(expiring.cache, other, expiring.size).isNull());
-    EXPECT_TRUE(test::runUntil([&] { return expiring.cache.cached(other, expiring.size).isNull(); }));
+    EXPECT_TRUE(test::runUntil([&] { return !expiring.cache.cached(other, expiring.size); }));
     test::runFor(std::chrono::milliseconds(150));
-    EXPECT_EQ(expiring.cache.cached(expiring.path, expiring.size).constBits(), expiring.first.constBits());
+    EXPECT_EQ(expiring.cache.cached(expiring.path, expiring.size)->image().constBits(), expiring.first.constBits());
     expiring.cache.setShown({});
-    EXPECT_TRUE(test::runUntil([&] { return expiring.cache.cached(expiring.path, expiring.size).isNull(); }));
+    EXPECT_TRUE(test::runUntil([&] { return !expiring.cache.cached(expiring.path, expiring.size); }));
 }
 
 TEST(WallpaperCacheTest, APictureThatLeftMemoryComesBackFromTheDiskCache)
@@ -234,7 +268,7 @@ TEST(WallpaperCacheTest, APictureThatLeftMemoryComesBackFromTheDiskCache)
     test::TemporaryDirectory directory;
     ExpiringCache expiring(directory, std::chrono::milliseconds(50));
     const ui::Bitmap first = expiring.first.copy(expiring.first.rect());
-    ASSERT_TRUE(test::runUntil([&] { return expiring.cache.cached(expiring.path, expiring.size).isNull(); }));
+    ASSERT_TRUE(test::runUntil([&] { return !expiring.cache.cached(expiring.path, expiring.size); }));
     const std::string cacheFile = filesIn(expiring.cacheDirectory).front();
     const int fd = open(cacheFile.c_str(), O_WRONLY);
     ASSERT_GE(fd, 0);
@@ -267,8 +301,58 @@ TEST(WallpaperCacheTest, ARequestDuringTheDelayStartsItAgain)
             expiring.cache.load(expiring.path, expiring.size, [&](const ui::Bitmap &image) { again = image; });
     EXPECT_EQ(again.constBits(), expiring.first.constBits());
     test::runFor(std::chrono::milliseconds(600));
-    EXPECT_FALSE(expiring.cache.cached(expiring.path, expiring.size).isNull());
-    EXPECT_TRUE(test::runUntil([&] { return expiring.cache.cached(expiring.path, expiring.size).isNull(); }));
+    EXPECT_NE(nullptr, expiring.cache.cached(expiring.path, expiring.size));
+    EXPECT_TRUE(test::runUntil([&] { return !expiring.cache.cached(expiring.path, expiring.size); }));
+}
+
+TEST(WallpaperCacheTest, AnUploadedPictureHoldsNoDecodeAndPixelsAreDecodedAgain)
+{
+    test::TemporaryDirectory directory;
+    shell::WallpaperCache cache(directory.filePath("cache"));
+    const std::string path = writePicture(directory, "grey.png", 64, 48, 0xff808080u);
+    std::shared_ptr<scene::WallpaperPicture> picture;
+    const std::shared_ptr<void> request = cache.loadPicture(
+            path, {32, 24}, 2, [&](const std::shared_ptr<scene::WallpaperPicture> &loaded) { picture = loaded; });
+    ASSERT_TRUE(test::runUntil([&] { return picture != nullptr; }));
+    EXPECT_EQ(1, cache.memory().first);
+    EXPECT_EQ(0xff808080u, picture->barStrip().pixel(1, 1));
+
+    testsupport::FakeRenderer renderer;
+    ASSERT_NE(nullptr, picture->texture(renderer));
+    EXPECT_TRUE(picture->image().isNull());
+    EXPECT_EQ(0, cache.memory().first);
+    EXPECT_EQ(0u, cache.memory().second);
+
+    EXPECT_EQ(0xff808080u, loadNow(cache, path, {32, 24}).pixel(1, 1));
+    EXPECT_EQ(picture, cache.cached(path, {32, 24}));
+    EXPECT_EQ(0, cache.memory().first);
+}
+
+TEST(WallpaperCacheTest, APictureAskedForAfterItsPixelsGetsItsStrip)
+{
+    test::TemporaryDirectory directory;
+    shell::WallpaperCache cache(directory.filePath("cache"));
+    const std::string path = writePicture(directory, "grey.png", 64, 48, 0xff808080u);
+    const auto loadPicture = [&](const base::Size &size) {
+        std::shared_ptr<scene::WallpaperPicture> picture;
+        const std::shared_ptr<void> request = cache.loadPicture(
+                path, size, 2, [&](const std::shared_ptr<scene::WallpaperPicture> &loaded) { picture = loaded; });
+        EXPECT_TRUE(test::runUntil([&] { return picture != nullptr; }));
+        return picture;
+    };
+
+    ASSERT_FALSE(loadNow(cache, path, {32, 24}).isNull());
+    const std::shared_ptr<scene::WallpaperPicture> after = loadPicture({32, 24});
+    ASSERT_NE(nullptr, after);
+    EXPECT_EQ(0xff808080u, after->barStrip().pixel(1, 1));
+
+    ui::Bitmap pixels;
+    const std::shared_ptr<void> first =
+            cache.load(path, {16, 12}, [&](const ui::Bitmap &image) { pixels = image; });
+    const std::shared_ptr<scene::WallpaperPicture> joined = loadPicture({16, 12});
+    ASSERT_NE(nullptr, joined);
+    EXPECT_FALSE(pixels.isNull());
+    EXPECT_EQ(0xff808080u, joined->barStrip().pixel(1, 1));
 }
 
 TEST(WallpaperCacheTest, KeepsTheLastFourFiles)
@@ -365,7 +449,8 @@ TEST_F(WallpaperTest, EachOutputHasANodeUnderEverythingElse)
 
     showPicture(writePicture(directory, "dark.png", 64, 64, 0xff202020u));
     ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
-    EXPECT_EQ(kDevice, node()->picture().size());
+    ASSERT_NE(nullptr, node()->picture());
+    EXPECT_EQ(kDevice, node()->picture()->size());
 }
 
 TEST_F(WallpaperTest, ANewPictureReplacesTheOldOnceDecodedAndJudged)
@@ -375,20 +460,20 @@ TEST_F(WallpaperTest, ANewPictureReplacesTheOldOnceDecodedAndJudged)
     EXPECT_TRUE(wallpaper->style().useLightForeground);
     EXPECT_FALSE(wallpaper->style().gradientVisible);
     EXPECT_FALSE(node()->gradient());
-    const uint8_t *dark = node()->picture().constBits();
+    const scene::WallpaperPicture *dark = node()->picture().get();
 
-    const uint8_t *shownAtVerdict = nullptr;
+    const scene::WallpaperPicture *shownAtVerdict = nullptr;
     base::Subscription verdicts = wallpaper->judgementChanged.connect([&] {
-        shownAtVerdict = node()->picture().constBits();
+        shownAtVerdict = node()->picture().get();
     });
     showPicture(writePicture(directory, "mid.png", 64, 64, 0xffaaaaaau));
-    EXPECT_EQ(dark, node()->picture().constBits());
+    EXPECT_EQ(dark, node()->picture().get());
     EXPECT_TRUE(wallpaper->style().useLightForeground);
     EXPECT_FALSE(wallpaper->isReady());
     ASSERT_TRUE(test::runUntil([&] { return !wallpaper->style().useLightForeground; }, std::chrono::seconds(10)));
-    EXPECT_NE(dark, node()->picture().constBits());
-    EXPECT_EQ(node()->picture().constBits(), shownAtVerdict);
-    EXPECT_EQ(0xffaaaaaau, node()->picture().pixel(10, 10));
+    EXPECT_NE(dark, node()->picture().get());
+    EXPECT_EQ(node()->picture().get(), shownAtVerdict);
+    EXPECT_EQ(0xffaaaaaau, node()->picture()->barStrip().pixel(1, 1));
     ASSERT_TRUE(node()->gradient());
     EXPECT_EQ((ui::Color {255, 255, 255, 115}), node()->gradient()->color);
     EXPECT_EQ(shell::BarBackdrop::kGradientHeight, node()->gradient()->height);
@@ -405,12 +490,12 @@ TEST_F(WallpaperTest, AnUnreadablePictureKeepsWhatIsUp)
 {
     showPicture(writePicture(directory, "dark.png", 64, 64, 0xff202020u));
     ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
-    const uint8_t *dark = node()->picture().constBits();
+    const scene::WallpaperPicture *dark = node()->picture().get();
     const shell::BarBackdrop::Style style = wallpaper->style();
 
     showPicture(directory.filePath("missing.jpg"));
     ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
-    EXPECT_EQ(dark, node()->picture().constBits());
+    EXPECT_EQ(dark, node()->picture().get());
     EXPECT_EQ(style, wallpaper->style());
 }
 
@@ -421,7 +506,7 @@ TEST_F(WallpaperTest, WithNothingUpAnUnreadablePictureShowsTheColour)
     background.color = ui::Color::rgb(0x336699);
     wallpaper->setBackground(background);
     ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
-    EXPECT_TRUE(node()->picture().isNull());
+    EXPECT_EQ(nullptr, node()->picture());
     EXPECT_FLOAT_EQ(0x33 / 255.0f, node()->color().r);
     EXPECT_FLOAT_EQ(0x99 / 255.0f, node()->color().b);
 }
@@ -436,7 +521,7 @@ TEST_F(WallpaperTest, AColourOrNothing)
     background.color = ui::Color::rgb(0xaaaaaa);
     wallpaper->setBackground(background);
     EXPECT_TRUE(wallpaper->isReady());
-    EXPECT_TRUE(node()->picture().isNull());
+    EXPECT_EQ(nullptr, node()->picture());
     EXPECT_FLOAT_EQ(0xaa / 255.0f, node()->color().g);
     EXPECT_TRUE(wallpaper->isJudged());
     EXPECT_FALSE(wallpaper->style().useLightForeground);
