@@ -72,9 +72,6 @@ public:
     // The judgement changed, in the same loop turn as the picture it is for.
     base::Signal<> judgementChanged;
 
-    // Null for a colour or nothing.
-    ui::Bitmap primaryPicture() const;
-
     bool isReady() const;
 
     scene::WallpaperNode *node(const std::string &output) const;

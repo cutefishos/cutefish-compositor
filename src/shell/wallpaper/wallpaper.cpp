@@ -415,15 +415,6 @@ void Wallpaper::updateGradient()
     }
 }
 
-ui::Bitmap Wallpaper::primaryPicture() const
-{
-    for (const std::unique_ptr<Screen> &screen : m_screens) {
-        if (screen->output.primary)
-            return screen->showingImage ? screen->node->picture() : ui::Bitmap();
-    }
-    return {};
-}
-
 bool Wallpaper::isReady() const
 {
     if (!m_hasBackground || m_screens.empty())

@@ -366,7 +366,6 @@ TEST_F(WallpaperTest, EachOutputHasANodeUnderEverythingElse)
     showPicture(writePicture(directory, "dark.png", 64, 64, 0xff202020u));
     ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
     EXPECT_EQ(kDevice, node()->picture().size());
-    EXPECT_EQ(kDevice, wallpaper->primaryPicture().size());
 }
 
 TEST_F(WallpaperTest, ANewPictureReplacesTheOldOnceDecodedAndJudged)
