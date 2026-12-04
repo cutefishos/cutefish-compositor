@@ -615,6 +615,11 @@ Window *WindowManager::createWindow(compositor::Surface *rootSurface, const Wind
     window->setCloseCallback(init.closeCallback);
     window->setTransientParent(init.transientParent);
     window->setModal(init.modal);
+    window->setPreserveClientExterior(init.preserveClientExterior);
+    if (init.disableAnimation) {
+        if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node()))
+            animation->setStyle(scene::WindowAnimation::Style::None);
+    }
     if (window->isPopup()) {
         Window *root = window;
         while (hasWindow(root->transientParent()))

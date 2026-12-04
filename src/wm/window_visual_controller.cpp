@@ -77,10 +77,15 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
         return state;
     }
     const auto *root = window.rootSurface();
-    if (!window.isDecorated() && root && !root->bodyShape().isEmpty()) {
+    if (!window.isDecorated()
+        && (window.preservesClientExterior() || (root && !root->bodyShape().isEmpty()))) {
         const base::Point origin = state.surfaceOrigin;
-        state.outlinePath = root->bodyShape().translated(origin.x(), origin.y());
-        state.outlineShape = {ui::toBase(state.outlinePath.boundingRect()), 0};
+        if (root && !root->bodyShape().isEmpty()) {
+            state.outlinePath = root->bodyShape().translated(origin.x(), origin.y());
+            state.outlineShape = {ui::toBase(state.outlinePath.boundingRect()), 0};
+        }
+        if (modalTransient(&window) || !window.isResponsive())
+            state.dimOpacity = style.dimOpacity;
         return state;
     }
     if (window.isDecorated())
