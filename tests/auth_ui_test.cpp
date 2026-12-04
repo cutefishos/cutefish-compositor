@@ -331,6 +331,21 @@ TEST(AuthUiTest, PreparedPanelIdlesUntilTheNextLock)
     EXPECT_EQ(ui.controller()->state(), auth::AuthController::Idle);
 }
 
+TEST(AuthUiTest, AnUnlockedPanelIsLaidOutButNotDrawn)
+{
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+    FakeBackend backend;
+    auth::AuthUi ui(&controller, nullptr, &backend);
+    test::runFor(std::chrono::milliseconds(100));
+    EXPECT_TRUE(ui.isPanelDrawn());
+    EXPECT_TRUE(!ui.isRefreshPending());
+    EXPECT_FALSE(ui.fieldBounds().isEmpty());
+    EXPECT_EQ(ui.imageGeneration(), uint64_t(0));
+}
+
 TEST(AuthUiTest, PanelFollowsOutputChanges)
 {
     scene::Node root;
