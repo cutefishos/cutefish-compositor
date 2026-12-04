@@ -62,6 +62,8 @@ public:
     SyncFence createReleaseFence() override;
 
     void invalidateFrame();
+    bool contextLost() const { return m_fences.contextLost(); }
+    bool recoverAfterGpuReset();
 
     // For a CRTC without a CTM.
     void tintFrame(const ColorTransform &transform);
