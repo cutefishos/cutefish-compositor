@@ -4104,4 +4104,98 @@ TEST_F(XwaylandTest, SplashWindowTypeActsAsAuxiliaryPopupSurface)
     xcb_flush(c);
 }
 
+TEST_F(XwaylandTest, SwitchingBetweenX11WindowsDoesNotDropFocusToNone)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const uint32_t rootMask[] = {XCB_EVENT_MASK_PROPERTY_CHANGE};
+    xcb_change_window_attributes(c, screen->root, XCB_CW_EVENT_MASK, rootMask);
+    const auto netActiveWindow = intern(c, "_NET_ACTIVE_WINDOW");
+    const uint32_t values[] = {screen->white_pixel, XCB_EVENT_MASK_FOCUS_CHANGE};
+    const auto first = xcb_generate_id(c);
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, first, screen->root, 20, 30, 300, 200, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_map_window(c, first);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        if (manager->windows().size() != 1)
+            return false;
+        auto *reply = xcbReply([&] {
+            return xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+        });
+        const bool focused = reply && reply->focus == first;
+        free(reply);
+        return focused;
+    }));
+    while (auto *e = xcb_poll_for_event(c))
+        free(e);
+
+    const auto second = xcb_generate_id(c);
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, second, screen->root, 60, 80, 180, 120, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, second, XCB_ATOM_WM_TRANSIENT_FOR,
+                        XCB_ATOM_WINDOW, 32, 1, &first);
+    xcb_map_window(c, second);
+    xcb_flush(c);
+
+    bool sawFocusInSecond = false;
+    bool sawNoneFocus = false;
+    bool sawNoneActiveProperty = false;
+    ASSERT_TRUE(until([&] {
+        while (auto *e = xcb_poll_for_event(c)) {
+            const uint8_t type = e->response_type & 0x7f;
+            if (type == XCB_FOCUS_IN) {
+                auto *fe = reinterpret_cast<xcb_focus_in_event_t *>(e);
+                if (fe->event == second)
+                    sawFocusInSecond = true;
+            } else if (type == XCB_FOCUS_OUT) {
+                auto *fe = reinterpret_cast<xcb_focus_out_event_t *>(e);
+                if (fe->event == first) {
+                    auto *reply = xcbReply([&] {
+                        return xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+                    });
+                    if (!reply || reply->focus == XCB_NONE)
+                        sawNoneFocus = true;
+                    free(reply);
+                }
+            } else if (type == XCB_PROPERTY_NOTIFY) {
+                auto *pe = reinterpret_cast<xcb_property_notify_event_t *>(e);
+                if (pe->window == screen->root && pe->atom == netActiveWindow) {
+                    auto *r = xcbReply([&] {
+                        return xcb_get_property_reply(
+                                c,
+                                xcb_get_property(c, 0, screen->root, netActiveWindow,
+                                                 XCB_ATOM_WINDOW, 0, 1),
+                                nullptr);
+                    });
+                    if (r && r->type == XCB_ATOM_WINDOW && r->value_len == 1) {
+                        const auto active = *static_cast<uint32_t *>(xcb_get_property_value(r));
+                        if (active == XCB_NONE)
+                            sawNoneActiveProperty = true;
+                    }
+                    free(r);
+                }
+            }
+            free(e);
+        }
+        return sawFocusInSecond;
+    }));
+    EXPECT_FALSE(sawNoneFocus);
+    EXPECT_FALSE(sawNoneActiveProperty);
+
+    xcb_destroy_window(c, second);
+    xcb_destroy_window(c, first);
+    xcb_flush(c);
+}
+
 } // namespace
