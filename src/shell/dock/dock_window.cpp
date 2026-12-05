@@ -227,6 +227,12 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     m_applications = std::make_unique<DockPresentation>(window);
     m_minimized = std::make_unique<DockPresentation>(window);
     m_applications->setOpensForNewIcons(true);
+    const auto syncMinimizedTiming = [this] {
+        const bool genie = m_dock->settings().minimizeEffect() == DockSettings::Genie;
+        m_minimized->setSlideDurationMs(genie ? 380.0 : 320.0);
+        m_minimized->setSmoothSlide(true);
+    };
+    syncMinimizedTiming();
     m_applications->onChanged = [this] { layoutItems(); };
     m_minimized->onChanged = [this] { layoutItems(); };
     m_magnificationFrames = std::make_unique<MagnificationFrames>(this);
@@ -317,7 +323,10 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_minimized->setAnimationsEnabled(true);
     }));
     DockSettings &settings = m_dock->settings();
-    m_subscriptions.push_back(settings.ready.connect([this] { resize(false); }));
+    m_subscriptions.push_back(settings.ready.connect([this, syncMinimizedTiming] {
+        syncMinimizedTiming();
+        resize(false);
+    }));
     m_subscriptions.push_back(settings.iconSizeChanged.connect([this] {
         resize(false);
         m_strutSettle.start();
@@ -334,6 +343,11 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     }));
     m_subscriptions.push_back(settings.glassTintChanged.connect([this] { updateGlass(); }));
     m_subscriptions.push_back(settings.minimizedAreaChanged.connect([this] {
+        m_sentTargets.clear();
+        updateMinimizeTargets();
+    }));
+    m_subscriptions.push_back(settings.minimizeEffectChanged.connect([this, syncMinimizedTiming] {
+        syncMinimizedTiming();
         m_sentTargets.clear();
         updateMinimizeTargets();
     }));

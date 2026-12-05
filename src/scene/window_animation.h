@@ -45,6 +45,17 @@ public:
         None
     };
 
+    enum class MinimizeEffect {
+        Scale = 0,
+        Genie = 1,
+    };
+
+    enum class MinimizeEdge {
+        Bottom = 0,
+        Left = 1,
+        Right = 2,
+    };
+
     static constexpr bool isCrossFade(Type type)
     {
         return type == Type::Bounds || type == Type::DragBounds;
@@ -67,6 +78,12 @@ public:
     void setStyle(Style style);
 
     Style style() const { return m_style; }
+
+    void setMinimizeEffect(MinimizeEffect effect) { m_minimizeEffect = effect; }
+    MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
+
+    void setMinimizeEdge(MinimizeEdge edge) { m_minimizeEdge = edge; }
+    MinimizeEdge minimizeEdge() const { return m_minimizeEdge; }
 
     // A no-op unless a DragBounds animation is running.
     void setDragTarget(const base::Rect &bounds);
@@ -138,7 +155,9 @@ public:
 
     bool requiresFullRepaint() const override
     {
-        return animating() && (isCrossFade(m_type) || m_type == Type::Minimize);
+        return animating()
+                && (isCrossFade(m_type) || m_type == Type::Minimize
+                    || (m_type == Type::Restore && usesGenie()));
     }
 
     bool occludesOutput(const render::Renderer &renderer) const override;
@@ -165,7 +184,25 @@ public:
     static int duration(Type type, const base::RectF &from, const base::RectF &to,
                         Style style = Style::Window);
 
+    static constexpr int kGenieDurationMs = 520;
+    static void fillGenieMesh(const base::RectF &windowRect, const base::RectF &dockRect,
+                              const base::Rect &coverage, const base::Rect &textureBounds,
+                              double genieProgress, MinimizeEdge edge, bool restoring,
+                              std::vector<render::Renderer::MeshVertex> &vertices);
+    static const std::vector<uint16_t> &genieMeshIndices();
+    static std::vector<render::Renderer::MeshVertex> buildGenieMesh(
+            const base::RectF &windowRect, const base::RectF &dockRect, const base::Rect &coverage,
+            const base::Rect &textureBounds, double genieProgress, MinimizeEdge edge,
+            bool restoring = false);
+
 private:
+    bool usesGenie() const
+    {
+        return m_minimizeEffect == MinimizeEffect::Genie && m_style == Style::Window
+                && (m_type == Type::Minimize || m_type == Type::Restore);
+    }
+    void drawGenie(render::Renderer &renderer, const Sample &sample) const;
+    void resetGenieState();
     bool animating() const { return m_running || m_holding || m_firstFrame || m_closing; }
     bool presentedScaled() const { return m_scaleFrom != 1 || m_scaleTo != 1; }
     void changed() const;
@@ -249,6 +286,12 @@ private:
     };
     mutable std::map<std::string, BelowTexture> m_belowTextures;
     mutable std::unique_ptr<render::Texture> m_landingTexture;
+    mutable std::unique_ptr<render::Texture> m_genieTexture;
+    mutable base::Rect m_genieTextureBounds;
+    mutable double m_genieTextureScale = 0;
+    mutable std::vector<render::Renderer::MeshVertex> m_genieVertices;
+    mutable base::RectF m_genieDockRect;
+    mutable double m_genieDockUpdatedAt = -1;
     mutable std::unique_ptr<render::Texture> m_oldTexture;
     mutable base::Rect m_coverage;
     mutable base::Rect m_textureBounds;
@@ -260,6 +303,8 @@ private:
     base::SizeF m_dragScale {1, 1};
     Type m_type = Type::Open;
     Style m_style = Style::Window;
+    MinimizeEffect m_minimizeEffect = MinimizeEffect::Scale;
+    MinimizeEdge m_minimizeEdge = MinimizeEdge::Bottom;
     std::optional<Sample> m_handoff;
     std::function<double()> m_now;
     mutable double m_frameTime = -1;

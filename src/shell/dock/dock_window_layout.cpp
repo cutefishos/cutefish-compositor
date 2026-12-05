@@ -531,6 +531,18 @@ void DockWindow::updateMinimizeTargets()
     TaskWindows &windows = m_shell->taskWindows();
     MinimizedWindows &minimized = m_dock->minimizedWindows();
     const bool area = m_dock->settings().minimizedArea();
+
+    const auto drawnIconRect = [](const DockIcon *icon) -> base::Rect {
+        if (!icon)
+            return {};
+        const ui::RectF geo = icon->geometry();
+        const ui::RectF mag = icon->magnifiedIconRect();
+        if (mag.width <= 0 || mag.height <= 0)
+            return {};
+        return base::Rect(int(std::lround(geo.x + mag.x)), int(std::lround(geo.y + mag.y)),
+                          int(std::lround(mag.width)), int(std::lround(mag.height)));
+    };
+
     const base::Rect next = minimizedSlot(minimized.count(), minimized.count() + 1);
     for (uint64_t id : windows.windows()) {
         const TaskWindow *window = windows.window(id);
@@ -541,8 +553,14 @@ void DockWindow::updateMinimizeTargets()
             const std::string application = m_dock->applications().appIdForWindow(id);
             target = next;
             for (const DockPresentation::Entry &entry : m_applications->entries()) {
-                if (entry.key == application && !entry.leaving)
-                    target = applicationSlot(m_applications->targetPosition(entry));
+                if (entry.key == application && !entry.leaving) {
+                    const base::Rect drawn = window->minimized
+                            ? drawnIconRect(applicationIcon(application))
+                            : base::Rect();
+                    target = !drawn.isEmpty()
+                            ? drawn
+                            : applicationSlot(m_applications->targetPosition(entry));
+                }
             }
         } else if (window->minimized) {
             const auto &entries = minimized.entries();
@@ -551,17 +569,24 @@ void DockWindow::updateMinimizeTargets()
             const DockIcon *icon = minimizedIcon(id);
             if (entry == entries.end() || !icon)
                 continue;
-            if (!entry->landed) {
+            if (!entry->landed && m_magnifier.amount() <= 0) {
                 target = minimizedSlot(int(entry - entries.begin()), minimized.count());
             } else {
-                const ui::RectF rect = icon->restIconRect();
-                target = base::Rect(int(std::lround(rect.x)), int(std::lround(rect.y)), int(rect.width),
-                                    int(rect.height));
+                const base::Rect drawn = drawnIconRect(icon);
+                if (!drawn.isEmpty()) {
+                    target = drawn;
+                } else {
+                    const ui::RectF rect = icon->restIconRect();
+                    target = base::Rect(int(std::lround(rect.x)), int(std::lround(rect.y)),
+                                        int(rect.width), int(rect.height));
+                }
             }
         } else {
             target = next;
         }
-        const base::Rect fitted = fitToWindow(target, window->geometry);
+        const bool genieToAppIcon = !area
+                && m_dock->settings().minimizeEffect() == DockSettings::Genie;
+        const base::Rect fitted = genieToAppIcon ? target : fitToWindow(target, window->geometry);
         if (fitted.isEmpty() || m_sentTargets[id] == fitted)
             continue;
         m_sentTargets[id] = fitted;

@@ -58,6 +58,8 @@ public:
     void setItemSize(double size) { m_itemSize = size; }
     void setAnimationsEnabled(bool enabled) { m_animationsEnabled = enabled; }
     void setOpensForNewIcons(bool enabled) { m_opensForNewIcons = enabled; }
+    void setSlideDurationMs(double durationMs) { m_slideDurationMs = durationMs; }
+    void setSmoothSlide(bool smooth) { m_smoothSlide = smooth; }
     bool animationsEnabled() const { return m_animationsEnabled; }
 
     // `row` is -1 for a drag from outside.
@@ -125,6 +127,8 @@ private:
     bool m_animationsEnabled = false;
     bool m_opensForNewIcons = false;
     bool m_opening = false;
+    double m_slideDurationMs = kDurationMs;
+    bool m_smoothSlide = false;
     std::string m_dragKey;
     bool m_dragging = false;
     bool m_removeDragSource = false;

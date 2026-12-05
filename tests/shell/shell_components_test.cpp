@@ -1680,7 +1680,7 @@ TEST_F(ShellComponentsTest, AClosedMinimizedWindowFadesOutAsItsThumbnail)
 
 TEST_F(ShellComponentsTest, AMinimizingWindowAimsAtWhereItsThumbnailComesToRest)
 {
-    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto *dock = openDock("[Dock]\nPinned=files\nMagnifiedIconSize=96\n");
     shell::TaskWindow window;
     window.appId = "terminal";
     window.title = "One";
@@ -1702,17 +1702,34 @@ TEST_F(ShellComponentsTest, AMinimizingWindowAimsAtWhereItsThumbnailComesToRest)
         return opening && !dock->minimizedPresentation()->isRunning();
     }));
 
+    // Hovering the Dock during minimize magnifies freely and shifts the minimize target smoothly.
+    const base::PointF dockCentre = centreOf(dock, dock->applicationIcon("files"));
+    move(1, dockCentre.x(), dockCentre.y());
+    settleMagnification(dock);
+    EXPECT_EQ(dock->magnifier().amount(), 1);
+    const base::Rect displaced = dock->minimizeTarget(id);
+    EXPECT_GT(displaced.x(), aimed.x());
+
     windows->minimizeLanded(id);
     frame();
     ASSERT_TRUE(dock->dock().minimizedWindows().entries()[0].landed);
     shell::DockIcon *icon = dock->minimizedIcon(id);
     EXPECT_EQ(icon->presentationOpacity(), 1);
     EXPECT_EQ(icon->presentationScale(), 1);
-    EXPECT_EQ(dock->minimizeTarget(id), aimed);
+    EXPECT_EQ(dock->minimizeTarget(id), displaced);
 
+    const int expandedWidth = dock->panelRect().width();
     windows->change(id, [](shell::TaskWindow &w) { w.minimized = false; }, shell::kStateChange);
     frame();
     EXPECT_EQ(icon->presentationOpacity(), 0);
+    std::set<int> closingWidths;
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        closingWidths.insert(dock->panelRect().width());
+        return !dock->minimizedPresentation()->isRunning();
+    }));
+    EXPECT_LT(dock->panelRect().width(), expandedWidth);
+    EXPECT_GT(closingWidths.size(), 2u);
 }
 
 TEST_F(ShellComponentsTest, AClosedShellWindowLeavesTheSceneWithTheNextFrame)
