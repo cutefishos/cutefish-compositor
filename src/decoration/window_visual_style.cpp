@@ -30,7 +30,7 @@ constexpr float kDarkDimOpacity = 0.25f;
 
 // In the Appearance service's index order.
 constexpr render::Color kAccentColors[] = {
-    {51 / 255.f, 133 / 255.f, 255 / 255.f, 1}, // Blue
+    {26 / 255.f, 118 / 255.f, 255 / 255.f, 1}, // Blue
     {255 / 255.f, 92 / 255.f, 109 / 255.f, 1}, // Red
     {53 / 255.f, 191 / 255.f, 86 / 255.f, 1}, // Green
     {130 / 255.f, 102 / 255.f, 255 / 255.f, 1}, // Purple
