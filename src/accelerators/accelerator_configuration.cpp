@@ -317,7 +317,7 @@ AcceleratorConfigResult AcceleratorConfiguration::restoreDefault(AcceleratorActi
 
     AcceleratorConfigResult result = AcceleratorConfigResult::Success;
     for (const Accelerator &accelerator : defaults->second) {
-        if (!m_acceleratorToId.find(accelerator)) {
+        if (!m_acceleratorToId.find(accelerator) && !isTakenElsewhere(accelerator)) {
             acceleratorsForId.push_back(accelerator);
             m_acceleratorToId.insertNew(accelerator, static_cast<AcceleratorAction>(id));
         } else {
@@ -334,8 +334,18 @@ AcceleratorConfigResult AcceleratorConfiguration::restoreAllDefaults()
 {
     resetAllAccelerators();
     m_overrides.clear();
+
+    // Saved as removals, so the next start leaves them with their holder too.
+    AcceleratorConfigResult result = AcceleratorConfigResult::Success;
+    for (const auto &[accelerator, action] : m_defaultAcceleratorsToId) {
+        if (!isTakenElsewhere(accelerator) || !m_acceleratorToId.find(accelerator))
+            continue;
+        doRemoveAccelerator(toActionId(action), accelerator, /*saveOverride=*/true);
+        result = AcceleratorConfigResult::RestoreSuccessWithConflicts;
+    }
+
     updateAndNotifyAccelerators();
-    return AcceleratorConfigResult::Success;
+    return result;
 }
 
 AcceleratorConfigResult AcceleratorConfiguration::doRemoveAccelerator(
@@ -412,6 +422,16 @@ AcceleratorConfiguration::doReplaceAccelerator(AcceleratorActionId id,
         return removed;
     restoreDefaultOwner(oldAccelerator);
     return doAddAccelerator(id, newAccelerator, /*saveOverride=*/true);
+}
+
+void AcceleratorConfiguration::setTakenElsewhere(std::function<bool(const Accelerator &)> taken)
+{
+    m_takenElsewhere = std::move(taken);
+}
+
+bool AcceleratorConfiguration::isTakenElsewhere(const Accelerator &accelerator) const
+{
+    return m_takenElsewhere && m_takenElsewhere(accelerator);
 }
 
 void AcceleratorConfiguration::setUsePositionalLookup(bool use)
@@ -581,7 +601,7 @@ void AcceleratorConfiguration::restoreDefaultOwner(const Accelerator &accelerato
     for (const Accelerator &candidate : defaults->second) {
         if (candidate != accelerator && candidate != reverse)
             continue;
-        if (m_acceleratorToId.find(candidate)
+        if (m_acceleratorToId.find(candidate) || isTakenElsewhere(candidate)
             || hasOverride(id, candidate, ModificationAction::Remove))
             continue;
         accelerators->second.push_back(candidate);

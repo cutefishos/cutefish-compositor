@@ -11,6 +11,7 @@
 
 #include "accelerators/accelerator_configuration.h"
 #include "accelerators/accelerator_table.h"
+#include "accelerators/custom_shortcuts.h"
 #include "core/logging.h"
 #include "session/session_controller.h"
 #include "wm/mru_window_tracker.h"
@@ -63,6 +64,12 @@ void AcceleratorController::init()
 
 void AcceleratorController::registerAccelerators(std::vector<Accelerator> accelerators)
 {
+    if (m_customShortcuts) {
+        for (const Accelerator &accelerator : m_customShortcuts->allAccelerators()) {
+            if (!m_configuration->findAcceleratorAction(accelerator))
+                accelerators.push_back(accelerator);
+        }
+    }
     m_manager.registerAccelerators(accelerators, AcceleratorManager::NormalPriority, this);
 }
 
@@ -118,8 +125,24 @@ bool AcceleratorController::doesAcceleratorMatchAction(const Accelerator &accele
     return found && *found == action;
 }
 
+void AcceleratorController::setCustomShortcuts(CustomShortcuts *shortcuts,
+                                               std::function<void(const CustomShortcut &)> run)
+{
+    m_customShortcutUpdates = {};
+    m_customShortcuts = shortcuts;
+    m_runCustomShortcut = std::move(run);
+    if (m_customShortcuts) {
+        m_customShortcuts->setUsePositionalLookup(m_configuration->usesPositionalLookup());
+        m_customShortcutUpdates =
+                m_customShortcuts->changed.connect([this] { onAcceleratorsUpdated(); });
+    }
+    onAcceleratorsUpdated();
+}
+
 void AcceleratorController::setUsePositionalLookup(bool use)
 {
+    if (m_customShortcuts)
+        m_customShortcuts->setUsePositionalLookup(use);
     m_configuration->setUsePositionalLookup(use);
     m_manager.setUsePositionalLookup(use);
 }
@@ -132,9 +155,27 @@ void AcceleratorController::setPreventProcessingAccelerators(bool prevent)
 bool AcceleratorController::acceleratorPressed(const Accelerator &accelerator)
 {
     const AcceleratorAction *action = m_configuration->findAcceleratorAction(accelerator);
-    if (!action || !canPerformAction(*action, accelerator))
+    if (!action)
+        return runCustomShortcut(accelerator);
+    if (!canPerformAction(*action, accelerator))
         return false;
     performAction(*action, accelerator);
+    return true;
+}
+
+bool AcceleratorController::runCustomShortcut(const Accelerator &accelerator)
+{
+    if (!m_customShortcuts || !m_runCustomShortcut)
+        return false;
+    const CustomShortcut *shortcut = m_customShortcuts->find(accelerator);
+    if (!shortcut || shortcut->command.empty())
+        return false;
+    // Nothing the user set up runs over the lock screen or the recorder.
+    if (m_preventProcessing || (m_context.session && m_context.session->isBlocked()))
+        return false;
+
+    CF_DEBUG(cfInput) << "Accelerator" << accelerator.shortcutText() << "->" << shortcut->id;
+    m_runCustomShortcut(*shortcut);
     return true;
 }
 
