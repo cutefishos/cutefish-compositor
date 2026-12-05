@@ -498,6 +498,32 @@ TEST_F(MenuBarViewTest, ThePictureBehindTheBarPicksItsColours)
     bar->backdrop().setUnavailable();
 }
 
+TEST_F(MenuBarViewTest, ItsBackgroundTakesTheWallpapersMeanColour)
+{
+    EXPECT_EQ((ui::Color {0, 0, 0, 0}), bar->fill());
+    compositor::Surface *surface = bar->window()->surface();
+    EXPECT_TRUE(surface->backgroundBlurRect().isEmpty());
+    bar->menuBar().setBackgroundShown(true);
+    EXPECT_EQ(base::Rect(0, 0, bar->window()->geometry().width(), shell::MenuBarWindow::kHeight),
+              surface->backgroundBlurRect());
+    bar->backdrop().setColor(ui::Color::rgb(0x9CC8E2));
+    EXPECT_EQ(ui::Color::rgb(0x9CC8E2).withAlpha(0.6), bar->fill());
+    EXPECT_FALSE(bar->lightContents());
+    bar->backdrop().setColor(ui::Color::rgb(0x203040));
+    EXPECT_EQ(ui::Color::rgb(0x203040).withAlpha(0.6), bar->fill());
+    EXPECT_TRUE(bar->lightContents());
+
+    render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
+    bar->backdrop().setColor(ui::Color::rgb(0x203041));
+    EXPECT_EQ(ui::Color::rgb(0xDADADA), bar->fill());
+    render::setOpaqueBackdrop(std::nullopt);
+
+    bar->menuBar().setBackgroundShown(false);
+    EXPECT_EQ((ui::Color {0, 0, 0, 0}), bar->fill());
+    EXPECT_TRUE(surface->backgroundBlurRect().isEmpty());
+    bar->backdrop().setUnavailable();
+}
+
 TEST_F(MenuBarViewTest, TrayItemsSitRightToLeftAndTakeClicks)
 {
     ASSERT_TRUE(bar->menuBar().registerServices());

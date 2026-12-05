@@ -118,6 +118,8 @@ BarBackdrop::Style BarBackdrop::styleForSample(const Sample &sample)
     Style style;
     if (!sample.valid)
         return style;
+    style.meanColor = {uint8_t(std::lround(sample.red)), uint8_t(std::lround(sample.green)),
+                       uint8_t(std::lround(sample.blue)), 255};
     const double luminance = relativeLuminance(sample.red, sample.green, sample.blue);
     if (sample.detail >= kBusyDetail) {
         style.useLightForeground = luminance < kBusyLightForegroundLuminance;

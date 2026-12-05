@@ -75,6 +75,8 @@ public:
     const BarBackdrop::Style &style() const { return m_style; }
     // The judgement changed, in the same loop turn as the picture it is for.
     base::Signal<> judgementChanged;
+    // The menu bar's own fill replaces the gradient under it.
+    void setGradientSuppressed(bool suppressed);
 
     bool isReady() const;
 
@@ -115,6 +117,7 @@ private:
     std::map<std::string, BarBackdrop::Sample> m_samples;
     bool m_judged = false;
     BarBackdrop::Style m_style;
+    bool m_gradientSuppressed = false;
     base::Subscription m_outputsChanged;
     base::Subscription m_themeChanged;
 };

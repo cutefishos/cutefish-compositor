@@ -478,6 +478,11 @@ TEST_F(WallpaperTest, ANewPictureReplacesTheOldOnceDecodedAndJudged)
     ASSERT_TRUE(node()->gradient());
     EXPECT_EQ((ui::Color {255, 255, 255, 115}), node()->gradient()->color);
     EXPECT_EQ(shell::BarBackdrop::kGradientHeight, node()->gradient()->height);
+    EXPECT_EQ(ui::Color::rgb(0xAAAAAA), wallpaper->style().meanColor);
+    wallpaper->setGradientSuppressed(true);
+    EXPECT_FALSE(node()->gradient());
+    wallpaper->setGradientSuppressed(false);
+    EXPECT_TRUE(node()->gradient());
     EXPECT_TRUE(wallpaper->isReady());
     render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
     ui::Theme::setCurrent(ui::Theme::current());

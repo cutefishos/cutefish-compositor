@@ -5,6 +5,7 @@
 #include "shell/menubar/menu_bar.h"
 
 #include <filesystem>
+#include <iterator>
 
 #include "base/locale.h"
 #include "base/logging.h"
@@ -23,6 +24,17 @@ static const base::LogCategory cfMenuBar("cutefish.shell.menubar");
 static const char *const kControlKeys[] = {"MenuBar/ShowWiFi", "MenuBar/ShowBattery", "MenuBar/ShowSound",
                                            "MenuBar/ShowBluetooth"};
 static constexpr bool kControlDefaults[] = {true, true, true, false};
+static const char *const kBackgroundKey = "MenuBar/ShowBackground";
+
+namespace {
+
+struct LoadedSettings
+{
+    std::array<bool, std::size(kControlDefaults)> shown {};
+    bool background = false;
+};
+
+} // namespace
 
 MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, TaskManager *tasks,
                  std::string settingsPath)
@@ -57,21 +69,26 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
     m_controlsLoad = runOnFileThread(
             [path = m_settingsPath] {
                 const base::Settings settings(path);
-                std::array<bool, kControlCount> shown {};
+                LoadedSettings loaded;
                 for (int i = 0; i < kControlCount; ++i)
-                    shown[i] = settings.boolValue(kControlKeys[i], kControlDefaults[i]);
-                return shown;
+                    loaded.shown[i] = settings.boolValue(kControlKeys[i], kControlDefaults[i]);
+                loaded.background = settings.boolValue(kBackgroundKey, false);
+                return loaded;
             },
-            [this](std::array<bool, kControlCount> shown) {
+            [this](LoadedSettings loaded) {
                 bool changed = false;
                 for (int i = 0; i < kControlCount; ++i) {
-                    if (m_controlSet[i] || shown[i] == m_controlShown[i])
+                    if (m_controlSet[i] || loaded.shown[i] == m_controlShown[i])
                         continue;
-                    m_controlShown[i] = shown[i];
+                    m_controlShown[i] = loaded.shown[i];
                     changed = true;
                 }
                 if (changed)
                     controlsChanged();
+                if (!m_backgroundSet && loaded.background != m_backgroundShown) {
+                    m_backgroundShown = loaded.background;
+                    backgroundChanged();
+                }
             });
 }
 
@@ -96,6 +113,8 @@ bool MenuBar::registerServices()
                         setControlShown(*control, shown);
                 },
                 dbus::ArgumentNames{{"control", "shown"}, {}});
+        object->addMethod("setBackgroundShown", [this](bool shown) { setBackgroundShown(shown); },
+                          dbus::ArgumentNames{{"shown"}, {}});
         object->addMethod("mediaPlayPause", [this] {
             if (auto *player = m_mpris.current())
                 player->playPause();
@@ -147,6 +166,16 @@ void MenuBar::setControlShown(Control control, bool shown)
         settings.setValue(key, shown);
     });
     controlsChanged();
+}
+
+void MenuBar::setBackgroundShown(bool shown)
+{
+    m_backgroundSet = true;
+    if (shown == m_backgroundShown)
+        return;
+    m_backgroundShown = shown;
+    writeSettings(m_settingsPath, [shown](base::Settings &settings) { settings.setValue(kBackgroundKey, shown); });
+    backgroundChanged();
 }
 
 std::optional<MenuBar::Control> MenuBar::controlFromName(const std::string &name)

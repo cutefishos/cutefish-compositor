@@ -32,6 +32,8 @@ public:
         bool useLightForeground = false;
         bool gradientVisible = false;
         ui::Color gradientColor;
+        // The strip's mean color, opaque.
+        ui::Color meanColor;
 
         bool operator==(const Style &) const = default;
     };

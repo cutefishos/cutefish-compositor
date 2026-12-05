@@ -441,10 +441,18 @@ void Wallpaper::publish(bool judged, const BarBackdrop::Style &style)
     judgementChanged();
 }
 
+void Wallpaper::setGradientSuppressed(bool suppressed)
+{
+    if (suppressed == m_gradientSuppressed)
+        return;
+    m_gradientSuppressed = suppressed;
+    updateGradient();
+}
+
 void Wallpaper::updateGradient()
 {
     for (const std::unique_ptr<Screen> &screen : m_screens) {
-        const bool shows = screen->output.primary && m_judged && m_style.gradientVisible
+        const bool shows = screen->output.primary && m_judged && m_style.gradientVisible && !m_gradientSuppressed
                 && !render::opaqueBackdrop()
                 && (screen->showingImage || screen->showingColor);
         screen->node->setGradient(shows ? std::optional<scene::WallpaperNode::Gradient>(
