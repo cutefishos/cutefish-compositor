@@ -98,6 +98,8 @@ public:
                            const base::AffineTransform &mapping) override;
     void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
                                 float alpha) override;
+    void drawTextureMesh(Texture *texture, const std::vector<MeshVertex> &vertices,
+                         const std::vector<uint16_t> &indices, float alpha = 1.0f) override;
 
     std::unique_ptr<Texture> createTexture(const base::Size &size, const uint8_t *pixels, int stride,
                                            PixelFormat format) override;
@@ -255,6 +257,8 @@ private:
     TextureUniforms m_externalUniforms;
     RoundedShape m_outlineShape;
     double m_outlineWidth = 0;
+    std::vector<float> m_meshPositions;
+    std::vector<float> m_meshTexCoords;
     EglSwapState m_swapState;
     // The scissor of a partial repaint, in target pixels.
     std::optional<base::Rect> m_repaint;

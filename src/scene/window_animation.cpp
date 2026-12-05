@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <numbers>
 #include <utility>
 
 
@@ -148,10 +149,12 @@ WindowAnimation::Sample WindowAnimation::sample(Type type, const base::RectF &fr
 
 WindowAnimation::Sample WindowAnimation::current() const
 {
-    double length = duration(m_type, m_from, m_to, m_style);
+    double length = usesGenie()
+            ? double(base::roundToInt(kGenieDurationMs * motion::durationScale()))
+            : double(duration(m_type, m_from, m_to, m_style));
     if (m_style == Style::Launchpad && m_type == Type::Close && m_framePeriod > 0)
         length = std::max(1.0, std::round(length / m_framePeriod)) * m_framePeriod;
-    const double t = (m_started >= 0) ? (now() - m_started) / length : 0;
+    const double t = (m_started >= 0) ? (now() - m_started) / std::max(1.0, length) : 0;
     Sample result = sample(m_type, m_from, m_to, t, m_style);
     if (m_type == Type::Minimize && result.progress < 1) {
         for (const auto &adjustment : m_minimizeAdjustments) {
@@ -166,11 +169,27 @@ WindowAnimation::Sample WindowAnimation::current() const
         result.opacity *= m_startOpacity;
     if (m_type == Type::Minimize)
         result.opacity = m_startOpacity + (1 - m_startOpacity) * smoothStep(result.progress / .6);
-    if (m_type == Type::Restore || m_type == Type::Open)
+    if (m_type == Type::Restore) {
+        if (usesGenie())
+            result.opacity = m_startOpacity
+                    + (1 - m_startOpacity) * float(smoothStep(result.progress / .12));
+        else
+            result.opacity = m_startOpacity + (1 - m_startOpacity) * result.opacity;
+    }
+    if (m_type == Type::Open)
         result.opacity = m_startOpacity + (1 - m_startOpacity) * result.opacity;
     if (isCrossFade(m_type))
         result.opacity = m_startOpacity + (1 - m_startOpacity) * smoothStep(result.progress);
     return result;
+}
+
+void WindowAnimation::resetGenieState()
+{
+    m_genieTexture.reset();
+    m_genieTextureBounds = {};
+    m_genieTextureScale = 0;
+    m_genieDockRect = {};
+    m_genieDockUpdatedAt = -1;
 }
 
 void WindowAnimation::finish()
@@ -181,6 +200,7 @@ void WindowAnimation::finish()
     m_boundsContentReady = true;
     m_oldTexture.reset();
     m_landingTexture.reset();
+    resetGenieState();
     m_snapshot = nullptr;
     m_landingSnapshot = nullptr;
     changed();
@@ -226,6 +246,7 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
     m_holding = false;
     m_minimizeAdjustments.clear();
     m_landingTexture.reset();
+    resetGenieState();
     m_snapshot = nullptr;
     m_landingSnapshot = nullptr;
     if (type == Type::Minimize) {
@@ -351,6 +372,7 @@ void WindowAnimation::releaseHold()
     m_stashedTexture.reset();
     m_oldTexture.reset();
     m_landingTexture.reset();
+    resetGenieState();
     m_textureReusable = false;
     m_directBackdrop = false;
     changed();
@@ -650,6 +672,224 @@ bool WindowAnimation::occludesViewport(const base::Rect &viewport) const
         return false;
     };
     return covers(*this);
+}
+
+namespace {
+
+constexpr int kGenieRows = 32;
+constexpr int kGenieCols = 8;
+
+} // namespace
+
+const std::vector<uint16_t> &WindowAnimation::genieMeshIndices()
+{
+    static const std::vector<uint16_t> indices = [] {
+        std::vector<uint16_t> out;
+        out.reserve(size_t(kGenieRows) * size_t(kGenieCols) * 6);
+        constexpr int stride = kGenieCols + 1;
+        for (int r = 0; r < kGenieRows; ++r) {
+            for (int c = 0; c < kGenieCols; ++c) {
+                const auto i00 = uint16_t(r * stride + c);
+                const auto i10 = uint16_t((r + 1) * stride + c);
+                const auto i01 = uint16_t(r * stride + c + 1);
+                const auto i11 = uint16_t((r + 1) * stride + c + 1);
+                out.insert(out.end(), {i00, i10, i01, i01, i10, i11});
+            }
+        }
+        return out;
+    }();
+    return indices;
+}
+
+void WindowAnimation::fillGenieMesh(
+        const base::RectF &windowRect, const base::RectF &dockRect, const base::Rect &coverage,
+        const base::Rect &textureBounds, double genieProgress, MinimizeEdge edge, bool restoring,
+        std::vector<render::Renderer::MeshVertex> &vertices)
+{
+    vertices.clear();
+    if (windowRect.isEmpty() || dockRect.isEmpty() || coverage.isEmpty() || textureBounds.isEmpty())
+        return;
+
+    // Faithful macOS Quartz Genie integrated with the Dock:
+    //   - Minimize (p: 0 -> 1): side walls pinch into the Dock icon's exact width first (0..0.30)
+    //     before the near edge enters the Dock (0.15..0.56), so even a maximized/ultrawide window
+    //     enters the Dock strictly at icon width while the far edge pours down (0.26..1.00).
+    //   - Restore (r = 1 - p: 0 -> 1): far edge pulls up out of the Dock first (0..0.68) while
+    //     the near edge stays anchored in the Dock longer (0.16..0.74), clamped to the window's
+    //     true extent so height grows strictly monotonically with zero over-stretch or recoil;
+    //     side walls then unfold calmly over 0.42..1.00.
+    const double p = std::clamp(genieProgress, 0.0, 1.0);
+    double bend = 0.0;
+    double nearSlide = 0.0;
+    double farSlide = 0.0;
+    if (!restoring) {
+        bend = motion::cubicBezier(0.22, 0.0, 0.12, 1.0, std::clamp(p / 0.30, 0.0, 1.0));
+        nearSlide = motion::cubicBezier(0.32, 0.0, 0.20, 1.0, std::clamp((p - 0.15) / 0.41, 0.0, 1.0));
+        farSlide = motion::cubicBezier(0.38, 0.0, 0.20, 1.0, std::clamp((p - 0.26) / 0.74, 0.0, 1.0));
+    } else {
+        const double r = 1.0 - p;
+        farSlide = 1.0 - motion::cubicBezier(0.32, 0.0, 0.22, 1.0, std::clamp(r / 0.68, 0.0, 1.0));
+        nearSlide = 1.0 - motion::cubicBezier(0.28, 0.0, 0.20, 1.0,
+                                              std::clamp((r - 0.16) / 0.58, 0.0, 1.0));
+        bend = 1.0 - motion::cubicBezier(0.22, 0.0, 0.18, 1.0,
+                                         std::clamp((r - 0.42) / 0.58, 0.0, 1.0));
+    }
+
+    const auto lerp = [](double a, double b, double t) { return a + (b - a) * t; };
+    const auto pinchFactor = [bend, farSlide](double pos, double origin, double span,
+                                              double fallbackT) {
+        if (span > 1.0) {
+            const double s = std::clamp((pos - origin) / span, 0.0, 1.0);
+            return (0.5 - 0.5 * std::cos(std::numbers::pi * s)) * bend;
+        }
+        const double curve = 0.5 - 0.5 * std::cos(std::numbers::pi * fallbackT);
+        return std::clamp(curve * bend + (1.0 - curve * bend) * farSlide * farSlide, 0.0, 1.0);
+    };
+
+    const double u0 = double(textureBounds.x() - coverage.x()) / coverage.width();
+    const double v0 = double(textureBounds.y() - coverage.y()) / coverage.height();
+    const double uSpan = double(textureBounds.width()) / coverage.width();
+    const double vSpan = double(textureBounds.height()) / coverage.height();
+
+    vertices.resize(size_t(kGenieRows + 1) * size_t(kGenieCols + 1));
+    size_t idx = 0;
+
+    if (edge == MinimizeEdge::Bottom) {
+        const double maxHeight = std::max(windowRect.height(), dockRect.height());
+        double curTop = lerp(windowRect.top(), dockRect.top(), farSlide);
+        double curBottom = lerp(windowRect.bottom(), dockRect.bottom(), nearSlide);
+        if (restoring)
+            curBottom = std::min(curBottom, curTop + maxHeight);
+        else
+            curTop = std::max(curTop, curBottom - maxHeight);
+        const double span = dockRect.top() - windowRect.top();
+        for (int r = 0; r <= kGenieRows; ++r) {
+            const double v = double(r) / kGenieRows;
+            const double y = lerp(curTop, curBottom, v);
+            const double k = pinchFactor(y, windowRect.top(), span, v);
+            const double xL = lerp(windowRect.left(), dockRect.left(), k);
+            const double xR = lerp(windowRect.right(), dockRect.right(), k);
+            for (int c = 0; c <= kGenieCols; ++c) {
+                const double u = double(c) / kGenieCols;
+                vertices[idx++] = {{lerp(xL, xR, u), y}, {u0 + u * uSpan, v0 + v * vSpan}};
+            }
+        }
+        return;
+    }
+
+    const bool toLeft = edge == MinimizeEdge::Left;
+    const double maxWidth = std::max(windowRect.width(), dockRect.width());
+    double curLeft = lerp(windowRect.left(), dockRect.left(), toLeft ? nearSlide : farSlide);
+    double curRight = lerp(windowRect.right(), dockRect.right(), toLeft ? farSlide : nearSlide);
+    if (restoring) {
+        if (toLeft)
+            curLeft = std::max(curLeft, curRight - maxWidth);
+        else
+            curRight = std::min(curRight, curLeft + maxWidth);
+    } else {
+        if (toLeft)
+            curRight = std::min(curRight, curLeft + maxWidth);
+        else
+            curLeft = std::max(curLeft, curRight - maxWidth);
+    }
+    const double span = toLeft ? (windowRect.right() - dockRect.right())
+                               : (dockRect.left() - windowRect.left());
+    for (int r = 0; r <= kGenieRows; ++r) {
+        const double u = double(r) / kGenieRows;
+        const double x = lerp(curLeft, curRight, u);
+        const double k = toLeft ? pinchFactor(-x, -windowRect.right(), span, 1.0 - u)
+                                : pinchFactor(x, windowRect.left(), span, u);
+        const double yT = lerp(windowRect.top(), dockRect.top(), k);
+        const double yB = lerp(windowRect.bottom(), dockRect.bottom(), k);
+        for (int c = 0; c <= kGenieCols; ++c) {
+            const double v = double(c) / kGenieCols;
+            vertices[idx++] = {{x, lerp(yT, yB, v)}, {u0 + u * uSpan, v0 + v * vSpan}};
+        }
+    }
+}
+
+std::vector<render::Renderer::MeshVertex> WindowAnimation::buildGenieMesh(
+        const base::RectF &windowRect, const base::RectF &dockRect, const base::Rect &coverage,
+        const base::Rect &textureBounds, double genieProgress, MinimizeEdge edge, bool restoring)
+{
+    std::vector<render::Renderer::MeshVertex> vertices;
+    fillGenieMesh(windowRect, dockRect, coverage, textureBounds, genieProgress, edge, restoring,
+                  vertices);
+    return vertices;
+}
+
+void WindowAnimation::drawGenie(render::Renderer &renderer, const Sample &sample) const
+{
+    if (!m_texture || m_coverage.isEmpty() || m_textureBounds.isEmpty())
+        return;
+
+    // Bake a clean rounded-clipped window body texture ONCE per animation so the 4 corners
+    // bend smoothly along the Genie funnel with zero square drop-shadow corner artifacts.
+    render::Texture *sourceTexture = m_texture.get();
+    base::Rect sourceCoverage = m_coverage;
+    if (!m_genieTexture || m_genieTextureBounds != m_textureBounds
+        || m_genieTextureScale != renderer.rasterScale()) {
+        const render::RoundedShape body = bodyShape(m_textureBounds, base::RectF(m_textureBounds));
+        if (renderer.renderToTexture(m_genieTexture, m_textureBounds, [&] {
+                renderer.pushRoundedClip(body);
+                renderer.drawTextureF(m_texture.get(), base::RectF(m_coverage), 1.0f);
+                renderer.popRoundedClip();
+                outline(renderer, m_visual, m_textureBounds,
+                        Sample {base::RectF(m_textureBounds), 1.0f, 1.0});
+            })) {
+            m_genieTexture->label = "genie snapshot";
+            renderer.enableTrilinearFiltering(m_genieTexture.get());
+            m_genieTextureBounds = m_textureBounds;
+            m_genieTextureScale = renderer.rasterScale();
+        }
+    }
+    if (m_genieTexture && m_genieTextureBounds == m_textureBounds) {
+        sourceTexture = m_genieTexture.get();
+        sourceCoverage = m_textureBounds;
+    }
+
+    const bool restoring = m_type == Type::Restore;
+    const double progress = std::clamp(sample.progress, 0.0, 1.0);
+    const double genieProgress = restoring ? 1.0 - progress : progress;
+
+    // Track live Dock displacement and hover magnification smoothly with a single overshoot-free
+    // exponential follow that tightens cleanly to zero error at landing.
+    const double currentNow = now();
+    if (restoring || m_genieDockUpdatedAt < 0 || progress >= 1.0) {
+        m_genieDockRect = m_dockSlot;
+    } else {
+        const double dt = std::clamp(currentNow - m_genieDockUpdatedAt, 0.0, 50.0);
+        if (dt > 0.0) {
+            const double remainingMs = std::max(1.0, (1.0 - progress) * kGenieDurationMs);
+            const double tau = std::min(35.0, remainingMs * 0.25);
+            const double alpha = 1.0 - std::exp(-dt / tau);
+            m_genieDockRect = base::RectF(
+                    m_genieDockRect.topLeft()
+                            + (m_dockSlot.topLeft() - m_genieDockRect.topLeft()) * alpha,
+                    m_genieDockRect.size()
+                            + (m_dockSlot.size() - m_genieDockRect.size()) * alpha);
+        }
+    }
+    m_genieDockUpdatedAt = currentNow;
+    const base::RectF &dockRect = m_genieDockRect;
+
+    // Fade the exterior drop shadow smoothly out as Genie starts and smoothly back in
+    // over the final ~135ms of Restore so there is no abrupt shadow pop on handoff.
+    const double shadowT = restoring
+            ? std::clamp((progress - 0.74) / 0.26, 0.0, 1.0)
+            : 1.0 - std::clamp(progress / 0.18, 0.0, 1.0);
+    const float shadowAlpha = float(shadowT * shadowT);
+    if (shadowAlpha > 1e-3f) {
+        const Sample restSample {m_dockWindow, sample.opacity, 1.0};
+        renderer.pushExcludedRoundedClip(bodyShape(m_textureBounds, m_dockWindow));
+        draw(renderer, m_texture.get(), m_coverage, m_textureBounds, restSample, shadowAlpha);
+        renderer.popRoundedClip();
+    }
+
+    fillGenieMesh(m_dockWindow, dockRect, sourceCoverage, m_textureBounds, genieProgress,
+                  m_minimizeEdge, restoring, m_genieVertices);
+    if (!m_genieVertices.empty())
+        renderer.drawTextureMesh(sourceTexture, m_genieVertices, genieMeshIndices(), sample.opacity);
 }
 
 } // namespace cutefish::scene

@@ -29,6 +29,25 @@ DockAutoHideBehavior behaviorFromSetting(int visibility)
     }
 }
 
+// The dock's DockSettings::Direction, by value (0 Left, 1 Bottom, 2 Right).
+scene::WindowAnimation::MinimizeEdge edgeFromDirection(int direction)
+{
+    switch (direction) {
+    case 0:
+        return scene::WindowAnimation::MinimizeEdge::Left;
+    case 2:
+        return scene::WindowAnimation::MinimizeEdge::Right;
+    default:
+        return scene::WindowAnimation::MinimizeEdge::Bottom;
+    }
+}
+
+scene::WindowAnimation::MinimizeEffect effectFromSetting(int effect)
+{
+    return effect == 0 ? scene::WindowAnimation::MinimizeEffect::Scale
+                       : scene::WindowAnimation::MinimizeEffect::Genie;
+}
+
 } // namespace
 
 DockPreferences::DockPreferences(DockLayoutManager &layout, WindowManager &manager)
@@ -55,6 +74,8 @@ void DockPreferences::reload()
     m_settings.reload();
     m_layout.setBehavior(behaviorFromSetting(int(m_settings.intValue("Dock/Visibility", 0))));
     m_manager.setDockTransitionsAbovePanels(m_settings.boolValue("Dock/MinimizedArea", true));
+    m_manager.setMinimizeEdge(edgeFromDirection(int(m_settings.intValue("Dock/Direction", 1))));
+    m_manager.setMinimizeEffect(effectFromSetting(int(m_settings.intValue("Dock/MinimizeEffect", 1))));
 }
 
 } // namespace cutefish::wm

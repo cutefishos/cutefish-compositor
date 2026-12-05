@@ -28,6 +28,11 @@ double outQuad(double t)
     return t * (2 - t);
 }
 
+double inOutCubic(double t)
+{
+    return t < 0.5 ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3) / 2;
+}
+
 } // namespace
 
 void DockPresentation::Tween::snap(double target)
@@ -326,12 +331,17 @@ bool DockPresentation::advance(Tween &tween, double nowMs)
 {
     if (!tween.active || tween.pending)
         return false;
+    const bool expanding = m_smoothSlide && !tween.revealing && !tween.opening && tween.to > tween.from;
+    const bool closing = m_smoothSlide && !tween.revealing && !tween.opening && tween.to < tween.from;
     const double duration = tween.revealing ? kRevealDurationMs
             : tween.opening                 ? kOpeningDurationMs
-                                            : kDurationMs;
+            : expanding                     ? 260.0
+                                            : m_slideDurationMs;
     const double delay = tween.revealing ? kRevealDelayMs : 0;
     const double progress = std::clamp((nowMs - tween.startMs - delay) / duration, 0.0, 1.0);
-    const double eased = tween.opening && !tween.revealing ? outQuad(progress) : outQuint(progress);
+    const double eased = tween.opening && !tween.revealing ? outQuad(progress)
+            : closing                                      ? inOutCubic(progress)
+                                                           : outQuint(progress);
     const double next = progress >= 1 ? tween.to : tween.from + (tween.to - tween.from) * eased;
     tween.active = progress < 1;
     if (next == tween.value)

@@ -187,9 +187,13 @@ void WindowState::enterState(WindowStateType next)
             animation->setFinishedCallback({});
         }
         if (next == WindowStateType::Minimized) {
+            animation->setMinimizeEffect(m_window->manager()->minimizeEffect());
+            animation->setMinimizeEdge(m_window->manager()->minimizeEdge());
             animation->start(Type::Minimize, previousBounds, target);
             requestMinimizedSnapshot(animation);
         } else if (previous == WindowStateType::Minimized) {
+            animation->setMinimizeEffect(m_window->manager()->minimizeEffect());
+            animation->setMinimizeEdge(m_window->manager()->minimizeEdge());
             animation->start(Type::Restore, target, m_window->bounds());
         } else if (previousBounds != m_window->bounds()) {
             animation->start(Type::Bounds, previousBounds, m_window->bounds());

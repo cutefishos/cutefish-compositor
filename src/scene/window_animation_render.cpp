@@ -564,7 +564,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
         }
     }
 
-    if (m_running && m_type == Type::Minimize)
+    if (m_running && (m_type == Type::Minimize || (m_type == Type::Restore && usesGenie())))
         renderer.enableTrilinearFiltering(m_texture.get());
     if (m_snapshot && m_type == Type::Minimize && !m_presentedAt)
         readSnapshot(renderer);
@@ -612,6 +612,8 @@ void WindowAnimation::render(render::Renderer &renderer) const
         const float exterior = exteriorOpacity(value);
         if (m_presentedAt) {
             drawPresented(renderer, value);
+        } else if (usesGenie() && (m_running || m_holding) && !isPresentedHidden()) {
+            drawGenie(renderer, value);
         } else if (morphsExterior()) {
             drawExteriorMorph(renderer, value, blend);
         } else {

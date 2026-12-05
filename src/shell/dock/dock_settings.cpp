@@ -32,6 +32,7 @@ DockSettings::DockSettings(std::string path)
                                  const bool style = values.style != m_style;
                                  const bool tint = values.glassTint != m_glassTint;
                                  const bool area = values.minimizedArea != m_minimizedArea;
+                                 const bool effect = values.minimizeEffect != m_minimizeEffect;
                                  const bool magnifiedSize = values.magnifiedIconSize != m_magnifiedIconSize;
                                  m_iconSize = values.iconSize;
                                  m_direction = values.direction;
@@ -40,6 +41,7 @@ DockSettings::DockSettings(std::string path)
                                  m_edgeMargins = values.edgeMargins;
                                  m_glassTint = values.glassTint;
                                  m_minimizedArea = values.minimizedArea;
+                                 m_minimizeEffect = values.minimizeEffect;
                                  m_magnifiedIconSize = values.magnifiedIconSize;
                                  m_ready = true;
                                  ready();
@@ -55,6 +57,8 @@ DockSettings::DockSettings(std::string path)
                                      glassTintChanged();
                                  if (area)
                                      minimizedAreaChanged();
+                                 if (effect)
+                                     minimizeEffectChanged();
                                  if (magnifiedSize)
                                      magnifiedIconSizeChanged();
                              });
@@ -77,6 +81,8 @@ DockSettings::Values DockSettings::load(const std::string &path)
         settings.setValue("Dock/GlassTint", 0.5);
     if (!settings.contains("Dock/MinimizedArea"))
         settings.setValue("Dock/MinimizedArea", true);
+    if (!settings.contains("Dock/MinimizeEffect"))
+        settings.setValue("Dock/MinimizeEffect", int(Genie));
     if (!settings.contains("Dock/MagnifiedIconSize"))
         settings.setValue("Dock/MagnifiedIconSize", 0);
     settings.sync();
@@ -89,6 +95,8 @@ DockSettings::Values DockSettings::load(const std::string &path)
     values.edgeMargins = int(settings.intValue("Dock/EdgeMargins", 10));
     values.glassTint = std::clamp(settings.doubleValue("Dock/GlassTint", 0.5), 0.0, 1.0);
     values.minimizedArea = settings.boolValue("Dock/MinimizedArea", true);
+    values.minimizeEffect =
+            settings.intValue("Dock/MinimizeEffect", int(Genie)) == int(Scale) ? Scale : Genie;
     values.magnifiedIconSize = int(std::clamp<int64_t>(settings.intValue("Dock/MagnifiedIconSize", 0), 0,
                                                        kLargestMagnifiedIconSize));
     return values;
@@ -159,6 +167,16 @@ void DockSettings::setMinimizedArea(bool enabled)
     m_minimizedArea = enabled;
     writeSettings(m_path, [enabled](base::Settings &settings) { settings.setValue("Dock/MinimizedArea", enabled); });
     minimizedAreaChanged();
+}
+
+void DockSettings::setMinimizeEffect(MinimizeEffect effect)
+{
+    effect = effect == Scale ? Scale : Genie;
+    if (m_minimizeEffect == effect)
+        return;
+    m_minimizeEffect = effect;
+    write("Dock/MinimizeEffect", effect);
+    minimizeEffectChanged();
 }
 
 void DockSettings::setMagnifiedIconSize(int size)
