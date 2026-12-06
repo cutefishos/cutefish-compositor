@@ -48,6 +48,7 @@ private:
     std::chrono::steady_clock::time_point m_fingerprintRestsUntil;
     std::chrono::steady_clock::time_point m_fingerprintWantedUntil;
     bool m_fingerprintSpoke = false;
+    bool m_sleeping = false;
     base::dbus::Proxy m_logind;
     base::dbus::Match m_prepareForSleep;
     base::dbus::PendingCall m_enrollmentDevices;

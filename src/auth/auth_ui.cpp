@@ -223,6 +223,12 @@ void AuthUi::onSessionOutputsChanged()
     scheduleRefresh();
 }
 
+void AuthUi::onSessionSleepingChanged(bool sleeping)
+{
+    if (m_controller)
+        m_controller->setSleeping(sleeping);
+}
+
 void AuthUi::scheduleRefresh()
 {
     if (!m_refresh.isActive())
@@ -287,6 +293,7 @@ void AuthUi::refresh()
                 login ? AuthController::Login : AuthController::Lock,
                 m_injectedBackend ? m_injectedBackend : m_backend.get());
         m_controller->setPasswordRequired(m_passwordRequired);
+        m_controller->setSleeping(m_session->isSleeping());
         m_controller->prepare();
         m_controllerSubscriptions.push_back(
                 m_controller->stateChanged.connect([this] { m_repeatTimer.stop(); }));

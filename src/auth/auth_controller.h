@@ -90,6 +90,9 @@ public:
     // Someone is at the lock screen: the reader, which stops after a while
     // without a finger, is offered again.
     void userActive();
+    // Suspends fingerprint verification while the machine is going to sleep
+    // and resumes it once awake.
+    void setSleeping(bool sleeping);
 
     // Lock only, for a user with an enrolled finger: the screen then leads with
     // the reader and keeps the password field until it is asked for.
@@ -130,6 +133,7 @@ private:
     std::string m_errorMessage;
     int m_fingerprintFailures = 0;
     bool m_started = false;
+    bool m_sleeping = false;
     std::vector<std::string> m_users;
     std::vector<std::string> m_userIcons;
     std::vector<std::string> m_userIconStamps;
