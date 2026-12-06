@@ -185,3 +185,53 @@ TEST_F(SleepLockTest, LockedHintFollowsTheLock)
     test::runFor(std::chrono::milliseconds(20));
     EXPECT_EQ(logind.lockedHints.size(), 2u);
 }
+
+TEST_F(SleepLockTest, SleepMarksSessionSleepingBeforeLocking)
+{
+    ASSERT_TRUE(logind.isValid());
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+
+    bool sleepingWhenLocking = false;
+    class SleepStateObserver : public session::SessionObserver
+    {
+    public:
+        SleepStateObserver(session::SessionController *c, bool *out)
+            : m_controller(c)
+            , m_out(out)
+        {
+            m_controller->addObserver(this);
+        }
+        ~SleepStateObserver() override { m_controller->removeObserver(this); }
+        void onSessionStateChanged(session::SessionState state) override
+        {
+            if (state == session::SessionState::Locking)
+                *m_out = m_controller->isSleeping();
+        }
+        void onSessionSleepingChanged(bool sleeping) override { events.push_back(sleeping); }
+        std::vector<bool> events;
+
+    private:
+        session::SessionController *m_controller;
+        bool *m_out;
+    };
+
+    SleepStateObserver observer(&controller, &sleepingWhenLocking);
+    session::SleepLock lock(&controller, bus);
+    ASSERT_TRUE(lock.start());
+    ASSERT_TRUE(waitFor([&] { return lock.holdsInhibitor(); }));
+
+    logind.prepareForSleep(true);
+    ASSERT_TRUE(waitFor([&] { return controller.state() == session::SessionState::Locking; }));
+    EXPECT_TRUE(sleepingWhenLocking);
+    EXPECT_TRUE(controller.isSleeping());
+
+    controller.notifyOutputPresented("one");
+    ASSERT_TRUE(waitFor([&] { return !logind.held(); }));
+
+    logind.prepareForSleep(false);
+    ASSERT_TRUE(waitFor([&] { return !controller.isSleeping(); }));
+    EXPECT_EQ(observer.events, (std::vector<bool> {true, false}));
+}

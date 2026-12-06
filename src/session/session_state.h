@@ -33,6 +33,8 @@ public:
     virtual void onSessionStateChanged(SessionState state) = 0;
 
     virtual void onSessionOutputsChanged() { }
+
+    virtual void onSessionSleepingChanged(bool) { }
 };
 
 } // namespace cutefish::session
