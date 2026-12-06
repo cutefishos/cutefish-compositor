@@ -43,16 +43,26 @@ static int grey(uint32_t pixel)
 
 BarBackdrop::Sample BarBackdrop::sampleImage(const ui::Bitmap &screenImage, int barHeight)
 {
-    Sample sample;
-    if (screenImage.isNull())
-        return sample;
+    return sampleStrip(strip(screenImage, barHeight));
+}
 
+ui::Bitmap BarBackdrop::strip(const ui::Bitmap &screenImage, int barHeight)
+{
+    if (screenImage.isNull())
+        return {};
     const int rows = std::clamp(barHeight, 1, screenImage.height());
-    const ui::Bitmap strip = screenImage.copy(base::Rect(0, 0, screenImage.width(), rows));
-    const int width = std::min(kSampleWidth, strip.width());
-    const int height = std::clamp(int(std::lround(double(width) * strip.height() / strip.width())), 1,
-                                  strip.height());
-    const ui::Bitmap image = strip.scaled(width, height, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+    const ui::Bitmap band = screenImage.copy(base::Rect(0, 0, screenImage.width(), rows));
+    const int width = std::min(kSampleWidth, band.width());
+    const int height = std::clamp(int(std::lround(double(width) * band.height() / band.width())), 1,
+                                  band.height());
+    return band.scaled(width, height, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+}
+
+BarBackdrop::Sample BarBackdrop::sampleStrip(const ui::Bitmap &image)
+{
+    Sample sample;
+    if (image.isNull())
+        return sample;
 
     int64_t red = 0;
     int64_t green = 0;
@@ -108,6 +118,8 @@ BarBackdrop::Style BarBackdrop::styleForSample(const Sample &sample)
     Style style;
     if (!sample.valid)
         return style;
+    style.meanColor = {uint8_t(std::lround(sample.red)), uint8_t(std::lround(sample.green)),
+                       uint8_t(std::lround(sample.blue)), 255};
     const double luminance = relativeLuminance(sample.red, sample.green, sample.blue);
     if (sample.detail >= kBusyDetail) {
         style.useLightForeground = luminance < kBusyLightForegroundLuminance;

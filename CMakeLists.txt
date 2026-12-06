@@ -307,6 +307,7 @@ add_library(cutefish-scene STATIC
     src/scene/slide_out_node.cpp
     src/scene/slide_out_node.h
     src/scene/window_animation.cpp
+    src/scene/window_animation_render.cpp
     src/scene/window_animation.h
     src/scene/node.cpp
     src/scene/node.h
@@ -316,6 +317,8 @@ add_library(cutefish-scene STATIC
     src/scene/surface_node.h
     src/scene/wallpaper_node.cpp
     src/scene/wallpaper_node.h
+    src/scene/wallpaper_picture.cpp
+    src/scene/wallpaper_picture.h
     src/scene/overlay_candidate.cpp
     src/scene/overlay_candidate.h
     src/render/cursor_sink.h
@@ -507,6 +510,8 @@ add_library(cutefish-wm STATIC
     src/wm/dock_preferences.cpp
     src/wm/dock_preferences.h
     src/wm/shell_surface.cpp
+    src/wm/shell_surface_geometry.cpp
+    src/wm/shell_surface_popup.cpp
     src/wm/shell_surface.h
     src/wm/show_desktop_controller.cpp
     src/wm/show_desktop_controller.h
@@ -746,7 +751,7 @@ set_property(TARGET cutefish-wayland-dmabuf PROPERTY POSITION_INDEPENDENT_CODE O
 
 set(CUTEFISH_SHADER_NAMES
     color_vertex_shader color_fragment_shader
-    texture_vertex_shader texture_fragment_shader
+    texture_vertex_shader texture_fragment_shader crossfade_fragment_shader
     blur_fragment_shader blur_mask_fragment_shader glass_fragment_shader
     external_fragment_shader external_extension
     rounded_clip clipped_precision clipped_main)
@@ -766,6 +771,7 @@ add_custom_command(OUTPUT "${CUTEFISH_SHADER_HEADER}"
 add_library(cutefish-render STATIC
     "${CUTEFISH_SHADER_HEADER}"
     src/render/egl_renderer.cpp
+    src/render/egl_renderer_draw.cpp
     src/render/egl_renderer.h
     src/render/egl_context.cpp
     src/render/egl_context.h

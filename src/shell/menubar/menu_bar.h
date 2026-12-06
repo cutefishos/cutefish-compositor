@@ -77,6 +77,13 @@ public:
 
     base::Signal<> controlsChanged;
 
+    // MenuBar/ShowBackground in shell.conf, off by default: a blurred fill
+    // behind the whole bar.
+    bool isBackgroundShown() const { return m_backgroundShown; }
+    void setBackgroundShown(bool shown);
+
+    base::Signal<> backgroundChanged;
+
 private:
     static constexpr int kControlCount = 4;
 
@@ -100,6 +107,8 @@ private:
     base::Job m_controlsLoad;
     std::array<bool, kControlCount> m_controlShown {true, true, true, false};
     std::array<bool, kControlCount> m_controlSet {};
+    bool m_backgroundShown = false;
+    bool m_backgroundSet = false;
     bool m_twentyFourTime = false;
     std::string m_timeLocale;
     std::string m_timeFormat;

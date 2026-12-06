@@ -10,6 +10,8 @@
 #include "fake_renderer.h"
 #include "render/renderer.h"
 #include "scene/scene.h"
+#include "scene/surface_node.h"
+#include "scene/window_animation.h"
 #include "base/geometry.h"
 
 using namespace cutefish;
@@ -311,4 +313,54 @@ TEST(Scene, ClearsBeforePaintingTheTree)
     EXPECT_EQ(kinds.at(0), "clear");
     EXPECT_EQ(kinds.at(1), "fill");
     EXPECT_FLOAT_EQ(renderer.calls.at(0).color.b, 0.3f);
+}
+
+TEST(Scene, AnOpaqueWindowCoveringTheOutputHidesTheWindowsBelowIt)
+{
+    class PaintingRenderer : public RecordingRenderer
+    {
+    public:
+        bool renderToTexture(std::unique_ptr<render::Texture>& texture, const base::Rect& bounds,
+                             const std::function<void()>& paint) override
+        {
+            paint();
+            const std::vector<uint8_t> pixels(size_t(bounds.width()) * bounds.height() * 4);
+            texture = createTexture(bounds.size(), pixels.data(), bounds.width() * 4,
+                                    render::PixelFormat::Rgba8888);
+            return bool(texture);
+        }
+    };
+
+    Scene scene;
+    scene.setSize(base::Size(400, 300));
+    std::vector<std::string> log;
+    const auto addWindow = [&](const std::string& name, const base::Rect& bounds) {
+        auto* window = static_cast<WindowAnimation*>(
+            scene.root()->addChild(std::make_unique<WindowAnimation>()));
+        window->setGeometry(bounds);
+        window->finish();
+        auto* surface = static_cast<SurfaceNode*>(
+            window->addChild(std::make_unique<SurfaceNode>()));
+        surface->setGeometry(base::Rect(base::Point(), bounds.size()));
+        addNamed(surface, name, &log)->setGeometry(base::Rect(0, 0, 10, 10));
+        return std::pair {window, surface};
+    };
+    const auto [below, belowSurface] = addWindow("below", base::Rect(50, 50, 100, 100));
+    const auto [cover, coverSurface] = addWindow("cover", base::Rect(0, 0, 400, 300));
+    coverSurface->setOpaque(true);
+    PaintingRenderer renderer;
+    const std::vector<uint8_t> pixels(400 * 300 * 4, 255);
+    coverSurface->setTexture(renderer.createTexture(base::Size(400, 300), pixels.data(), 400 * 4,
+                                                    render::PixelFormat::Rgba8888));
+
+    scene.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>{"cover"});
+    EXPECT_EQ(renderer.kinds().count("clear"), 0);
+
+    coverSurface->setOpaque(false);
+    log.clear();
+    renderer.calls.clear();
+    scene.render(renderer);
+    EXPECT_EQ(log, (std::vector<std::string>{"below", "cover"}));
+    EXPECT_EQ(renderer.kinds().count("clear"), 1);
 }

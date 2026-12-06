@@ -11,6 +11,7 @@
 
 #include "render/glass.h"
 #include "render/presentation.h"
+#include "render/renderer.h"
 #include "render/scanout.h"
 #include "render/sync_fence.h"
 #include "scene/node.h"
@@ -55,21 +56,32 @@ public:
 
     // `shape` is surface-local; empty for the rounded rectangle.
     void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
-                           const ui::Path &shape = {});
+                           const ui::Path &shape = {},
+                           const std::vector<render::BackdropItem> &items = {});
 
     bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
+    bool readsBackgroundBlur() const
+    {
+        return hasBackgroundBlur() && !render::usesOpaqueBackdrop(m_glass);
+    }
     base::Rect backgroundBlurRect() const { return m_blurRect; }
     int backgroundBlurRadius() const { return m_blurRadius; }
     const render::GlassParams &glass() const { return m_glass; }
     const ui::Path &backgroundBlurShape() const { return m_blurShape; }
+    const std::vector<render::BackdropItem> &backgroundBlurItems() const { return m_blurItems; }
 
     // Surface-local; drawn before this surface's own content.
     void setSubsurfaceBlur(const base::Rect &rect, int radius, const ui::Path &shape = {},
                            const render::GlassParams &fill = {});
     bool hasSubsurfaceBlur() const { return !m_subsurfaceBlurRect.isEmpty(); }
+    bool readsSubsurfaceBlur() const
+    {
+        return hasSubsurfaceBlur() && !render::usesOpaqueBackdrop(m_subsurfaceBlurFill);
+    }
     base::Rect subsurfaceBlurRect() const { return m_subsurfaceBlurRect; }
     int subsurfaceBlurRadius() const { return m_subsurfaceBlurRadius; }
     uint64_t subsurfaceBlurId() const { return m_subsurfaceBlurId; }
+    const render::GlassParams &subsurfaceBlurFill() const { return m_subsurfaceBlurFill; }
     // Several areas in the rect, or empty for its rounded rect alone.
     const ui::Path &subsurfaceBlurShape() const { return m_subsurfaceBlurShape; }
 
@@ -140,6 +152,7 @@ private:
     int m_blurRadius = 0;
     bool m_hiddenWithWindow = false;
     ui::Path m_blurShape;
+    std::vector<render::BackdropItem> m_blurItems;
     render::GlassParams m_glass;
     float m_alpha = 1.0f;
     bool m_opaque = false;

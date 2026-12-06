@@ -6,8 +6,8 @@
 #define CUTEFISH_SHELL_NOTIFICATION_NOTIFICATION_CENTRE_H_
 
 #include <functional>
-#include <optional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -15,6 +15,7 @@
 #include "base/geometry.h"
 #include "base/signal.h"
 #include "base/timer.h"
+#include "render/glass.h"
 #include "shell/notification/notification.h"
 #include "shell/notification/notification_motion.h"
 #include "ui/view.h"
@@ -28,6 +29,7 @@ class ScrollView;
 namespace cutefish::shell {
 
 class ClearButton;
+class GlassPill;
 class PillButton;
 class NotificationBanners;
 class NotificationCard;
@@ -38,13 +40,18 @@ class ShellWindow;
 class NotificationCentre
 {
 public:
-    static constexpr int kWidth = 380;
-    static constexpr int kMargin = 6;
-    static constexpr double kRadius = 18;
-    static constexpr double kInset = 12;
-    static constexpr double kHeaderHeight = 32;
+    static constexpr int kCardWidth = 360;
+    static constexpr int kShadowPad = 36;
+    static constexpr int kMargin = 8;
+    static constexpr int kWidth = kShadowPad + kCardWidth + kMargin;
+    static constexpr double kCardX = kShadowPad;
+    static constexpr double kRadius = 20;
+    static constexpr double kAuraSpread = 32;
+    static constexpr double kPillHeight = 28;
+    static constexpr double kCardGap = 8;
+    static constexpr double kListTopPad = 12;
     static constexpr double kPeekStep = 8;
-    static constexpr double kGroupHeaderHeight = 26;
+    static constexpr double kEmptyHeight = 72;
     static constexpr std::chrono::milliseconds kDismissFade {200};
     static constexpr std::chrono::milliseconds kRemovalDelay {650};
 
@@ -64,7 +71,7 @@ public:
     bool isOpen() const { return m_open; }
     base::Signal<> openChanged;
 
-    // Global logical, while open.
+    // Global logical popup window geometry, while open.
     base::Rect geometry() const { return m_geometry; }
     ShellWindow *shellWindow() const;
     ClearButton *clearButton() const { return m_clear; }
@@ -78,6 +85,7 @@ public:
 
 private:
     class Content;
+    class EmptyCard;
     class List;
 
     struct Placement {
@@ -88,7 +96,8 @@ private:
     Placement placementFor(ShellWindow *parent, const base::Point &position) const;
     void build(const Placement &placement);
     void destroyWindow();
-    void applyGlass();
+    void invalidateBackdrop();
+    void syncBackdrop();
     void onHidden();
     void retranslate();
 
@@ -109,7 +118,8 @@ private:
     void dismissGroup(const std::string &key);
     void toggleDetail(Row *row);
     void commitRemovals();
-    void disarmClears(std::optional<ui::PointF> windowPoint);
+    bool disarmClears(std::optional<ui::PointF> windowPoint);
+    bool hitsFloatingElement(ui::PointF windowPoint) const;
 
     Shell *m_shell;
     NotificationHistory &m_history;
@@ -121,11 +131,11 @@ private:
     base::Rect m_placedGeometry;
     bool m_open = false;
     Content *m_content = nullptr;
-    ui::Label *m_title = nullptr;
+    GlassPill *m_titlePill = nullptr;
     ClearButton *m_clear = nullptr;
     ui::ScrollView *m_scroll = nullptr;
     List *m_list = nullptr;
-    ui::Label *m_empty = nullptr;
+    EmptyCard *m_empty = nullptr;
 
     std::vector<Row *> m_rows;
     std::vector<GroupHeader *> m_headers;
@@ -135,6 +145,8 @@ private:
     bool m_inLayout = false;
     bool m_layoutDirty = false;
     bool m_layoutScheduled = false;
+    bool m_backdropDirty = false;
+    render::GlassParams m_backdropGlass;
 
     base::Timer m_motionTimer;
     base::Timer m_removalTimer;
@@ -178,13 +190,16 @@ public:
     bool isSeenWithin(double top, double bottom, double y) const;
     void apply(bool animated);
     void startGoneTimer();
-    void disarmUnless(ui::PointF windowPoint);
+    bool disarmUnless(ui::PointF windowPoint);
     void place();
+    bool containsWindowPoint(ui::PointF windowPoint) const;
+    void appendBackdrop(std::vector<render::BackdropItem> &items, const base::RectF &scrollClip) const;
 
 private:
     class Content;
 
     void placeContent();
+    base::RectF mappedRect(const ui::RectF &localInContent) const;
 
     NotificationCentre *m_centre;
     Notification m_notification;
@@ -216,8 +231,10 @@ public:
     void setShown(bool shown);
     double targetHeight() const;
     void moveTo(double y, bool animate);
-    void disarmUnless(ui::PointF windowPoint);
+    bool disarmUnless(ui::PointF windowPoint);
     PillButton *showLessButton() const { return m_showLess; }
+    bool containsWindowPoint(ui::PointF windowPoint) const;
+    void appendBackdrop(std::vector<render::BackdropItem> &items, const base::RectF &scrollClip) const;
 
 protected:
     void layout() override;
@@ -228,7 +245,7 @@ private:
     NotificationCentre *m_centre;
     std::string m_groupKey;
     bool m_shown = false;
-    ui::Label *m_label = nullptr;
+    GlassPill *m_namePill = nullptr;
     PillButton *m_showLess = nullptr;
     ClearButton *m_clear = nullptr;
     Tween m_y;

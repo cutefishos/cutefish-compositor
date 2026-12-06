@@ -11,6 +11,7 @@
 
 #include "base/signal.h"
 #include "ui/geometry.h"
+#include "ui/painter.h"
 #include "ui/view.h"
 
 namespace cutefish::ui {
@@ -24,6 +25,11 @@ class Tween;
 bool inkIsDark(ui::Color surface);
 ui::Color inkOn(ui::Color surface, double alpha);
 ui::Color rgba(double red, double green, double blue, double alpha);
+// Soft drop shadow for floating glass surfaces.
+void paintFloatingGlassChrome(ui::Painter &painter, const ui::RectF &rect, double radius,
+                              ui::Corners corners, double shadowScale = 1.0);
+// Shadow padding needed around a floating glass surface for visualRect().
+ui::RectF floatingGlassVisualRect(const ui::RectF &rect, double shadowScale = 1.0);
 
 class ClearButton : public ui::View
 {
@@ -38,6 +44,9 @@ public:
 
     // The plate's fill for hover (1) and press (2).
     void setTint(std::function<ui::Color(int state)> tint) { m_tint = std::move(tint); }
+    // Renders chrome over compositor glass instead of a flat tinted pill.
+    void setFloatingGlass(bool floating);
+    bool isFloatingGlass() const { return m_floatingGlass; }
 
     void setConfirm(bool confirm);
     bool isArmed() const { return m_armed; }
@@ -55,6 +64,7 @@ public:
     std::function<void()> onArmedChanged;
 
     bool acceptsPointer() const override { return true; }
+    ui::RectF visualRect() const override;
 
 protected:
     void pointerEnter() override;
@@ -70,10 +80,12 @@ private:
 
     Kind m_kind;
     std::function<ui::Color(int)> m_tint;
+    bool m_floatingGlass = false;
     bool m_confirm = false;
     bool m_armed = false;
     bool m_hovered = false;
     bool m_pressed = false;
+    ui::View *m_labelClip = nullptr;
     ui::Label *m_label = nullptr;
     std::unique_ptr<Tween> m_progress;
     base::Subscription m_languageChanged;
@@ -85,11 +97,14 @@ public:
     explicit PillButton(std::string text);
 
     void setText(std::string text);
+    void setFloatingGlass(bool floating);
+    bool isFloatingGlass() const { return m_floatingGlass; }
     double preferredWidth() const;
 
     std::function<void()> onClicked;
 
     bool acceptsPointer() const override { return true; }
+    ui::RectF visualRect() const override;
 
 protected:
     void pointerEnter() override;
@@ -100,8 +115,26 @@ protected:
     void paint(ui::Painter &painter) override;
 
 private:
+    bool m_floatingGlass = false;
     bool m_hovered = false;
     bool m_pressed = false;
+    ui::Label *m_label = nullptr;
+};
+
+class GlassPill : public ui::View
+{
+public:
+    explicit GlassPill(std::string text);
+
+    void setText(std::string text);
+    double preferredWidth(double maxWidth) const;
+    ui::RectF visualRect() const override;
+
+protected:
+    void layout() override;
+    void paint(ui::Painter &painter) override;
+
+private:
     ui::Label *m_label = nullptr;
 };
 

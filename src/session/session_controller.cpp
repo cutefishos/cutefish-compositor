@@ -96,9 +96,13 @@ void SessionController::setDisplayConfiguration(const display::AppliedConfigurat
     std::vector<SecureOutput> outputs;
     for (const auto &logical : configuration.logicalDisplays) {
         // Mirrored destinations share bounds but each needs its own presentation acknowledgement.
+        // Every shield is drawn on every destination of a mirror, so they all
+        // show the desktop's picture, made for the first.
+        const base::Size pixels = logical.destinations.empty()
+                ? base::Size()
+                : configuration.pixelSize(logical, logical.destinations.front());
         for (const auto &destination : logical.destinations)
-            outputs.push_back({destination.value(), logical.bounds, logical.scale.value(),
-                               logical.primary});
+            outputs.push_back({destination.value(), logical.bounds, logical.scale.value(), logical.primary, pixels});
     }
     setOutputs(outputs);
 }

@@ -60,4 +60,19 @@ bool HardwareSnapshot::isValid() const
     return true;
 }
 
+base::Size AppliedConfiguration::pixelSize(const LogicalDisplay &logical, const DisplayId &destination) const
+{
+    for (const DisplaySnapshot &physical : physicalDisplays) {
+        if (physical.sessionId != destination || !physical.currentMode)
+            continue;
+        const base::Size size = physical.currentMode->pixelSize;
+        if (size.isEmpty())
+            return {};
+        const bool sideways = logical.rotation == DisplayRotation::Rotate90
+                || logical.rotation == DisplayRotation::Rotate270;
+        return sideways ? size.transposed() : size;
+    }
+    return {};
+}
+
 } // namespace cutefish::display

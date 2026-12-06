@@ -23,6 +23,7 @@ class Renderer;
 namespace cutefish::scene {
 class ColorNode;
 class Node;
+class WallpaperPicture;
 } // namespace cutefish::scene
 
 namespace cutefish::session {
@@ -33,6 +34,8 @@ struct SecureOutput {
     // Device pixels per logical pixel, for content drawn at the output's density.
     double scale = 1;
     bool primary = false;
+    // Its device pixels when the mode is known: `bounds` times `scale` only rounds to them.
+    base::Size pixelSize;
 
     friend bool operator==(const SecureOutput &, const SecureOutput &) = default;
 };
@@ -84,15 +87,18 @@ public:
     // Including wallpapers that could not be read.
     bool isWallpaperReady() const;
 
-    // At its device size; null while none has loaded.
+    // At its device size; null while none has loaded, or for one shared with the desktop.
     ui::Bitmap wallpaperImage(const std::string &output) const;
+    // The one shared with the desktop; null for none.
+    std::shared_ptr<scene::WallpaperPicture> wallpaperPicture(const std::string &output) const;
     // Possibly before its node is in place.
     base::Signal<> wallpaperLoaded;
 
-    // `done` runs while the returned handle is kept; unset, the lock screen decodes on
-    // its own.
+    // The desktop's picture for an output of `size` at `deviceSize`; `done` runs while the
+    // returned handle is kept. Unset, the lock screen decodes on its own.
     using PictureLoader = std::function<std::shared_ptr<void>(
-            const std::string &path, const base::Size &deviceSize, std::function<void(const ui::Bitmap &)> done)>;
+            const std::string &path, const base::Size &size, const base::Size &deviceSize,
+            std::function<void(const std::shared_ptr<scene::WallpaperPicture> &)> done)>;
     void setPictureLoader(PictureLoader loader) { m_pictureLoader = std::move(loader); }
     const PictureLoader &pictureLoader() const { return m_pictureLoader; }
     // Empty for the plain colour.

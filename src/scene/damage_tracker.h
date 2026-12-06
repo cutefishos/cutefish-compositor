@@ -60,6 +60,7 @@ public:
                    uint32_t transform = 0) const
     {
         m_cached.emplace(Cached {Node::mutations(), &root, viewport, scale, transform,
+                                 render::opaqueBackdrop().has_value(),
                                  collect(root, viewport, scale, transform, {})});
         return !m_cached->frame.damage.isEmpty();
     }
@@ -114,12 +115,14 @@ private:
         base::Rect viewport;
         double scale;
         uint32_t transform;
+        bool opaqueBackdrop;
         Frame frame;
 
         bool matches(const Node &node, const base::Rect &rect, double s, uint32_t t) const
         {
             return mutations == Node::mutations() && root == &node && viewport == rect
-                    && scale == s && transform == t;
+                    && scale == s && transform == t
+                    && opaqueBackdrop == render::opaqueBackdrop().has_value();
         }
     };
 
@@ -136,14 +139,16 @@ private:
             size_t blur = SIZE_MAX;
         };
         std::vector<Step> steps;
+        // A hidden node, under a sibling occluding the viewport, is drawn by
+        // nothing: its history is kept, its damage and blurs are not.
         const auto visit = [&](const auto &self, const Node &node, bool ancestorChanged,
-                               bool redrawn) -> void {
+                               bool redrawn, bool hidden) -> void {
             if (!node.isVisible() && !node.paintsWhenHidden())
                 return;
             const auto &children = node.children();
             if (m_rootIsViewport && &node == &root) {
                 for (size_t i = m_childBegin; i < std::min(m_childEnd, children.size()); ++i)
-                    self(self, *children[i], false, false);
+                    self(self, *children[i], false, false, false);
                 return;
             }
             const base::Rect absolute = node.absolutePaintBounds();
@@ -164,14 +169,21 @@ private:
                                   .translated(node.absolutePosition() - origin);
             }
             frame.history.emplace(node.damageId(), current);
-            filtered |= node.requiresFullRepaint() && absolute.intersects(viewport);
+            filtered |= !hidden && node.requiresFullRepaint() && absolute.intersects(viewport);
             const bool redrawsChildren =
                     redrawn || (&node != &root && node.redrawsSubtree(viewport, scale));
             const size_t split = std::min(node.childrenBelowParent(), children.size());
+            size_t first = 0;
+            for (size_t i = children.size(); i-- > 0;) {
+                if (children[i]->isVisible() && children[i]->occludesViewport(viewport)) {
+                    first = i;
+                    break;
+                }
+            }
             for (size_t i = 0; i < split; ++i)
-                self(self, *children[i], changed, redrawsChildren);
+                self(self, *children[i], changed, redrawsChildren, hidden || i < first);
             const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
-            if (surface && surface->hasSubsurfaceBlur()) {
+            if (!hidden && surface && surface->readsSubsurfaceBlur()) {
                 if (transform != 0 || scale <= 0) {
                     filtered |= absolute.intersects(viewport);
                 } else {
@@ -184,35 +196,42 @@ private:
                             : base::Rect();
                     steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
                     frame.blurs.push_back({sampled, owner, changed || redrawn || outside == sampled,
-                                           render::backdropReach(render::GlassParams {}, scale),
+                                           render::backdropReach(surface->subsurfaceBlurFill(), scale),
                                            {}, {}, outside});
                 }
             }
-            if (surface && surface->hasBackgroundBlur()) {
-                if (transform != 0 || scale <= 0) {
-                    filtered |= absolute.intersects(viewport);
-                } else {
-                    const int halo = render::kBackdropBlurSupport + int(std::ceil(2 / scale));
-                    const base::Rect sampled = absolute.adjusted(-halo, -halo, halo, halo);
-                    const base::Point position = node.absolutePosition();
-                    const base::Rect blurred = surface->backgroundBlurRect().translated(position).united(
-                            ui::toBase(surface->backgroundBlurShape().boundingRect()).translated(position)
-                                    .toEnclosingRect());
-                    const base::Rect outside = backdropChanged
-                            ? backdropChanged(node.damageId(), sampled).intersected(sampled)
-                            : base::Rect();
-                    steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
-                    frame.blurs.push_back({sampled, node.damageId(),
-                                           changed || redrawn || outside == sampled,
-                                           render::backdropReach(surface->glass(), scale),
-                                           {}, {}, outside});
+            if (!hidden && surface && surface->readsBackgroundBlur()) {
+                const base::Point position = node.absolutePosition();
+                const base::Rect blurred =
+                        surface->backgroundBlurRect()
+                                .translated(position)
+                                .united(ui::toBase(surface->backgroundBlurShape().boundingRect())
+                                                .translated(position)
+                                                .toEnclosingRect())
+                                .intersected(absolute);
+                if (!blurred.isEmpty()) {
+                    if (transform != 0 || scale <= 0) {
+                        filtered |= blurred.intersects(viewport);
+                    } else {
+                        const int halo = render::kBackdropBlurSupport + int(std::ceil(2 / scale));
+                        const base::Rect sampled = blurred.adjusted(-halo, -halo, halo, halo);
+                        const base::Rect outside = backdropChanged
+                                ? backdropChanged(node.damageId(), sampled).intersected(sampled)
+                                : base::Rect();
+                        steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
+                        frame.blurs.push_back({sampled, node.damageId(),
+                                               changed || redrawn || outside == sampled,
+                                               render::backdropReach(surface->glass(), scale),
+                                               {}, {}, outside});
+                    }
                 }
             }
-            steps.push_back({damage});
+            if (!hidden)
+                steps.push_back({damage});
             for (size_t i = split; i < children.size(); ++i)
-                self(self, *children[i], changed, redrawsChildren);
+                self(self, *children[i], changed, redrawsChildren, hidden || i < first);
         };
-        visit(visit, root, false, false);
+        visit(visit, root, false, false, false);
         base::Region &damage = frame.damage;
         for (const auto &[id, previous] : m_history)
             if (!frame.history.contains(id))

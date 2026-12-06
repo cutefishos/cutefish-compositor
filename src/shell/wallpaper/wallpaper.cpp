@@ -95,6 +95,7 @@ private:
 struct Wallpaper::Screen {
     Shell::Output output;
     base::Size device;
+    int barRows = 0;
     scene::WallpaperNode *node = nullptr;
     // When there is no scene to put it in.
     std::unique_ptr<scene::WallpaperNode> ownedNode;
@@ -104,8 +105,10 @@ struct Wallpaper::Screen {
     std::string pendingPath;
     base::Size pendingSize;
     std::shared_ptr<void> request;
+    // A decode again, for a strip of the bar's new height.
+    std::shared_ptr<void> restrip;
     bool pendingDone = false;
-    ui::Bitmap pendingImage;
+    std::shared_ptr<scene::WallpaperPicture> pendingPicture;
     base::Job sampling;
     std::string shownPath;
     base::Size shownSize;
@@ -247,11 +250,12 @@ void Wallpaper::updateOutputs()
             screen->node->setColor(kBlack);
             screen->captureNode = std::make_unique<CaptureNode>(screen->node, m_shell->windowManager());
         }
-        const base::Size device(int(std::lround(output.bounds.width() * output.scale)),
-                                int(std::lround(output.bounds.height() * output.scale)));
-        const bool reloads = fresh || device != screen->device || output.primary != screen->output.primary;
+        const int barRows = barRowsFor(output.bounds.size(), output.pixelSize);
+        const bool reloads = fresh || output.pixelSize != screen->device || barRows != screen->barRows
+                || output.primary != screen->output.primary;
         screen->output = output;
-        screen->device = device;
+        screen->device = output.pixelSize;
+        screen->barRows = barRows;
         screen->node->setGeometry(output.bounds);
         screen->captureNode->setGeometry(output.bounds);
         if (reloads)
@@ -269,9 +273,10 @@ void Wallpaper::updateOutputs()
 void Wallpaper::reload(Screen &screen)
 {
     screen.request.reset();
+    screen.restrip.reset();
     screen.sampling.cancel();
     screen.pendingDone = false;
-    screen.pendingImage = {};
+    screen.pendingPicture.reset();
     if (!m_hasBackground)
         return;
 
@@ -283,7 +288,7 @@ void Wallpaper::reload(Screen &screen)
         screen.shownSize = {};
         screen.showingImage = false;
         screen.showingColor = true;
-        screen.node->setPicture({});
+        screen.node->setPicture(nullptr);
         screen.node->setColor(opaqueColor(background.color));
         if (screen.output.primary)
             publish(true, BarBackdrop::styleForSample(BarBackdrop::sampleColor(background.color)));
@@ -298,22 +303,35 @@ void Wallpaper::reload(Screen &screen)
     screen.pendingSize = screen.device;
     if (screen.pendingPath != screen.shownPath || screen.pendingSize != screen.shownSize) {
         updateShownPictures();
-        screen.request = m_cache.load(screen.pendingPath, screen.pendingSize,
-                                      [this, &screen](const ui::Bitmap &image) { decoded(screen, image); });
+        screen.request = m_cache.loadPicture(
+                screen.pendingPath, screen.pendingSize, screen.barRows,
+                [this, &screen](const std::shared_ptr<scene::WallpaperPicture> &picture) { decoded(screen, picture); });
         return;
     }
     tryCommit(screen);
 }
 
-std::string Wallpaper::sampleKey(const std::string &path, const base::Size &size)
+int Wallpaper::barRowsFor(const base::Size &size, const base::Size &deviceSize)
 {
-    return path + '\n' + std::to_string(size.width()) + 'x' + std::to_string(size.height());
+    return int(std::lround(double(BarBackdrop::kBarHeight) * deviceSize.height() / std::max(1, size.height())));
 }
 
-void Wallpaper::decoded(Screen &screen, const ui::Bitmap &image)
+std::shared_ptr<void> Wallpaper::loadPicture(const std::string &path, const base::Size &size,
+                                             const base::Size &deviceSize, WallpaperCache::PictureDone done)
+{
+    return m_cache.loadPicture(path, deviceSize, barRowsFor(size, deviceSize), std::move(done));
+}
+
+std::string Wallpaper::sampleKey(const std::string &path, const base::Size &size, int barRows)
+{
+    return path + '\n' + std::to_string(size.width()) + 'x' + std::to_string(size.height()) + '\n'
+            + std::to_string(barRows);
+}
+
+void Wallpaper::decoded(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture)
 {
     screen.pendingDone = true;
-    screen.pendingImage = image;
+    screen.pendingPicture = picture;
     tryCommit(screen);
 }
 
@@ -329,7 +347,7 @@ void Wallpaper::tryCommit(Screen &screen)
 
     // A picture that cannot be read replaces nothing: what is up stays up,
     // and a screen with nothing up yet shows the colour instead.
-    if (swap && screen.pendingImage.isNull()) {
+    if (swap && !screen.pendingPicture) {
         if (!screen.showingImage) {
             screen.showingColor = true;
             screen.node->setColor(opaqueColor(background.color));
@@ -340,15 +358,19 @@ void Wallpaper::tryCommit(Screen &screen)
 
     // On the primary output the bar must know how to read against it first.
     if (screen.output.primary) {
-        const std::string key = sampleKey(screen.pendingPath, screen.pendingSize);
+        const std::string key = sampleKey(screen.pendingPath, screen.pendingSize, screen.barRows);
         if (!m_samples.count(key)) {
-            if (screen.sampling.isPending())
+            if (screen.sampling.isPending() || screen.restrip)
                 return;
-            const ui::Bitmap image = swap ? screen.pendingImage : screen.node->picture();
-            const int barHeight = int(std::lround(double(BarBackdrop::kBarHeight) * screen.device.height()
-                                                  / std::max(1, screen.output.bounds.height())));
+            const std::shared_ptr<scene::WallpaperPicture> picture = swap ? screen.pendingPicture
+                                                                          : screen.node->picture();
+            if (picture && picture->barRows() != screen.barRows) {
+                restrip(screen, picture);
+                return;
+            }
+            const ui::Bitmap strip = picture ? picture->barStrip() : ui::Bitmap();
             screen.sampling = base::ThreadPool::global().run(
-                    [image, barHeight] { return BarBackdrop::sampleImage(image, barHeight); },
+                    [strip] { return BarBackdrop::sampleStrip(strip); },
                     [this, &screen, key](BarBackdrop::Sample sample) {
                         if (m_samples.size() >= kMaxSamples)
                             m_samples.clear();
@@ -360,10 +382,10 @@ void Wallpaper::tryCommit(Screen &screen)
     }
 
     if (swap) {
-        screen.node->setPicture(screen.pendingImage);
+        screen.node->setPicture(screen.pendingPicture);
         screen.shownPath = screen.pendingPath;
         screen.shownSize = screen.pendingSize;
-        screen.pendingImage = {};
+        screen.pendingPicture.reset();
     }
     screen.showingImage = true;
     screen.showingColor = false;
@@ -371,6 +393,22 @@ void Wallpaper::tryCommit(Screen &screen)
         present(screen);
     updateGradient();
     updateShownPictures();
+}
+
+void Wallpaper::restrip(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture)
+{
+    const int barRows = screen.barRows;
+    const auto cut = [this, &screen, picture, barRows](const ui::Bitmap &image) {
+        screen.sampling = base::ThreadPool::global().run(
+                [image, barRows] { return BarBackdrop::strip(image, barRows); },
+                [this, &screen, picture, barRows](ui::Bitmap strip) {
+                    screen.restrip.reset();
+                    // One that cannot be read again is judged from the strip it has.
+                    picture->setBarStrip(strip.isNull() ? picture->barStrip() : std::move(strip), barRows);
+                    tryCommit(screen);
+                });
+    };
+    screen.restrip = m_cache.load(screen.pendingPath, screen.pendingSize, cut);
 }
 
 void Wallpaper::updateShownPictures()
@@ -387,7 +425,7 @@ void Wallpaper::updateShownPictures()
 
 void Wallpaper::present(const Screen &screen)
 {
-    const auto it = m_samples.find(sampleKey(screen.shownPath, screen.shownSize));
+    const auto it = m_samples.find(sampleKey(screen.shownPath, screen.shownSize, screen.barRows));
     if (it == m_samples.end())
         return;
     publish(it->second.valid, BarBackdrop::styleForSample(it->second));
@@ -403,25 +441,24 @@ void Wallpaper::publish(bool judged, const BarBackdrop::Style &style)
     judgementChanged();
 }
 
+void Wallpaper::setGradientSuppressed(bool suppressed)
+{
+    if (suppressed == m_gradientSuppressed)
+        return;
+    m_gradientSuppressed = suppressed;
+    updateGradient();
+}
+
 void Wallpaper::updateGradient()
 {
     for (const std::unique_ptr<Screen> &screen : m_screens) {
-        const bool shows = screen->output.primary && m_judged && m_style.gradientVisible
+        const bool shows = screen->output.primary && m_judged && m_style.gradientVisible && !m_gradientSuppressed
                 && !render::opaqueBackdrop()
                 && (screen->showingImage || screen->showingColor);
         screen->node->setGradient(shows ? std::optional<scene::WallpaperNode::Gradient>(
                                                   {m_style.gradientColor, BarBackdrop::kGradientHeight})
                                         : std::nullopt);
     }
-}
-
-ui::Bitmap Wallpaper::primaryPicture() const
-{
-    for (const std::unique_ptr<Screen> &screen : m_screens) {
-        if (screen->output.primary)
-            return screen->showingImage ? screen->node->picture() : ui::Bitmap();
-    }
-    return {};
 }
 
 bool Wallpaper::isReady() const
@@ -433,7 +470,7 @@ bool Wallpaper::isReady() const
     return std::all_of(m_screens.begin(), m_screens.end(), [](const std::unique_ptr<Screen> &screen) {
         const bool committed = screen->pendingPath == screen->shownPath && screen->pendingSize == screen->shownSize
                 && screen->showingImage;
-        const bool failed = screen->pendingDone && screen->pendingImage.isNull();
+        const bool failed = screen->pendingDone && !screen->pendingPicture;
         return committed || failed || screen->showingColor;
     });
 }

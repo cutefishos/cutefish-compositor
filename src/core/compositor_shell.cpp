@@ -720,9 +720,9 @@ void CompositorShell::initShell()
     // First, so the components that share its decode go before it.
     auto *wallpaper = m_shell->addComponent(std::make_unique<shell::Wallpaper>(m_shell.get()));
     m_wallpaper = wallpaper;
-    m_secureScene.setPictureLoader([wallpaper](const std::string &path, const base::Size &deviceSize,
-                                               std::function<void(const ui::Bitmap &)> done) {
-        return wallpaper->cache().load(path, deviceSize, std::move(done));
+    m_secureScene.setPictureLoader([wallpaper](const std::string &path, const base::Size &size,
+                                               const base::Size &deviceSize, auto done) {
+        return wallpaper->loadPicture(path, size, deviceSize, std::move(done));
     });
     auto *osd = m_shell->addComponent(std::make_unique<shell::Osd>(
             m_shell.get(), shell::createSessionOsdLevels(environment.bus)));

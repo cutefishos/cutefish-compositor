@@ -17,6 +17,7 @@
 
 #include "base/hash.h"
 #include "base/paths.h"
+#include "shell/wallpaper/bar_backdrop.h"
 #include "ui/geometry.h"
 
 namespace cutefish::shell {
@@ -239,70 +240,121 @@ ui::Bitmap WallpaperCache::cachedOrDecode(const std::string &path, const base::S
     return image;
 }
 
-ui::Bitmap WallpaperCache::cached(const std::string &path, const base::Size &deviceSize) const
+std::shared_ptr<scene::WallpaperPicture> WallpaperCache::cached(const std::string &path,
+                                                               const base::Size &deviceSize) const
 {
     const Key key {path, deviceSize.width(), deviceSize.height()};
-    for (const auto &[entry, image] : m_images) {
+    for (const auto &[entry, picture] : m_pictures) {
         if (entry == key)
-            return image;
+            return picture;
     }
-    return {};
+    return nullptr;
+}
+
+std::shared_ptr<void> WallpaperCache::loadPicture(const std::string &path, const base::Size &deviceSize,
+                                                  int barRows, PictureDone done)
+{
+    const Key key {path, deviceSize.width(), deviceSize.height()};
+    for (auto it = m_pictures.begin(); it != m_pictures.end(); ++it) {
+        if (it->first == key) {
+            m_pictures.splice(m_pictures.begin(), m_pictures, it);
+            // Decoded for its pixels alone, it has no strip yet, and no texture either.
+            if (it->second->barStrip().isNull() && !it->second->image().isNull()) {
+                const ui::Bitmap image = it->second->image();
+                it->second =
+                        std::make_shared<scene::WallpaperPicture>(image, BarBackdrop::strip(image, barRows), barRows);
+            }
+            const std::shared_ptr<scene::WallpaperPicture> picture = it->second;
+            scheduleExpiry(true);
+            done(picture);
+            return nullptr;
+        }
+    }
+    return request(key, barRows, Request {{}, std::move(done)});
 }
 
 std::shared_ptr<void> WallpaperCache::load(const std::string &path, const base::Size &deviceSize, Done done)
 {
     const Key key {path, deviceSize.width(), deviceSize.height()};
-    for (auto it = m_images.begin(); it != m_images.end(); ++it) {
-        if (it->first == key) {
-            m_images.splice(m_images.begin(), m_images, it);
-            const ui::Bitmap image = it->second;
+    for (auto it = m_pictures.begin(); it != m_pictures.end(); ++it) {
+        if (it->first == key && !it->second->image().isNull()) {
+            m_pictures.splice(m_pictures.begin(), m_pictures, it);
+            const ui::Bitmap image = it->second->image();
             scheduleExpiry(true);
             done(image);
             return nullptr;
         }
     }
+    return request(key, 0, Request {std::move(done), {}});
+}
 
-    auto request = std::make_shared<Request>(Request {std::move(done)});
+std::shared_ptr<void> WallpaperCache::request(const Key &key, int barRows, Request request)
+{
+    auto shared = std::make_shared<Request>(std::move(request));
     auto inFlight = m_inFlight.find(key);
     if (inFlight == m_inFlight.end()) {
         inFlight = m_inFlight.emplace(key, InFlight()).first;
+        inFlight->second.jobRows = barRows;
         inFlight->second.job = base::ThreadPool::global().run(
-                [path, deviceSize, directory = m_directory] {
-                    return cachedOrDecode(path, deviceSize, directory);
+                [path = key.path, deviceSize = base::Size(key.width, key.height), directory = m_directory, barRows] {
+                    Decoded decoded;
+                    decoded.image = cachedOrDecode(path, deviceSize, directory);
+                    if (barRows > 0)
+                        decoded.barStrip = BarBackdrop::strip(decoded.image, barRows);
+                    return decoded;
                 },
-                [this, key](ui::Bitmap image) { finish(key, image); });
+                [this, key](Decoded decoded) { finish(key, decoded); });
     }
-    inFlight->second.requests.push_back(request);
-    return request;
+    if (barRows > 0)
+        inFlight->second.barRows = barRows;
+    inFlight->second.requests.push_back(shared);
+    return shared;
 }
 
-void WallpaperCache::finish(const Key &key, const ui::Bitmap &image)
+void WallpaperCache::finish(const Key &key, const Decoded &decoded)
 {
     const auto it = m_inFlight.find(key);
     if (it == m_inFlight.end())
         return;
     std::vector<std::weak_ptr<Request>> requests = std::move(it->second.requests);
+    ui::Bitmap barStrip = decoded.barStrip;
+    const int barRows = it->second.barRows;
+    if (barRows > 0 && barRows != it->second.jobRows)
+        barStrip = BarBackdrop::strip(decoded.image, barRows);
     it->second.job.detach();
     m_inFlight.erase(it);
 
-    if (!image.isNull()) {
-        m_images.emplace_front(key, image);
-        while (int(m_images.size()) > kMaxCachedImages)
-            m_images.pop_back();
+    // A decode asked for again after its picture was uploaded leaves that picture in place.
+    std::shared_ptr<scene::WallpaperPicture> picture = cached(key.path, base::Size(key.width, key.height));
+    if (!picture && !decoded.image.isNull()) {
+        picture = std::make_shared<scene::WallpaperPicture>(decoded.image, barStrip, barRows);
+        m_pictures.emplace_front(key, picture);
+        while (int(m_pictures.size()) > kMaxCachedImages)
+            m_pictures.pop_back();
         scheduleExpiry(true);
     }
     for (const std::weak_ptr<Request> &weak : requests) {
-        if (const std::shared_ptr<Request> request = weak.lock())
-            request->done(image);
+        const std::shared_ptr<Request> request = weak.lock();
+        if (!request)
+            continue;
+        if (request->pictureDone)
+            request->pictureDone(picture);
+        else
+            request->done(decoded.image);
     }
 }
 
 std::pair<int, size_t> WallpaperCache::memory() const
 {
+    int images = 0;
     size_t bytes = 0;
-    for (const auto &[key, image] : m_images)
-        bytes += image.stride() * size_t(image.height());
-    return {int(m_images.size()), bytes};
+    for (const auto &[key, picture] : m_pictures) {
+        if (picture->image().isNull())
+            continue;
+        ++images;
+        bytes += picture->image().stride() * size_t(picture->image().height());
+    }
+    return {images, bytes};
 }
 
 void WallpaperCache::setShown(const std::vector<std::pair<std::string, base::Size>> &pictures)
@@ -320,7 +372,7 @@ bool WallpaperCache::isShown(const Key &key) const
 
 void WallpaperCache::scheduleExpiry(bool restart)
 {
-    const bool unshown = std::any_of(m_images.begin(), m_images.end(), [this](const auto &entry) {
+    const bool unshown = std::any_of(m_pictures.begin(), m_pictures.end(), [this](const auto &entry) {
         return !isShown(entry.first);
     });
     if (!unshown) {
@@ -332,7 +384,7 @@ void WallpaperCache::scheduleExpiry(bool restart)
         m_expiry = std::make_unique<base::Timer>();
         m_expiry->setSingleShot(true);
         m_expiry->onTimeout = [this] {
-            m_images.remove_if([this](const auto &entry) {
+            m_pictures.remove_if([this](const auto &entry) {
                 return !isShown(entry.first);
             });
         };

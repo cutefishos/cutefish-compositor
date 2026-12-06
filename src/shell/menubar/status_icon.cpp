@@ -122,7 +122,11 @@ void StatusIcon::showBattery(const Battery &battery, bool percentage, bool power
 
 void StatusIcon::showNetwork(const MenuBarIndicators::Network &network)
 {
-    setVisible(network.wirelessHwEnabled);
+    setVisible(network.wirelessHwEnabled || network.wired);
+    if (network.wired && !(network.wirelessEnabled && network.hotspotActive)) {
+        setIconName("network-wired-symbolic");
+        return;
+    }
     setGlyph(!network.wirelessEnabled ? "network-wireless-disabled"
              : network.hotspotActive  ? "network-wireless-hotspot"
              : !network.wirelessName.empty() ? network.wirelessIcon

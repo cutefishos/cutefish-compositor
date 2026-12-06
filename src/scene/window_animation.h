@@ -141,6 +141,10 @@ public:
         return animating() && (isCrossFade(m_type) || m_type == Type::Minimize);
     }
 
+    bool occludesOutput(const render::Renderer &renderer) const override;
+
+    bool occludesViewport(const base::Rect &viewport) const override;
+
     bool paintsWhenHidden() const override
     {
         return !isRetired()
@@ -184,14 +188,18 @@ private:
     void drawExteriorMorph(render::Renderer &renderer, const Sample &value, float blend) const;
     mutable WindowVisualState m_visual;
     WindowVisualState m_oldVisual;
+    static base::RectF targetRect(const base::Rect &coverage, const base::Rect &original,
+                                  const Sample &sample);
     void draw(render::Renderer &renderer, render::Texture *texture, const base::Rect &coverage,
               const base::Rect &original, const Sample &sample, float alpha = 1) const;
+    void drawCrossFade(render::Renderer &renderer, const Sample &sample, float blend) const;
     base::Rect textureCoverage() const;
     bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale) const;
     // `repaint` receives the part to draw again, or empty for all of it.
     bool textureIsCurrent(render::Renderer &renderer, const base::Rect &coverage,
                           base::Rect *repaint) const;
     bool hasBackgroundBlurs() const;
+    bool readsBackgroundBlurs() const;
     bool drawsDirectly(bool contentChanged) const;
     bool hasOpaqueSurface() const;
     bool settled() const;
@@ -209,6 +217,7 @@ private:
     mutable bool m_textureMipmapped = false;
     mutable DamageTracker m_textureDamage {true};
     mutable bool m_textureReusable = false;
+    mutable bool m_directBackdrop = false;
     mutable int m_directFrames = 0;
     mutable bool m_contentChanged = false;
     mutable double m_directFrameTime = -1;
@@ -222,6 +231,7 @@ private:
         bool mipmapped = false;
         DamageTracker damage {true};
         bool reusable = false;
+        bool directBackdrop = false;
         double scale = 0;
         base::Rect viewport;
         uint64_t rootRevision = 0;

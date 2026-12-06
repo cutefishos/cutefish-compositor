@@ -28,11 +28,14 @@ class Tween;
 class NotificationCard : public ui::View
 {
 public:
-    static constexpr double kPadding = 12;
-    static constexpr double kHeaderHeight = 20;
-    static constexpr double kIconSize = 16;
-    static constexpr double kThumbnailSize = 44;
+    static constexpr double kPaddingH = 14;
+    static constexpr double kPaddingV = 12;
+    static constexpr double kIconSize = 38;
+    static constexpr double kIconGap = 11;
+    static constexpr double kThumbnailSize = 40;
     static constexpr double kActionHeight = 30;
+    static constexpr double kActionSpacing = 8;
+    static constexpr double kCloseMargin = 10;
     static constexpr int kMaxActions = 3;
 
     explicit NotificationCard(ui::Window *window);
@@ -78,15 +81,19 @@ private:
     class ActionButton;
 
     struct Geometry {
-        double headerWidth = 0;
+        double textX = 0;
+        double textWidth = 0;
         double closeX = 0;
         double closeY = 0;
-        double contentWidth = 0;
         double titleY = -1;
+        double titleHeight = 0;
+        double appNameY = -1;
+        double bodyWidth = 0;
         double bodyY = -1;
         double bodyHeight = 0;
         double progressY = -1;
         double moreY = -1;
+        double iconY = 0;
         double contentBottom = 0;
         double thumbnailX = 0;
         double thumbnailY = 0;
@@ -95,6 +102,7 @@ private:
     };
 
     Geometry computeGeometry(double width) const;
+    bool showsSubtitle() const;
     void updateClose();
     void heightMayHaveChanged();
     void updateBody();

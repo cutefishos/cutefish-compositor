@@ -185,6 +185,14 @@ public:
     // Empty when there is none, no rectangle, or glass.
     ui::Path backgroundBlurShape() const;
 
+    // Surface-local rounded glass regions sharing one backdrop blur.
+    void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items);
+
+    const std::vector<render::BackdropItem> &backgroundBlurItems() const
+    {
+        return m_state.basicState.blurItems;
+    }
+
     void setGlass(const render::GlassParams &glass) { m_pending.basicState.glass = glass; }
 
     // Requests within a commit accumulate.
@@ -421,6 +429,7 @@ private:
         base::Rect blurRect;
         int blurRadius = 0;
         ui::Path blurShape;
+        std::vector<render::BackdropItem> blurItems;
         render::GlassParams glass;
         base::Rect subsurfaceBlurRect;
         int subsurfaceBlurRadius = 0;

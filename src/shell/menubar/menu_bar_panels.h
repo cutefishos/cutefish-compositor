@@ -57,6 +57,8 @@ public:
         // Empty when there is none.
         std::string wirelessName;
         std::string wirelessIcon;
+        // Traffic leaves over a cable, even with Wi-Fi also connected.
+        bool wired = false;
 
         bool operator==(const Network &) const = default;
     };

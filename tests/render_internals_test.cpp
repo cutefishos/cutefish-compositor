@@ -498,6 +498,20 @@ TEST_F(BackdropRelease, ABlurThatKeepsNothingAgesByFramesOnly)
     EXPECT_TRUE(waitForHolding(1, 1));
 }
 
+TEST_F(BackdropRelease, SetsOfSizesAShownSurfaceLeftAreReleasedOnceFramesStop)
+{
+    frame(output.get(), 1, {{7, {10, 10, 40, 24}}});
+    frame(output.get(), 1, {{7, {10, 10, 60, 32}}});
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    EXPECT_EQ(holding().scratch, 3u);
+    EXPECT_TRUE(EglRendererTestAccess::backdropReleaseArmed(*renderer));
+    EXPECT_TRUE(test::runUntil([&] { return holding().scratch == 1; }));
+    EXPECT_EQ(holding().kept, 1u);
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    EXPECT_EQ(holding().scratch, 1u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(BackdropRelease, AnOutputThatStillShowsItsSurfaceKeepsItsTextures)
 {
     auto second = makeTarget();
@@ -904,4 +918,54 @@ TEST(GlassPixels, NotificationOnUniformBackdropHasNoBlackPixels)
             if ((image.pixel(x, y) & 0x00ffffff) == 0)
                 ++black;
     EXPECT_EQ(black, 0);
+}
+
+TEST(CrossFadePixels, TranslucentWindowKeepsItsOpacityAcrossBlendAndExteriorClip)
+{
+    auto renderer = EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(160, 120);
+    const EGLint attributes[] = {EGL_WIDTH, 160, EGL_HEIGHT, 120, EGL_NONE};
+    auto surface = eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    auto target = std::make_unique<EglRenderTarget>(renderer->eglDisplay(), surface, nullptr, size);
+    TargetRetirement retire {renderer.get(), target.get()};
+    renderer->setOutputContext({"test", base::Rect(size), size, 1, 0, 1});
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+
+    const base::Rect body(30, 20, 100, 80);
+    const base::Rect coverage(0, 0, 160, 120);
+    std::unique_ptr<Texture> oldTex;
+    std::unique_ptr<Texture> newTex;
+    ASSERT_TRUE(renderer->renderToTexture(oldTex, coverage, [&] {
+        renderer->clear({0, 0, 0, 0});
+        renderer->pushExcludedRoundedClip({base::RectF(body), 0});
+        renderer->fillRect(coverage, {0, 0, 0, 0.25f});
+        renderer->popRoundedClip();
+        renderer->fillRect(body, {0, 0, 0, 0.5f});
+    }));
+    ASSERT_TRUE(renderer->renderToTexture(newTex, coverage, [&] {
+        renderer->clear({0, 0, 0, 0});
+        renderer->fillRect(body, {0, 0, 0, 0.5f});
+    }));
+
+    // Over a white backdrop, 50% black is ~128; double-compositing would darken it to ~64.
+    for (float blend : {0.0f, 0.5f, 1.0f}) {
+        auto image = renderer->captureFrame([&] {
+            renderer->clear({1, 1, 1, 1});
+            renderer->pushExcludedRoundedClip({base::RectF(body), 0});
+            renderer->drawTextureF(oldTex.get(), base::RectF(coverage), 1.0f);
+            renderer->popRoundedClip();
+            renderer->pushRoundedClip({base::RectF(body), 0});
+            renderer->drawCrossFade(oldTex.get(), base::RectF(coverage), newTex.get(),
+                                    base::RectF(coverage), blend, 1.0f);
+            renderer->popRoundedClip();
+        });
+        const uint32_t inside = image.pixel(80, 60);
+        const int insideR = (inside >> 16) & 0xff;
+        EXPECT_NEAR(insideR, 128, 4) << "blend=" << blend;
+        const uint32_t outside = image.pixel(10, 10);
+        const int outsideR = (outside >> 16) & 0xff;
+        EXPECT_NEAR(outsideR, 191, 4) << "blend=" << blend;
+    }
 }

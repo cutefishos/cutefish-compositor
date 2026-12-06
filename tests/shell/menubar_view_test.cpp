@@ -288,6 +288,20 @@ TEST_F(MenuBarViewTest, IndicatorsPickTheIcons)
     EXPECT_EQ("audio-volume-high-symbolic", bar->volumeIcon()->iconName());
     EXPECT_EQ("network-wireless-hotspot", bar->networkIcon()->glyph());
 
+    indicators.m_network = {true, true, false, "Home", "network-wireless-connected-66", true};
+    indicators.changed();
+    EXPECT_EQ("network-wired-symbolic", bar->networkIcon()->iconName());
+    EXPECT_TRUE(bar->networkIcon()->glyph().empty());
+
+    indicators.m_network = {false, false, false, "", "", true};
+    indicators.changed();
+    EXPECT_TRUE(bar->networkIcon()->isVisible());
+    EXPECT_EQ("network-wired-symbolic", bar->networkIcon()->iconName());
+
+    indicators.m_network = {true, true, false, "Home", "network-wireless-connected-66"};
+    indicators.changed();
+    EXPECT_EQ("network-wireless-connected-66", bar->networkIcon()->glyph());
+
     bar->setDeviceUsage(std::make_unique<shell::DeviceUsage>(nullptr, nullptr, nullptr));
     bar->deviceUsage()->setUsesForTesting({{shell::DeviceUse::Microphone, 42, {}, "recorder"}});
     frame();
@@ -481,6 +495,32 @@ TEST_F(MenuBarViewTest, ThePictureBehindTheBarPicksItsColours)
     render::setOpaqueBackdrop(std::nullopt);
     bar->backdrop().setColor(ui::Color::rgb(0xAAAAAA));
     EXPECT_EQ((ui::Color {0, 0, 0, 0}), bar->fill());
+    bar->backdrop().setUnavailable();
+}
+
+TEST_F(MenuBarViewTest, ItsBackgroundTakesTheWallpapersMeanColour)
+{
+    EXPECT_EQ((ui::Color {0, 0, 0, 0}), bar->fill());
+    compositor::Surface *surface = bar->window()->surface();
+    EXPECT_TRUE(surface->backgroundBlurRect().isEmpty());
+    bar->menuBar().setBackgroundShown(true);
+    EXPECT_EQ(base::Rect(0, 0, bar->window()->geometry().width(), shell::MenuBarWindow::kHeight),
+              surface->backgroundBlurRect());
+    bar->backdrop().setColor(ui::Color::rgb(0x9CC8E2));
+    EXPECT_EQ(ui::Color::rgb(0x9CC8E2).withAlpha(0.6), bar->fill());
+    EXPECT_FALSE(bar->lightContents());
+    bar->backdrop().setColor(ui::Color::rgb(0x203040));
+    EXPECT_EQ(ui::Color::rgb(0x203040).withAlpha(0.6), bar->fill());
+    EXPECT_TRUE(bar->lightContents());
+
+    render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
+    bar->backdrop().setColor(ui::Color::rgb(0x203041));
+    EXPECT_EQ(ui::Color::rgb(0xDADADA), bar->fill());
+    render::setOpaqueBackdrop(std::nullopt);
+
+    bar->menuBar().setBackgroundShown(false);
+    EXPECT_EQ((ui::Color {0, 0, 0, 0}), bar->fill());
+    EXPECT_TRUE(surface->backgroundBlurRect().isEmpty());
     bar->backdrop().setUnavailable();
 }
 

@@ -37,6 +37,7 @@ cutefish_add_test(wayland_protocol_test cutefish-compositor-core cutefish-waylan
 cutefish_add_test(xkb_tracker_test cutefish-input)
 cutefish_add_test(key_translator_test cutefish-input)
 cutefish_add_test(input_test cutefish-input)
+cutefish_add_test(vt_switch_test cutefish-input)
 cutefish_add_test(computer_control_test cutefish-computer-control)
 cutefish_add_test(remembered_apps_test cutefish-computer-control)
 cutefish_add_test(touch_test cutefish-input)
@@ -79,6 +80,10 @@ cutefish_add_test(seat_protocol_test cutefish-wayland-input cutefish-wm
     PkgConfig::WaylandClient PkgConfig::Xkbcommon)
 cutefish_add_test(xdg_positioner_test cutefish-wayland-shell)
 cutefish_add_test(shell_surface_test cutefish-decoration)
+cutefish_add_test(shell_surface_crossfade_test cutefish-decoration)
+cutefish_add_test(shell_surface_multi_display_test cutefish-decoration)
+cutefish_add_test(shell_surface_popup_test cutefish-decoration)
+cutefish_add_test(shell_surface_shadow_test cutefish-decoration)
 cutefish_add_test(decoration_test cutefish-decoration)
 cutefish_add_test(text_test cutefish-decoration PkgConfig::TitleText)
 cutefish_add_test(xdg_shell_protocol_test cutefish-wayland-shell cutefish-wayland-input
@@ -114,6 +119,7 @@ cutefish_add_test(private_shell_protocol_test cutefish-wayland-private-shell
 cutefish_add_test(work_area_test cutefish-wm)
 cutefish_add_test(dock_layout_test cutefish-wm)
 cutefish_add_test(session_lock_test cutefish-session cutefish-wm cutefish-scene cutefish-decoration)
+cutefish_add_test(lock_wallpaper_test cutefish-session cutefish-scene)
 cutefish_add_test(accelerator_test cutefish-accelerators cutefish-session cutefish-wm
     cutefish-scene)
 cutefish_add_test(xdg_decoration_protocol_test cutefish-wayland-shell cutefish-wayland-input

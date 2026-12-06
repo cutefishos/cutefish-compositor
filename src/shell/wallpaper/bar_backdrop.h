@@ -32,6 +32,8 @@ public:
         bool useLightForeground = false;
         bool gradientVisible = false;
         ui::Color gradientColor;
+        // The strip's mean color, opaque.
+        ui::Color meanColor;
 
         bool operator==(const Style &) const = default;
     };
@@ -39,6 +41,10 @@ public:
     // `screenImage` covers the screen in device pixels; `barHeight` is the
     // bar's height in the same pixels.
     static Sample sampleImage(const ui::Bitmap &screenImage, int barHeight);
+    // The part of `screenImage` under the bar, reduced to what sampleImage()
+    // judges: small enough to keep, and judged the same by sampleStrip().
+    static ui::Bitmap strip(const ui::Bitmap &screenImage, int barHeight);
+    static Sample sampleStrip(const ui::Bitmap &strip);
     static Sample sampleColor(const ui::Color &color);
     static Style styleForSample(const Sample &sample);
     // WCAG relative luminance of sRGB components 0..255, and whether white

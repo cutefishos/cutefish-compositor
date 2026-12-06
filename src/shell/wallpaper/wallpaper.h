@@ -30,6 +30,7 @@ class CaptureSource;
 namespace cutefish::scene {
 class Node;
 class WallpaperNode;
+class WallpaperPicture;
 }
 
 namespace cutefish::wm {
@@ -65,15 +66,17 @@ public:
     base::Signal<> backgroundChanged;
 
     WallpaperCache &cache() { return m_cache; }
+    // The picture an output of `size` shows at `deviceSize`, as the cache hands it over.
+    [[nodiscard]] std::shared_ptr<void> loadPicture(const std::string &path, const base::Size &size,
+                                                    const base::Size &deviceSize, WallpaperCache::PictureDone done);
 
     // Invalid while nothing is judged.
     bool isJudged() const { return m_judged; }
     const BarBackdrop::Style &style() const { return m_style; }
     // The judgement changed, in the same loop turn as the picture it is for.
     base::Signal<> judgementChanged;
-
-    // Null for a colour or nothing.
-    ui::Bitmap primaryPicture() const;
+    // The menu bar's own fill replaces the gradient under it.
+    void setGradientSuppressed(bool suppressed);
 
     bool isReady() const;
 
@@ -89,14 +92,17 @@ private:
     void updateOutputs();
     void reload(Screen &screen);
     void tryCommit(Screen &screen);
-    void decoded(Screen &screen, const ui::Bitmap &image);
+    void decoded(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture);
     void updateShownPictures();
     void present(const Screen &screen);
     void publish(bool judged, const BarBackdrop::Style &style);
     void updateGradient();
     void readServicesSettings();
     void reloadAppearance();
-    static std::string sampleKey(const std::string &path, const base::Size &size);
+    void restrip(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture);
+    // The bar's height in device pixels on an output of `size` at `deviceSize`.
+    static int barRowsFor(const base::Size &size, const base::Size &deviceSize);
+    static std::string sampleKey(const std::string &path, const base::Size &size, int barRows);
 
     Shell *m_shell;
     WallpaperCache m_cache;
@@ -111,6 +117,7 @@ private:
     std::map<std::string, BarBackdrop::Sample> m_samples;
     bool m_judged = false;
     BarBackdrop::Style m_style;
+    bool m_gradientSuppressed = false;
     base::Subscription m_outputsChanged;
     base::Subscription m_themeChanged;
 };

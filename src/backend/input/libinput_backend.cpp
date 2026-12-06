@@ -13,7 +13,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <string>
@@ -108,6 +107,7 @@ LibinputBackend::LibinputBackend(Session *session, input::InputManager *inputMan
         seat->addObserver(this);
         m_leds = seat->clientXkbTracker()->leds();
     }
+    m_inputManager->setVtSwitchHandler([session](int vt) { session->switchSession(vt); });
     m_settingsSubscriptions.push_back(m_mouseSettings.settingsChanged.connect([this] {
         for (auto *device : m_mice)
             applyMouseSettings(device);
@@ -122,14 +122,18 @@ LibinputBackend::LibinputBackend(Session *session, input::InputManager *inputMan
     m_settingsSubscriptions.push_back(m_touchscreenSettings.settingsChanged.connect([this] {
         for (auto *device : m_touchscreens)
             applyTouchscreenSettings(device);
+        updateTouchCapability();
         dispatch();
     }));
 }
 
 LibinputBackend::~LibinputBackend()
 {
-    if (input::Seat *seat = m_inputManager->seat())
+    m_inputManager->setVtSwitchHandler(nullptr);
+    if (input::Seat *seat = m_inputManager->seat()) {
+        seat->setHasTouch(false);
         seat->removeObserver(this);
+    }
     if (m_watch)
         core::mainLoop()->unwatch(m_watch);
     for (auto *device : m_mice)
@@ -480,13 +484,21 @@ void LibinputBackend::updateTouchscreenList()
         if (std::find(names.begin(), names.end(), name) == names.end())
             names.push_back(std::move(name));
     }
-    std::sort(names.begin(), names.end(), [](const std::string &a, const std::string &b) {
-        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
-                                            [](unsigned char x, unsigned char y) {
-                                                return std::tolower(x) < std::tolower(y);
-                                            });
-    });
+    std::sort(names.begin(), names.end(), base::strings::LessIgnoreAsciiCase());
     m_touchscreenSettings.setDevices(names);
+    updateTouchCapability();
+}
+
+void LibinputBackend::updateTouchCapability()
+{
+    input::Seat *seat = m_inputManager ? m_inputManager->seat() : nullptr;
+    if (!seat)
+        return;
+    const bool hasEnabledTouchscreen =
+            std::any_of(m_touchscreens.begin(), m_touchscreens.end(), [this](libinput_device *d) {
+                return m_touchscreenSettings.deviceEnabled(libinput_device_get_name(d));
+            });
+    seat->setHasTouch(hasEnabledTouchscreen);
 }
 
 void LibinputBackend::applyTouchscreenSettings(libinput_device *device)

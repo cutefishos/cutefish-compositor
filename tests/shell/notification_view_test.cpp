@@ -248,12 +248,12 @@ TEST_F(NotificationViewTest, ABannerShowsTopRightOnGlassAndTimesOut)
     ASSERT_NE(nullptr, window);
     EXPECT_EQ(wm::WindowRole::Notification, window->role());
     EXPECT_EQ(wm::FocusPolicy::NoFocus, window->focusPolicy());
-    EXPECT_EQ(base::Rect(1440 - 6 - 380, kMenuBar + 6, 380, banner->card()->implicitHeight(380)),
+    EXPECT_EQ(base::Rect(1440 - 8 - 360, kMenuBar + 8, 360, banner->card()->implicitHeight(360)),
               window->bounds());
     const compositor::Surface *surface = banner->window()->surface();
     EXPECT_TRUE(surface->glass().enabled);
-    EXPECT_EQ(18, surface->backgroundBlurRadius());
-    EXPECT_EQ(base::Rect(0, 0, 380, window->bounds().height()), surface->backgroundBlurRect());
+    EXPECT_EQ(20, surface->backgroundBlurRadius());
+    EXPECT_EQ(base::Rect(0, 0, 360, window->bounds().height()), surface->backgroundBlurRect());
     EXPECT_NEAR(0.6, surface->glass().tintAlpha, 1.0 / 256);
 
     EXPECT_EQ(std::chrono::milliseconds(7000), banner->timeout());
@@ -297,16 +297,16 @@ TEST_F(NotificationViewTest, BannersStackNewestFirstAndGlide)
     notify("First");
     const auto *first = popups().banners()[0].get();
     const int height = first->height();
-    EXPECT_EQ(base::Point(1054, 38), first->window()->geometry().topLeft());
+    EXPECT_EQ(base::Point(1072, 40), first->window()->geometry().topLeft());
     notify("Second");
     const auto *second = popups().banners()[1].get();
-    EXPECT_EQ(base::Point(1054, 38), second->window()->geometry().topLeft());
-    EXPECT_EQ(base::Point(1054, 38 + second->height() + 9), first->stackPosition());
+    EXPECT_EQ(base::Point(1072, 40), second->window()->geometry().topLeft());
+    EXPECT_EQ(base::Point(1072, 40 + second->height() + 10), first->stackPosition());
     frames(40);
-    EXPECT_GT(first->window()->geometry().y(), 38);
-    EXPECT_LT(first->window()->geometry().y(), 38 + height + 9);
+    EXPECT_GT(first->window()->geometry().y(), 40);
+    EXPECT_LT(first->window()->geometry().y(), 40 + height + 10);
     frames(450);
-    EXPECT_EQ(38 + second->height() + 9, first->window()->geometry().y());
+    EXPECT_EQ(40 + second->height() + 10, first->window()->geometry().y());
 
     // No more than 60 % of the work area; the oldest that do not fit hide.
     // Four lines of body each: three of these fill the 60 %.
@@ -357,8 +357,8 @@ TEST_F(NotificationViewTest, ClicksInvokeAndClose)
     const auto rects = banner->card()->actionRects();
     ASSERT_EQ(2u, rects.size());
     EXPECT_DOUBLE_EQ(rects[0].width, rects[1].width);
-    EXPECT_DOUBLE_EQ(12, rects[0].x);
-    EXPECT_DOUBLE_EQ(rects[0].x + rects[0].width + 6, rects[1].x);
+    EXPECT_DOUBLE_EQ(14, rects[0].x);
+    EXPECT_DOUBLE_EQ(rects[0].x + rects[0].width + 8, rects[1].x);
     EXPECT_DOUBLE_EQ(30, rects[0].height);
     EXPECT_DOUBLE_EQ(banner->height() - 12 - 30, rects[0].y);
     const base::Point bannerOrigin = banner->window()->geometry().topLeft();
@@ -381,11 +381,11 @@ TEST_F(NotificationViewTest, ClicksInvokeAndClose)
     frames();
     ASSERT_TRUE(banner->card()->closeButton()->isVisible());
     const ui::RectF closeRect = banner->card()->closeButton()->geometry();
-    EXPECT_DOUBLE_EQ(380 - 7 - 24, closeRect.x);
-    EXPECT_DOUBLE_EQ(7, closeRect.y);
-    EXPECT_DOUBLE_EQ(24, closeRect.width);
+    EXPECT_DOUBLE_EQ(360 - 10 - 22, closeRect.x);
+    EXPECT_DOUBLE_EQ(10, closeRect.y);
+    EXPECT_DOUBLE_EQ(22, closeRect.width);
     client.signalsSeen.clear();
-    click(at.x() + 380 - 7 - 12, at.y() + 7 + 12);
+    click(at.x() + 360 - 10 - 11, at.y() + 10 + 11);
     EXPECT_TRUE(test::runUntil([&] { return !closedSignals(2).empty(); }));
     EXPECT_EQ(std::vector<uint32_t> {closable}, closedSignals(2));
 }
@@ -410,7 +410,7 @@ TEST_F(NotificationViewTest, TheCentreOpensUnderTheBarAndTakesTheBanners)
     centre().open(menuBar.get(), base::Point(1440 - 120, kMenuBar));
     frames();
     ASSERT_TRUE(centre().isOpen());
-    EXPECT_EQ(base::Rect(1054, kMenuBar + 6, 380, 960 - kMenuBar - kDock - 12), centre().geometry());
+    EXPECT_EQ(base::Rect(1440 - 8 - 360 - 36, kMenuBar, 404, 960 - kMenuBar - kDock), centre().geometry());
     shell::ShellWindow *window = centre().shellWindow();
     ASSERT_NE(nullptr, window);
     ASSERT_NE(nullptr, window->wmWindow());
@@ -419,7 +419,10 @@ TEST_F(NotificationViewTest, TheCentreOpensUnderTheBarAndTakesTheBanners)
     EXPECT_TRUE(window->surface()->glass().enabled);
     EXPECT_FLOAT_EQ(shell::glassFixed(6.0), window->surface()->glass().blurSigma);
     EXPECT_FLOAT_EQ(shell::glassFixed(1.2), window->surface()->glass().saturation);
-    EXPECT_EQ(18, window->surface()->backgroundBlurRadius());
+    EXPECT_GT(window->surface()->glass().auraSpread, 0.0f);
+    // Each floating card and header pill gets its own glass contour with a soft contour aura.
+    EXPECT_FALSE(window->surface()->backgroundBlurItems().empty());
+    EXPECT_LT(window->surface()->backgroundBlurRect().height(), centre().geometry().height());
 
     frames();
     EXPECT_TRUE(popups().banners().empty());
@@ -437,9 +440,15 @@ TEST_F(NotificationViewTest, TheCentreOpensUnderTheBarAndTakesTheBanners)
     EXPECT_FALSE(notifications->banners().bannersSuppressed());
     centre().open(menuBar.get(), base::Point(900, kMenuBar));
     frames();
-    EXPECT_EQ(900, centre().geometry().x());
+    EXPECT_EQ(900 - NotificationCentre::kShadowPad, centre().geometry().x());
 
     key(KEY_ESC);
+    EXPECT_FALSE(centre().isOpen());
+    centre().toggle(menuBar.get(), base::Point(900, kMenuBar));
+    frames();
+    EXPECT_TRUE(centre().isOpen());
+    // Clicking the transparent area below the floating cards closes the centre.
+    click(centre().geometry().x() + 200, centre().geometry().bottom() - 20);
     EXPECT_FALSE(centre().isOpen());
     centre().toggle(menuBar.get(), base::Point(900, kMenuBar));
     frames();
@@ -469,14 +478,20 @@ TEST_F(NotificationViewTest, TheCentreStacksEachApplicationAndFansItOut)
     EXPECT_EQ(0, rows[1]->targetHeight());
     EXPECT_EQ("Mail 1", rows[3]->notification().summary);
     EXPECT_FALSE(rows[3]->isStacked());
-    // The stack: the card, two 8 px strips and the 9 px gap.
-    const double card = rows[0]->card()->implicitHeight(356);
-    EXPECT_DOUBLE_EQ(card + 16 + 9, rows[0]->targetHeight());
-    EXPECT_DOUBLE_EQ(card + 16 + 9, rows[3]->targetY());
+    // The stack: top pad (12), the card, two 8 px strips and the 8 px gap.
+    const double card = rows[0]->card()->implicitHeight(360);
+    EXPECT_DOUBLE_EQ(card + 16 + 8, rows[0]->targetHeight());
+    EXPECT_DOUBLE_EQ(12 + card + 16 + 8, rows[3]->targetY());
     EXPECT_EQ(4, centre().liveCount());
     EXPECT_TRUE(centre().clearButton()->isVisible());
 
     const base::Point origin = centre().geometry().topLeft();
+    // A press on the peek strips under the stack keeps the centre open.
+    const ui::PointF strip = rows[0]->card()->mapToWindow({180, card + 4});
+    click(origin.x() + strip.x, origin.y() + strip.y);
+    EXPECT_TRUE(centre().isOpen());
+    EXPECT_FALSE(centre().isExpanded("org.example.Chat"));
+
     click(centreOf(rows[0]->card(), origin).x(), centreOf(rows[0]->card(), origin).y());
     EXPECT_TRUE(centre().isExpanded("org.example.Chat"));
     EXPECT_TRUE(centre().isInMotion());
@@ -485,9 +500,10 @@ TEST_F(NotificationViewTest, TheCentreStacksEachApplicationAndFansItOut)
     EXPECT_TRUE(header->isShown());
     EXPECT_FALSE(rows[0]->isStacked());
     EXPECT_TRUE(rows[1]->isShown());
-    EXPECT_DOUBLE_EQ(35, rows[0]->targetY());
+    // List top pad (12) + group header (28 + 8).
+    EXPECT_DOUBLE_EQ(48, rows[0]->targetY());
     frames(450);
-    EXPECT_DOUBLE_EQ(35, rows[0]->geometry().y);
+    EXPECT_DOUBLE_EQ(48, rows[0]->geometry().y);
     EXPECT_DOUBLE_EQ(1, rows[1]->contentOpacity());
 
     click(centreOf(header->showLessButton(), origin).x(), centreOf(header->showLessButton(), origin).y());
@@ -579,6 +595,11 @@ TEST_F(NotificationViewTest, TheCentreDismissesAfterTheCardsFade)
     EXPECT_TRUE(centre().rows().empty());
     EXPECT_EQ(0, centre().liveCount());
     EXPECT_FALSE(centre().clearButton()->isVisible());
+    // Empty state is one compact floating card with its soft contour aura.
+    ASSERT_NE(nullptr, centre().shellWindow());
+    EXPECT_EQ(1u, centre().shellWindow()->surface()->backgroundBlurItems().size());
+    EXPECT_EQ(int(NotificationCentre::kEmptyHeight + NotificationCentre::kAuraSpread * 2),
+              centre().shellWindow()->surface()->backgroundBlurRect().height());
 }
 
 TEST_F(NotificationViewTest, ClosingCommitsPendingRemovalsAndFoldsGroups)

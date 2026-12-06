@@ -28,6 +28,7 @@
 #include "shell/menubar/status_items_view.h"
 #include "shell/menubar/system_tray_view.h"
 #include "shell/menubar/vpn_notifier.h"
+#include "shell/wallpaper/wallpaper.h"
 #include "ui/embedded_window.h"
 #include "ui/cell_layout.h"
 #include "ui/menu.h"
@@ -45,6 +46,7 @@ namespace cutefish::shell {
 using Panel = MenuBarPanels::Panel;
 
 static constexpr double kMenuGap = 6;
+static constexpr double kBackgroundAlpha = 0.6;
 
 class MenuBarWindow::Root final : public ui::RowLayout
 {
@@ -206,6 +208,10 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         updateIndicators();
     }));
 
+    m_subscriptions.push_back(m_menuBar->backgroundChanged.connect([this] {
+        updateLook();
+        updatePlateBlur();
+    }));
     m_subscriptions.push_back(m_backdrop->changed.connect([this] { updateLook(); }));
     if (bus)
         setDeviceUsage(DeviceUsage::create(&m_shell->tasks()));
@@ -255,6 +261,7 @@ void MenuBarWindow::updateGeometry()
     m_window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(), output->bounds.width(), kHeight));
     m_window->setExclusiveZone(wm::ScreenEdge::Top, kHeight);
     updateStatusItemLimits();
+    updatePlateBlur();
 }
 
 void MenuBarWindow::updateStatusItemLimits()
@@ -269,6 +276,11 @@ void MenuBarWindow::updateStatusItemLimits()
 
 void MenuBarWindow::setWallpaper(Wallpaper *wallpaper)
 {
+    if (m_wallpaper)
+        m_wallpaper->setGradientSuppressed(false);
+    m_wallpaper = wallpaper;
+    if (m_wallpaper)
+        m_wallpaper->setGradientSuppressed(m_menuBar->isBackgroundShown());
     m_backdrop->follow(wallpaper);
 }
 
@@ -298,7 +310,17 @@ void MenuBarWindow::updateLook()
     if (opaque) {
         m_fill = dark ? ui::Color::rgb(0x202020) : ui::Color::rgb(0xDADADA);
         light = dark;
+    } else if (m_menuBar->isBackgroundShown()) {
+        // The contents are judged against the fill, the wallpaper's mean
+        // color, not against the texture the bare bar would show.
+        const ui::Color mean = m_backdrop->isValid() ? m_backdrop->meanColor()
+                : dark                                ? ui::Color::rgb(0x1E1E1E)
+                                                      : ui::Color::rgb(0xF6F6F6);
+        m_fill = mean.withAlpha(kBackgroundAlpha);
+        light = BarBackdrop::prefersWhite(BarBackdrop::relativeLuminance(mean.r, mean.g, mean.b));
     }
+    if (m_wallpaper)
+        m_wallpaper->setGradientSuppressed(m_menuBar->isBackgroundShown());
     m_window->window()->setBackgroundColor(m_fill);
     m_lightContents = light;
     if (m_appMenus)
@@ -337,6 +359,15 @@ void MenuBarWindow::updatePlateBlur()
 {
     if (!m_window || !m_root)
         return;
+    if (m_menuBar->isBackgroundShown()) {
+        const base::Size size = m_window->geometry().size();
+        const ui::RectF bar {0, 0, double(size.width()), double(size.height())};
+        if (bar == m_blurPlate)
+            return;
+        m_blurPlate = bar;
+        m_window->setBackgroundBlur(base::Rect(0, 0, size.width(), size.height()), 0);
+        return;
+    }
     // A surface has one blur, so one plate shows at a time.
     const BarItem *item = findPlate(m_root);
     ui::RectF plate = item ? item->plateRect() : ui::RectF();

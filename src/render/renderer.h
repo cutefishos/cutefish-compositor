@@ -51,6 +51,11 @@ struct ShadowLobe {
 std::optional<Color> opaqueBackdrop();
 void setOpaqueBackdrop(std::optional<Color> color);
 
+inline bool usesOpaqueBackdrop(const GlassParams &glass)
+{
+    return !glass.ignoresOpaqueBackdrop && opaqueBackdrop().has_value();
+}
+
 // A non-empty `changed` is the logical rectangle of its backdrop that changed
 // since.
 struct KeptBackdrop {
@@ -200,6 +205,13 @@ public:
 
     virtual void pushRoundedClip(const RoundedShape &shape) { m_roundedClips.push_back(shape); }
 
+    virtual void pushExcludedRoundedClip(const RoundedShape &shape)
+    {
+        RoundedShape excluded = shape;
+        excluded.excluded = true;
+        pushRoundedClip(excluded);
+    }
+
     virtual void popRoundedClip()
     {
         if (!m_roundedClips.empty())
@@ -219,6 +231,14 @@ public:
     virtual void drawTextureF(Texture *texture, const base::RectF &target, float alpha = 1.0f)
     {
         drawTexture(texture, target.toEnclosingRect(), alpha);
+    }
+
+    virtual void drawCrossFade(Texture *from, const base::RectF &fromTarget, Texture *to,
+                               const base::RectF &toTarget, float blend, float alpha = 1.0f)
+    {
+        drawTextureF(to, toTarget, alpha);
+        if (blend < 1)
+            drawTextureF(from, fromTarget, alpha * (1 - blend));
     }
 
     virtual void drawTexture(Texture *texture, const base::Rect &target, float alpha = 1.0f) = 0;
@@ -250,6 +270,13 @@ public:
     virtual void drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,
                                     const GlassParams &glass = {}, const ui::Path &shape = {},
                                     uint64_t owner = 0)
+    {
+    }
+
+    // Shares one backdrop blur across `bounds` and draws one glass lens per item.
+    virtual void drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
+                                         const base::Rect &clip, const GlassParams &glass = {},
+                                         uint64_t owner = 0)
     {
     }
 

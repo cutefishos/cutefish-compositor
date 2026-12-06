@@ -126,6 +126,16 @@ void withoutNetworkManager()
     networkmanager::Client::setInstanceBus(base::dbus::Connection::session(core::mainLoop()));
 }
 
+size_t poFileCount()
+{
+    size_t count = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(CUTEFISH_PO_DIR)) {
+        if (entry.path().extension() == ".po")
+            ++count;
+    }
+    return count;
+}
+
 std::vector<std::string> translationsOf(const std::string &msgid)
 {
     std::vector<std::string> translations;
@@ -319,6 +329,21 @@ TEST(AuthUiTest, PreparedPanelIdlesUntilTheNextLock)
     EXPECT_TRUE(ui.window());
     EXPECT_TRUE(!ui.window()->hasKeyboardFocus());
     EXPECT_EQ(ui.controller()->state(), auth::AuthController::Idle);
+}
+
+TEST(AuthUiTest, AnUnlockedPanelIsLaidOutButNotDrawn)
+{
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+    FakeBackend backend;
+    auth::AuthUi ui(&controller, nullptr, &backend);
+    test::runFor(std::chrono::milliseconds(100));
+    EXPECT_TRUE(ui.isPanelDrawn());
+    EXPECT_TRUE(!ui.isRefreshPending());
+    EXPECT_FALSE(ui.fieldBounds().isEmpty());
+    EXPECT_EQ(ui.imageGeneration(), uint64_t(0));
 }
 
 TEST(AuthUiTest, PanelFollowsOutputChanges)
@@ -560,7 +585,9 @@ TEST(AuthUiTest, TheUnlockPromptSitsWhereThePasswordFieldWas)
 TEST(AuthUiTest, TheUnlockPromptFitsInEveryLanguage)
 {
     const std::vector<std::string> texts = translationsOf("Press Enter to unlock");
-    ASSERT_EQ(texts.size(), 16u);
+    const size_t expected = poFileCount();
+    ASSERT_GT(expected, 0u);
+    ASSERT_EQ(texts.size(), expected);
     for (double scale : {1.0, 2.0}) {
         scene::Node root;
         session::SecureContainer secure(&root);
@@ -1356,7 +1383,7 @@ TEST(AuthUiTest, AnEnrolledFingerLeadsAndAnyKeyBringsOutThePassword)
     seat.shutdown();
 }
 
-TEST(AuthUiTest, ThreeMisreadFingersBringOutThePassword)
+TEST(AuthUiTest, AMisreadFingerBringsOutThePassword)
 {
     scene::Node root;
     session::SecureContainer secure(&root);
@@ -1384,9 +1411,7 @@ TEST(AuthUiTest, ThreeMisreadFingersBringOutThePassword)
     ASSERT_TRUE(controller.requestLock());
     controller.notifyFramePresented();
     ui.refresh();
-    backend.mismatch();
-    backend.mismatch();
-    EXPECT_FALSE(revealed());
+    EXPECT_EQ(ui.fieldOpacity(), 0);
     backend.mismatch();
     EXPECT_TRUE(revealed());
     EXPECT_EQ(controller.state(), session::SessionState::Locked);

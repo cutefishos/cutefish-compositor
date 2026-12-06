@@ -13,6 +13,7 @@
 #include "core/logging.h"
 #include "input/xkb_tracker.h"
 #include "scene/node.h"
+#include "scene/wallpaper_picture.h"
 #include "session/session_controller.h"
 #include "shell/wallpaper/bar_backdrop.h"
 #include "toolkit/toolkit_host.h"
@@ -314,7 +315,7 @@ void AuthUi::refresh()
         m_panel = std::make_unique<toolkit::PanelTexture>(m_window.get());
         m_window->onRenderRequested = [this] {
             m_dirty = true;
-            if (m_session->isBlocked() || m_panel->image().isNull())
+            if (m_session->isBlocked())
                 scheduleRefresh();
         };
         m_window->onCursorShapeChanged = [this](ui::CursorShape shape) {
@@ -363,10 +364,12 @@ void AuthUi::refresh()
         m_dirty = true;
     }
     if (m_dirty) {
+        // Only laid out ahead of the lock, which draws it in its first frame:
+        // an image drawn now would hold memory nothing reads.
         if (m_session->isBlocked())
             m_node->notifyChanged();
         else
-            renderImage();
+            m_window->updateLayout();
     }
     if (m_session->isBlocked())
         updateCursor();
@@ -443,7 +446,7 @@ void AuthUi::refreshStatus(const session::SecureOutput &target)
         m_statusPanel = std::make_unique<toolkit::PanelTexture>(m_statusWindow.get());
         m_statusWindow->onRenderRequested = [this] {
             m_statusDirty = true;
-            if (m_session->isBlocked() || m_statusPanel->image().isNull())
+            if (m_session->isBlocked())
                 scheduleRefresh();
         };
         m_statusNode = secure->authContainer()->addChild(std::make_unique<StatusNode>(this, secure));
@@ -471,14 +474,17 @@ void AuthUi::refreshStatus(const session::SecureOutput &target)
         if (m_session->isBlocked())
             m_statusNode->notifyChanged();
         else
-            renderStatusImage();
+            m_statusWindow->updateLayout();
     }
 }
 
 void AuthUi::judgeBackdrop()
 {
     const auto *secure = m_session->secureContainer();
-    const ui::Bitmap image = secure->wallpaperImage(m_panelOutput);
+    const std::shared_ptr<scene::WallpaperPicture> picture = secure->wallpaperPicture(m_panelOutput);
+    // Shared with the desktop, only the strip its bar is judged from is kept.
+    const bool strip = picture != nullptr;
+    const ui::Bitmap image = strip ? picture->barStrip() : secure->wallpaperImage(m_panelOutput);
     if (image.isNull()) {
         if (!m_judged)
             m_status->setLightContents(ui::Theme::current().darkMode);
@@ -495,8 +501,9 @@ void AuthUi::judgeBackdrop()
     }
     const int barHeight = int(std::lround(AuthStatus::kHeight * image.height() / outputHeight));
     m_judgement = base::ThreadPool::global().run(
-            [image, barHeight] {
-                return shell::BarBackdrop::styleForSample(shell::BarBackdrop::sampleImage(image, barHeight));
+            [image, barHeight, strip] {
+                return shell::BarBackdrop::styleForSample(strip ? shell::BarBackdrop::sampleStrip(image)
+                                                                : shell::BarBackdrop::sampleImage(image, barHeight));
             },
             [this](shell::BarBackdrop::Style style) {
                 m_judged = true;

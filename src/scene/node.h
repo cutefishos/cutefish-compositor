@@ -109,6 +109,9 @@ public:
 
     virtual bool occludesOutput(const render::Renderer &) const { return false; }
 
+    // Whether nothing below this node among its siblings shows inside `viewport`.
+    virtual bool occludesViewport(const base::Rect &) const { return false; }
+
     // False leaves them to the parent.
     virtual bool renderSiblingsBelow(render::Renderer &, size_t /*begin*/, size_t /*end*/) const
     {

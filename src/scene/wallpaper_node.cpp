@@ -29,12 +29,11 @@ WallpaperNode::WallpaperNode()
 
 WallpaperNode::~WallpaperNode() = default;
 
-void WallpaperNode::setPicture(const ui::Bitmap &picture)
+void WallpaperNode::setPicture(std::shared_ptr<WallpaperPicture> picture)
 {
-    if (picture.isNull() && m_picture.isNull())
+    if (picture == m_picture)
         return;
-    m_picture = picture;
-    m_pictureStale = true;
+    m_picture = std::move(picture);
     notifyChanged();
 }
 
@@ -43,7 +42,7 @@ void WallpaperNode::setColor(const render::Color &color)
     if (color.r == m_color.r && color.g == m_color.g && color.b == m_color.b && color.a == m_color.a)
         return;
     m_color = color;
-    if (m_picture.isNull())
+    if (!m_picture)
         notifyChanged();
 }
 
@@ -57,9 +56,8 @@ void WallpaperNode::setGradient(std::optional<Gradient> gradient)
 
 void WallpaperNode::releaseRenderResources()
 {
-    m_pictureTexture.reset();
-    m_pictureRenderer = nullptr;
-    m_pictureStale = true;
+    if (m_picture)
+        m_picture->releaseTexture();
     m_gradientTexture.reset();
     m_gradientRenderer = nullptr;
     m_gradientDrawn.reset();
@@ -67,25 +65,7 @@ void WallpaperNode::releaseRenderResources()
 
 render::Texture *WallpaperNode::pictureTexture(render::Renderer &renderer) const
 {
-    if (m_picture.isNull())
-        return nullptr;
-    if (m_pictureTexture && m_pictureRenderer == &renderer && !m_pictureStale)
-        return m_pictureTexture.get();
-    // Premultiplied 0xAARRGGBB is BGRA in memory; drawn as XRGB, the picture
-    // is opaque.
-    const bool reused = m_pictureTexture && m_pictureRenderer == &renderer
-            && m_pictureTexture->size() == m_picture.size()
-            && renderer.updateTexture(m_pictureTexture.get(), m_picture.constBits(), int(m_picture.stride()),
-                                      render::PixelFormat::Bgrx8888);
-    if (!reused) {
-        m_pictureTexture = render::labelled(renderer.createTexture(m_picture.size(), m_picture.constBits(),
-                                                                   int(m_picture.stride()),
-                                                                   render::PixelFormat::Bgrx8888),
-                                            "wallpaper");
-        m_pictureRenderer = m_pictureTexture ? &renderer : nullptr;
-    }
-    m_pictureStale = !m_pictureTexture;
-    return m_pictureTexture.get();
+    return m_picture ? m_picture->texture(renderer) : nullptr;
 }
 
 render::Texture *WallpaperNode::gradientTexture(render::Renderer &renderer) const

@@ -11,6 +11,7 @@
 #include "render/damage.h"
 #include "scene/damage_tracker.h"
 #include "scene/scene.h"
+#include "scene/window_animation.h"
 #include "shm_test_util.h"
 #include "base/region.h"
 
@@ -287,6 +288,143 @@ TEST(Damage, ABlurDrawnAgainWholeReadsEverythingAgain)
     EXPECT_EQ(tracker.samples(kept),
               (std::vector<base::Rect> {base::Rect(100, 100, 50, 50).adjusted(-halo, -halo, halo, halo)}));
     EXPECT_TRUE(inner.update(*retained, viewport).isEmpty());
+}
+
+TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
+{
+    scene::Node root;
+    auto *below = root.addChild(std::make_unique<scene::Node>());
+    below->setGeometry({20, 20, 10, 10});
+    auto *plain = static_cast<scene::SurfaceNode *>(
+            root.addChild(std::make_unique<scene::SurfaceNode>()));
+    plain->setGeometry({0, 0, 100, 100});
+    plain->setBackgroundBlur({0, 0, 100, 100}, 12);
+    auto *exempt = static_cast<scene::SurfaceNode *>(
+            root.addChild(std::make_unique<scene::SurfaceNode>()));
+    exempt->setGeometry({300, 0, 100, 100});
+    render::GlassParams dock;
+    dock.enabled = true;
+    dock.ignoresOpaqueBackdrop = true;
+    dock.blurSigma = 30.0f;
+    dock.displacement = 0;
+    dock.chroma = 0;
+    exempt->setBackgroundBlur({0, 0, 100, 100}, 12, dock);
+
+    render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
+    scene::DamageTracker tracker;
+    const base::Rect viewport(0, 0, 500, 300);
+    tracker.update(root, viewport);
+    const auto kept = [](uint64_t) {
+        return true;
+    };
+    const int halo = render::kBackdropBlurSupport + 2;
+    EXPECT_EQ(tracker.samples(),
+              (std::vector<base::Rect> {base::Rect(300, 0, 100, 100).adjusted(-halo, -halo, halo, halo)}));
+
+    below->setPosition({30, 20});
+    EXPECT_EQ(tracker.update(root, viewport),
+              base::Region(base::Rect(20, 20, 10, 10)) + base::Rect(30, 20, 10, 10));
+    EXPECT_TRUE(tracker.samples(kept).empty());
+    EXPECT_EQ(tracker.freshBackdrops(kept),
+              (std::vector<render::KeptBackdrop> {{exempt->damageId()}}));
+
+    below->setPosition({320, 20});
+    const base::Region exemptDamage = tracker.update(root, viewport);
+    EXPECT_TRUE(exemptDamage.intersects(base::Rect(300, 0, 100, 100)));
+    EXPECT_FALSE(tracker.samples(kept).empty());
+    render::setOpaqueBackdrop(std::nullopt);
+}
+
+TEST(Damage, AWindowCoveringTheViewportHidesTheDamageAndBlursBelowIt)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 400, 300);
+    auto *below = static_cast<scene::WindowAnimation *>(
+            root.addChild(std::make_unique<scene::WindowAnimation>()));
+    below->finish();
+    auto *blurred = static_cast<scene::SurfaceNode *>(
+            below->addChild(std::make_unique<scene::SurfaceNode>()));
+    blurred->setGeometry({50, 50, 100, 100});
+    blurred->setBackgroundBlur({0, 0, 100, 100}, 12);
+    auto *cover = static_cast<scene::WindowAnimation *>(
+            root.addChild(std::make_unique<scene::WindowAnimation>()));
+    cover->finish();
+    auto *background = static_cast<scene::SurfaceNode *>(
+            cover->addChild(std::make_unique<scene::SurfaceNode>()));
+    background->setGeometry(viewport);
+    background->setOpaque(true);
+    testsupport::FakeRenderer renderer;
+    const std::vector<uint8_t> pixels(400 * 300 * 4, 255);
+    background->setTexture(renderer.createTexture({400, 300}, pixels.data(), 400 * 4,
+                                                  render::PixelFormat::Rgba8888));
+    auto *video = static_cast<scene::SurfaceNode *>(
+            background->addChild(std::make_unique<scene::SurfaceNode>()));
+    video->setGeometry({0, 40, 400, 200});
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    EXPECT_TRUE(tracker.samples().empty());
+
+    video->notifyDamage(base::Rect(0, 0, 400, 200));
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(0, 40, 400, 200)));
+    EXPECT_TRUE(tracker.samples().empty());
+
+    blurred->notifyDamage(base::Rect(0, 0, 10, 10));
+    EXPECT_TRUE(tracker.update(root, viewport).isEmpty());
+
+    background->setOpaque(false);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    const int halo = render::kBackdropBlurSupport + 2;
+    EXPECT_EQ(tracker.samples(),
+              (std::vector<base::Rect> {base::Rect(50, 50, 100, 100).adjusted(-halo, -halo, halo, halo)}));
+}
+
+TEST(Damage, BackdropReachFollowsGlassSigma)
+{
+    render::GlassParams dock;
+    dock.enabled = true;
+    dock.blurSigma = 30.0f;
+    dock.displacement = 0;
+    dock.chroma = 0;
+    const auto dockReach = render::backdropReach(dock, 1);
+    EXPECT_LT(dockReach.shown, 200);
+    EXPECT_LT(dockReach.read, 300);
+
+    render::GlassParams lightGlass;
+    lightGlass.enabled = true;
+    lightGlass.blurSigma = 1.2f;
+    lightGlass.displacement = 0;
+    lightGlass.chroma = 0;
+    const auto lightReach = render::backdropReach(lightGlass, 1);
+    EXPECT_LT(lightReach.shown, 20);
+    EXPECT_LT(lightReach.read, 25);
+}
+
+TEST(Damage, PartialSurfaceBlurSamplesOnlyItsBlurRect)
+{
+    scene::Node root;
+    auto *video = root.addChild(std::make_unique<scene::Node>());
+    video->setGeometry({600, 100, 200, 150});
+    auto *overlay = static_cast<scene::SurfaceNode *>(
+            root.addChild(std::make_unique<scene::SurfaceNode>()));
+    overlay->setGeometry({0, 0, 1200, 800});
+    overlay->setBackgroundBlur({0, 0, 200, 800}, 12);
+
+    scene::DamageTracker tracker;
+    const base::Rect viewport(0, 0, 1200, 800);
+    tracker.update(root, viewport);
+    const auto kept = [](uint64_t) {
+        return true;
+    };
+    const int halo = render::kBackdropBlurSupport + 2;
+    EXPECT_EQ(tracker.samples(),
+              (std::vector<base::Rect> {base::Rect(0, 0, 200, 800).adjusted(-halo, -halo, halo, halo)}));
+
+    video->setPosition({610, 100});
+    const base::Region damage = tracker.update(root, viewport);
+    EXPECT_EQ(damage, base::Region(base::Rect(600, 100, 200, 150)) + base::Rect(610, 100, 200, 150));
+    EXPECT_TRUE(tracker.samples(kept).empty());
+    EXPECT_EQ(tracker.freshBackdrops(kept),
+              (std::vector<render::KeptBackdrop> {{overlay->damageId()}}));
 }
 
 TEST(Damage, AFullRepaintStaysOnTheOutputsItDrawsOn)

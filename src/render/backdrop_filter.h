@@ -44,13 +44,15 @@ public:
     // changed; the others' results are dropped.
     void beginPass(uint64_t scope, const std::vector<KeptBackdrop> &fresh);
     // `lens` is the exact device rectangle; with a `scope`, the result is kept
-    // for the next pass, by `owner`.
+    // for the next pass, by `owner`. Non-empty `items` (in device coordinates)
+    // share the captured blur and draw one glass lens per item.
     void draw(Renderer &renderer, const base::RectF &lens, int radius, const base::Rect &clip,
               const GlassParams &glass, double scale, const ui::Path &shape,
               const std::vector<BackdropSource> &sources, std::vector<RoundedShape> &clips,
               const std::function<void(const base::RectF &, float *)> &quadFor,
               const std::function<void(const GlProgram &)> &applyRoundedClip,
-              uint64_t scope = 0, uint64_t owner = 0);
+              uint64_t scope = 0, uint64_t owner = 0,
+              const std::vector<BackdropItem> &items = {});
 
 private:
     struct User {
@@ -114,9 +116,11 @@ private:
                          const base::Size &reduced, const base::Rect &allocatedBounds,
                          const base::Rect &texels = {});
     // False when it cannot, and nothing is drawn.
-    bool blitReduced(const std::vector<BackdropSource> &sources, const base::Rect &coverage,
+    bool blitReduced(const BackdropSource &source, const base::Rect &coverage,
                      const base::Size &reduced, unsigned int destination);
     Texture *mask(Renderer &renderer, const User &user, const ui::Path &shape, const ShapeRaster &raster);
+    // Whether a set still matches the size one of its users keeps a blur at.
+    bool fitsKept(const Scratch &scratch) const;
     bool hasKept(const User &user) const;
     void addUser(Users &users, const User &user) const;
     bool isUnshown(const Users &users) const;

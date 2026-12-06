@@ -7,7 +7,22 @@
 
 #include <algorithm>
 
+#include "base/geometry.h"
+
 namespace cutefish::render {
+
+// One rounded glass region within a surface's multi-region backdrop blur.
+struct BackdropItem {
+    base::RectF rect;
+    double radius = 0.0;
+    float opacity = 1.0f;
+    // True for pills and circles, whose curve stays circular even when the theme uses continuous corners.
+    bool circular = false;
+    // Surface-local clip; empty uses the surface clip.
+    base::RectF clip;
+
+    bool operator==(const BackdropItem &other) const = default;
+};
 
 // Lengths are logical pixels and angles degrees; the defaults are the shell
 // panel material.
@@ -51,6 +66,10 @@ struct GlassParams {
     // The shell's own; the wire protocol never sets it.
     bool ignoresOpaqueBackdrop = false;
     bool circularCorners = false;
+    // Soft contour-hugging blurred aura around each BackdropItem (logical pixels; 0 for none).
+    float auraSpread = 0.0f;
+    // Straight RGBA tint blended over the blurred aura.
+    float auraTint[4] = {0, 0, 0, 0};
 };
 
 // As the W3C compositing modes do.
@@ -88,6 +107,8 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.opacity == b.opacity && a.plainSigma == b.plainSigma && a.fillMode == b.fillMode
             && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop
             && a.circularCorners == b.circularCorners
+            && a.auraSpread == b.auraSpread
+            && std::equal(a.auraTint, a.auraTint + 4, b.auraTint)
             && std::equal(a.fillTint, a.fillTint + 4, b.fillTint)
             && std::equal(a.fillColor, a.fillColor + 4, b.fillColor);
 }

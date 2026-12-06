@@ -28,6 +28,7 @@ public:
     // Until then the bar follows the system's dark mode.
     bool isValid() const { return m_valid; }
     bool useLightForeground() const { return m_style.useLightForeground; }
+    ui::Color meanColor() const { return m_style.meanColor; }
 
     // Null stops.
     void follow(Wallpaper *wallpaper);

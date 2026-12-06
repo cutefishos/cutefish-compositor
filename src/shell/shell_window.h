@@ -125,6 +125,10 @@ public:
     void setBackgroundBlur(const base::Rect &rect, int radius,
                            const render::GlassParams &glass = {}, const ui::Path &shape = {});
 
+    // In window coordinates; separate rounded glass regions sharing one blur.
+    void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items,
+                                const render::GlassParams &glass = {});
+
     // Its first frame is rendered before the next output frame is composed; a
     // popup whose parent is hidden stays unmapped.
     void show();

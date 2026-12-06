@@ -105,6 +105,7 @@ private:
     Shell *m_shell;
     std::unique_ptr<MenuBar> m_menuBar;
     std::unique_ptr<MenuBarBackdrop> m_backdrop;
+    Wallpaper *m_wallpaper = nullptr;
     std::unique_ptr<DeviceUsage> m_deviceUsage;
     std::unique_ptr<VpnNotifier> m_vpnNotifier;
     base::Subscription m_deviceUsageChanged;
