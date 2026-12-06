@@ -656,6 +656,8 @@ add_library(cutefish-accelerators STATIC
     src/accelerators/accelerator_service.cpp
     src/accelerators/accelerator_service.h
     src/accelerators/accelerator_table.h
+    src/accelerators/custom_shortcuts.cpp
+    src/accelerators/custom_shortcuts.h
     src/accelerators/hot_corner_controller.cpp
     src/accelerators/hot_corner_controller.h
     src/accelerators/hot_corner_settings.cpp

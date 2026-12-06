@@ -24,6 +24,8 @@
 namespace cutefish::accelerators {
 
 class AcceleratorConfiguration;
+class CustomShortcuts;
+struct CustomShortcut;
 
 class AcceleratorController : public AcceleratorTarget
 {
@@ -57,6 +59,11 @@ public:
     bool doesAcceleratorMatchAction(const Accelerator &accelerator,
                                     AcceleratorAction action) const;
 
+    // The user's own shortcuts, which `run` carries out. A key bound to an
+    // action stays with the action.
+    void setCustomShortcuts(CustomShortcuts *shortcuts,
+                            std::function<void(const CustomShortcut &)> run);
+
     // Punctuation keys are looked up by position on non-US layouts.
     void setUsePositionalLookup(bool use);
 
@@ -75,6 +82,7 @@ private:
     void init();
     void registerAccelerators(std::vector<Accelerator> accelerators);
     void onAcceleratorsUpdated();
+    bool runCustomShortcut(const Accelerator &accelerator);
 
     bool canPerformAction(AcceleratorAction action, const Accelerator &accelerator) const;
     void performAction(AcceleratorAction action, const Accelerator &accelerator);
@@ -93,8 +101,12 @@ private:
     std::set<AcceleratorAction> m_actionsBlockedInOverview;
     std::set<AcceleratorAction> m_repeatableActions;
 
+    CustomShortcuts *m_customShortcuts = nullptr;
+    std::function<void(const CustomShortcut &)> m_runCustomShortcut;
+
     bool m_preventProcessing = false;
     base::Subscription m_configurationUpdates;
+    base::Subscription m_customShortcutUpdates;
 };
 
 } // namespace cutefish::accelerators

@@ -87,6 +87,7 @@ class AcceleratorConfiguration;
 class AcceleratorController;
 class AcceleratorFilter;
 class AcceleratorService;
+class CustomShortcuts;
 class DBusAcceleratorDelegate;
 class HotCornerController;
 class HotCornerSettings;
@@ -278,6 +279,8 @@ private:
     std::unique_ptr<shell::Shell> m_shell;
     shell::Wallpaper *m_wallpaper = nullptr;
     std::unique_ptr<accelerators::AcceleratorConfiguration> m_acceleratorConfiguration;
+    // None in the greeter.
+    std::unique_ptr<accelerators::CustomShortcuts> m_customShortcuts;
     std::unique_ptr<accelerators::DBusAcceleratorDelegate> m_acceleratorDelegate;
     std::unique_ptr<accelerators::AcceleratorController> m_acceleratorController;
     std::unique_ptr<accelerators::AcceleratorFilter> m_acceleratorFilter;
