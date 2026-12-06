@@ -65,6 +65,7 @@ struct GlassParams {
     float fillColor[4] = {0, 0, 0, 0};
     // The shell's own; the wire protocol never sets it.
     bool ignoresOpaqueBackdrop = false;
+    bool circularCorners = false;
     // Soft contour-hugging blurred aura around each BackdropItem (logical pixels; 0 for none).
     float auraSpread = 0.0f;
     // Straight RGBA tint blended over the blurred aura.
@@ -105,6 +106,7 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.tintGreen == b.tintGreen && a.tintBlue == b.tintBlue && a.tintAlpha == b.tintAlpha
             && a.opacity == b.opacity && a.plainSigma == b.plainSigma && a.fillMode == b.fillMode
             && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop
+            && a.circularCorners == b.circularCorners
             && a.auraSpread == b.auraSpread
             && std::equal(a.auraTint, a.auraTint + 4, b.auraTint)
             && std::equal(a.fillTint, a.fillTint + 4, b.fillTint)

@@ -750,7 +750,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         if (glass.enabled && !shaped) {
             clips.push_back(
                     {base::RectF(bounds),
-                     double(std::clamp(radius, 0, std::min(bounds.width(), bounds.height()) / 2))});
+                     double(std::clamp(radius, 0, std::min(bounds.width(), bounds.height()) / 2)),
+                     {1, 1}, glass.circularCorners});
         }
         applyRoundedClip(program);
         glUniform4f(program.uniform("uSampleRect"),
@@ -759,8 +760,9 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                     float(bounds.width()) / coverage.width() * u,
                     float(bounds.height()) / coverage.height() * v);
         glUniform2f(program.uniform("uSize"), bounds.width(), bounds.height());
+        const int clampedRadius = std::clamp(radius, 0, std::min(lens.width(), lens.height()) / 2);
         glUniform1f(program.uniform("uRadius"),
-                    std::clamp(radius, 0, std::min(lens.width(), lens.height()) / 2));
+                    glass.enabled && glass.circularCorners ? float(-clampedRadius) : float(clampedRadius));
         glUniform1f(program.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
         if (glass.enabled) {
             glUniform4f(program.uniform("uLens"), lens.x() - bounds.x(), lens.y() - bounds.y(),
