@@ -384,7 +384,7 @@ add_library(cutefish-keyboard-settings STATIC
     src/input/keyboard_settings.h
 )
 target_include_directories(cutefish-keyboard-settings PUBLIC src)
-target_link_libraries(cutefish-keyboard-settings PUBLIC cutefish-input-dbus)
+target_link_libraries(cutefish-keyboard-settings PUBLIC cutefish-input-dbus PkgConfig::Xkbcommon)
 
 add_library(cutefish-input-method-settings STATIC
     src/input/input_method_settings.cpp

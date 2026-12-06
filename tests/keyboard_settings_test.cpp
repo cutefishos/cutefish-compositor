@@ -107,6 +107,41 @@ TEST(KeyboardSettings, LayoutIsSavedOnlyWhenItApplies)
     EXPECT_FALSE(stored.contains("Keyboard/layout"));
 }
 
+TEST(KeyboardSettings, EnabledLayoutsAreValidatedPersistedAndKeepAnActiveChoice)
+{
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string file = directory.filePath("compositor.conf");
+    {
+        KeyboardSettings settings(file);
+        std::vector<std::string> applied;
+        settings.setLayoutApplier([&applied](const std::string &name) {
+            applied.push_back(name);
+            return true;
+        });
+        EXPECT_EQ(settings.layouts(), std::vector<std::string> {"us"});
+        EXPECT_FALSE(settings.setLayouts({}));
+        EXPECT_FALSE(settings.setLayouts({"not-a-real-layout"}));
+        EXPECT_TRUE(settings.setLayouts({"fr", "us", "fr"}));
+        EXPECT_EQ(settings.layouts(), (std::vector<std::string> {"fr", "us"}));
+        EXPECT_EQ(settings.layout(), "us");
+        EXPECT_TRUE(settings.setLayout("fr"));
+        EXPECT_TRUE(settings.selectNextLayout());
+        EXPECT_EQ(settings.layout(), "us");
+        EXPECT_TRUE(settings.selectNextLayout());
+        EXPECT_EQ(settings.layout(), "fr");
+        EXPECT_TRUE(settings.setLayouts({"us"}));
+        EXPECT_FALSE(settings.selectNextLayout());
+        EXPECT_EQ(settings.layout(), "us");
+        EXPECT_TRUE(settings.setLayouts({"fr", "us"}));
+        EXPECT_EQ(applied, (std::vector<std::string> {"fr", "us", "fr", "us"}));
+    }
+
+    KeyboardSettings restored(file);
+    EXPECT_EQ(restored.layouts(), (std::vector<std::string> {"fr", "us"}));
+    EXPECT_EQ(restored.layout(), "us");
+}
+
 TEST(KeyboardSettings, ASavedLayoutThatNoLongerAppliesFallsBack)
 {
     TemporaryDirectory directory;
@@ -175,11 +210,14 @@ TEST(KeyboardSettings, DBusPropertiesAndMethods)
     invoke("setRepeatInterval", int32_t(25));
     EXPECT_EQ(invoke("setLayout", std::string("broken")).value<bool>(), false);
     EXPECT_EQ(invoke("setLayout", std::string("fr")).value<bool>(), true);
+    EXPECT_EQ(invoke("setLayouts", std::vector<std::string> {"us", "fr"}).value<bool>(), true);
     EXPECT_EQ(invoke("setShortcutConvention", std::string("pc")).value<bool>(), true);
     EXPECT_EQ(proxy.property<bool>("repeatEnabled"), false);
     EXPECT_EQ(proxy.property<int32_t>("repeatDelay"), 250);
     EXPECT_EQ(proxy.property<int32_t>("repeatInterval"), 25);
     EXPECT_EQ(proxy.property<std::string>("layout"), "fr");
+    EXPECT_EQ(proxy.property<std::vector<std::string>>("layouts"),
+              (std::vector<std::string> {"us", "fr"}));
     EXPECT_EQ(proxy.property<std::string>("shortcutConvention"), "pc");
 }
 

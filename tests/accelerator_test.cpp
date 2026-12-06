@@ -899,6 +899,32 @@ TEST_F(AcceleratorTest, AltTabSwitchesApplicationsInMruOrderOnReleaseAndEscapeCa
     EXPECT_EQ(third, manager.activation()->activeWindow());
 }
 
+TEST_F(AcceleratorTest, AltShiftSwitchesKeyboardLayoutsOnceInEitherOrder)
+{
+    int switches = 0;
+    filter->setKeyboardLayoutSwitcher([&switches] { ++switches; });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    EXPECT_EQ(switches, 1);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+
+    press(KEY_LEFTSHIFT);
+    press(KEY_LEFTALT);
+    EXPECT_EQ(switches, 2);
+    release(KEY_LEFTALT);
+    release(KEY_LEFTSHIFT);
+
+    press(KEY_LEFTCTRL);
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    EXPECT_EQ(switches, 2);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    release(KEY_LEFTCTRL);
+}
+
 TEST_F(AcceleratorTest, ThePcConventionTakesEveryKeyboardAsItIs)
 {
     wm::Window *window = makeWindow(base::Rect(100, 100, 300, 200));

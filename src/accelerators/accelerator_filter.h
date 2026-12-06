@@ -9,6 +9,9 @@
 #ifndef CUTEFISH_ACCELERATORS_ACCELERATOR_FILTER_H_
 #define CUTEFISH_ACCELERATORS_ACCELERATOR_FILTER_H_
 
+#include <functional>
+#include <utility>
+
 #include "accelerators/accelerator.h"
 #include "base/geometry.h"
 #include "base/timer.h"
@@ -47,6 +50,10 @@ public:
     // libinput sends no repeats, so a held repeatable accelerator is performed
     // again at the keyboard's own rate, the way the seat repeats for clients.
     void setKeyRepeatSettings(const input::KeyRepeatSettings &settings);
+    void setKeyboardLayoutSwitcher(std::function<void()> switcher)
+    {
+        m_keyboardLayoutSwitcher = std::move(switcher);
+    }
 
     bool onPointerMotion(input::Timestamp timestamp, const base::PointF &location) override;
     bool onPointerButton(input::Timestamp timestamp, const base::PointF &location,
@@ -78,6 +85,7 @@ private:
     wm::WindowManager *m_windowManager = nullptr;
     wm::WindowCycleController *m_windowCycle = nullptr;
     input::EventSink *m_next = nullptr;
+    std::function<void()> m_keyboardLayoutSwitcher;
 
     input::KeyRepeatSettings m_repeatSettings;
     base::Timer m_repeatTimer;
