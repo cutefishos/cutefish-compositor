@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/settings.h"
 #include "base/signal.h"
@@ -44,6 +45,7 @@ public:
     // "layout" or "layout-variant", e.g. "de-neo"; the xkb default when the
     // user never picked one.
     std::string layout() const;
+    const std::vector<std::string> &layouts() const { return m_layouts; }
 
     ShortcutConvention shortcutConvention() const { return m_shortcutConvention; }
 
@@ -55,6 +57,8 @@ public:
     void setRepeatInterval(int milliseconds);
     // An empty name goes back to the default.
     bool setLayout(const std::string &name);
+    bool setLayouts(const std::vector<std::string> &layouts);
+    bool selectNextLayout();
     // False for a name that is not a convention.
     bool setShortcutConvention(const std::string &name);
 
@@ -62,6 +66,7 @@ public:
     base::Signal<> repeatDelayChanged;
     base::Signal<> repeatIntervalChanged;
     base::Signal<> layoutChanged;
+    base::Signal<> layoutsChanged;
     base::Signal<> shortcutConventionChanged;
 
 private:
@@ -76,6 +81,7 @@ private:
     int m_repeatDelay = 0;
     int m_repeatInterval = 0;
     std::string m_layout;
+    std::vector<std::string> m_layouts;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
     std::unique_ptr<DBusExport> m_object;
 };

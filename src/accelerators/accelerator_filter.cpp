@@ -10,6 +10,7 @@
 
 #include <string>
 
+#include <xkbcommon/xkbcommon-keysyms.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include "accelerators/accelerator_controller.h"
@@ -200,6 +201,14 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
         else if (m_windowCycle->onKey(accelerator.keysym(), pressed))
             return true;
     }
+
+    const bool layoutModifier = accelerator.keysym() == XKB_KEY_Shift_L
+            || accelerator.keysym() == XKB_KEY_Shift_R
+            || accelerator.keysym() == XKB_KEY_Alt_L
+            || accelerator.keysym() == XKB_KEY_Alt_R;
+    if (pressed && layoutModifier && accelerator.modifiers() == (AltDown | ShiftDown)
+        && m_keyboardLayoutSwitcher && (!seat || !seat->shortcutsInhibition()->isActive()))
+        m_keyboardLayoutSwitcher();
 
     if (processAccelerator(accelerator)) {
         if (m_windowCycle && m_windowCycle->isCycling())

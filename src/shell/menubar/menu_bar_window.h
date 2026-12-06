@@ -18,6 +18,10 @@
 #include "shell/menubar/menu_bar_app_menus.h"
 #include "shell/menubar/menu_bar_panels.h"
 
+namespace cutefish::input {
+class KeyboardSettings;
+}
+
 namespace cutefish::ui {
 class Menu;
 }
@@ -40,7 +44,8 @@ class MenuBarWindow : public Component, public BarContext
 public:
     static constexpr int kHeight = 32;
 
-    MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar);
+    MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar,
+                  input::KeyboardSettings *keyboardSettings = nullptr);
     ~MenuBarWindow() override;
 
     MenuBar &menuBar() { return *m_menuBar; }
@@ -91,9 +96,11 @@ private:
     void updateLook();
     void updateIndicators();
     void updateBattery();
+    void updateKeyboardLayout();
     void layoutRow();
     void armClock();
     void toggleControlMenu(StatusIcon *icon, MenuBar::Control control);
+    void toggleKeyboardMenu();
     void closeControlMenu();
     MenuBarPanels *panelsFor(MenuBarPanels::Panel panel) const;
     BarItem *itemFor(MenuBarPanels::Panel panel) const;
@@ -104,6 +111,7 @@ private:
 
     Shell *m_shell;
     std::unique_ptr<MenuBar> m_menuBar;
+    input::KeyboardSettings *m_keyboardSettings;
     std::unique_ptr<MenuBarBackdrop> m_backdrop;
     Wallpaper *m_wallpaper = nullptr;
     std::unique_ptr<DeviceUsage> m_deviceUsage;
@@ -121,10 +129,13 @@ private:
     StatusIcon *m_bluetooth = nullptr;
     StatusIcon *m_network = nullptr;
     StatusIcon *m_battery = nullptr;
+    StatusIcon *m_keyboardLayout = nullptr;
     StatusIcon *m_control = nullptr;
     ClockItem *m_clock = nullptr;
     std::unique_ptr<ui::Menu> m_controlMenu;
     StatusIcon *m_controlMenuIcon = nullptr;
+    std::unique_ptr<ui::Menu> m_keyboardMenu;
+    StatusIcon *m_keyboardMenuIcon = nullptr;
     std::vector<MenuBarPanels *> m_panels;
     std::vector<base::Subscription> m_panelSubscriptions;
     MenuBarIndicators *m_indicators = nullptr;
@@ -138,6 +149,7 @@ private:
     // In window coordinates; empty for none.
     ui::RectF m_blurPlate;
     std::vector<base::Subscription> m_subscriptions;
+    std::vector<base::Subscription> m_keyboardSubscriptions;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 

@@ -453,6 +453,8 @@ void CompositorShell::initAccelerators()
     m_acceleratorFilter = std::make_unique<accelerators::AcceleratorFilter>(
             m_acceleratorController.get(), m_seat.xkbTracker(), &m_windowManager,
             m_windowCycle.get(), m_inputManager.eventSink());
+    m_acceleratorFilter->setKeyboardLayoutSwitcher(
+            [this] { m_keyboardSettings.selectNextLayout(); });
     m_acceleratorFilter->setKeyRepeatSettings(m_seat.keyRepeatSettings());
     m_inputManager.setEventSink(m_acceleratorFilter.get());
 
@@ -754,7 +756,8 @@ void CompositorShell::initShell()
             &m_shell->tasks(), preferencesFile("shell"));
     shell::MenuBar *menuBarService = menuBar.get();
     auto *bar = m_shell->addComponent(
-            std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar)));
+            std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar),
+                                                   &m_keyboardSettings));
     bar->setWallpaper(wallpaper);
     if (m_computerControl) {
         bar->setAgentControl(m_computerControl->isActive());
