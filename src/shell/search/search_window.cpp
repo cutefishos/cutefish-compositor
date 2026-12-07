@@ -275,7 +275,7 @@ void SearchWindow::activate(int index)
     }
     if (result.kind == SearchResult::Kind::Setting) {
         if (!result.appId.empty())
-            base::Process::startDetached("cutefish-settings", {"-m", result.appId});
+            m_shell->openSettings({"-m", result.appId});
         return;
     }
     if (!result.path.empty())
