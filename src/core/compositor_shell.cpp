@@ -989,7 +989,7 @@ void CompositorShell::initXwayland()
         options.software = m_options.xwaylandSoftware;
         options.readinessFile = m_options.xwaylandReadyFile;
         options.lazy = true;
-        options.idleExitMs = 10000;
+        options.idleExitMs = 60000;
         m_xwayland->start(options);
     } else {
         m_globals->startInputMethod();
