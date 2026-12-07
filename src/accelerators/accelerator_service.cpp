@@ -118,6 +118,9 @@ bool AcceleratorService::registerService()
                      },
                      base::dbus::ArgumentNames{{"prevent"}, {}});
     object.addMethod("hasCustomAccelerators", [this] { return hasCustomAccelerators(); });
+    object.addMethod("performAction",
+                     [this](const std::string &action) { return performAction(action); },
+                     base::dbus::ArgumentNames{{"action"}, {"result"}});
     object.addSignal("acceleratorsChanged", "");
     if (!exported->publish("the shortcuts service"))
         return false;
@@ -435,6 +438,12 @@ void AcceleratorService::releasePreventOwner(const std::string &owner)
 bool AcceleratorService::hasCustomAccelerators()
 {
     return m_configuration->hasCustomAccelerators();
+}
+
+bool AcceleratorService::performAction(const std::string &action)
+{
+    const auto id = acceleratorActionFromName(action);
+    return id && m_controller->performActionWithoutKey(*id);
 }
 
 } // namespace cutefish::accelerators

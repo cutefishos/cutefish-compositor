@@ -491,6 +491,21 @@ TEST_F(AcceleratorTest, ServiceValidatesConfirmsAndReportsConflicts)
     EXPECT_FALSE(service.hasCustomAccelerators());
 }
 
+TEST_F(AcceleratorTest, ServicePerformsAnActionByName)
+{
+    AcceleratorService service(configuration.get(), controller.get(), seat.xkbTracker());
+    makeWindow(base::Rect(100, 100, 300, 200));
+
+    EXPECT_FALSE(service.performAction("no-such"));
+    EXPECT_TRUE(service.performAction("toggle-show-desktop"));
+    EXPECT_TRUE(manager.showDesktop()->isActive());
+
+    ASSERT_TRUE(session.requestLock());
+    session.notifyFramePresented();
+    EXPECT_FALSE(service.performAction("toggle-show-desktop"));
+    EXPECT_TRUE(manager.showDesktop()->isActive());
+}
+
 TEST_F(AcceleratorTest, PositionalLayoutsPinPunctuationAndStoreTheUsKey)
 {
     if (!seat.xkbTracker()->updateKeyboardLayout("de"))

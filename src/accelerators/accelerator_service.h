@@ -68,6 +68,10 @@ public:
 
     bool hasCustomAccelerators();
 
+    // Runs `action` as its keys would, under the same restrictions; false when the
+    // action is unknown or cannot run now.
+    bool performAction(const std::string &action);
+
     base::Signal<> acceleratorsChanged;
 
 private:
