@@ -54,6 +54,10 @@ public:
         // Publish the display at once, but start Xwayland only when the first
         // X11 client connects to it.
         bool lazy = false;
+        // A lazy server stops once no X11 client but background ones has been
+        // connected for about this long, and starts again for the next. Zero
+        // keeps it running.
+        int idleExitMs = 0;
     };
 
     XwaylandServer(wl_display*, wayland::PrivilegedClients*, wm::WindowManager*);
@@ -85,6 +89,10 @@ public:
     std::function<void()> ready;
     std::function<void()> started;
     std::function<void(const std::string&)> failure;
+    // An idle lazy server is about to stop; started follows when it runs again.
+    std::function<void()> stopping;
+    // Whether an X11 client of this process leaves a lazy server idle.
+    std::function<bool(pid_t)> backgroundClient;
 
 private:
     bool launch();
@@ -107,6 +115,8 @@ private:
     // - display, Xauthority and readiness file - for a restart to reuse.
     void teardown(bool keepSession);
     bool mayRestart();
+    void checkIdle();
+    void stopIdle();
     void applyScale();
     // X11 cursor images come at the theme size Xcursor.size names, which
     // shows at the compositor's own cursor size only at this scale.
@@ -127,6 +137,9 @@ private:
     int m_pidWatch = 0;
     base::Timer m_timeout;
     base::Timer m_deferredFailure;
+    base::Timer m_idleCheck;
+    base::Timer m_idleStop;
+    int m_idleReplies = 0;
     std::string m_deferredError;
     Options m_options;
     std::deque<int64_t> m_restarts;

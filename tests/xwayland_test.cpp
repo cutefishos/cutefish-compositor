@@ -1383,6 +1383,63 @@ TEST_F(XwaylandTest, OnDemandServerStartsForTheFirstClient)
     EXPECT_FALSE(std::filesystem::exists(runtime.path() + "/ready.json"));
 }
 
+TEST_F(XwaylandTest, IdleOnDemandServerStopsUntilTheNextClient)
+{
+    if (!std::filesystem::exists("/usr/bin/Xwayland"))
+        GTEST_SKIP() << "system Xwayland unavailable";
+    xwayland::XwaylandServer::Options options;
+    options.software = true;
+    options.lazy = true;
+    options.idleExitMs = 400;
+    int started = 0, stopping = 0;
+    xwayland->started = [&] {
+        ++started;
+    };
+    xwayland->stopping = [&] {
+        ++stopping;
+    };
+    ASSERT_TRUE(xwayland->start(options)) << xwayland->error();
+    const std::string display = xwayland->display();
+    const std::string socket = "/tmp/.X11-unix/X" + display.substr(1);
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    const auto connect = [&] {
+        return xcb_connect(display.c_str(), nullptr);
+    };
+
+    auto *c = xcbReply(connect);
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    EXPECT_TRUE(xwayland->isReady());
+    EXPECT_EQ(started, 1);
+    test::runFor(std::chrono::milliseconds(1500));
+    EXPECT_GT(xwayland->processId(), 0);
+    EXPECT_EQ(stopping, 0);
+    xcb_disconnect(c);
+    ASSERT_TRUE(until([&] {
+        return xwayland->processId() == 0;
+    }));
+    EXPECT_EQ(stopping, 1);
+    EXPECT_FALSE(xwayland->isReady());
+    EXPECT_TRUE(xwayland->error().empty());
+    EXPECT_EQ(xwayland->display(), display);
+    EXPECT_TRUE(std::filesystem::exists(socket));
+
+    // A background client does not keep it running.
+    xwayland->backgroundClient = [](pid_t pid) {
+        return pid == getpid();
+    };
+    c = xcbReply(connect);
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    EXPECT_EQ(started, 2);
+    ASSERT_TRUE(until([&] {
+        return xwayland->processId() == 0;
+    }));
+    EXPECT_EQ(stopping, 2);
+    EXPECT_TRUE(xwayland->error().empty());
+    xcb_disconnect(c);
+    xwayland->stop();
+    EXPECT_FALSE(std::filesystem::exists(socket));
+}
+
 TEST_F(XwaylandTest, NetWmSyncRequestHoldsResizesForTheClientCounter)
 {
     ASSERT_TRUE(start()) << xwayland->error();

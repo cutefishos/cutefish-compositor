@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 #include "base/elapsed_timer.h"
@@ -48,6 +49,9 @@ public:
     bool isInputMethod(const wl_client *client) const { return client && client == m_client; }
 
     bool isRunning() const { return m_client; }
+
+    // Zero while no input method runs.
+    pid_t processId() const;
 
     base::Signal<> runningChanged;
 

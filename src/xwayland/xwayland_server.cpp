@@ -4,6 +4,7 @@
 
 #include "xwayland_server.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -81,6 +82,8 @@ XwaylandServer::XwaylandServer(wl_display* display, wayland::PrivilegedClients* 
     , m_loop(*core::mainLoop())
     , m_timeout(&m_loop)
     , m_deferredFailure(&m_loop)
+    , m_idleCheck(&m_loop)
+    , m_idleStop(&m_loop)
 {
     m_timeout.setSingleShot(true);
     m_timeout.onTimeout = [this] {
@@ -92,6 +95,14 @@ XwaylandServer::XwaylandServer(wl_display* display, wayland::PrivilegedClients* 
     m_deferredFailure.setSingleShot(true);
     m_deferredFailure.onTimeout = [this] {
         fail(std::exchange(m_deferredError, {}));
+    };
+    m_idleCheck.onTimeout = [this] {
+        checkIdle();
+    };
+    // Stopped from the loop, never from inside a callback of the XWM it destroys.
+    m_idleStop.setSingleShot(true);
+    m_idleStop.onTimeout = [this] {
+        stopIdle();
     };
 }
 
@@ -551,6 +562,34 @@ void XwaylandServer::publish()
         ready();
     if (started)
         started();
+    if (m_options.lazy && m_options.idleExitMs > 0) {
+        m_idleReplies = 0;
+        m_idleCheck.start(std::chrono::milliseconds(m_options.idleExitMs / 2));
+    }
+}
+
+void XwaylandServer::checkIdle()
+{
+    if (!m_xwm)
+        return;
+    m_xwm->clients([this](const std::vector<int64_t>& pids) {
+        const bool busy = std::ranges::any_of(pids, [this](int64_t pid) {
+            return pid <= 0 || !backgroundClient || !backgroundClient(pid_t(pid));
+        });
+        m_idleReplies = busy ? 0 : m_idleReplies + 1;
+        // Decided on this reply: Xwayland accepts new clients itself while it runs.
+        if (m_idleReplies >= 2)
+            m_idleStop.start(std::chrono::nanoseconds(0));
+    });
+}
+
+void XwaylandServer::stopIdle()
+{
+    CF_INFO(logs()) << "Xwayland idle: stopping until the next X11 client";
+    if (stopping)
+        stopping();
+    teardown(true);
+    arm();
 }
 
 void XwaylandServer::deferFailure(const std::string& error)
@@ -674,6 +713,8 @@ void XwaylandServer::teardown(bool keepSession)
     m_stopping = true;
     m_timeout.stop();
     m_deferredFailure.stop();
+    m_idleCheck.stop();
+    m_idleStop.stop();
     m_deferredError.clear();
     m_ready = m_xwmReady = false;
     if (m_readWatch)

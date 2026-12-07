@@ -83,6 +83,11 @@ void InputMethodLauncher::setCommand(const std::vector<std::string> &command)
     start();
 }
 
+pid_t InputMethodLauncher::processId() const
+{
+    return m_process ? m_process->pid() : 0;
+}
+
 void InputMethodLauncher::restart()
 {
     if (m_command.empty())

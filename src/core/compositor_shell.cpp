@@ -962,6 +962,14 @@ void CompositorShell::initXwayland()
     m_xwayland->failure = [this](const std::string &) {
         m_globals->startInputMethod();
     };
+    // The input method exits when its X11 display goes, and would start Xwayland again.
+    m_xwayland->stopping = [this] {
+        m_globals->setInputMethodX11Display({}, {});
+    };
+    m_xwayland->backgroundClient = [this](pid_t pid) {
+        auto *launcher = m_globals->inputMethodLauncher();
+        return launcher && pid == launcher->processId();
+    };
     m_xwayland->setCursorTheme(m_cursor.theme(), m_cursor.size());
     m_cursor.themeChanged = [this] {
         if (m_xwayland)
@@ -981,6 +989,7 @@ void CompositorShell::initXwayland()
         options.software = m_options.xwaylandSoftware;
         options.readinessFile = m_options.xwaylandReadyFile;
         options.lazy = true;
+        options.idleExitMs = 10000;
         m_xwayland->start(options);
     } else {
         m_globals->startInputMethod();

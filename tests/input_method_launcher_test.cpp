@@ -75,6 +75,13 @@ TEST(InputMethodLauncher, OnlyTheLaunchedConnectionIsTheInputMethod)
         return lines(h.log).size() == 1;
     }));
     EXPECT_EQ(Lines({"ime"}), lines(h.log));
+    // The launched process, not the end of the socket pair the compositor made.
+    const pid_t pid = h.launcher.processId();
+    ASSERT_GT(pid, 0);
+    const std::optional<std::string> commandLine =
+            base::file::read("/proc/" + std::to_string(pid) + "/cmdline");
+    ASSERT_TRUE(commandLine);
+    EXPECT_TRUE(commandLine->starts_with(CUTEFISH_LAUNCHED_CLIENT)) << *commandLine;
 
     auto &app = h.addClient();
     EXPECT_FALSE(h.launcher.isInputMethod(app.serverClient));
@@ -93,6 +100,7 @@ TEST(InputMethodLauncher, OnlyTheLaunchedConnectionIsTheInputMethod)
 
     h.launcher.setCommand({});
     EXPECT_FALSE(h.launcher.isRunning());
+    EXPECT_EQ(h.launcher.processId(), 0);
     EXPECT_EQ(2, running);
 }
 

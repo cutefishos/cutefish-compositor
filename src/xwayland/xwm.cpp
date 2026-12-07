@@ -183,6 +183,7 @@ constexpr int kSyncTimeoutMs = 1000;
 xcb_extension_t resExtension = {"X-Resource", 0};
 constexpr uint8_t kResQueryVersion = 0;
 constexpr uint8_t kResQueryClientIds = 4;
+constexpr uint32_t kResClientXid = 1;
 constexpr uint32_t kResLocalClientPid = 2;
 
 unsigned sendResRequest(xcb_connection_t *connection, uint8_t opcode, void *request,
@@ -217,6 +218,18 @@ unsigned queryClientPid(xcb_connection_t *connection, uint32_t window)
     return sendResRequest(connection, kResQueryClientIds, &request, sizeof(request));
 }
 
+unsigned queryClients(xcb_connection_t *connection)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t specCount;
+        uint32_t xidClient, xidMask;
+        uint32_t pidClient, pidMask;
+    } request {0, 0, 0, 2, 0, kResClientXid, 0, kResLocalClientPid};
+    return sendResRequest(connection, kResQueryClientIds, &request, sizeof(request));
+}
+
 // Whether WM_CLIENT_MACHINE names this machine. Unset counts as local: the
 // socket is. Toolkits write gethostname().
 bool runsOnThisMachine(const std::string &machine)
@@ -237,8 +250,9 @@ std::string lowerLatin1ToUtf8(std::string latin1)
     return base::strings::latin1ToUtf8(latin1);
 }
 
-// The pid in a QueryClientIds reply, or zero when it has none.
-int64_t clientPidFromReply(const void *reply)
+// Every client in a QueryClientIds reply, by its resource base, with its pid
+// or zero.
+std::map<uint32_t, int64_t> clientPidsFromReply(const void *reply)
 {
     const auto *bytes = static_cast<const uint8_t *>(reply);
     uint32_t words = 0, count = 0;
@@ -246,21 +260,31 @@ int64_t clientPidFromReply(const void *reply)
     memcpy(&count, bytes + 8, 4);
     const size_t end = 32 + size_t(words) * 4;
     size_t offset = 32;
+    std::map<uint32_t, int64_t> clients;
     for (uint32_t i = 0; i < count && offset + 12 <= end; ++i) {
-        uint32_t mask = 0, length = 0;
+        uint32_t client = 0, mask = 0, length = 0;
+        memcpy(&client, bytes + offset, 4);
         memcpy(&mask, bytes + offset + 4, 4);
         memcpy(&length, bytes + offset + 8, 4);
         offset += 12;
         if (length > end - offset)
             break;
+        int64_t &pid = clients[client];
         if (mask == kResLocalClientPid && length == 4) {
-            uint32_t pid = 0;
-            memcpy(&pid, bytes + offset, 4);
-            return pid;
+            uint32_t value = 0;
+            memcpy(&value, bytes + offset, 4);
+            pid = value;
         }
         offset += length;
     }
-    return 0;
+    return clients;
+}
+
+// The pid in a QueryClientIds reply about one client, or zero when it has none.
+int64_t clientPidFromReply(const void *reply)
+{
+    const auto clients = clientPidsFromReply(reply);
+    return clients.empty() ? 0 : clients.begin()->second;
 }
 
 } // namespace
@@ -905,6 +929,24 @@ void Xwm::after(std::chrono::milliseconds delay, std::function<void()> task)
         run();
     };
     raw->start(delay);
+}
+
+void Xwm::clients(std::function<void(const std::vector<int64_t> &)> done)
+{
+    if (!m_connection || !m_clientPids)
+        return;
+    const uint32_t own = xcb_get_setup(m_connection)->resource_id_base;
+    reply(queryClients(m_connection), [own, done = std::move(done)](void *p) {
+        if (!p)
+            return;
+        std::vector<int64_t> pids;
+        for (const auto &[client, pid] : clientPidsFromReply(p)) {
+            // Base zero is the server's own client.
+            if (client != own && client != 0)
+                pids.push_back(pid);
+        }
+        done(pids);
+    });
 }
 
 void Xwm::setup()
