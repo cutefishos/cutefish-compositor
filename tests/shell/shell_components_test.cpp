@@ -41,6 +41,7 @@
 #include "temporary_directory.h"
 #include "ui/drag.h"
 #include "ui/embedded_window.h"
+#include "ui/icon.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
 #include "wm/window.h"
@@ -383,6 +384,36 @@ TEST_F(ShellComponentsTest, TheOsdAndTheDockServeTheirNames)
     EXPECT_TRUE(test::runUntil([dockService] {
         return dockService->settings().style() == shell::DockSettings::Docked;
     }));
+}
+
+TEST_F(ShellComponentsTest, TheDockDrawsAFallbackForAnUnknownRunningAppIcon)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    const std::string appId = "dock_missing_icon_5e0600";
+    ASSERT_TRUE(ui::themeIconPath(appId).empty());
+
+    shell::TaskWindow task;
+    task.appId = appId;
+    task.title = "App with missing artwork";
+    windows->add(task);
+    ASSERT_TRUE(test::runUntil([&] {
+        return dock->applicationIcon(appId) && !dock->applicationPresentation()->isRunning();
+    }));
+    frame();
+
+    const ui::Bitmap tile = dock->applicationIcon(appId)->grab(1);
+    ASSERT_FALSE(tile.isNull());
+    bool hasGreenPrompt = false;
+    for (int y = 0; y < tile.height() && !hasGreenPrompt; ++y) {
+        for (int x = 0; x < tile.width(); ++x) {
+            const ui::Color pixel = ui::Color::fromArgb(tile.pixel(x, y));
+            if (pixel.g > pixel.r + 35 && pixel.g > pixel.b + 35) {
+                hasGreenPrompt = true;
+                break;
+            }
+        }
+    }
+    EXPECT_TRUE(hasGreenPrompt);
 }
 
 TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStrip)

@@ -34,6 +34,11 @@ static constexpr double kFallY1 = 0;
 static constexpr double kFallX2 = 0.3;
 static constexpr double kFallY2 = 1;
 
+static std::string dockFallback(DockIcon::Kind kind)
+{
+    return kind == DockIcon::Kind::Trash ? std::string() : shellDataFile("application-fallback.svg");
+}
+
 static double cubicBezier(double x1, double y1, double x2, double y2, double x)
 {
     const auto at = [](double p1, double p2, double t) {
@@ -154,7 +159,7 @@ class DockIcon::ThumbnailMask final : public ui::View
 public:
     ThumbnailMask()
     {
-        m_badge = addChild<FileThemeIcon>(std::string(), 16, shellDataFile("application-fallback.svg"),
+        m_badge = addChild<FileThemeIcon>(std::string(), 16, dockFallback(Kind::Minimized),
                                          ui::Color {0, 0, 0, 255});
         setOpacity(0.5);
         setLayered(true);
@@ -249,9 +254,7 @@ void DockIcon::updateFace()
         if (m_svgFace)
             m_svgFace->setVisible(false);
         if (!m_themeFace)
-            m_themeFace = addChild<FileThemeIcon>(m_iconName, m_iconRect.width,
-                                                 m_kind == Kind::Trash ? std::string()
-                                                                       : shellDataFile("application-fallback.svg"));
+            m_themeFace = addChild<FileThemeIcon>(m_iconName, m_iconRect.width, dockFallback(m_kind));
         m_themeFace->setVisible(m_thumbnail.isNull() && !m_dragHidden);
         m_themeFace->setIconName(m_iconName);
     }
@@ -278,9 +281,7 @@ void DockIcon::updateMask()
         m_svgMask->setTint(ui::Color {0, 0, 0, 255});
         setIconRect(m_iconRect);
     } else if (dimmed && !m_iconIsFile && !m_themeMask) {
-        m_themeMask = addChild<FileThemeIcon>(m_iconName, m_iconRect.width,
-                                             m_kind == Kind::Trash ? std::string()
-                                                                   : shellDataFile("application-fallback.svg"),
+        m_themeMask = addChild<FileThemeIcon>(m_iconName, m_iconRect.width, dockFallback(m_kind),
                                              ui::Color {0, 0, 0, 255});
         setIconRect(m_iconRect);
     }
@@ -331,7 +332,7 @@ void DockIcon::setThumbnail(const ui::Bitmap *thumbnail, double aspect)
     if (!m_thumbnail.isNull() && !m_thumbnailFace)
         m_thumbnailFace = addChild<ThumbnailFace>(this);
     if (!m_thumbnail.isNull() && !m_badge)
-        m_badge = addChild<FileThemeIcon>(m_iconName, 16, shellDataFile("application-fallback.svg"));
+        m_badge = addChild<FileThemeIcon>(m_iconName, 16, dockFallback(m_kind));
     if (m_thumbnailFace)
         m_thumbnailFace->requestPaint();
     updateFace();

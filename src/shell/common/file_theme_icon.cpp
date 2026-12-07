@@ -17,6 +17,7 @@ namespace {
 
 struct FileIcons
 {
+    std::size_t generation = 0;
     std::set<std::string> loaded;
     std::map<std::string, std::vector<std::function<void()>>> loading;
 };
@@ -74,6 +75,14 @@ FileThemeIcon::FileThemeIcon(std::string name, double size, std::string fallback
 
 FileThemeIcon::~FileThemeIcon() = default;
 
+void FileThemeIcon::reloadThemeIcons()
+{
+    ui::reloadThemeIcons();
+    FileIcons &icons = fileIcons();
+    ++icons.generation;
+    icons.loaded.clear();
+}
+
 void FileThemeIcon::preload(std::vector<std::string> names, int size, double scale, std::function<void()> done)
 {
     std::vector<std::string> themed;
@@ -106,11 +115,25 @@ void FileThemeIcon::paint(ui::Painter &painter)
         if (!alive.expired())
             requestPaint();
     });
-    if (ready && (m_fallback.empty() || (!iconName().empty() && !ui::themeIconBitmap(iconName(), size, scale).isNull()))) {
-        ui::ThemeIcon::paint(painter);
-    } else if (!m_fallback.empty()) {
-        painter.drawSvg(m_fallback, localRect(), m_tint);
+    if (m_fallback.empty()) {
+        if (ready)
+            ui::ThemeIcon::paint(painter);
+        return;
     }
+    if (ready && !iconName().empty()) {
+        const std::string &theme = ui::Theme::current().iconTheme;
+        const std::size_t generation = fileIcons().generation;
+        if (!m_iconCheck || m_iconCheck->name != iconName() || m_iconCheck->theme != theme
+                || m_iconCheck->size != size || m_iconCheck->scale != scale || m_iconCheck->generation != generation) {
+            m_iconCheck = IconCheck {iconName(), theme, size, scale, generation,
+                                     !ui::themeIconBitmap(iconName(), size, scale).isNull()};
+        }
+        if (m_iconCheck->available) {
+            ui::ThemeIcon::paint(painter);
+            return;
+        }
+    }
+    painter.drawSvg(m_fallback, localRect(), m_tint);
 }
 
 } // namespace cutefish::shell

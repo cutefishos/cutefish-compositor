@@ -24,6 +24,7 @@ public:
                            std::optional<ui::Color> tint = std::nullopt);
     ~FileThemeIcon() override;
 
+    static void reloadThemeIcons();
     static void preload(std::vector<std::string> names, int size, double scale, std::function<void()> done = {});
     // When false, `ready` runs here once the icon is in the cache.
     static bool isReady(const std::string &name, int size, double scale, std::function<void()> ready);
@@ -32,7 +33,18 @@ protected:
     void paint(ui::Painter &painter) override;
 
 private:
+    struct IconCheck
+    {
+        std::string name;
+        std::string theme;
+        int size;
+        double scale;
+        std::size_t generation;
+        bool available;
+    };
+
     std::string m_fallback;
+    std::optional<IconCheck> m_iconCheck;
     std::optional<ui::Color> m_tint;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
