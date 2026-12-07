@@ -26,6 +26,7 @@
 #include <xcb/sync.h>
 #include <xcb/xcb.h>
 #include <xcb/xfixes.h>
+#include <xdg-output-unstable-v1-client-protocol.h>
 #include <xwayland-shell-v1-client-protocol.h>
 
 #include "base/auto_reset.h"
@@ -39,6 +40,7 @@
 #include "compositor/surface.h"
 #include "decoration/decoration.h"
 #include "decoration/decoration_theme.h"
+#include "display/display_manager.h"
 #include "egl_test_util.h"
 #include "input/hit_test.h"
 #include "input/input_manager.h"
@@ -168,6 +170,55 @@ protected:
                 && xwayland->isReady();
     }
 
+    // DP-1 at `left`, beside HDMI-A-1 at 0,0, as DisplayRuntime would publish it.
+    void placeDisplays(uint64_t revision, base::Point left, bool leftPrimary)
+    {
+        auto physical = [](const char *name) {
+            display::DisplaySnapshot snapshot;
+            snapshot.sessionId = display::DisplayId(name);
+            snapshot.persistentKey = std::string("edid-") + name;
+            snapshot.portKey = std::string("port-") + name;
+            snapshot.connectorName = name;
+            snapshot.devicePath = "/dev/dri/card0";
+            snapshot.physicalSizeMm = {530, 300};
+            snapshot.modes = {{{1920, 1080}, 60000, 148500, 2200, 1125, 0, "1920x1080", true}};
+            snapshot.currentMode = snapshot.modes.front();
+            return snapshot;
+        };
+        auto logical = [](const char *name, base::Point position, bool primary) {
+            const base::Rect bounds(position, base::Size(1920, 1080));
+            return display::LogicalDisplay {
+                    display::DisplayId(name), {display::DisplayId(name)}, name, bounds, bounds, {},
+                    display::DisplayRotation::Normal, primary};
+        };
+        if (!rightGlobal) {
+            ASSERT_TRUE(displays.installHardware(
+                    {"instance", "seat0", 1, {physical("DP-1"), physical("HDMI-A-1")}}));
+            rightOutput.name = "HDMI-A-1";
+            rightOutput.pixelSize = base::Size(1920, 1080);
+            rightGlobal = wayland::createOutputGlobal(server->display(), &rightOutput);
+            ASSERT_TRUE(rightGlobal);
+        }
+        const display::DisplayId dp("DP-1"), hdmi("HDMI-A-1");
+        ASSERT_TRUE(displays.installApplied(
+                {"instance",
+                 1,
+                 revision,
+                 {},
+                 {logical("DP-1", left, leftPrimary), logical("HDMI-A-1", {}, !leftPrimary)},
+                 {left.x() < 0 ? display::DisplayPlacement {dp, hdmi, display::LayoutEdge::Left, 0}
+                               : display::DisplayPlacement {hdmi, dp, display::LayoutEdge::Left,
+                                                            0}}}));
+        manager->setDisplayManager(&displays);
+        manager->setOutputBounds(displays.desktopBounds());
+        xwayland->setOutputOrigin(displays.desktopBounds().topLeft());
+        output.name = "DP-1";
+        output.position = left;
+        output.pixelSize = base::Size(1920, 1080);
+        wayland::updateOutputGlobal(outputGlobal, &output);
+        wayland::updateOutputGlobal(rightGlobal, &rightOutput);
+    }
+
     int pingTimeoutMs = 5000;
     size_t windowLimit = xwayland::SurfaceAssociation::limit;
     test::TemporaryDirectory runtime;
@@ -176,6 +227,9 @@ protected:
     decoration::DecorationProvider frames {&theme};
     compositor::Output output;
     wl_global *outputGlobal = nullptr;
+    display::DisplayManager displays;
+    compositor::Output rightOutput;
+    wl_global *rightGlobal = nullptr;
     std::unique_ptr<wayland::Server> server;
     std::unique_ptr<compositor::Compositor> compositor;
     std::unique_ptr<input::Seat> seat;
@@ -689,6 +743,168 @@ TEST_F(XwaylandTest, ScaledX11ClientsDrawAtDeviceResolution)
         return resources().find("Xft.dpi:\t96") != std::string::npos;
     }));
     EXPECT_EQ(setting(xsettings(), "Gdk/WindowScalingFactor"), 1);
+}
+
+TEST_F(XwaylandTest, OutputsLeftOfThePrimaryStayOnTheX11Screen)
+{
+    placeDisplays(1, {-1920, 0}, false);
+
+    int sockets[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
+    ASSERT_TRUE(wl_client_create(server->display(), sockets[0]));
+    auto *native = wl_display_connect_to_fd(sockets[1]);
+    ASSERT_TRUE(native);
+    struct Outputs {
+        zxdg_output_manager_v1 *manager = nullptr;
+        std::vector<wl_output *> outputs;
+        std::vector<zxdg_output_v1 *> extensions;
+        std::map<std::string, base::Point> positions;
+        std::map<zxdg_output_v1 *, base::Point> pending;
+    } outputs;
+    static const zxdg_output_v1_listener xdgListener = {
+            [](void *data, zxdg_output_v1 *o, int32_t x, int32_t y) {
+                static_cast<Outputs *>(data)->pending[o] = base::Point(x, y);
+            },
+            [](void *, zxdg_output_v1 *, int32_t, int32_t) {},
+            [](void *, zxdg_output_v1 *) {},
+            [](void *data, zxdg_output_v1 *o, const char *name) {
+                auto *self = static_cast<Outputs *>(data);
+                self->positions[name] = self->pending[o];
+            },
+            [](void *, zxdg_output_v1 *, const char *) {}};
+    static const wl_registry_listener registryListener = {
+            [](void *data, wl_registry *registry, uint32_t name, const char *interface,
+               uint32_t) {
+                auto *self = static_cast<Outputs *>(data);
+                if (strcmp(interface, wl_output_interface.name) == 0)
+                    self->outputs.push_back(static_cast<wl_output *>(
+                            wl_registry_bind(registry, name, &wl_output_interface, 3)));
+                else if (strcmp(interface, zxdg_output_manager_v1_interface.name) == 0)
+                    self->manager = static_cast<zxdg_output_manager_v1 *>(wl_registry_bind(
+                            registry, name, &zxdg_output_manager_v1_interface, 3));
+            },
+            [](void *, wl_registry *, uint32_t) {}};
+    auto *registry = wl_display_get_registry(native);
+    wl_registry_add_listener(registry, &registryListener, &outputs);
+    auto roundtrip = [&] {
+        return xcbReply([&] {
+            return wl_display_roundtrip(native);
+        });
+    };
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_TRUE(outputs.manager);
+    for (auto *out : outputs.outputs) {
+        outputs.extensions.push_back(zxdg_output_manager_v1_get_xdg_output(outputs.manager, out));
+        zxdg_output_v1_add_listener(outputs.extensions.back(), &xdgListener, &outputs);
+    }
+    ASSERT_GE(roundtrip(), 0);
+    // Only Xwayland's outputs move.
+    EXPECT_EQ(outputs.positions["DP-1"], base::Point(-1920, 0));
+    EXPECT_EQ(outputs.positions["HDMI-A-1"], base::Point(0, 0));
+    for (auto *extension : outputs.extensions)
+        zxdg_output_v1_destroy(extension);
+    zxdg_output_manager_v1_destroy(outputs.manager);
+    for (auto *out : outputs.outputs)
+        wl_output_destroy(out);
+    wl_registry_destroy(registry);
+    wl_display_disconnect(native);
+
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    auto geometry = [&](xcb_window_t window) {
+        auto *r = xcbReply([&] {
+            return xcb_get_geometry_reply(c, xcb_get_geometry(c, window), nullptr);
+        });
+        const base::Rect rect = r ? base::Rect(r->x, r->y, r->width, r->height) : base::Rect();
+        free(r);
+        return rect;
+    };
+    // Issue 120: the screen ended at the primary's right edge, clamping the pointer to it.
+    ASSERT_TRUE(until([&] {
+        return geometry(screen->root).size() == base::Size(3840, 1080);
+    }));
+
+    const auto id = xcb_generate_id(c);
+    const uint32_t values[] = {screen->white_pixel, XCB_EVENT_MASK_BUTTON_PRESS};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, id, screen->root, 0, 0, 400, 300, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_map_window(c, id);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1;
+    }));
+    auto *window = manager->windows()[0];
+    window->setBounds(base::Rect(300, 200, 400, 300));
+    auto inX = [&] {
+        return window->contentBounds().topLeft() - displays.desktopBounds().topLeft();
+    };
+    ASSERT_TRUE(until([&] {
+        return geometry(id).topLeft() == inX();
+    }));
+    EXPECT_EQ(inX(), window->contentBounds().topLeft() + base::Point(1920, 0));
+
+    auto click = [&](const base::Point &offset) {
+        const base::Point at = window->contentBounds().topLeft() + offset;
+        const auto now = std::chrono::steady_clock::now();
+        seat->onPointerMotion(now, base::PointF(at));
+        seat->onPointerButton(now, base::PointF(at), BTN_LEFT, true);
+        seat->onPointerButton(now, base::PointF(at), BTN_LEFT, false);
+        std::optional<std::pair<base::Point, base::Point>> press;
+        EXPECT_TRUE(until([&] {
+            while (auto *e = xcb_poll_for_event(c)) {
+                if ((e->response_type & 0x7f) == XCB_BUTTON_PRESS) {
+                    auto *p = reinterpret_cast<xcb_button_press_event_t *>(e);
+                    press = {{p->event_x, p->event_y}, {p->root_x, p->root_y}};
+                }
+                free(e);
+            }
+            return press.has_value();
+        }));
+        return press.value_or(std::pair<base::Point, base::Point>());
+    };
+    const auto press = click({100, 80});
+    EXPECT_EQ(press.first, base::Point(100, 80));
+    EXPECT_EQ(press.second, inX() + base::Point(100, 80));
+    auto *pointer = xcbReply([&] {
+        return xcb_query_pointer_reply(c, xcb_query_pointer(c, screen->root), nullptr);
+    });
+    ASSERT_TRUE(pointer);
+    EXPECT_EQ(pointer->child, id);
+    EXPECT_EQ(base::Point(pointer->root_x, pointer->root_y), inX() + base::Point(100, 80));
+    free(pointer);
+
+    const base::Point scaled = (base::PointF(inX()) * 1.5).toPoint();
+    xwayland->setScale(1.5);
+    wayland::updateOutputGlobal(outputGlobal, &output);
+    wayland::updateOutputGlobal(rightGlobal, &rightOutput);
+    EXPECT_TRUE(until([&] {
+        return geometry(screen->root).size() == base::Size(5760, 1620);
+    }));
+    EXPECT_TRUE(until([&] {
+        return geometry(id).topLeft() == scaled;
+    }));
+    xwayland->setScale(1);
+    wayland::updateOutputGlobal(outputGlobal, &output);
+    wayland::updateOutputGlobal(rightGlobal, &rightOutput);
+
+    // DP-1 moves right of the primary: the desktop's top-left becomes 0,0 and the window,
+    // still where it was, moves in X11.
+    placeDisplays(2, {1920, 0}, false);
+    ASSERT_TRUE(until([&] {
+        return geometry(id).topLeft() == window->contentBounds().topLeft();
+    }));
+    const auto moved = click({60, 40});
+    EXPECT_EQ(moved.first, base::Point(60, 40));
+    EXPECT_EQ(moved.second, window->contentBounds().topLeft() + base::Point(60, 40));
 }
 
 TEST_F(XwaylandTest, WindowProcessIsTheLocalClientBehindTheConnection)

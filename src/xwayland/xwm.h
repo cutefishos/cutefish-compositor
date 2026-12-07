@@ -95,6 +95,8 @@ private:
     static constexpr uint32_t kWindowEvents =
             XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_FOCUS_CHANGE;
     void synchronize(X11Window &window);
+    void synchronizeAll();
+    void syncOutputs();
     void roots();
     void focus(X11Window &window, bool active);
     void message(uint32_t window, xcb_atom_t protocol, xcb_timestamp_t time = XCB_CURRENT_TIME);
@@ -159,6 +161,7 @@ private:
     xcb_void_cookie_t m_rootSubscription {};
     xcb_void_cookie_t m_redirection {};
     base::Rect m_lastOutput, m_lastWorkArea;
+    base::Point m_origin;
     double m_scale = 1;
     std::string m_cursorTheme = "default";
     int m_cursorSize = 24;

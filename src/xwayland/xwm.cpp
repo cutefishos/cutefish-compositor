@@ -900,6 +900,11 @@ void Xwm::setScale(double scale)
         return;
     roots();
     publishResources();
+    synchronizeAll();
+}
+
+void Xwm::synchronizeAll()
+{
     for (auto &[id, w] : m_windows) {
         if (w->window) {
             synchronize(*w);
@@ -1122,10 +1127,7 @@ void Xwm::drain()
         free(value);
         free(error);
     }
-    if (m_ready
-        && (m_lastOutput != m_manager->outputBounds()
-            || m_lastWorkArea != m_manager->workAreaFor(nullptr)))
-        roots();
+    syncOutputs();
     // Reply polling, and a flush too, since it reads while it writes, pull
     // events off the fd into XCB's own queue, where the notifier never sees them.
     int queuedBudget = 256;
@@ -1851,6 +1853,21 @@ void Xwm::focus(X11Window &w, bool active)
     synchronize(w);
     roots();
     xcb_flush(m_connection);
+}
+
+void Xwm::syncOutputs()
+{
+    if (!m_ready)
+        return;
+    if (m_lastOutput != m_manager->outputBounds()
+        || m_lastWorkArea != m_manager->workAreaFor(nullptr))
+        roots();
+    // X11 positions are relative to the desktop's top-left.
+    const base::Point origin = m_manager->outputBounds().topLeft();
+    if (origin != m_origin) {
+        m_origin = origin;
+        synchronizeAll();
+    }
 }
 
 void Xwm::roots()

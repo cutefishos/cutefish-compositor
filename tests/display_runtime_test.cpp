@@ -326,6 +326,26 @@ TEST_F(DisplayRuntimeTest, PublicationReportsTheLargestScaleForXwayland)
     EXPECT_DOUBLE_EQ(reported.back(), 1.0);
 }
 
+TEST_F(DisplayRuntimeTest, PublicationReportsTheDesktopOriginForXwayland)
+{
+    std::vector<base::Point> reported;
+    runtime->outputOriginChanged = [&](const base::Point &origin) {
+        reported.push_back(origin);
+    };
+    auto left = request();
+    ASSERT_TRUE(apply(left).succeeded);
+    ASSERT_FALSE(reported.empty());
+    EXPECT_EQ(reported.back(), manager.desktopBounds().topLeft());
+    EXPECT_LT(reported.back().x(), 0);
+    EXPECT_LT(reported.back().y(), 0);
+
+    auto right = request();
+    right.placements = {
+            {right.displays.back().display, right.primary, display::LayoutEdge::Right, 0}};
+    ASSERT_TRUE(apply(right).succeeded);
+    EXPECT_EQ(reported.back(), base::Point(0, 0));
+}
+
 TEST_F(DisplayRuntimeTest, FirstMinimizeResolvesDockAfterDisplayPublication)
 {
     auto *client = window({100, 100, 300, 200});

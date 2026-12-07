@@ -13,6 +13,7 @@
 #include <vector>
 #include <wayland-server-core.h>
 
+#include "base/geometry.h"
 #include "base/timer.h"
 #include "surface_association.h"
 
@@ -69,6 +70,8 @@ public:
 
     // X11 clients get device-resolution coordinates and Xft.dpi, so they draw sharp.
     void setScale(double scale);
+    // X11 has no negative coordinates: Xwayland lays its outputs out from the desktop's top-left.
+    void setOutputOrigin(const base::Point& origin);
 
     void setCursorTheme(const std::string& theme, int size);
 

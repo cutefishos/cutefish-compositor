@@ -1139,6 +1139,8 @@ void DisplayRuntime::publish()
         if (scale > 0)
             maximumScaleChanged(scale);
     }
+    if (outputOriginChanged && !displayManager.applied()->logicalDisplays.empty())
+        outputOriginChanged(displayManager.desktopBounds().topLeft());
     const auto &models = outputModels;
     // The empty baseline between a reprobe and its configuration disables no
     // display, so no global is withdrawn.
