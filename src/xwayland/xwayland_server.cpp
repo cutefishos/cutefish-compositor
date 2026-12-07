@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
@@ -643,9 +644,13 @@ void XwaylandServer::applyCursorScale()
     auto* server = wayland::Server::serverForDisplay(m_display);
     if (!server)
         return;
+    // The compositor's own cursor shows the theme's artwork at the nearest size it has, which
+    // need not be the size asked for, at the scale rounded up.
+    const int density = int(std::ceil(m_scale));
     std::string theme = m_cursorTheme;
-    server->setCursorScale(m_client,
-                           double(x11CursorSize(m_cursorSize, m_scale, theme)) / m_cursorSize);
+    const double shown = double(x11CursorSize(m_cursorSize, density, theme)) / density;
+    theme = m_cursorTheme;
+    server->setCursorScale(m_client, x11CursorSize(m_cursorSize, m_scale, theme) / shown);
 }
 
 void XwaylandServer::applyScale()
