@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,8 @@ namespace cutefish::shell {
 class FileThemeIcon : public ui::ThemeIcon
 {
 public:
-    explicit FileThemeIcon(std::string name = {}, double size = 32);
+    explicit FileThemeIcon(std::string name = {}, double size = 32, std::string fallback = {},
+                           std::optional<ui::Color> tint = std::nullopt);
     ~FileThemeIcon() override;
 
     static void preload(std::vector<std::string> names, int size, double scale, std::function<void()> done = {});
@@ -30,6 +32,8 @@ protected:
     void paint(ui::Painter &painter) override;
 
 private:
+    std::string m_fallback;
+    std::optional<ui::Color> m_tint;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
