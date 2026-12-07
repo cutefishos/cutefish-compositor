@@ -347,9 +347,6 @@ bool XwaylandServer::launch()
     // A restart takes the display the session already exported.
     if (!m_displayName.empty())
         arguments.push_back(m_displayName);
-    // The lock and the sockets are already ours.
-    if (!m_listenFds.empty())
-        arguments.push_back("-nolock");
     for (int fd : m_listenFds) {
         arguments.push_back("-listenfd");
         arguments.push_back(std::to_string(fd));
