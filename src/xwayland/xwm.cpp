@@ -1940,8 +1940,18 @@ void Xwm::event(xcb_generic_event_t *generic)
     }
     if (!type) {
         auto *error = reinterpret_cast<xcb_generic_error_t *>(generic);
-        CF_WARNING(logs()) << "XWM request error" << int(error->error_code)
-                           << int(error->major_code);
+        // A client may destroy its window while requests about it are still
+        // queued; its DestroyNotify follows.
+        if (error->error_code == XCB_WINDOW) {
+            CF_DEBUG(logs()) << "XWM request on a destroyed window: major"
+                             << int(error->major_code) << "minor" << int(error->minor_code)
+                             << "window" << error->resource_id;
+            return;
+        }
+        CF_WARNING(logs()) << "XWM request error" << int(error->error_code) << "major"
+                           << int(error->major_code) << "minor" << int(error->minor_code)
+                           << "sequence" << error->full_sequence << "resource"
+                           << error->resource_id;
         if (!m_ready) {
             m_initializationFailed = true;
             if (initialized)
