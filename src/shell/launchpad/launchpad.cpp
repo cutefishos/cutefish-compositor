@@ -8,6 +8,7 @@
 
 #include "base/logging.h"
 #include "shell/common/task_manager.h"
+#include "shell/common/task_windows.h"
 #include "shell/dock/dock.h"
 
 namespace cutefish::shell {
@@ -35,6 +36,13 @@ Launchpad::Launchpad(base::dbus::Connection *bus, TaskManager &tasks, Applicatio
 
     m_subscriptions.push_back(applicationOpened.connect(
             [this](const std::string &desktopId) { m_applications.clearNewInstalled({desktopId}); }));
+    m_applications.activateRunning = [this](const std::string &appId) {
+        const std::vector<uint64_t> windows = m_tasks.windows(appId);
+        if (windows.empty())
+            return false;
+        m_tasks.taskWindows().activate(windows.back());
+        return true;
+    };
 }
 
 Launchpad::~Launchpad()

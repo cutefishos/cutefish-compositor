@@ -16,6 +16,8 @@
 #include "clipboard/stored_source.h"
 #include "input/seat.h"
 #include "shell/common/app_launcher.h"
+#include "shell/common/task_manager.h"
+#include "shell/common/task_windows.h"
 #include "shell/search/search_view.h"
 #include "shell/shell_data.h"
 #include "shell/shell_window.h"
@@ -262,8 +264,13 @@ void SearchWindow::activate(int index)
         return;
     }
     if (result.kind == SearchResult::Kind::Application) {
-        if (const auto entry = base::ApplicationRegistry::instance().byId(result.appId))
-            m_shell->launcher().launch(*entry);
+        if (const auto entry = base::ApplicationRegistry::instance().byId(result.appId)) {
+            const std::vector<uint64_t> windows = m_shell->tasks().windows(entry->id);
+            if (!windows.empty())
+                m_shell->taskWindows().activate(windows.back());
+            else
+                m_shell->launcher().launch(*entry);
+        }
         return;
     }
     if (result.kind == SearchResult::Kind::Setting) {

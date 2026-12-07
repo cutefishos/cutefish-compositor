@@ -703,10 +703,22 @@ void Seat::deliverKey(Timestamp timestamp, uint32_t evdevCode, bool pressed)
 
 void Seat::tapKeys(Timestamp timestamp, const std::vector<uint32_t> &codes)
 {
+    if (m_wasShutdown)
+        return;
+    // Synthesized shortcuts (e.g. Ctrl+V from clipboard history) must go
+    // straight to the focused client, bypassing input-method key grabs
+    // (fcitx5/ibus) which otherwise drop the modifier or commit a literal "v".
+    const auto sendSynthetic = [this, timestamp](uint32_t code, bool pressed) {
+        const KeyboardModifiers before = m_clientXkbTracker->modifiers();
+        m_clientXkbTracker->updateKey(code, pressed);
+        dispatchKeyToClients(timestamp, code, pressed);
+        if (m_clientXkbTracker->modifiers() != before)
+            notifyKeyboardModifiers();
+    };
     for (uint32_t code : codes)
-        deliverKey(timestamp, code, true);
+        sendSynthetic(code, true);
     for (auto it = codes.rbegin(); it != codes.rend(); ++it)
-        deliverKey(timestamp, *it, false);
+        sendSynthetic(*it, false);
 }
 
 void Seat::dispatchKeyToClients(Timestamp timestamp, uint32_t evdevCode, bool pressed)

@@ -13,6 +13,7 @@
 #include "shell/common/app_launcher.h"
 #include "shell/common/file_thread.h"
 #include "shell/common/task_manager.h"
+#include "shell/common/task_windows.h"
 #include "shell/notification/notification_settings.h"
 
 namespace cutefish::shell {
@@ -128,6 +129,7 @@ bool NotificationServer::registerService()
             [] { return std::tuple<std::string, std::string, std::string, std::string>("Cutefish", "CutefishOS", "1.0", "1.2"); },
             dbus::ArgumentNames{{}, {"name", "vendor", "version", "spec_version"}});
     object->addSignal("ActionInvoked", "us");
+    object->addSignal("ActivationToken", "us");
     object->addSignal("NotificationClosed", "uu");
     if (!object->publish()) {
         CF_WARNING(cfNotifications) << "Cannot export" << kPath;
@@ -361,7 +363,8 @@ void NotificationServer::flush()
         Notification &notification = pending->notification;
         const uint32_t id = notification.id;
         const bool replaced = pending->wasReplaced && m_open.count(id);
-        m_open[id] = Sender{notification.service, pending->entry, pending->relaunchId};
+        m_open[id] = Sender{notification.service, pending->entry, pending->relaunchId,
+                            notification.desktopEntry, notification.appName};
         if (replaced) {
             notification.updated = nowMs();
             notificationReplaced(id, notification);
@@ -392,13 +395,67 @@ void NotificationServer::closeFromBus(dbus::MethodCall &call)
     call.reply();
 }
 
+void NotificationServer::activateSender(const Sender &sender)
+{
+    if (!m_tasks)
+        return;
+
+    auto tryActivateApp = [this](const std::string &appKey) -> bool {
+        if (appKey.empty())
+            return false;
+        const std::vector<uint64_t> windows = m_tasks->windows(appKey);
+        if (windows.empty())
+            return false;
+        m_tasks->taskWindows().activate(windows.back());
+        return true;
+    };
+
+    if (sender.entry && tryActivateApp(sender.entry->id))
+        return;
+    if (tryActivateApp(sender.desktopEntry))
+        return;
+
+    // Fallback: match case-insensitively against running application ids or names.
+    const auto toLower = [](std::string s) {
+        for (char &c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string needle = toLower(
+            !sender.desktopEntry.empty() ? sender.desktopEntry : sender.appName);
+    if (needle.empty())
+        return;
+    for (const std::string &appId : m_tasks->applications()) {
+        if (toLower(appId) == needle && tryActivateApp(appId))
+            return;
+        if (const DesktopEntryPtr entry = m_tasks->entry(appId)) {
+            if (toLower(entry->name) == needle && tryActivateApp(appId))
+                return;
+        }
+    }
+}
+
+void NotificationServer::activateNotification(uint32_t id)
+{
+    const auto it = m_open.find(id);
+    if (it != m_open.end())
+        activateSender(it->second);
+}
+
 void NotificationServer::invokeAction(uint32_t id, const std::string &actionKey)
 {
+    if (m_object && m_launcher) {
+        const std::string token = m_launcher->newToken();
+        if (!token.empty())
+            m_object->emitSignal("ActivationToken", id, token);
+    }
     if (m_object)
         m_object->emitSignal("ActionInvoked", id, actionKey);
     const auto it = m_open.find(id);
-    if (it != m_open.end())
+    if (it != m_open.end()) {
+        activateSender(it->second);
         relaunchIfGone(it->second, id, actionKey);
+    }
 }
 
 // A sender that asked for it and has left the bus gets its application

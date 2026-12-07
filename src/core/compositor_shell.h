@@ -340,6 +340,7 @@ private:
     // Last, so they go before any receiver they call.
     base::Subscription m_computerControlDrawn;
     base::Subscription m_menuBarAgentControl;
+    base::Subscription m_notificationBounce;
     std::vector<base::Subscription> m_shellSubscriptions;
     std::vector<base::Subscription> m_compositorSubscriptions;
 };

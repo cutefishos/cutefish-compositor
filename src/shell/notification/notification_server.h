@@ -57,6 +57,7 @@ public:
     const std::string &imageDirectory() const { return m_imageDirectory; }
 
     void invokeAction(uint32_t id, const std::string &actionKey);
+    void activateNotification(uint32_t id);
     void closeNotification(uint32_t id, CloseReason reason);
 
     base::Signal<const Notification &> notificationAdded;
@@ -81,9 +82,12 @@ private:
         std::string service;
         DesktopEntryPtr entry;
         std::string relaunchId;
+        std::string desktopEntry;
+        std::string appName;
     };
 
     void notify(base::dbus::MethodCall &call);
+    void activateSender(const Sender &sender);
     void relaunchIfGone(const Sender &sender, uint32_t id, const std::string &actionKey);
     void closeFromBus(base::dbus::MethodCall &call);
     void lookUpSender(Pending *pending);

@@ -79,6 +79,7 @@ public:
     void close(uint32_t id);
     void invokeDefaultAction(uint32_t id);
     void invokeAction(uint32_t id, const std::string &actionKey);
+    void activateNotification(uint32_t id);
 
 private:
     void add(const Notification &notification);

@@ -543,6 +543,10 @@ bool LaunchpadModel::launch(const std::string &idOrPath)
         return false;
 
     clearNewInstalled({entry->id});
+    if (activateRunning && activateRunning(entry->id)) {
+        applicationLaunched();
+        return true;
+    }
     if (entry->bundle && entry->exec.empty()) {
         ApplicationLauncher::openInFileManager(entry->path);
         applicationLaunched();

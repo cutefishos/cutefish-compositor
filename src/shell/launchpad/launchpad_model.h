@@ -86,6 +86,7 @@ public:
 
     void save();
 
+    std::function<bool(const std::string &appId)> activateRunning;
     base::Signal<> applicationLaunched;
 
 private:

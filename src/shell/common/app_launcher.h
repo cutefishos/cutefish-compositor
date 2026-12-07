@@ -42,9 +42,9 @@ public:
     static bool startDetached(const std::string &program, const std::vector<std::string> &arguments = {},
                               const std::vector<std::string> &environment = {});
 
-private:
     std::string newToken() const;
 
+private:
     base::dbus::Proxy m_runtime;
     TokenSource m_createToken;
     PendingCalls m_calls;

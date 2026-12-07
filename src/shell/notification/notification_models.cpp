@@ -302,6 +302,12 @@ void NotificationBanners::invokeAction(uint32_t id, const std::string &actionKey
         m_server.invokeAction(id, actionKey);
 }
 
+void NotificationBanners::activateNotification(uint32_t id)
+{
+    if (rowOf(id) >= 0)
+        m_server.activateNotification(id);
+}
+
 void NotificationBanners::add(const Notification &notification)
 {
     const bool critical = notification.urgency >= 2;

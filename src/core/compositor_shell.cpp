@@ -62,6 +62,9 @@
 #include "shell/common/task_manager.h"
 #include "shell/controlcenter/control_center.h"
 #include "shell/dock/dock.h"
+#include "shell/common/task_manager.h"
+#include "shell/common/task_windows.h"
+#include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_window.h"
 #include "shell/notresponding/not_responding_sheets.h"
 #include "shell/notification/notification_ui.h"
@@ -741,6 +744,41 @@ void CompositorShell::initShell()
             m_shell.get(), std::make_unique<shell::Notifications>(
                                     environment.bus, m_shell->applications(), &m_shell->tasks(),
                                     shell::Notifications::Files::defaults(), &m_shell->launcher())));
+    m_notificationBounce = notifications->notifications().server().notificationAdded.connect(
+            [this, dockWindow](const shell::Notification &notification) {
+                shell::TaskManager &tasks = m_shell->tasks();
+                const uint64_t activeWin = tasks.taskWindows().activeWindow();
+                const std::string activeApp = activeWin ? tasks.applicationOf(activeWin) : std::string();
+
+                const auto toLower = [](std::string s) {
+                    for (char &c : s)
+                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    return s;
+                };
+                std::string appId = notification.desktopEntry;
+                if (appId.empty() || !dockWindow->applicationIcon(appId)) {
+                    const std::string needle = toLower(
+                            !notification.desktopEntry.empty() ? notification.desktopEntry
+                                                               : notification.appName);
+                    if (!needle.empty()) {
+                        for (const std::string &candidate : tasks.applications()) {
+                            if (toLower(candidate) == needle) {
+                                appId = candidate;
+                                break;
+                            }
+                            if (const auto entry = tasks.entry(candidate);
+                                entry && toLower(entry->name) == needle) {
+                                appId = candidate;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!appId.empty() && appId != activeApp) {
+                    if (shell::DockIcon *icon = dockWindow->applicationIcon(appId))
+                        icon->bounce();
+                }
+            });
     auto launchpad = std::make_unique<shell::Launchpad>(environment.bus, m_shell->tasks(), m_shell->launcher(),
                                                         dockService, preferencesFile("shell"));
     shell::Launchpad *launchpadService = launchpad.get();
@@ -1366,6 +1404,7 @@ CompositorShell::~CompositorShell()
     m_computerControlPolicy.setController(nullptr);
     m_computerControlDrawn.reset();
     m_menuBarAgentControl.reset();
+    m_notificationBounce.reset();
     m_computerControl.reset();
     if (m_windowCycle)
         m_windowCycle->setView(nullptr);

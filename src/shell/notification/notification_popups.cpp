@@ -87,9 +87,12 @@ NotificationPopups::Banner::Banner(NotificationPopups *popups, const Notificatio
     NotificationBanners &model = popups->m_model;
     const uint32_t bannerId = id();
     m_card->onClicked = [&model, bannerId] {
-        if (const int row = model.rowOf(bannerId); row >= 0
-            && model.notifications()[size_t(row)].hasAction("default"))
-            model.invokeDefaultAction(bannerId);
+        if (const int row = model.rowOf(bannerId); row >= 0) {
+            if (model.notifications()[size_t(row)].hasAction("default"))
+                model.invokeDefaultAction(bannerId);
+            else
+                model.activateNotification(bannerId);
+        }
         model.close(bannerId);
     };
     m_card->onCloseClicked = [&model, bannerId] { model.close(bannerId); };
