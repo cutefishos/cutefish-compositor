@@ -971,7 +971,8 @@ target_link_libraries(cutefish-displayctl PRIVATE cutefish-display-ipc Cutefish:
 option(CUTEFISH_ENABLE_XWAYLAND "Build the native Xwayland frontend" ON)
 if(CUTEFISH_ENABLE_XWAYLAND)
     find_package(Threads REQUIRED)
-    pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-xfixes xcb-shape xcb-sync)
+    pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-xfixes xcb-render xcb-shape
+        xcb-sync)
     cutefish_wayland_protocol(xwayland-shell-v1
         ${WAYLAND_PROTOCOLS_DATADIR}/staging/xwayland-shell/xwayland-shell-v1.xml)
     cutefish_wayland_protocol(xwayland-keyboard-grab-unstable-v1

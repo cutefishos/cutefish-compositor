@@ -122,6 +122,7 @@ private:
     // Xft.dpi and the cursor theme, in the root window's resources and in
     // XSETTINGS.
     void publishResources();
+    void defineRootCursor(const std::string &theme, int size);
     void ping(uint32_t window);
     bool requestSync(X11Window &window);
     // The client's sync counter passed the last request, or it timed out.
@@ -162,6 +163,7 @@ private:
     double m_scale = 1;
     std::string m_cursorTheme = "default";
     int m_cursorSize = 24;
+    uint32_t m_argbFormat = 0;
     bool m_xsettings = false;
     uint32_t m_xsettingsSerial = 0;
     int m_pingTimeoutMs = 5000;
