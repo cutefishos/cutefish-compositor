@@ -34,9 +34,9 @@ constexpr double kAnimationDurationMs = 200.0;
 render::GlassParams searchGlass()
 {
     const bool dark = ui::Theme::current().darkMode;
-    render::GlassParams glass = dark ? popupGlass(0.14, 0.15, 0.18, 0.50)
-                                     : popupGlass(1.0, 1.0, 1.0, 0.46);
-    glass.circularCorners = true;
+    render::GlassParams glass = dark ? popupGlass(0.11, 0.11, 0.13, 0.72)
+                                     : popupGlass(0.96, 0.96, 0.97, 0.76);
+    glass.circularCorners = false;
     return glass;
 }
 
@@ -133,7 +133,7 @@ base::Rect SearchWindow::geometry(int height) const
     if (!output)
         return base::Rect(0, 0, width, requested);
     const base::Rect area = m_shell->workArea(*output);
-    const int top = area.y() + std::min(96, std::max(0, area.height() - requested));
+    const int top = area.y() + std::max(0, (area.height() - SearchView::kMaxHeight) / 2);
     const int clampedHeight = std::min(requested, std::max(1, area.y() + area.height() - top));
     return base::Rect(int(std::lround(area.x() + (area.width() - width) / 2.0)), top, width,
                       clampedHeight);
@@ -264,6 +264,11 @@ void SearchWindow::activate(int index)
     if (result.kind == SearchResult::Kind::Application) {
         if (const auto entry = base::ApplicationRegistry::instance().byId(result.appId))
             m_shell->launcher().launch(*entry);
+        return;
+    }
+    if (result.kind == SearchResult::Kind::Setting) {
+        if (!result.appId.empty())
+            base::Process::startDetached("cutefish-settings", {"-m", result.appId});
         return;
     }
     if (!result.path.empty())

@@ -36,24 +36,21 @@ protected:
 class SearchView : public ui::View
 {
 public:
-    static constexpr int kWidth = 528;
-    static constexpr int kPadding = 9;
-    static constexpr int kHeaderHeight = 36;
+    static constexpr int kWidth = 680;
+    static constexpr int kPadding = 10;
+    static constexpr int kHeaderHeight = 40;
     static constexpr int kBarHeight = kPadding * 2 + kHeaderHeight;
-    // Matches half the collapsed bar height so the bar is a pill and keeps the
-    // exact same top corners when results unfold below it.
-    static constexpr double kCardRadius = kBarHeight / 2.0;
-    // A row sits a padding in from the panel's edge, so this is the radius
-    // that keeps it concentric with the panel's corner.
-    static constexpr double kRowRadius = kCardRadius - kPadding;
-    static constexpr int kSearchIconSize = 20;
+    // Crisp macOS Spotlight rounded-rectangle geometry (continuous squircle corners).
+    static constexpr double kCardRadius = 16.0;
+    static constexpr double kRowRadius = 8.0;
+    static constexpr int kSearchIconSize = 22;
     static constexpr int kSearchIconLeft = 18;
-    static constexpr int kSearchIconGap = 9;
-    static constexpr int kRowHeight = 48;
-    static constexpr int kIconSize = 26;
-    static constexpr int kPageRows = 6;
+    static constexpr int kSearchIconGap = 12;
+    static constexpr int kRowHeight = 44;
+    static constexpr int kIconSize = 28;
+    static constexpr int kPageRows = 7;
     // The panel never grows past this many rows; the list scrolls.
-    static constexpr int kMaxRows = 7;
+    static constexpr int kMaxRows = 8;
     static constexpr int kMaxHeight = kBarHeight + 1 + kPadding + kMaxRows * kRowHeight + kPadding;
 
     explicit SearchView(SearchModel &model);

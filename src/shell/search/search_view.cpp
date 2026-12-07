@@ -42,6 +42,18 @@ std::string iconFor(const SearchResult &result, double scale)
     case SearchResult::Kind::Application:
         name = result.icon.empty() ? "application-x-executable" : result.icon;
         break;
+    case SearchResult::Kind::Setting: {
+        if (!result.icon.empty()) {
+            const std::string resolved = ui::themeIconPath(result.icon, 96, scale);
+            if (!resolved.empty())
+                return resolved;
+        }
+        const std::string cutefishSettings = ui::themeIconPath("cutefish-settings", 96, scale);
+        if (!cutefishSettings.empty())
+            return cutefishSettings;
+        name = "preferences-system";
+        break;
+    }
     case SearchResult::Kind::Answer:
         name = "accessories-calculator";
         break;
@@ -77,6 +89,7 @@ public:
         , m_icon(addChild<ui::ImageView>())
         , m_title(addChild<ui::Label>())
         , m_subtitle(addChild<ui::Label>())
+        , m_badge(addChild<ui::Label>())
     {
         m_icon->setFillMode(ui::ImageView::FillMode::PreserveAspectFit);
         m_title->setVerticallyCentered(true);
@@ -84,6 +97,9 @@ public:
         m_title->setFadesWhenDisabled(false);
         m_subtitle->setElide(ui::Label::Elide::Right);
         m_subtitle->setFadesWhenDisabled(false);
+        m_badge->setVerticallyCentered(true);
+        m_badge->setTextAlignment(ui::Label::TextAlignment::Right);
+        m_badge->setFadesWhenDisabled(false);
         setTracksHover(true);
     }
 
@@ -108,6 +124,27 @@ public:
         m_subtitle->setFontFamily(theme.fontFamily);
         m_subtitle->setColor(selected ? ui::ColorId::HighlightedText : ui::ColorId::DisabledText);
         m_subtitle->setVisible(!result.subtitle.empty());
+
+        std::string kindLabel;
+        switch (result.kind) {
+        case SearchResult::Kind::Application:
+            kindLabel = tr("Application");
+            break;
+        case SearchResult::Kind::Setting:
+            kindLabel = tr("Settings");
+            break;
+        case SearchResult::Kind::Answer:
+            kindLabel = tr("Calculator");
+            break;
+        case SearchResult::Kind::File:
+            kindLabel = result.isDirectory ? tr("Folder") : tr("File");
+            break;
+        }
+        m_badge->setText(kindLabel);
+        m_badge->setFontSize(theme.smallFontSize());
+        m_badge->setFontFamily(theme.fontFamily);
+        m_badge->setColor(selected ? ui::ColorId::HighlightedText : ui::ColorId::DisabledText);
+        m_badge->setOpacity(selected ? 0.85 : 0.7);
 
         const double scale = window() ? window()->scale() : 1;
         const std::string path = iconFor(result, scale);
@@ -152,21 +189,25 @@ protected:
         const double iconY = (height - size) / 2;
         m_icon->setGeometry({left, iconY, size, size});
 
-        const double textLeft = left + size + 11;
-        const double textWidth = std::max(0.0, width - (textLeft - left));
+        const double textLeft = left + size + 12;
+        const double badgeWidth = m_badge->sizeHint().width;
+        const double badgeRight = geometry().width - left;
+        const double badgeX = std::max(textLeft, badgeRight - badgeWidth);
+        const double textWidth = std::max(0.0, badgeX - textLeft - 12);
         const double titleHeight = m_title->sizeHint().height;
         const double subtitleHeight = m_subtitle->isVisible() ? m_subtitle->sizeHint().height : 0;
         const double textHeight = titleHeight + subtitleHeight;
         const double top = std::max(0.0, std::round((height - textHeight) / 2));
         m_title->setGeometry({textLeft, top, textWidth, titleHeight});
         m_subtitle->setGeometry({textLeft, top + titleHeight, textWidth, subtitleHeight});
+        m_badge->setGeometry({badgeX, 0, badgeWidth, height});
     }
 
     void paint(ui::Painter &painter) override
     {
         if (m_selected)
-            painter.drawRoundedRect(localRect(), {SearchView::kRowRadius, 0, ui::themeCorners()},
-                                    ui::Theme::current().highlight.withAlpha(0.85));
+            painter.drawRoundedRect(localRect(), {SearchView::kRowRadius, 0, ui::Corners::Continuous},
+                                    ui::Theme::current().highlight.withAlpha(0.90));
     }
 
 private:
@@ -175,6 +216,7 @@ private:
     ui::ImageView *m_icon;
     ui::Label *m_title;
     ui::Label *m_subtitle;
+    ui::Label *m_badge;
     std::string m_iconPath;
     int m_row = -1;
     bool m_selected = false;
@@ -194,8 +236,8 @@ SearchView::SearchView(SearchModel &model)
 
     m_filter->setFrameVisible(false);
     m_filter->setTextMargins(2, 2);
-    m_filter->setPlaceholder(tr("Search"));
-    m_filter->setFontSize(ui::Theme::current().fontSize() + 6);
+    m_filter->setPlaceholder(tr("Spotlight Search"));
+    m_filter->setFontSize(ui::Theme::current().fontSize() + 8);
     m_filter->onKey = [this](const ui::KeyEvent &event) { return handleKey(event); };
     m_filter->onTextChanged = [this] {
         m_model.setQuery(m_filter->text());
@@ -251,7 +293,7 @@ void SearchView::reset()
 
 void SearchView::retranslate()
 {
-    m_filter->setPlaceholder(tr("Search"));
+    m_filter->setPlaceholder(tr("Spotlight Search"));
     m_list->reload();
     updateEmpty();
 }
@@ -390,7 +432,7 @@ void SearchView::updateCompletion()
     }
 
     const ui::Theme &theme = ui::Theme::current();
-    const double size = theme.fontSize() + 6;
+    const double size = theme.fontSize() + 8;
     for (ui::Label *label : {m_completion, m_measure}) {
         label->setFontSize(size);
         label->setFontFamily(theme.fontFamily);
@@ -443,7 +485,7 @@ void SearchView::paint(ui::Painter &painter)
     if (panelHeight <= bar + 1)
         return;
     const double width = geometry().width;
-    painter.drawRoundedRect({double(kPadding), bar, width - 2 * kPadding, 1}, {}, hairlineColor());
+    painter.drawRoundedRect({12.0, bar, width - 24.0, 1.0}, {}, hairlineColor());
 }
 
 } // namespace cutefish::shell

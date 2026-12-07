@@ -5,7 +5,10 @@
 #ifndef CUTEFISH_SHELL_SEARCH_SEARCH_MODEL_H_
 #define CUTEFISH_SHELL_SEARCH_SEARCH_MODEL_H_
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,7 +16,6 @@
 
 #include "base/signal.h"
 #include "base/timer.h"
-#include "cutefish/files/directory_lister.h"
 #include "shell/search/search_answer.h"
 
 namespace cutefish::base {
@@ -28,6 +30,7 @@ struct SearchResult
 {
     enum class Kind {
         Application,
+        Setting,
         File,
         // A calculation or a conversion, answered in place.
         Answer,
@@ -80,24 +83,26 @@ public:
     base::Signal<> changed;
 
     static constexpr int kMaxApplications = 6;
+    static constexpr int kMaxSettings = 5;
     static constexpr int kMaxFiles = 24;
 
 private:
     void run();
-    void takeFiles();
+    void startFileSearch(const std::string &query, const std::vector<std::string> &words);
+    void cancelFileSearch();
     void rebuild();
     // A file search that found nothing says so once it is done, not before.
     void setSearching(bool searching);
 
     base::EventLoop &m_loop;
     base::Timer m_debounce;
-    files::DirectoryLister m_lister;
-    base::Subscription m_itemsChanged;
-    base::Subscription m_completed;
-    base::Subscription m_canceled;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
+    std::shared_ptr<std::atomic<bool>> m_fileSearchCancel;
+    uint64_t m_searchGeneration = 0;
     std::string m_query;
     std::optional<SearchAnswer> m_answer;
     std::vector<SearchResult> m_applications;
+    std::vector<SearchResult> m_settings;
     std::vector<SearchResult> m_files;
     std::string m_completion;
     bool m_searching = false;
