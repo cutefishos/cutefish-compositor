@@ -25,6 +25,7 @@
 #include <xcb/shape.h>
 #include <xcb/sync.h>
 #include <xcb/xcb.h>
+#include <xcb/xcbext.h>
 #include <xcb/xfixes.h>
 #include <xdg-output-unstable-v1-client-protocol.h>
 #include <xwayland-shell-v1-client-protocol.h>
@@ -109,6 +110,57 @@ xcb_atom_t intern(xcb_connection_t *c, const char *name)
     const auto atom = r ? r->atom : XCB_ATOM_NONE;
     free(r);
     return atom;
+}
+
+// The RandR primary output's name, asked the way the XWM asks.
+std::string randrPrimary(xcb_connection_t *c, xcb_window_t root)
+{
+    static xcb_extension_t randr = {"RANDR", 0};
+    auto request = [&](uint8_t opcode, void *body, size_t size) {
+        iovec parts[3] = {};
+        parts[2].iov_base = body;
+        parts[2].iov_len = size;
+        const xcb_protocol_request_t protocol {1, &randr, opcode, 0};
+        xcb_generic_error_t *error = nullptr;
+        auto *reply = static_cast<uint8_t *>(xcb_wait_for_reply(
+                c, xcb_send_request(c, XCB_REQUEST_CHECKED, parts + 2, &protocol), &error));
+        free(error);
+        return reply;
+    };
+    struct {
+        uint8_t major, minor;
+        uint16_t length;
+        uint32_t window;
+    } byRoot {0, 0, 0, root};
+    uint32_t output = 0, timestamp = 0;
+    uint8_t *primary = request(31, &byRoot, sizeof(byRoot));
+    if (primary)
+        memcpy(&output, primary + 8, 4);
+    free(primary);
+    if (!output)
+        return {};
+    uint8_t *resources = request(25, &byRoot, sizeof(byRoot));
+    if (resources)
+        memcpy(&timestamp, resources + 12, 4);
+    free(resources);
+    struct {
+        uint8_t major, minor;
+        uint16_t length;
+        uint32_t output, timestamp;
+    } byOutput {0, 0, 0, output, timestamp};
+    uint8_t *info = request(9, &byOutput, sizeof(byOutput));
+    std::string name;
+    if (info && info[1] == 0) {
+        uint16_t crtcs = 0, modes = 0, clones = 0, length = 0;
+        memcpy(&crtcs, info + 26, 2);
+        memcpy(&modes, info + 28, 2);
+        memcpy(&clones, info + 32, 2);
+        memcpy(&length, info + 34, 2);
+        name.assign(reinterpret_cast<const char *>(info) + 36 + (crtcs + modes + clones) * 4,
+                    length);
+    }
+    free(info);
+    return name;
 }
 
 class XwaylandTest : public testing::Test
@@ -905,6 +957,33 @@ TEST_F(XwaylandTest, OutputsLeftOfThePrimaryStayOnTheX11Screen)
     const auto moved = click({60, 40});
     EXPECT_EQ(moved.first, base::Point(60, 40));
     EXPECT_EQ(moved.second, window->contentBounds().topLeft() + base::Point(60, 40));
+}
+
+TEST_F(XwaylandTest, RandrPrimaryIsThePrimaryDisplay)
+{
+    placeDisplays(1, {-1920, 0}, false);
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+    auto primary = [&] {
+        return xcbReply([&] {
+            return randrPrimary(c, root);
+        });
+    };
+    // Already set when the first client is let in.
+    EXPECT_EQ(primary(), "HDMI-A-1");
+
+    placeDisplays(2, {-1920, 0}, true);
+    EXPECT_TRUE(until([&] {
+        return primary() == "DP-1";
+    })) << primary();
 }
 
 TEST_F(XwaylandTest, WindowProcessIsTheLocalClientBehindTheConnection)

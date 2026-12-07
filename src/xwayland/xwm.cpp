@@ -230,6 +230,163 @@ unsigned queryClients(xcb_connection_t *connection)
     return sendResRequest(connection, kResQueryClientIds, &request, sizeof(request));
 }
 
+// The RandR requests used, sent the same way rather than through libxcb-randr.
+// Layouts follow randrproto.
+xcb_extension_t randrExtension = {"RANDR", 0};
+constexpr uint8_t kRandrQueryVersion = 0;
+constexpr uint8_t kRandrSelectInput = 4;
+constexpr uint8_t kRandrGetOutputInfo = 9;
+constexpr uint8_t kRandrGetScreenResourcesCurrent = 25;
+constexpr uint8_t kRandrSetOutputPrimary = 30;
+constexpr uint8_t kRandrGetOutputPrimary = 31;
+constexpr uint16_t kRandrScreenChangeMask = 1 << 0;
+constexpr uint16_t kRandrOutputChangeMask = 1 << 2;
+constexpr uint8_t kRandrNotifyOutputChange = 1;
+
+unsigned sendRandrRequest(xcb_connection_t *connection, uint8_t opcode, void *request, size_t size,
+                          bool isVoid = false, bool checked = true)
+{
+    iovec parts[3] = {};
+    parts[2].iov_base = request;
+    parts[2].iov_len = size;
+    const xcb_protocol_request_t protocol {1, &randrExtension, opcode, uint8_t(isVoid ? 1 : 0)};
+    return xcb_send_request(connection, checked ? XCB_REQUEST_CHECKED : 0, parts + 2, &protocol);
+}
+
+unsigned queryRandrVersion(xcb_connection_t *connection)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t clientMajor, clientMinor;
+    } request {0, 0, 0, 1, 3};
+    return sendRandrRequest(connection, kRandrQueryVersion, &request, sizeof(request));
+}
+
+void selectRandrInput(xcb_connection_t *connection, uint32_t window, uint16_t mask)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t window;
+        uint16_t enable;
+        uint16_t pad;
+    } request {0, 0, 0, window, mask, 0};
+    sendRandrRequest(connection, kRandrSelectInput, &request, sizeof(request), true, false);
+}
+
+unsigned queryRandrScreenResourcesCurrent(xcb_connection_t *connection, uint32_t window)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t window;
+    } request {0, 0, 0, window};
+    return sendRandrRequest(connection, kRandrGetScreenResourcesCurrent, &request, sizeof(request));
+}
+
+unsigned queryRandrOutputInfo(xcb_connection_t *connection, uint32_t output,
+                              uint32_t configTimestamp)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t output;
+        uint32_t configTimestamp;
+    } request {0, 0, 0, output, configTimestamp};
+    return sendRandrRequest(connection, kRandrGetOutputInfo, &request, sizeof(request));
+}
+
+unsigned queryRandrOutputPrimary(xcb_connection_t *connection, uint32_t window)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t window;
+    } request {0, 0, 0, window};
+    return sendRandrRequest(connection, kRandrGetOutputPrimary, &request, sizeof(request));
+}
+
+xcb_void_cookie_t setRandrOutputPrimary(xcb_connection_t *connection, uint32_t window,
+                                        uint32_t output, bool checked = false)
+{
+    struct {
+        uint8_t majorOpcode, minorOpcode;
+        uint16_t length;
+        uint32_t window;
+        uint32_t output;
+    } request {0, 0, 0, window, output};
+    return {sendRandrRequest(connection, kRandrSetOutputPrimary, &request, sizeof(request), true,
+                             checked)};
+}
+
+std::vector<uint32_t> randrOutputsFromReply(const void *reply, uint32_t &configTimestamp)
+{
+    const auto *bytes = static_cast<const uint8_t *>(reply);
+    uint32_t words = 0;
+    uint16_t numCrtcs = 0, numOutputs = 0;
+    memcpy(&words, bytes + 4, 4);
+    memcpy(&configTimestamp, bytes + 12, 4);
+    memcpy(&numCrtcs, bytes + 16, 2);
+    memcpy(&numOutputs, bytes + 18, 2);
+    const size_t end = 32 + size_t(words) * 4;
+    const size_t offset = 32 + size_t(numCrtcs) * 4;
+    if (offset > end || size_t(numOutputs) * 4 > end - offset)
+        return {};
+    std::vector<uint32_t> outputs(numOutputs);
+    memcpy(outputs.data(), bytes + offset, outputs.size() * 4);
+    return outputs;
+}
+
+std::string randrOutputNameFromReply(const void *reply)
+{
+    const auto *bytes = static_cast<const uint8_t *>(reply);
+    if (bytes[1] != 0)
+        return {};
+    uint32_t words = 0;
+    memcpy(&words, bytes + 4, 4);
+    const size_t end = 32 + size_t(words) * 4;
+    if (end < 36)
+        return {};
+    uint16_t numCrtcs = 0, numModes = 0, numClones = 0, nameLen = 0;
+    memcpy(&numCrtcs, bytes + 26, 2);
+    memcpy(&numModes, bytes + 28, 2);
+    memcpy(&numClones, bytes + 32, 2);
+    memcpy(&nameLen, bytes + 34, 2);
+    const size_t offset = 36 + (size_t(numCrtcs) + numModes + numClones) * 4;
+    if (offset > end || nameLen > end - offset)
+        return {};
+    return std::string(reinterpret_cast<const char *>(bytes + offset), nameLen);
+}
+
+// Blocks: for the setup thread only.
+std::vector<std::pair<uint32_t, std::string>> randrOutputNames(xcb_connection_t *connection,
+                                                                uint32_t root)
+{
+    std::vector<std::pair<uint32_t, std::string>> names;
+    xcb_generic_error_t *error = nullptr;
+    void *resources = xcb_wait_for_reply(
+            connection, queryRandrScreenResourcesCurrent(connection, root), &error);
+    free(error);
+    if (!resources)
+        return names;
+    uint32_t configTimestamp = 0;
+    const std::vector<uint32_t> outputs = randrOutputsFromReply(resources, configTimestamp);
+    free(resources);
+    std::vector<unsigned> requests;
+    for (uint32_t output : outputs)
+        requests.push_back(queryRandrOutputInfo(connection, output, configTimestamp));
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        error = nullptr;
+        void *info = xcb_wait_for_reply(connection, requests[i], &error);
+        free(error);
+        if (info)
+            names.emplace_back(outputs[i], randrOutputNameFromReply(info));
+        free(info);
+    }
+    return names;
+}
+
 // Whether WM_CLIENT_MACHINE names this machine. Unset counts as local: the
 // socket is. Toolkits write gethostname().
 bool runsOnThisMachine(const std::string &machine)
@@ -438,6 +595,10 @@ Xwm::Xwm(wm::WindowManager *manager, SurfaceAssociation *association)
         if (m_ready)
             roots();
     });
+    m_outputsChanged = manager->outputsChanged.connect([this] {
+        if (primaryOutputName() != m_primaryOutput)
+            syncPrimaryOutput();
+    });
 }
 
 Xwm::~Xwm()
@@ -509,6 +670,25 @@ void Xwm::start(int fd)
                 m_clientPids = major > 1 || (major == 1 && minor >= 2);
                 free(version);
                 free(error);
+            }
+            const auto *randr = xcb_get_extension_data(m_connection, &randrExtension);
+            if (randr && randr->present) {
+                xcb_generic_error_t *error = nullptr;
+                auto *version = static_cast<uint8_t *>(xcb_wait_for_reply(
+                        m_connection, queryRandrVersion(m_connection), &error));
+                uint32_t major = 0, minor = 0;
+                if (version) {
+                    memcpy(&major, version + 8, 4);
+                    memcpy(&minor, version + 12, 4);
+                }
+                m_randr = major > 1 || (major == 1 && minor >= 3);
+                free(version);
+                free(error);
+                if (m_randr) {
+                    m_randrEvent = randr->first_event;
+                    if (ok)
+                        m_randrOutputs = randrOutputNames(m_connection, m_root);
+                }
             }
             const auto *xfixes = xcb_get_extension_data(m_connection, &xcb_xfixes_id);
             ok = ok && xfixes && xfixes->present;
@@ -991,7 +1171,7 @@ void Xwm::setup()
         xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_support, atom("_NET_WM_NAME"),
                             atom("UTF8_STRING"), 8, sizeof(name) - 1, name);
         // Xwayland accepts other clients only once WM_S0 has an owner, so its first client reads
-        // the scale and cursor size here.
+        // the scale, cursor size and primary output here.
         auto claim = [this](const char *selection) {
             xcb_set_selection_owner(m_connection, m_support, atom(selection), XCB_CURRENT_TIME);
             xcb_client_message_event_t e {};
@@ -1007,6 +1187,16 @@ void Xwm::setup()
         claim("_XSETTINGS_S0");
         m_xsettings = true;
         publishResources();
+        if (m_randr) {
+            selectRandrInput(m_connection, m_root, kRandrScreenChangeMask | kRandrOutputChangeMask);
+            m_primaryOutput = primaryOutputName();
+            for (const auto &[output, name] : std::exchange(m_randrOutputs, {})) {
+                if (!name.empty() && name == m_primaryOutput) {
+                    m_initialPrimary = setRandrOutputPrimary(m_connection, m_root, output, true);
+                    break;
+                }
+            }
+        }
         claim("WM_S0");
         claim("_NET_WM_CM_S0");
         std::vector<uint32_t> supported;
@@ -1050,6 +1240,9 @@ void Xwm::setup()
                   m_initializationFailed |= subscriptionError || redirectionError;
                   free(subscriptionError);
                   free(redirectionError);
+                  // The output may have gone since; the sync below sets it again.
+                  if (m_initialPrimary.sequence)
+                      free(xcb_request_check(m_connection, m_initialPrimary));
                   m_ready = !m_initializationFailed && p
                           && static_cast<xcb_get_selection_owner_reply_t *>(p)->owner == m_support;
                   if (m_ready && m_manager->seat()) {
@@ -1093,6 +1286,7 @@ void Xwm::setup()
                   if (m_ready) {
                       // A scale or cursor change while starting was not published.
                       publishResources();
+                      syncPrimaryOutput();
                   }
                   if (initialized)
                       initialized(m_ready);
@@ -1870,6 +2064,72 @@ void Xwm::syncOutputs()
     }
 }
 
+std::string Xwm::primaryOutputName() const
+{
+    for (const auto &area : m_manager->outputAreas()) {
+        if (area.primary)
+            return area.name;
+    }
+    return {};
+}
+
+// Xwayland names its RandR outputs after the wl_outputs.
+void Xwm::syncPrimaryOutput()
+{
+    if (!m_ready || !m_randr)
+        return;
+    if (m_primarySyncPending) {
+        m_primarySyncDirty = true;
+        return;
+    }
+    m_primaryOutput = primaryOutputName();
+    if (m_primaryOutput.empty())
+        return;
+    m_primarySyncPending = true;
+
+    struct State {
+        std::string name;
+        uint32_t current = 0;
+        uint32_t matched = 0;
+        size_t remaining = 0;
+    };
+    auto state = std::make_shared<State>(State {m_primaryOutput});
+    auto finish = [this, state] {
+        if (state->matched && state->matched != state->current) {
+            setRandrOutputPrimary(m_connection, m_root, state->matched);
+            xcb_flush(m_connection);
+        }
+        m_primarySyncPending = false;
+        if (std::exchange(m_primarySyncDirty, false))
+            syncPrimaryOutput();
+    };
+    reply(queryRandrOutputPrimary(m_connection, m_root), [state](void *p) {
+        if (p)
+            memcpy(&state->current, static_cast<const uint8_t *>(p) + 8, 4);
+    });
+    reply(queryRandrScreenResourcesCurrent(m_connection, m_root), [this, state, finish](void *p) {
+        uint32_t configTimestamp = 0;
+        const std::vector<uint32_t> outputs =
+                p ? randrOutputsFromReply(p, configTimestamp) : std::vector<uint32_t>();
+        if (outputs.empty()) {
+            finish();
+            return;
+        }
+        state->remaining = outputs.size();
+        for (uint32_t output : outputs) {
+            reply(queryRandrOutputInfo(m_connection, output, configTimestamp),
+                  [state, output, finish](void *info) {
+                      if (info && randrOutputNameFromReply(info) == state->name)
+                          state->matched = output;
+                      if (--state->remaining == 0)
+                          finish();
+                  });
+        }
+        xcb_flush(m_connection);
+    });
+    xcb_flush(m_connection);
+}
+
 void Xwm::roots()
 {
     if (!m_root || m_atoms.empty())
@@ -1928,6 +2188,12 @@ void Xwm::event(xcb_generic_event_t *generic)
             syncReached(*w);
             break;
         }
+        return;
+    }
+    if (m_randr
+        && (type == m_randrEvent
+            || (type == m_randrEvent + 1 && generic->pad0 == kRandrNotifyOutputChange))) {
+        syncPrimaryOutput();
         return;
     }
     if (m_dnd && m_dnd->event(generic))

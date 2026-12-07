@@ -97,6 +97,8 @@ private:
     void synchronize(X11Window &window);
     void synchronizeAll();
     void syncOutputs();
+    std::string primaryOutputName() const;
+    void syncPrimaryOutput();
     void roots();
     void focus(X11Window &window, bool active);
     void message(uint32_t window, xcb_atom_t protocol, xcb_timestamp_t time = XCB_CURRENT_TIME);
@@ -175,13 +177,22 @@ private:
     uint32_t m_pingSerial = 0;
     int64_t m_serverPid = 0;
     bool m_clientPids = false;
+    bool m_randr = false;
+    // From the setup thread.
+    std::vector<std::pair<uint32_t, std::string>> m_randrOutputs;
+    xcb_void_cookie_t m_initialPrimary {};
+    std::string m_primaryOutput;
+    bool m_primarySyncPending = false;
+    bool m_primarySyncDirty = false;
     bool m_draining = false;
     uint8_t m_xfixesEvent = 0;
     uint8_t m_shapeEvent = 0;
     uint8_t m_syncEvent = 0;
+    uint8_t m_randrEvent = 0;
     std::unique_ptr<SelectionBridge> m_selection, m_primarySelection;
     std::unique_ptr<DndBridge> m_dnd;
     base::Subscription m_activeWindowChanged;
+    base::Subscription m_outputsChanged;
     // Drains before each wait of the main loop.
     int m_drainHook = 0;
     base::WeakPtrFactory<Xwm> m_weakFactory {this};
