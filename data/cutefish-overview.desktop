@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Overview
+Comment=See all open windows and desktops at once
+Icon=cutefish-overview
+Exec=dbus-send --session --type=method_call --dest=org.cutefish.Shortcuts1 /org/cutefish/Shortcuts1 org.cutefish.Shortcuts1.performAction string:toggle-overview
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=overview;windows;desktops;desks;switch;
+OnlyShowIn=Cutefish;
