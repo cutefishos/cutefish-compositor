@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "auth/auth_ui.h"
+#include "base/dbus.h"
 #include "base/signal.h"
 #include "base/timer.h"
 #include "compositor/compositor.h"
@@ -149,6 +150,7 @@ private:
     bool initWayland();
     bool initHeadless();
     void initKeyboard();
+    void shareKeyboardLayout();
     void initComputerControl();
     void initAccelerators();
     bool initDrm();
@@ -261,6 +263,7 @@ private:
     session::ScreenSaverService m_screenSaver;
     session::SleepLock m_sleepLock;
     input::KeyboardSettings m_keyboardSettings;
+    base::dbus::PendingCall m_keyboardLayoutShareCall;
     std::vector<base::Subscription> m_inputSubscriptions;
     std::unique_ptr<wm::DemoController> m_demoController;
     // Drawn inside the surface container, above the desks' windows.
