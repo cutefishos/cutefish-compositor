@@ -61,6 +61,18 @@ render::GlassParams fishuiGlass()
     return glass;
 }
 
+render::GlassParams wireGlass(render::GlassParams glass)
+{
+    for (float *value : {&glass.blurSigma, &glass.bevel, &glass.depth, &glass.ior, &glass.profile,
+                         &glass.displacement, &glass.chroma, &glass.lightAngle, &glass.specularIntensity,
+                         &glass.shininess, &glass.sheen, &glass.ambientOcclusion,
+                         &glass.ambientOcclusionRadius, &glass.saturation, &glass.rim})
+        *value = glassFixed(*value);
+    for (float *value : {&glass.tintRed, &glass.tintGreen, &glass.tintBlue, &glass.tintAlpha})
+        *value = glassFixed(colorComponent(*value));
+    return glass;
+}
+
 render::GlassParams popupGlass(double red, double green, double blue, double alpha)
 {
     render::GlassParams glass = fishuiGlass();

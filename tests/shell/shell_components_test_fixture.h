@@ -24,6 +24,7 @@
 #include "scene/node.h"
 #include "scene/scene.h"
 #include "scene/surface_node.h"
+#include "shell/shell_glass.h"
 #include "render/renderer.h"
 #include "shell/common/app_launcher.h"
 #include "shell/common/count_badge.h"

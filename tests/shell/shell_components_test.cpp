@@ -80,12 +80,12 @@ TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStr
     EXPECT_EQ(28, surface->backgroundBlurRadius());
     const render::GlassParams glass = surface->glass();
     EXPECT_TRUE(glass.enabled);
-    EXPECT_FLOAT_EQ(1.0f, glass.blurSigma);
-    EXPECT_FLOAT_EQ(1.0f, glass.rim);
-    EXPECT_FLOAT_EQ(0.0f, glass.chroma);
+    // The desktop's glass, made for the dock's shape.
+    EXPECT_EQ(shell::shellGlass(shell::GlassRole::Dock, {double(panel.width()), double(panel.height())}), glass);
+    EXPECT_FLOAT_EQ(0.5f, glass.rim);
     EXPECT_FLOAT_EQ(shell::glassFixed(1.3), glass.saturation);
-    EXPECT_NEAR(0.6, glass.tintRed, 1.0 / 256);
-    EXPECT_NEAR(0.25, glass.tintAlpha, 1.0 / 256);
+    EXPECT_NEAR(1.0, glass.tintRed, 1.0 / 256);
+    EXPECT_NEAR(0.25 * 0.85, glass.tintAlpha, 1.0 / 256);
     render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
     ui::Theme::setCurrent(ui::Theme::current());
     EXPECT_TRUE(test::runUntil([this, surface] {
@@ -94,8 +94,8 @@ TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStr
     }));
     EXPECT_FLOAT_EQ(30.0f, surface->glass().blurSigma);
     EXPECT_NEAR(0.7, surface->glass().tintAlpha, 1.0 / 256);
-    EXPECT_NEAR(ui::Theme::current().background.r / 255.0 / 1.06, surface->glass().tintRed, 1.0 / 256);
-    EXPECT_NEAR(ui::Theme::current().background.b / 255.0 / 1.06, surface->glass().tintBlue, 1.0 / 256);
+    EXPECT_NEAR(0.9 / 1.06, surface->glass().tintRed, 1.0 / 256);
+    EXPECT_NEAR(0.9 / 1.06, surface->glass().tintBlue, 1.0 / 256);
     EXPECT_FLOAT_EQ(0.0f, surface->glass().displacement);
     EXPECT_FLOAT_EQ(1.0f, surface->glass().rim);
     render::setOpaqueBackdrop(std::nullopt);
@@ -104,7 +104,7 @@ TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStr
         frame();
         return !surface->glass().ignoresOpaqueBackdrop;
     }));
-    EXPECT_NEAR(0.25, surface->glass().tintAlpha, 1.0 / 256);
+    EXPECT_NEAR(0.25 * 0.85, surface->glass().tintAlpha, 1.0 / 256);
     ASSERT_TRUE(surface->inputRegion());
     EXPECT_TRUE(surface->inputRegion()->contains(base::Point(panel.x() + panel.width() / 2, panel.y() + 2)));
     EXPECT_FALSE(surface->inputRegion()->contains(base::Point(panel.x(), panel.y())));

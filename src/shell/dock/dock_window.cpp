@@ -12,6 +12,7 @@
 #include "core/main_loop.h"
 #include "input/drag.h"
 #include "input/seat.h"
+#include "shell/shell_glass.h"
 #include "render/renderer.h"
 #include "shell/common/application_badges.h"
 #include "shell/common/task_manager.h"
@@ -38,39 +39,6 @@ using cutefish::i18n::tr;
 namespace cutefish::shell {
 
 namespace {
-
-constexpr double kPace[] = {0.000, 0.048, 0.116, 0.174, 0.249, 0.314, 0.361,
-                            0.398, 0.435, 0.469, 0.500, 0.587, 0.630, 0.666,
-                            0.701, 0.739, 0.781, 0.827, 0.879, 0.931, 1.000};
-
-constexpr double kOpaqueLightShade = 1.06;
-constexpr double kOpaqueBlurSigma = 30;
-constexpr double kOpaqueTintAlpha = 0.7;
-
-double glassAmount(double tint)
-{
-    const int last = int(std::size(kPace)) - 1;
-    const double x = std::clamp(tint, 0.0, 1.0) * last;
-    const int i = std::min(int(std::floor(x)), last - 1);
-    return kPace[i] + (x - i) * (kPace[i + 1] - kPace[i]);
-}
-
-double glassBlend(double amount, double clearValue, double defaultValue, double tintedValue)
-{
-    const double d0 = 2.0 * (defaultValue - clearValue);
-    const double d1 = 2.0 * (tintedValue - defaultValue);
-    const double middle = d0 * d1 > 0 ? 2.0 * d0 * d1 / (d0 + d1) : 0.0;
-    const bool upper = amount > 0.5;
-    const double t = upper ? 2.0 * amount - 1.0 : 2.0 * amount;
-    const double y0 = upper ? defaultValue : clearValue;
-    const double y1 = upper ? tintedValue : defaultValue;
-    const double m0 = 0.5 * (upper ? middle : d0);
-    const double m1 = 0.5 * (upper ? d1 : middle);
-    const double t2 = t * t;
-    const double t3 = t2 * t;
-    return (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * m0
-            + (3.0 * t2 - 2.0 * t3) * y1 + (t3 - t2) * m1;
-}
 
 // The fewest logical pixels that are also whole device pixels at `scale`,
 // up to 8; 1 at a scale with none.
@@ -154,7 +122,8 @@ protected:
     void layout() override
     {
         if (m_dock->m_glassDark != ui::Theme::current().darkMode
-            || m_dock->m_glassOpaque != render::opaqueBackdrop().has_value())
+            || m_dock->m_glassOpaque != render::opaqueBackdrop().has_value()
+            || m_dock->m_glassTint != m_dock->m_dock->settings().glassTint())
             m_dock->updateGlass();
     }
 
@@ -492,43 +461,9 @@ int DockWindow::edgeGap() const
 
 render::GlassParams DockWindow::glass() const
 {
-    const bool dark = ui::Theme::current().darkMode;
-    // Rounded to 16 bits a component, then wl_fixed.
-    const auto component = [](double v) {
-        return glassFixed(std::round(std::clamp(v, 0.0, 1.0) * 65535.0) / 65535.0);
-    };
-    if (render::opaqueBackdrop()) {
-        const ui::Color background = ui::Theme::current().background;
-        const double shade = dark ? 1.0 : kOpaqueLightShade;
-        render::GlassParams glass = fishuiGlass();
-        glass.ignoresOpaqueBackdrop = true;
-        glass.blurSigma = glassFixed(kOpaqueBlurSigma);
-        glass.displacement = 0;
-        glass.chroma = 0;
-        glass.saturation = 1;
-        glass.rim = glassFixed(1.0);
-        glass.tintRed = component(background.r / 255.0 / shade);
-        glass.tintGreen = component(background.g / 255.0 / shade);
-        glass.tintBlue = component(background.b / 255.0 / shade);
-        glass.tintAlpha = component(kOpaqueTintAlpha);
-        return glass;
-    }
-    const double amount = glassAmount(m_dock->settings().glassTint());
-    const auto blend = [amount](double clear, double middle, double tinted) {
-        return glassBlend(amount, clear, middle, tinted);
-    };
-    render::GlassParams glass = fishuiGlass();
-    // The glass blur kernel is 30 device pixels wide; a larger sigma truncates.
-    glass.blurSigma = glassFixed(blend(0.6, 1.0, 8.0));
-    glass.displacement = glassFixed(blend(36.0, 36.0, 0.0));
-    glass.chroma = 0;
-    glass.saturation = glassFixed(blend(1.4, 1.3, 1.0));
-    glass.rim = glassFixed(1.0);
-    const double alpha = dark ? blend(0.12, 0.29, 0.50) : blend(0.16, 0.25, 0.53);
-    const double value = (dark ? blend(0.046, 0.110, 0.190) : blend(0.060, 0.150, 0.530)) / alpha;
-    glass.tintRed = glass.tintGreen = glass.tintBlue = component(value);
-    glass.tintAlpha = component(alpha);
-    return glass;
+    const base::Rect panel = m_drawnPanelRect.isEmpty() ? m_restPanelRect : m_drawnPanelRect;
+    return shellGlass(GlassRole::Dock, {double(panel.width()), double(panel.height())},
+                      m_dock->settings().glassTint());
 }
 
 std::vector<DockIcon *> DockWindow::icons() const
@@ -693,6 +628,7 @@ void DockWindow::updateGlass()
     }
     m_glassDark = ui::Theme::current().darkMode;
     m_glassOpaque = render::opaqueBackdrop().has_value();
+    m_glassTint = m_dock->settings().glassTint();
     m_window->setBackgroundBlur(blur, int(std::lround(radius)), params);
 }
 
