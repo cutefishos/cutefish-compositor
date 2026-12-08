@@ -46,11 +46,22 @@ public:
     void onFingerScrollStop(input::Timestamp timestamp) override;
     void onPointerFrame() override;
 
-    bool acceptsCursorSerial(uint32_t serial) const { return m_enterSerial == serial; }
+    bool acceptsCursorSerial(uint32_t serial) const
+    {
+        if (!m_enterSerial)
+            return false;
+        if (serial == *m_enterSerial)
+            return true;
+        if (!m_lastPointerSerial)
+            return false;
+        return static_cast<int32_t>(serial - *m_enterSerial) >= 0
+                && static_cast<int32_t>(*m_lastPointerSerial - serial) >= 0;
+    }
 
 private:
     input::Seat* m_seat;
     std::optional<uint32_t> m_enterSerial;
+    std::optional<uint32_t> m_lastPointerSerial;
     wl_client* client() const;
     void sendWheelSteps(uint32_t axis, double value);
 

@@ -70,6 +70,7 @@ void WaylandPointerDelegate::onPointerEnter(compositor::Surface *surface,
                                   << "client" << client() << "serial" << serial << "surface"
                                   << surface;
     m_enterSerial = serial;
+    m_lastPointerSerial = serial;
     m_serialTracker->recordActivationSerial(serial, m_pointerResource);
     const base::PointF local = logicalToClient(location, clientScale(client()));
     wl_pointer_send_enter(m_pointerResource, serial, surfaceResource,
@@ -79,6 +80,7 @@ void WaylandPointerDelegate::onPointerEnter(compositor::Surface *surface,
 void WaylandPointerDelegate::onPointerLeave(compositor::Surface *surface)
 {
     m_enterSerial.reset();
+    m_lastPointerSerial.reset();
     wl_resource *surfaceResource = getSurfaceResource(surface);
     if (!surfaceResource)
         return;
@@ -122,6 +124,8 @@ void WaylandPointerDelegate::onPointerButton(input::Timestamp timestamp,
             continue;
         const SerialTracker::EventType eventType = pressed ? button.down : button.up;
         const auto serial = m_serialTracker->nextSerial(eventType);
+        if (m_enterSerial)
+            m_lastPointerSerial = serial;
         if (m_selection)
             m_selection->recordSerial(client(), serial);
         if (pressed)
