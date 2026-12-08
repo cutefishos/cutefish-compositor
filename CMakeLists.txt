@@ -309,6 +309,8 @@ add_library(cutefish-scene STATIC
     src/scene/overlay_candidate.h
     src/render/cursor_sink.h
     src/render/scanout.h
+    src/render/glass_material.cpp
+    src/render/glass_material.h
     src/render/renderer.cpp
     src/render/renderer.h
     src/render/rounded_shape.cpp

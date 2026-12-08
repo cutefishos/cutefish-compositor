@@ -195,10 +195,10 @@ bool WindowAnimation::renderSiblingsBelow(render::Renderer &renderer, size_t beg
         const base::Rect repaint = reusable
                 ? render::coverSamples(damage.boundingRect(), below.damage.samples(kept))
                 : base::Rect();
-        const std::vector<render::KeptBackdrop> fresh = below.damage.freshBackdrops(kept);
+        const std::vector<render::KeptBackdrop> keptBackdrops = below.damage.keptBackdrops(kept);
         if (!renderer.renderToTexture(below.texture, viewport, repaint, [&] {
                 renderer.presentationSubmission = submission;
-                const render::BackdropPass backdrops(renderer, scope, fresh);
+                const render::BackdropPass backdrops(renderer, scope, keptBackdrops);
                 for (size_t i = begin; i < end; ++i)
                     siblings[i]->render(renderer);
             })) {
@@ -283,7 +283,8 @@ bool WindowAnimation::readsBackgroundBlurs() const
     const std::function<bool(const Node &)> visit = [&](const Node &node) {
         for (const Node *child : node.children()) {
             const auto *surface = dynamic_cast<const SurfaceNode *>(child);
-            if ((surface && (surface->readsBackgroundBlur() || surface->readsSubsurfaceBlur()))
+            if ((surface && (surface->readsBackgroundBlur() || surface->readsSubsurfaceBlur()
+                             || surface->readsContentGlass()))
                 || visit(*child))
                 return true;
         }
@@ -357,6 +358,7 @@ void WindowAnimation::drawPresentedBlurs(render::Renderer &renderer, const Sampl
                 glass.ambientOcclusionRadius *= float(scale);
                 glass.plainSigma *= float(scale);
                 glass.auraSpread *= float(scale);
+                glass.auraSigma *= float(scale);
                 glass.opacity *= value.opacity;
                 const auto &items = surface->backgroundBlurItems();
                 if (!items.empty()) {
@@ -366,6 +368,12 @@ void WindowAnimation::drawPresentedBlurs(render::Renderer &renderer, const Sampl
                     for (render::BackdropItem item : items) {
                         item.rect = transform.mapRect(item.rect.translated(origin));
                         item.radius *= scale;
+                        if (item.glass) {
+                            item.glass->bevel *= float(scale);
+                            item.glass->depth *= float(scale);
+                            item.glass->displacement *= float(scale);
+                            item.glass->ambientOcclusionRadius *= float(scale);
+                        }
                         if (!item.clip.isEmpty())
                             item.clip = transform.mapRect(item.clip.translated(origin));
                         mapped.push_back(item);

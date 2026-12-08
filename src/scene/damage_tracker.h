@@ -77,12 +77,12 @@ public:
         return result;
     }
 
-    std::vector<render::KeptBackdrop> freshBackdrops(const std::function<bool(uint64_t)> &kept) const
+    std::vector<render::KeptBackdrop> keptBackdrops(const std::function<bool(uint64_t)> &kept) const
     {
         std::vector<render::KeptBackdrop> result;
         for (const Blur &blur : m_blurs)
-            if (!blur.stale && kept(blur.owner))
-                result.push_back({blur.owner, blur.changed});
+            if (kept(blur.owner))
+                result.push_back({blur.owner, blur.stale ? base::Rect() : blur.changed, blur.stale});
         return result;
     }
 
@@ -91,6 +91,7 @@ private:
         base::Rect bounds;
         uint64_t revision;
         uint64_t contentRevision;
+        uint64_t contentGlassRevision = 0;
     };
 
     struct Blur {
@@ -152,8 +153,9 @@ private:
                 return;
             }
             const base::Rect absolute = node.absolutePaintBounds();
-            const Entry current {absolute.translated(-origin), node.revision(),
-                                 node.contentRevision()};
+            const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
+            const Entry current {absolute.translated(-origin), node.revision(), node.contentRevision(),
+                                 surface ? surface->contentGlassRevision() : 0};
             const auto previous = m_history.find(node.damageId());
             const bool changed = ancestorChanged || previous == m_history.end()
                     || previous->second.bounds != current.bounds
@@ -182,7 +184,6 @@ private:
             }
             for (size_t i = 0; i < split; ++i)
                 self(self, *children[i], changed, redrawsChildren, hidden || i < first);
-            const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
             if (!hidden && surface && surface->readsSubsurfaceBlur()) {
                 if (transform != 0 || scale <= 0) {
                     filtered |= absolute.intersects(viewport);
@@ -221,13 +222,37 @@ private:
                         steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
                         frame.blurs.push_back({sampled, node.damageId(),
                                                changed || redrawn || outside == sampled,
-                                               render::backdropReach(surface->glass(), scale),
+                                               render::backdropReach(surface->glass(),
+                                                                     surface->backgroundBlurItems(), scale),
                                                {}, {}, outside});
                     }
                 }
             }
             if (!hidden)
                 steps.push_back({damage});
+            // Over the surface's own content, which it reads.
+            if (!hidden && surface && surface->readsContentGlass()) {
+                if (transform != 0 || scale <= 0) {
+                    filtered |= absolute.intersects(viewport);
+                } else {
+                    const base::Rect lens = surface->contentGlassRect().translated(node.absolutePosition());
+                    const int halo = int(std::ceil(render::backdropSupport(surface->contentGlass())))
+                            + int(std::ceil(2 / scale));
+                    const base::Rect sampled = lens.adjusted(-halo, -halo, halo, halo);
+                    const uint64_t owner = surface->contentGlassId();
+                    const base::Rect outside = backdropChanged
+                            ? backdropChanged(owner, sampled).intersected(sampled)
+                            : base::Rect();
+                    // Moved or remade, it samples afresh; the surface's own
+                    // content under it is a change it redoes in part.
+                    const bool remade = previous == m_history.end()
+                            || previous->second.contentGlassRevision != surface->contentGlassRevision();
+                    steps.push_back({{}, lens.adjusted(-1, -1, 1, 1), frame.blurs.size()});
+                    frame.blurs.push_back({sampled, owner, changed || remade || redrawn || outside == sampled,
+                                           render::backdropReach(surface->contentGlass(), scale),
+                                           {}, {}, outside});
+                }
+            }
             for (size_t i = split; i < children.size(); ++i)
                 self(self, *children[i], changed, redrawsChildren, hidden || i < first);
         };

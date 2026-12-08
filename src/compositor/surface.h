@@ -220,6 +220,18 @@ public:
     // Empty when there is none or no rectangle.
     ui::Path subsurfaceBlurShape() const;
 
+    // Surface-local glass over this surface's own content.
+    void setContentGlass(const std::vector<render::BackdropItem> &items, const render::GlassParams &glass)
+    {
+        m_pending.basicState.contentGlassItems = items;
+        m_pending.basicState.contentGlass = glass;
+    }
+    const std::vector<render::BackdropItem> &contentGlassItems() const
+    {
+        return m_state.basicState.contentGlassItems;
+    }
+    const render::GlassParams &contentGlass() const { return m_state.basicState.contentGlass; }
+
     void setOpaqueRegion(const base::Region &region);
     void setInputRegion(const base::Region &region);
     void resetInputRegion();
@@ -435,6 +447,8 @@ private:
         int subsurfaceBlurRadius = 0;
         ui::Path subsurfaceBlurShape;
         render::GlassParams subsurfaceBlurFill;
+        std::vector<render::BackdropItem> contentGlassItems;
+        render::GlassParams contentGlass;
         base::Region opaqueRegion;
         // Unset means the whole surface accepts input, not an empty region.
         std::optional<base::Region> inputRegion;

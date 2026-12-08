@@ -128,7 +128,7 @@ TEST(Damage, ABlurReadsOnlyWhatIsDrawnBeforeIt)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(base::Rect(500, 400, 10, 10)) + base::Rect(10, 50, 10, 10));
     EXPECT_TRUE(tracker.samples(kept).empty());
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{first->damageId()}, {second->damageId()}}));
     EXPECT_EQ(tracker.samples(), (std::vector<base::Rect> {firstSampled, secondSampled}));
 
@@ -143,7 +143,7 @@ TEST(Damage, ABlurReadsOnlyWhatIsDrawnBeforeIt)
     EXPECT_EQ(tracker.samples(kept),
               (std::vector<base::Rect> {grown(firstChanged, read).intersected(firstSampled),
                                         grown(secondChanged, read).intersected(secondSampled)}));
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{first->damageId(), firstChanged},
                                                   {second->damageId(), secondChanged}}));
 
@@ -154,7 +154,7 @@ TEST(Damage, ABlurReadsOnlyWhatIsDrawnBeforeIt)
     const base::Rect changed(300, 100, 10, 10);
     EXPECT_EQ(tracker.samples(kept),
               (std::vector<base::Rect> {grown(changed, read).intersected(secondSampled)}));
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{first->damageId()}, {second->damageId(), changed}}));
 }
 
@@ -190,11 +190,11 @@ TEST(Damage, ABlurIsRedoneOnlyWhereItReadsTheChange)
         EXPECT_EQ(tracker.samples(kept),
                   std::vector<base::Rect> {changed.adjusted(-read, -read, read, read).intersected(sampled)})
                 << "glass=" << glassy;
-        EXPECT_EQ(tracker.freshBackdrops(kept),
+        EXPECT_EQ(tracker.keptBackdrops(kept),
                   (std::vector<render::KeptBackdrop> {{node->damageId(), changed}}));
         EXPECT_EQ(tracker.samples(), std::vector<base::Rect> {sampled});
         EXPECT_TRUE(tracker.update(root, viewport).isEmpty());
-        EXPECT_EQ(tracker.freshBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId()}}));
+        EXPECT_EQ(tracker.keptBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId()}}));
     }
 }
 
@@ -254,7 +254,7 @@ TEST(Damage, ABlurRedoneInPartOutOfSightRepaintsOnlyThatPart)
     EXPECT_EQ(tracker.samples(kept),
               std::vector<base::Rect> {changed.adjusted(-read, -read, read, read).intersected(
                       base::Rect(100, 100, 600, 400).adjusted(-halo, -halo, halo, halo))});
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{node->damageId(), changed}}));
 }
 
@@ -325,7 +325,7 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(base::Rect(20, 20, 10, 10)) + base::Rect(30, 20, 10, 10));
     EXPECT_TRUE(tracker.samples(kept).empty());
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{exempt->damageId()}}));
 
     below->setPosition({320, 20});
@@ -423,7 +423,7 @@ TEST(Damage, PartialSurfaceBlurSamplesOnlyItsBlurRect)
     const base::Region damage = tracker.update(root, viewport);
     EXPECT_EQ(damage, base::Region(base::Rect(600, 100, 200, 150)) + base::Rect(610, 100, 200, 150));
     EXPECT_TRUE(tracker.samples(kept).empty());
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{overlay->damageId()}}));
 }
 
@@ -720,4 +720,54 @@ TEST(Damage, RemovingASubsurfaceDamagesOnlyWhereItWas)
     EXPECT_TRUE(f.parent->pendingDamage().isEmpty());
     EXPECT_EQ(f.update(), base::Region(base::Rect(20, 10, 64, 128)));
     EXPECT_TRUE(f.update().isEmpty());
+}
+
+TEST(Damage, AMovingLensRepaintsWhereItWasAndIsAndKeepsTheBlurBehind)
+{
+    scene::Node root;
+    auto *node = static_cast<scene::SurfaceNode *>(root.addChild(std::make_unique<scene::SurfaceNode>()));
+    node->setGeometry({100, 100, 300, 200});
+    render::GlassParams glass;
+    glass.enabled = true;
+    render::BackdropItem item;
+    item.rect = base::RectF(0, 0, 300, 200);
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    render::GlassParams lens;
+    lens.enabled = true;
+    lens.sampleReach = 20;
+    render::BackdropItem knob;
+    knob.rect = base::RectF(10, 10, 30, 20);
+    node->setContentGlass({knob}, lens);
+    const auto kept = [](uint64_t) {
+        return true;
+    };
+    scene::DamageTracker tracker;
+    const base::Rect viewport(0, 0, 800, 600);
+    tracker.update(root, viewport);
+
+    // Moved, the lens samples afresh within its reach; the blur stays.
+    knob.rect = base::RectF(50, 10, 30, 20);
+    node->setContentGlass({knob}, lens);
+    const base::Region moved = tracker.update(root, viewport);
+    EXPECT_TRUE(moved.contains(base::Point(115, 115)));
+    EXPECT_TRUE(moved.contains(base::Point(165, 115)));
+    EXPECT_FALSE(moved.contains(base::Point(350, 250)));
+    const int halo = 20 + 2;
+    EXPECT_EQ(tracker.samples(kept),
+              (std::vector<base::Rect> {base::Rect(150, 110, 30, 20).adjusted(-halo, -halo, halo, halo)}));
+    const std::vector<render::KeptBackdrop> backdrops = tracker.keptBackdrops(kept);
+    ASSERT_EQ(2u, backdrops.size());
+    EXPECT_FALSE(backdrops[0].stale);
+    EXPECT_TRUE(backdrops[1].stale);
+
+    // A glass change over the blur repaints it and keeps it too.
+    item.opacity = 0.5f;
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(100, 100, 300, 200)));
+    for (const base::Rect &sample : tracker.samples(kept))
+        EXPECT_TRUE(base::Rect(150, 110, 30, 20).adjusted(-halo, -halo, halo, halo).contains(sample));
+
+    // Gone, only where it was repaints.
+    node->setContentGlass({}, lens);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(150, 110, 30, 20)));
 }

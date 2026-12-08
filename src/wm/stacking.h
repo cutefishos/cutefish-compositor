@@ -17,14 +17,17 @@ enum class StackingLayer {
     Normal = 1,
     AlwaysOnTop = 2,
     DesktopPopup = 3,
-    Panel = 4,
-    Launchpad = 5,
-    Dock = 6,
-    AboveDock = 7,
-    Notification = 8,
-    Osd = 9,
-    Picker = 10,
-    Capture = 11,
+    // A panel's popup that the panel draws over, such as the Control Center
+    // whose frost reaches behind the top bar.
+    UnderPanel = 4,
+    Panel = 5,
+    Launchpad = 6,
+    Dock = 7,
+    AboveDock = 8,
+    Notification = 9,
+    Osd = 10,
+    Picker = 11,
+    Capture = 12,
 };
 
 // A panel whose behavior is WindowsCanCover drops into the normal layer.

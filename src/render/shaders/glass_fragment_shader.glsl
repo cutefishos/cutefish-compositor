@@ -1,6 +1,8 @@
 varying vec2 vTexCoord;
 uniform sampler2D uTexture;
 uniform vec4 uSampleRect;
+// How far into the texture the capture reaches; the rest of it is stale.
+uniform vec2 uSampleLimit;
 uniform vec2 uSize;
 uniform vec2 uCoverage;
 // The blurred backdrop's texels, fewer than the coverage's pixels for a wide blur.
@@ -25,7 +27,25 @@ uniform vec4 uLens;
 uniform sampler2D uShape;
 uniform float uHasShape;
 
+// The distance to a shape's outline, as render::encodeShapeDistance() stores it.
+float decodedDistance(vec2 texel) {
+    vec4 t = texture2D(uShape, (texel + 0.5) / uSize);
+    return ((t.r + t.b) * 0.5 * 65280.0 + t.g * 255.0 - 32768.0) / 64.0;
+}
+
+// Filtered by hand, after decoding: filtering the two bytes apart is only
+// exact where the hardware keeps more than eight bits of the result.
+float shapeDistance(vec2 p) {
+    vec2 at = p + uLens.xy + uLens.zw * 0.5 - 0.5;
+    vec2 base = floor(at);
+    vec2 f = at - base;
+    return mix(mix(decodedDistance(base), decodedDistance(base + vec2(1.0, 0.0)), f.x),
+               mix(decodedDistance(base + vec2(0.0, 1.0)), decodedDistance(base + vec2(1.0, 1.0)), f.x), f.y);
+}
+
 float roundRect(vec2 p, vec2 halfSize, float r) {
+    if (uHasShape > 0.5)
+        return shapeDistance(p);
     return roundedDistance(p, vec4(-halfSize, halfSize * 2.0), vec2(r));
 }
 
@@ -37,12 +57,19 @@ float height(float sd, float band) {
 }
 
 vec2 outwardAt(vec2 p, vec2 halfSize, float r) {
-    vec2 radius = cornerExtent(vec2(r), halfSize);
+    if (uHasShape > 0.5) {
+        vec2 gradient = vec2(shapeDistance(p + vec2(2.0, 0.0)) - shapeDistance(p - vec2(2.0, 0.0)),
+                             shapeDistance(p + vec2(0.0, 2.0)) - shapeDistance(p - vec2(0.0, 2.0)));
+        if (dot(gradient, gradient) > 1e-6)
+            return normalize(gradient);
+    }
+    vec3 shape = cornerShape(vec2(r), halfSize);
+    vec2 radius = shape.xy;
     vec2 edge = abs(p) - halfSize;
     vec2 q = edge + radius;
     if (min(radius.x, radius.y) <= 0.0 || min(q.x, q.y) <= 0.0)
         return edge.x > edge.y ? vec2(sign(p.x), 0.0) : vec2(0.0, sign(p.y));
-    return sign(p) * cornerNormal(q / radius, radius);
+    return sign(p) * cornerNormal(q / radius, radius, shape.z);
 }
 
 // One forward sample cannot straddle the corner rounding; the slope is capped
@@ -86,11 +113,11 @@ vec3 refractedAt(vec2 p, vec2 offset, vec2 halfSize, float r, float band,
     vec2 sampleUv = uv + offset * texel;
     vec3 color;
     if (uChroma <= 0.0) {
-        color = backdrop(clamp(sampleUv + duv, margin, 1.0 - margin));
+        color = backdrop(clamp(sampleUv + duv, margin, uSampleLimit - margin));
     } else {
-        color.r = backdrop(clamp(sampleUv + duv * (1.0 + uChroma), margin, 1.0 - margin)).r;
-        color.g = backdrop(clamp(sampleUv + duv, margin, 1.0 - margin)).g;
-        color.b = backdrop(clamp(sampleUv + duv * (1.0 - uChroma), margin, 1.0 - margin)).b;
+        color.r = backdrop(clamp(sampleUv + duv * (1.0 + uChroma), margin, uSampleLimit - margin)).r;
+        color.g = backdrop(clamp(sampleUv + duv, margin, uSampleLimit - margin)).g;
+        color.b = backdrop(clamp(sampleUv + duv * (1.0 - uChroma), margin, uSampleLimit - margin)).b;
     }
     return color;
 }
@@ -110,14 +137,14 @@ void shade() {
     vec3 refracted;
     if (abs(uDisplacement) < 0.0001) {
         if (uBackdropSize.x < uCoverage.x * 0.99 || uBackdropSize.y < uCoverage.y * 0.99) {
-            refracted = backdrop(clamp(uv, margin, 1.0 - margin));
+            refracted = backdrop(clamp(uv, margin, uSampleLimit - margin));
         } else {
             vec2 texel = mix(0.75, 2.5, clamp(1.0 + sd / band, 0.0, 1.0)) / uCoverage;
             refracted = 0.25 * (
-                backdrop(clamp(uv + vec2(0.375, -0.125) * texel, margin, 1.0 - margin)) +
-                backdrop(clamp(uv + vec2(0.125, 0.375) * texel, margin, 1.0 - margin)) +
-                backdrop(clamp(uv + vec2(-0.375, 0.125) * texel, margin, 1.0 - margin)) +
-                backdrop(clamp(uv + vec2(-0.125, -0.375) * texel, margin, 1.0 - margin)));
+                backdrop(clamp(uv + vec2(0.375, -0.125) * texel, margin, uSampleLimit - margin)) +
+                backdrop(clamp(uv + vec2(0.125, 0.375) * texel, margin, uSampleLimit - margin)) +
+                backdrop(clamp(uv + vec2(-0.375, 0.125) * texel, margin, uSampleLimit - margin)) +
+                backdrop(clamp(uv + vec2(-0.125, -0.375) * texel, margin, uSampleLimit - margin)));
         }
     } else {
         // Over the lip the offset changes so fast that neighbouring pixels read far
@@ -155,22 +182,37 @@ void shade() {
 
     if (uRim.x > 0.0) {
         vec2 outward = outwardAt(insideLens(p, halfSize, r), halfSize, r);
-        // Surface-local y grows downwards, so the top faces -y.
-        float lit = abs(outward.y) * mix(1.0, 0.35, 0.5 + 0.5 * outward.y);
+        // Lit along the top and bottom alike, falling off fast towards the sides.
+        float facing = outward.y * outward.y;
+        float lit = facing * facing;
         float inset = -sd;
-        // Three quarters and half a logical pixel, never thinner than a device pixel.
+        // Three quarters and half a logical pixel, never thinner than a device
+        // pixel; the lit line moves onto the edge where it is lit most.
         float litWidth = max(0.75 * uRim.y, 1.0);
         float shadeWidth = max(0.5 * uRim.y, 1.0);
-        float litStart = shadeWidth;
+        float litStart = shadeWidth * (1.0 - lit);
         float hairline = clamp(min(inset + 0.5, litStart + litWidth) - max(inset - 0.5, litStart), 0.0, 1.0);
         float glow = exp(-max(inset - litStart - litWidth, 0.0) / (1.7 * uRim.y))
                    * clamp(inset + 0.5 - litStart, 0.0, 1.0);
         // The glow is additive; a body near white has no room for it.
         float headroom = 1.0 - smoothstep(0.88, 1.0, dot(color, vec3(0.2126, 0.7152, 0.0722)));
-        color += uRim.x * lit * headroom * 0.075 * glow;
-        // Screened, not added: an added line clips to white and loses its
-        // antialiasing.
-        color = 1.0 - (1.0 - color) * (1.0 - uRim.x * lit * 0.43 * hairline);
+        color += uRim.x * lit * headroom * 0.11 * glow;
+        // A strip a little wider than the highlight reflects what lies just
+        // past the far edge, across the glass, its colour deepened; two
+        // samples, taken only on that strip.
+        float mirrorWidth = max(1.25 * uRim.y, 1.5);
+        float mirror = clamp(min(inset + 0.5, litStart + mirrorWidth) - max(inset - 0.5, litStart), 0.0, 1.0);
+        float reflected = uRim.x * lit * mirror;
+        if (reflected > 0.0) {
+            vec2 high = uSampleLimit - margin;
+            float across = min(2.0 * length(outward * halfSize) + 4.0 * uRim.y, 160.0 * uRim.y);
+            vec3 far = backdrop(clamp(uv - outward * across / uCoverage, margin, high));
+            far = max(mix(vec3(dot(far, vec3(0.2126, 0.7152, 0.0722))), far, 2.2), 0.0);
+            color = mix(color, min(color + far, vec3(1.0)), reflected);
+            // The highlight only where the backdrop under the line, unbent, is dark.
+            float under = dot(backdrop(clamp(uv, margin, high)), vec3(0.2126, 0.7152, 0.0722));
+            color = mix(color, min(color + 0.32 * (1.0 - under), vec3(1.0)), uRim.x * lit * hairline);
+        }
         float shade = (0.3 + 0.7 * outward.x * outward.x) * (1.0 - smoothstep(shadeWidth - 0.5, shadeWidth + 0.5, inset));
         color = mix(color, color * (1.0 - 0.1 * uRim.x) - 0.05 * uRim.x, shade);
         color = clamp(color, 0.0, 1.0);

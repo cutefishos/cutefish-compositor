@@ -41,6 +41,15 @@ struct ShapeRaster {
 // Premultiplied RGBA8888 white, so the alpha is the coverage.
 ui::Bitmap rasterizeShape(const ui::Path &path, const ShapeRaster &raster);
 
+// The signed distance to the outline in physical pixels (positive outside),
+// stored as kShapeDistanceZero + distance * kShapeDistanceScale in 16 bits:
+// high byte in bytes 0 and 2, low byte in byte 1, so RGBA and BGRA agree.
+inline constexpr double kShapeDistanceScale = 64;
+inline constexpr double kShapeDistanceZero = 32768;
+void encodeShapeDistance(ui::Bitmap &image);
+// The distance encodeShapeDistance() wrote at pixel (x, y).
+double shapeDistanceAt(const ui::Bitmap &image, int x, int y);
+
 // `widthPx` is in physical pixels.
 ui::Bitmap rasterizeShapeOutline(const ui::Path &path, const ShapeRaster &raster, double widthPx,
                                  const Color &outline, const Color &highlight);

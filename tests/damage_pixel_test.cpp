@@ -338,7 +338,7 @@ TEST(DamagePixels, AKeptBlurMatchesTheCompleteFrame)
                 render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
                 {
                     const render::BackdropPass backdrops(*renderer, scope,
-                                                         tracker.freshBackdrops(kept));
+                                                         tracker.keptBackdrops(kept));
                     renderer->clear(scene.background());
                     scene.root()->render(*renderer);
                 }
@@ -362,6 +362,100 @@ TEST(DamagePixels, AKeptBlurMatchesTheCompleteFrame)
             }
             renderer->cancelFrame();
         }
+    }
+    renderer->releaseTarget(target.get());
+}
+
+// As glass comes and goes over a blur it keeps, and as a held knob's
+// lens moves over the surface's own content.
+TEST(DamagePixels, GlassChangingOverAKeptBlurMatchesTheCompleteFrame)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(400, 400);
+    const EGLint attributes[] = {EGL_WIDTH, 400, EGL_HEIGHT, 400, EGL_NONE};
+    const auto surface =
+            eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    auto target = std::make_unique<render::EglRenderTarget>(renderer->eglDisplay(), surface,
+                                                            nullptr, size);
+    for (double scale : {1.0, 1.5}) {
+        scene::Scene scene;
+        scene.setSize(size);
+        auto *strip = scene.root()->addChild(std::make_unique<scene::ColorNode>(render::Color {1, 1, 1, 1}));
+        strip->setGeometry({160, 110, 12, 160});
+        auto *panel = static_cast<scene::SurfaceNode *>(
+                scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+        panel->setGeometry({120, 120, 160, 120});
+        const render::OutputRenderContext context {"test", base::Rect(base::Point(), size), size, scale};
+        renderer->setOutputContext(context);
+        ASSERT_TRUE(renderer->beginFrame(target.get()));
+        std::vector<uint8_t> pixels(160 * 120 * 4, 0);
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            const size_t x = i / 4 % 160;
+            pixels[i] = pixels[i + 3] = x % 16 < 8 ? 200 : 0;
+        }
+        panel->setTexture(renderer->createTexture({160, 120}, pixels.data()));
+        scene::DamageTracker tracker;
+        const auto scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
+        const auto kept = [&](uint64_t owner) {
+            return renderer->keepsBackdrop(scope, owner);
+        };
+        for (int frame = 0; frame < 6; ++frame) {
+            render::GlassParams glass;
+            glass.enabled = true;
+            glass.blurSigma = 3;
+            render::BackdropItem item;
+            item.rect = base::RectF(10, 10, 100, 60);
+            item.radius = 18;
+            item.opacity = 0.5f + 0.1f * frame;
+            item.glass = glass;
+            item.glass->displacement = 4.0f * frame;
+            item.glass->tintAlpha = 0.05f * frame;
+            panel->setBackgroundBlur({10, 10, 100, 60}, 0, glass, {}, {item});
+            render::GlassParams lens;
+            lens.enabled = true;
+            lens.blurSigma = 0;
+            lens.displacement = 6;
+            lens.sampleReach = 20;
+            render::BackdropItem knob;
+            knob.rect = base::RectF(20 + 8 * frame, 90, 24, 16);
+            knob.radius = 8;
+            knob.circular = true;
+            panel->setContentGlass({knob}, lens);
+            const auto damage = tracker.update(*scene.root(), context.logicalViewport, scale);
+            const base::Rect physical = render::physicalDamage(damage, context, size);
+            const base::Rect repaint = render::coverSamples(physical, tracker.samples(kept), context, size);
+            render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
+            {
+                const render::BackdropPass backdrops(*renderer, scope, tracker.keptBackdrops(kept));
+                renderer->clear(scene.background());
+                scene.root()->render(*renderer);
+            }
+            // The panel's blur is kept, so the margin it captures is not
+            // repainted for it; only the lens samples afresh.
+            if (frame > 0) {
+                EXPECT_FALSE(repaint.contains(base::Point(int(60 * scale), int(180 * scale))))
+                        << "scale=" << scale << " frame=" << frame;
+            }
+            ui::Bitmap partial(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, 400, 400, GL_RGBA, GL_UNSIGNED_BYTE, partial.bits());
+            partial = partial.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+            const auto complete = renderer->captureFrame([&] {
+                scene.render(*renderer);
+            });
+            int worst = 0;
+            for (int y = 0; y < size.height(); ++y) {
+                for (int x = 0; x < size.width(); ++x) {
+                    const uint32_t p = partial.pixel(x, y), c = complete.pixel(x, y);
+                    for (int shift = 0; shift < 32; shift += 8)
+                        worst = std::max(worst, std::abs(int(p >> shift & 0xff) - int(c >> shift & 0xff)));
+                }
+            }
+            // Glass shading rounds one rim pixel differently in a capture.
+            EXPECT_LE(worst, 1) << "scale=" << scale << " frame=" << frame;
+        }
+        renderer->cancelFrame();
     }
     renderer->releaseTarget(target.get());
 }
@@ -420,7 +514,7 @@ TEST(DamagePixels, APartlyRedoneBlurMatchesTheCompleteFrame)
                 const base::Rect physical = render::physicalDamage(damage, context, size);
                 const base::Rect repaint = render::coverSamples(physical, tracker.samples(kept),
                                                            context, size);
-                const auto fresh = tracker.freshBackdrops(kept);
+                const auto fresh = tracker.keptBackdrops(kept);
                 if (frame > 1)
                     EXPECT_TRUE(fresh.size() == 1 && !fresh.front().changed.isEmpty())
                             << "scale=" << scale << " glass=" << glassy << " frame=" << frame;
@@ -517,7 +611,7 @@ TEST(DamagePixels, AWindowBlurRedoneInPartMatchesTheCompleteFrame)
             render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
             {
                 const render::BackdropPass backdrops(*renderer, scope,
-                                                     tracker.freshBackdrops(kept));
+                                                     tracker.keptBackdrops(kept));
                 renderer->clear(scene.background());
                 scene.root()->render(*renderer);
             }
@@ -587,7 +681,7 @@ TEST(DamagePixels, AWindowWithOpaqueBackdropSkipsBlurRepaintAndMatchesCompleteFr
             EXPECT_EQ(repaint, base::Rect(20, 20, 80, 80)) << "frame=" << frame;
         render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
         {
-            const render::BackdropPass backdrops(*renderer, scope, tracker.freshBackdrops(kept));
+            const render::BackdropPass backdrops(*renderer, scope, tracker.keptBackdrops(kept));
             renderer->clear(scene.background());
             scene.root()->render(*renderer);
         }
@@ -885,7 +979,7 @@ TEST(DamagePixels, ABlurOverChildrenBelowRedoneInPartMatchesTheCompleteFrame)
                 EXPECT_LT(repaint.width() * repaint.height(), size.width() * size.height()) << "frame=" << frame;
             render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
             {
-                const render::BackdropPass backdrops(*renderer, scope, tracker.freshBackdrops(kept));
+                const render::BackdropPass backdrops(*renderer, scope, tracker.keptBackdrops(kept));
                 renderer->clear(scene.background());
                 scene.root()->render(*renderer);
             }
@@ -963,7 +1057,7 @@ TEST(DamagePixels, AWindowCoveringTheOutputMatchesTheCompleteFrame)
                 EXPECT_TRUE(tracker.samples(kept).empty()) << "scale=" << scale;
             render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
             {
-                const render::BackdropPass backdrops(*renderer, scope, tracker.freshBackdrops(kept));
+                const render::BackdropPass backdrops(*renderer, scope, tracker.keptBackdrops(kept));
                 renderer->clear(scene.background());
                 scene.root()->render(*renderer);
             }
@@ -1042,7 +1136,7 @@ TEST(DamagePixels, StackedBlursRepaintedWithBufferAgeMatchTheCompleteFrame)
             history.presented(physical);
             render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
             {
-                const render::BackdropPass backdrops(*renderer, scope, tracker.freshBackdrops(kept));
+                const render::BackdropPass backdrops(*renderer, scope, tracker.keptBackdrops(kept));
                 renderer->clear(scene.background());
                 scene.root()->render(*renderer);
             }

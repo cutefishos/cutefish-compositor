@@ -281,6 +281,11 @@ public:
 
     bool isAboveDock() const { return m_surfaceAboveDock; }
 
+    // For a panel's popup: stacked under the panel rather than over it and
+    // the dock. The shell's own.
+    bool isUnderPanel() const { return m_underPanel; }
+    void setUnderPanel(bool underPanel);
+
     // Deletes this window.
     void onSurfaceDestroying(compositor::Surface *surface) override;
     void onSurfaceCommit(compositor::Surface *surface) override;
@@ -361,6 +366,7 @@ private:
     bool m_alwaysOnTop = false;
     bool m_surfaceAlwaysOnTop = false;
     bool m_surfaceAboveDock = false;
+    bool m_underPanel = false;
     float m_opacity = 1;
     float m_surfaceOpacity = 1;
 

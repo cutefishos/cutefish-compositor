@@ -364,3 +364,19 @@ TEST(Scene, AnOpaqueWindowCoveringTheOutputHidesTheWindowsBelowIt)
     EXPECT_EQ(log, (std::vector<std::string>{"below", "cover"}));
     EXPECT_EQ(renderer.kinds().count("clear"), 1);
 }
+
+TEST(SceneContentGlass, SpansItsVisibleLenses)
+{
+    scene::SurfaceNode node;
+    render::BackdropItem item;
+    item.rect = base::RectF(10, 4, 29, 19);
+    item.radius = 9.5;
+    item.opacity = 1;
+    node.setContentGlass({item});
+    EXPECT_TRUE(node.readsContentGlass());
+    EXPECT_EQ(base::Rect(10, 4, 29, 19), node.contentGlassRect());
+    // An invisible lens is none.
+    item.opacity = 0;
+    node.setContentGlass({item});
+    EXPECT_FALSE(node.readsContentGlass());
+}
