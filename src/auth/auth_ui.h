@@ -91,6 +91,11 @@ public:
         m_keyRepeat = settings;
     }
 
+    void setKeyboardLayoutApplier(std::function<bool(const std::string &)> applier)
+    {
+        m_keyboardLayoutApplier = std::move(applier);
+    }
+
     // In panel coordinates.
     base::RectF fieldBounds() const;
     double fieldOpacity() const;
@@ -136,6 +141,8 @@ private:
     std::unique_ptr<AuthController> m_controller;
     std::vector<base::Subscription> m_controllerSubscriptions;
     std::optional<std::map<std::string, std::string>> m_greeterLanguage;
+    std::function<bool(const std::string &)> m_keyboardLayoutApplier;
+    std::optional<std::string> m_greeterKeyboardLayout;
     std::unique_ptr<ui::EmbeddedWindow> m_window;
     std::unique_ptr<toolkit::PanelTexture> m_panel;
     AuthScreen *m_screen = nullptr;

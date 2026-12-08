@@ -16,6 +16,7 @@
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
+#include "input/xkb_tracker.h"
 #include "scene/node.h"
 #include "session/secure_container.h"
 #include "session/session_controller.h"
@@ -1482,4 +1483,66 @@ TEST(AuthUiTest, LoginLanguageFollowsThePickedUser)
     ui.controller()->setUserIndex(1);
     EXPECT_EQ(std::string(std::getenv("LANGUAGE") ? std::getenv("LANGUAGE") : ""),
               saved.at("LANGUAGE"));
+}
+
+TEST(AuthUiTest, LoginKeyboardLayoutFollowsThePickedUser)
+{
+    test::TemporaryDirectory backgrounds;
+    ASSERT_TRUE(backgrounds.isValid());
+    auth::setLoginBackgroundDirectoryForTesting(backgrounds.path());
+    struct Guard {
+        ~Guard() { auth::setLoginBackgroundDirectoryForTesting({}); }
+    } guard;
+
+    base::Settings alice(backgrounds.filePath("alice.conf"));
+    alice.setValue("Keyboard/layout", "fr-mac");
+    ASSERT_TRUE(alice.sync());
+
+    base::Settings carol(backgrounds.filePath("carol.conf"));
+    carol.setValue("Keyboard/layout", "broken");
+    ASSERT_TRUE(carol.sync());
+
+    EXPECT_EQ(auth::loginKeyboardLayout("alice"), std::optional<std::string>("fr-mac"));
+    EXPECT_FALSE(auth::loginKeyboardLayout("bob").has_value());
+    EXPECT_EQ(auth::loginKeyboardLayout("carol"), std::optional<std::string>("broken"));
+
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure, nullptr, session::SessionState::Login);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+
+    input::XkbTracker xkb;
+    ASSERT_TRUE(xkb.updateKeyboardLayout("de"));
+
+    FakeBackend backend;
+    auth::AuthUi ui(&controller, &xkb, &backend);
+    ui.setKeyboardLayoutApplier([&xkb](const std::string &name) {
+        return xkb.updateKeyboardLayout(name);
+    });
+    ui.refresh();
+    ASSERT_TRUE(ui.controller());
+    ui.controller()->setUsers({"alice", "bob", "carol"});
+
+    ui.controller()->setUserIndex(0);
+    EXPECT_EQ(xkb.layoutName(), "fr-mac");
+    ASSERT_TRUE(focusedField(ui));
+    focusedField(ui)->setText({});
+    ui.onKey({}, KEY_Q, true);
+    ui.onKey({}, KEY_Q, false);
+    ui.onKey({}, KEY_A, true);
+    ui.onKey({}, KEY_A, false);
+    EXPECT_EQ(fieldText(ui), "aq");
+
+    ui.controller()->setUserIndex(1);
+    EXPECT_EQ(xkb.layoutName(), "de");
+    focusedField(ui)->setText({});
+    ui.onKey({}, KEY_Y, true);
+    ui.onKey({}, KEY_Y, false);
+    EXPECT_EQ(fieldText(ui), "z");
+
+    ui.controller()->setUserIndex(0);
+    EXPECT_EQ(xkb.layoutName(), "fr-mac");
+
+    ui.controller()->setUserIndex(2);
+    EXPECT_EQ(xkb.layoutName(), "de");
 }

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/settings.h"
 #include "base/signal.h"
@@ -16,6 +17,13 @@
 namespace cutefish::input {
 
 class DBusExport;
+
+// Parses XKBLAYOUT / XKBVARIANT from /etc/default/keyboard or /etc/vconsole.conf
+// (first entry when comma-separated); empty when unconfigured or "us".
+std::string readSystemKeyboardLayout();
+// std::nullopt restores /etc/default/keyboard and /etc/vconsole.conf;
+// an empty vector disables reading system files.
+void setSystemKeyboardFilesForTesting(std::optional<std::vector<std::string>> files);
 
 class KeyboardSettings
 {
@@ -41,9 +49,11 @@ public:
 
     int repeatInterval() const { return m_repeatInterval; }
 
-    // "layout" or "layout-variant", e.g. "de-neo"; the xkb default when the
-    // user never picked one.
+    // "layout" or "layout-variant", e.g. "de-neo"; the system layout or xkb
+    // default when the user never picked one.
     std::string layout() const;
+    // The user's explicit override, or empty when inheriting the default.
+    const std::string &savedLayout() const { return m_layout; }
 
     ShortcutConvention shortcutConvention() const { return m_shortcutConvention; }
 
@@ -76,6 +86,7 @@ private:
     int m_repeatDelay = 0;
     int m_repeatInterval = 0;
     std::string m_layout;
+    std::string m_systemLayout;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
     std::unique_ptr<DBusExport> m_object;
 };

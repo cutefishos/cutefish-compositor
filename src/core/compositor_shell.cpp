@@ -374,8 +374,37 @@ void CompositorShell::initKeyboard()
         return m_seat.setKeyboardLayout(name);
     });
 
-    if (!m_options.noDrm && !m_options.login)
+    if (m_options.login) {
+        m_authUi.setKeyboardLayoutApplier([this](const std::string &name) {
+            return m_seat.setKeyboardLayout(name);
+        });
+    } else if (!m_options.noDrm) {
         m_keyboardSettings.registerService();
+        m_inputSubscriptions.push_back(
+                m_keyboardSettings.layoutChanged.connect([this] { shareKeyboardLayout(); }));
+        shareKeyboardLayout();
+    }
+}
+
+void CompositorShell::shareKeyboardLayout()
+{
+    base::dbus::Connection *bus = base::dbus::Connection::system(mainLoop());
+    if (!bus)
+        return;
+    const base::dbus::Proxy manager(bus, "org.cutefish.DisplayManager",
+                                    "/org/cutefish/DisplayManager",
+                                    "org.cutefish.DisplayManager");
+    m_keyboardLayoutShareCall = manager.callAsync(
+            "SetKeyboardLayout",
+            [](const base::dbus::Reply &reply) {
+                if (reply.isError()
+                    && reply.error().name != "org.freedesktop.DBus.Error.ServiceUnknown") {
+                    CF_WARNING(cfInput)
+                            << "Cannot hand the keyboard layout to the login screen:"
+                            << reply.error().message;
+                }
+            },
+            m_keyboardSettings.savedLayout());
 }
 
 void CompositorShell::initComputerControl()
