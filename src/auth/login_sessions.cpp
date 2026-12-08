@@ -328,4 +328,13 @@ std::map<std::string, std::string> currentLanguageEnvironment()
     return variables;
 }
 
+std::optional<std::string> loginKeyboardLayout(const std::string &user)
+{
+    const std::string layout =
+            base::Settings(loginBackgroundFile(user)).stringValue("Keyboard/layout");
+    if (layout.empty())
+        return std::nullopt;
+    return layout;
+}
+
 } // namespace cutefish::auth
