@@ -234,12 +234,15 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
 
 MenuBarWindow::~MenuBarWindow()
 {
+    // Components go in reverse order: the panels' owners may be gone already.
+    m_panels.clear();
+    m_panelSubscriptions.clear();
+    setLevelPopup(nullptr);
     if (m_controlMenu) {
         m_controlMenu->onClosed = nullptr;
         m_controlMenu->close();
     }
     m_subscriptions.clear();
-    m_panelSubscriptions.clear();
     m_indicatorsChanged.reset();
     m_deviceUsageChanged.reset();
     m_backdrop->follow(nullptr);
@@ -559,8 +562,47 @@ void MenuBarWindow::updateChecked()
     for (Panel panel : {Panel::ControlCenter, Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery,
                         Panel::NotificationCenter}) {
         MenuBarPanels *panels = panelsFor(panel);
-        itemFor(panel)->setChecked(panels && panels->isOpen(panel));
+        const bool level = (panel == Panel::Volume && m_levelItem == Item::Sound)
+                || (panel == Panel::ControlCenter && m_levelItem == Item::ControlCenter);
+        itemFor(panel)->setChecked(level || (panels && panels->isOpen(panel)));
     }
+}
+
+void MenuBarWindow::setLevelPopup(MenuBarLevelPopup *popup)
+{
+    if (popup == m_levelPopup)
+        return;
+    if (m_levelPopup)
+        m_levelPopup->setBarItems(nullptr);
+    m_levelPopup = popup;
+    if (m_levelPopup)
+        m_levelPopup->setBarItems(this);
+}
+
+std::optional<base::Rect> MenuBarWindow::levelAnchor(Item item) const
+{
+    const StatusIcon *icon = item == Item::Sound ? m_volume : m_control;
+    if (!icon || !icon->isVisible() || icon->geometry().width <= 0)
+        return std::nullopt;
+    const ui::PointF origin = icon->mapToWindow({0, 0});
+    return base::Rect(int(std::lround(origin.x)), int(std::lround(origin.y)),
+                      int(std::lround(icon->geometry().width)), int(std::lround(icon->geometry().height)));
+}
+
+bool MenuBarWindow::showsLevelControls(Level level) const
+{
+    const auto open = [this](Panel panel) {
+        const MenuBarPanels *panels = panelsFor(panel);
+        return panels && panels->isOpen(panel);
+    };
+    return open(Panel::ControlCenter) || (level == Level::Volume && open(Panel::Volume));
+}
+
+void MenuBarWindow::showLevel(std::optional<Item> item, const std::string &icon)
+{
+    m_levelItem = item;
+    m_control->setIconName(item == Item::ControlCenter && !icon.empty() ? icon : "control");
+    updateChecked();
 }
 
 void MenuBarWindow::togglePanel(Panel panel)
@@ -569,6 +611,8 @@ void MenuBarWindow::togglePanel(Panel panel)
     if (!panels)
         return;
     const bool wasOpen = panels->isOpen(panel);
+    if (wasOpen && panels->backFromDetail(panel))
+        return;
     closePopups();
     if (wasOpen)
         return;
@@ -626,6 +670,8 @@ void MenuBarWindow::closeControlMenu()
 
 void MenuBarWindow::closePopups()
 {
+    if (m_levelPopup)
+        m_levelPopup->dismiss();
     closePanels();
     closeControlMenu();
     if (m_appMenus)

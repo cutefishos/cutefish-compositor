@@ -104,13 +104,18 @@ msgstr ""
 msgid "Do Not Disturb"
 msgstr ""
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/privacy_panel.cpp
 msgid "Camera"
 msgstr ""
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/privacy_panel.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
+msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/privacy_panel.cpp
+msgid "Camera & Microphone"
 msgstr ""
 
 #. TRANSLATORS: the title of the screen brightness slider.
@@ -124,6 +129,7 @@ msgid "Sound"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/privacy_panel.cpp
 msgid "Off"
 msgstr ""
 
@@ -158,6 +164,16 @@ msgstr ""
 
 #: src/shell/controlcenter/power_dialog.cpp
 msgid "Log Out"
+msgstr ""
+
+#: src/shell/controlcenter/privacy_panel.cpp
+msgid "Privacy Settings"
+msgstr ""
+
+#. TRANSLATORS: {names} are the applications using the camera or the microphone, joined by commas.
+#: src/shell/controlcenter/privacy_panel.cpp
+#, python-brace-format
+msgid "In use by {names}"
 msgstr ""
 
 #: src/shell/controlcenter/status_panel.cpp
@@ -219,42 +235,6 @@ msgstr ""
 
 #: src/shell/controlcenter/tiles.cpp
 msgid "Not Playing"
-msgstr ""
-
-#. TRANSLATORS: {name} is an application's name, as in the other "is using" sentences.
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is using the camera and microphone and recording system audio"
-msgstr ""
-
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is using the camera and microphone"
-msgstr ""
-
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is using the camera and recording system audio"
-msgstr ""
-
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is using the microphone and recording system audio"
-msgstr ""
-
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is using the camera"
-msgstr ""
-
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is using the microphone"
-msgstr ""
-
-#: src/shell/controlcenter/tiles.cpp
-#, python-brace-format
-msgid "{name} is recording system audio"
 msgstr ""
 
 #: src/shell/dock/dock_model.cpp

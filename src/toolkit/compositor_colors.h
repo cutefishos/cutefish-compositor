@@ -16,16 +16,6 @@ enum class CompositorColor : uint16_t {
 
     DockDivider,
 
-    LevelTrackBackground,
-    LevelTrackOutline,
-    LevelTrackFill,
-    LevelTrackKnob,
-    LevelTrackKnobShadow,
-    LevelTrackSunkenBackground,
-    LevelTrackSunkenOutline,
-    LevelTrackSunkenKnobOutline,
-    LevelTrackSunkenKnobShadow,
-
     ClipboardSurface,
     ClipboardHairline,
 

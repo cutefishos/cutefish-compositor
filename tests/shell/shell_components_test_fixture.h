@@ -35,7 +35,9 @@
 #include "shell/dock/minimized_windows.h"
 #include "shell/dock/dock_tooltip.h"
 #include "shell/dock/dock_window.h"
-#include "shell/osd/level_track.h"
+#include "shell/controlcenter/level_slider.h"
+#include "shell/controlcenter/panel_style.h"
+#include "ui/label.h"
 #include "shell/osd/osd.h"
 #include "shell/shell.h"
 #include "shell/shell_data.h"
@@ -77,7 +79,7 @@ public:
     bool brightnessEnabled() const override { return true; }
     int brightness() const override { return m_brightness; }
     void setBrightness(int value) override { m_brightness = value; }
-    int keyboardMaximum() const override { return 3; }
+    int keyboardMaximum() const override { return m_keyboardMaximum; }
     int keyboardBrightness() const override { return m_keyboard; }
     void setKeyboardBrightness(int value) override { m_keyboard = value; }
 
@@ -86,6 +88,7 @@ public:
     bool m_microphoneMuted = false;
     int m_brightness = 63;
     int m_keyboard = 1;
+    int m_keyboardMaximum = 3;
 };
 
 constexpr uint32_t kIconColor = 0xff3366cc;
@@ -167,6 +170,15 @@ protected:
     }
 
     void frame() { compositor.updateTextures(renderer); }
+
+    // One frame every 16 ms for `duration`.
+    void frames(std::chrono::milliseconds duration)
+    {
+        for (std::chrono::milliseconds run {0}; run < duration; run += std::chrono::milliseconds(16)) {
+            test::runFor(std::chrono::milliseconds(16));
+            frame();
+        }
+    }
 
     void move(int ms, double x, double y) { input.onPointerMotionAbsolute(at(ms), {x, y}); }
 

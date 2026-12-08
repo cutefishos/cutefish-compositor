@@ -29,9 +29,12 @@
 #include "shell/controlcenter/control_center_view.h"
 #include "shell/controlcenter/level_slider.h"
 #include "shell/controlcenter/power_dialog.h"
+#include "shell/controlcenter/privacy_panel.h"
 #include "shell/controlcenter/status_panel.h"
 #include "shell/controlcenter/tiles.h"
-#include "shell/osd/level_track.h"
+#include "shell/controlcenter/panel_style.h"
+#include "shell/shell_glass.h"
+#include "ui/theme.h"
 #include "shell/shell.h"
 #include "shell/shell_data.h"
 #include "shell/shell_window.h"
@@ -46,6 +49,7 @@
 #include "ui/label.h"
 #include "ui/switch.h"
 #include "ui/window.h"
+#include "wm/stacking.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 
@@ -305,10 +309,17 @@ protected:
         // Within the line's snap to whole pixels and the label's.
         EXPECT_NEAR(14, line - badgeBottom, 0.5);
         EXPECT_NEAR(14, capTop - (line + 1), 1);
-        EXPECT_NEAR(14, view->contentHeight() - baseline, 1);
+        EXPECT_NEAR(14, view->mapToWindow({0, view->contentHeight()}).y - baseline, 1);
     }
 };
 
 } // namespace
+
+// The Control Center's margins for its frost: beside and below the modules,
+// and above them up to the screen's top, behind the 32 high bar.
+constexpr int kSide = int(shell::panel::kAuraSpread);
+// The modules' gap from the screen's edges and below the bar.
+constexpr int kEdge = int(shell::panel::kControlCenterMargin);
+constexpr int kTop = 32 + kEdge;
 
 #endif // CUTEFISH_TESTS_SHELL_CONTROLCENTER_TEST_FIXTURE_H_

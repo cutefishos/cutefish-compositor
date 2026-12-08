@@ -43,8 +43,22 @@ inline constexpr double kBackgroundRadius = kWindowRadius - kBackgroundMargin;
 inline constexpr double kHeaderHeight = 28;
 inline constexpr double kSectionSpacing = 8;
 inline constexpr double kSeparatorSpacing = 12;
+// From the title's baseline to the hairline under it, and from the hairline on.
+inline constexpr double kHeaderLineGap = 14;
+inline constexpr double kBadgeSize = 28;
+inline constexpr double kListSpacing = 2;
+inline constexpr double kMinimumRowHeight = 36;
+// Between a row's badge and its edge, where the body's ink ends.
+inline constexpr double kBadgeInset = (kMinimumRowHeight - kBadgeSize) / 2;
 inline constexpr std::chrono::milliseconds kHeightDuration {380};
 } // namespace status_panel
+
+// A hairline between a panel's sections.
+class Separator final : public ui::View
+{
+protected:
+    void paint(ui::Painter &painter) override;
+};
 
 class PanelRow : public ui::View
 {
@@ -241,6 +255,7 @@ public:
     void retranslate() override;
 
     const std::vector<PanelRow *> &rows() const { return m_rows; }
+    LevelSlider *slider() const { return m_slider; }
 
 protected:
     double bodyHeight() const override;
@@ -250,6 +265,8 @@ protected:
 private:
     ui::Label *m_noOutput;
     LevelSlider *m_slider;
+    SvgIcon *m_low;
+    SvgIcon *m_high;
     ui::Label *m_heading;
     ui::View *m_separator;
     std::vector<PanelRow *> m_rows;

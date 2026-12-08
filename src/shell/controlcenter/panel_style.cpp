@@ -4,11 +4,14 @@
 
 #include "shell/controlcenter/panel_style.h"
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "shell/shell_data.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
+#include "ui/view.h"
 
 namespace cutefish::shell::panel {
 
@@ -18,39 +21,137 @@ static ui::Color rgba(double red, double green, double blue, double alpha)
             uint8_t(std::lround(blue * 255)), uint8_t(std::lround(alpha * 255))};
 }
 
-bool dark()
+const ui::Theme &theme()
 {
-    return ui::Theme::current().darkMode;
-}
-
-ui::Color tileColor()
-{
-    return dark() ? rgba(1, 1, 1, 0.12) : rgba(1, 1, 1, 0.55);
+    static ui::Theme s_theme;
+    static uint64_t s_generation = 0;
+    if (s_generation != ui::Theme::generation() || !s_theme.darkMode) {
+        const ui::Theme palette = ui::Theme::dark();
+        s_theme = ui::Theme::current();
+        s_theme.darkMode = true;
+        s_theme.background = palette.background;
+        s_theme.secondBackground = palette.secondBackground;
+        s_theme.alternateBackground = palette.alternateBackground;
+        s_theme.text = palette.text;
+        s_theme.disabledText = palette.disabledText;
+        s_generation = ui::Theme::generation();
+    }
+    return s_theme;
 }
 
 ui::Color tileInkColor()
 {
-    return ui::Theme::current().secondBackground;
+    return theme().secondBackground;
 }
 
-ui::Color secondaryTextColor()
+static std::vector<const ui::View *> &controlCenterRoots()
 {
-    return dark() ? rgba(1, 1, 1, 0.6) : ui::Theme::current().disabledText;
+    static std::vector<const ui::View *> roots;
+    return roots;
 }
 
-render::GlassParams panelGlass()
+void setControlCenterRoot(const ui::View *root, bool controlCenter)
 {
-    return dark() ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    std::vector<const ui::View *> &roots = controlCenterRoots();
+    std::erase(roots, root);
+    if (controlCenter)
+        roots.push_back(root);
 }
 
-ui::Color statusSurfaceColor()
+bool inControlCenter(const ui::View *view)
 {
-    return dark() ? ui::Color::rgb(0x242529) : ui::Color::rgb(0xFAFAFC);
+    const std::vector<const ui::View *> &roots = controlCenterRoots();
+    for (; view; view = view->parent()) {
+        if (std::find(roots.begin(), roots.end(), view) != roots.end())
+            return true;
+    }
+    return false;
 }
 
-ui::Color textColor(double opacity)
+const ui::Theme &palette(const ui::View *view)
 {
-    const ui::Color text = ui::Theme::current().text;
+    return inControlCenter(view) ? theme() : ui::Theme::current();
+}
+
+ui::Color levelFillColor(const ui::View *view)
+{
+    return inControlCenter(view) ? moduleOnColor() : ui::Theme::current().highlight;
+}
+
+bool dark(const ui::View *view)
+{
+    return palette(view).darkMode;
+}
+
+ui::Color secondaryTextColor(const ui::View *view)
+{
+    return dark(view) ? rgba(1, 1, 1, 0.6) : palette(view).disabledText;
+}
+
+render::GlassParams moduleBackdrop()
+{
+    render::GlassParams glass = shellGlass(GlassRole::Module, {kModuleCell, kModuleCell});
+    glass.blurSigma = float(kModuleBlurSigma);
+    glass.auraSpread = float(kAuraSpread);
+    // The modules keep their own blur, so it and the frost come and go apart.
+    glass.auraSigma = float(kFrostSigma);
+    glass.auraJoined = true;
+    glass.itemsReadAura = false;
+    const float tint[4] = {0, 0, 0, float(kFrostShade)};
+    std::copy(tint, tint + 4, glass.auraTint);
+    return glass;
+}
+
+ui::Color moduleTextColor()
+{
+    return rgba(1, 1, 1, 0.95);
+}
+
+ui::Color moduleSecondaryTextColor()
+{
+    return rgba(1, 1, 1, 0.6);
+}
+
+ui::Color moduleFillColor(bool pressed)
+{
+    return rgba(1, 1, 1, pressed ? 0.26 : 0.16);
+}
+
+ui::Color moduleFillColor(const ui::View *view, bool pressed)
+{
+    if (dark(view))
+        return moduleFillColor(pressed);
+    return rgba(0, 0, 0, pressed ? 0.16 : 0.08);
+}
+
+ui::Color moduleOnColor(bool pressed)
+{
+    return pressed ? rgba(0.86, 0.86, 0.88, 1) : rgba(1, 1, 1, 1);
+}
+
+ui::Color moduleOnGlyphColor()
+{
+    return theme().highlight;
+}
+
+ui::Color moduleCircleOnGlyphColor()
+{
+    return rgba(0, 0, 0, 0.85);
+}
+
+ui::Color moduleChevronColor()
+{
+    return rgba(1, 1, 1, 0.55);
+}
+
+ui::Color statusSurfaceColor(const ui::View *view)
+{
+    return dark(view) ? ui::Color::rgb(0x242529) : ui::Color::rgb(0xFAFAFC);
+}
+
+ui::Color textColor(const ui::View *view, double opacity)
+{
+    const ui::Color text = palette(view).text;
     return text.withAlpha(text.a / 255.0 * opacity);
 }
 
@@ -96,13 +197,6 @@ ui::RectF parityPlate(const ui::RectF &slot, double glyph, double scale)
     const int pixels = slotPixels - ((slotPixels - int(std::lround(glyph * scale))) % 2);
     const double size = pixels / scale;
     return {slot.x + (slot.width - size) / 2, slot.y + (slot.height - size) / 2, size, size};
-}
-
-void paintTile(ui::Painter &painter, const ui::RectF &rect)
-{
-    painter.drawOuterShadow(rect, kTileRadius, ui::themeCorners(), kTileShadowSigma,
-                            dark() ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
-    painter.fillRoundedRect(rect, kTileRadius, tileColor(), ui::themeCorners());
 }
 
 std::string artwork(std::string_view name, bool white)

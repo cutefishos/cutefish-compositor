@@ -756,6 +756,10 @@ void CompositorShell::initShell()
     auto *bar = m_shell->addComponent(
             std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar)));
     bar->setWallpaper(wallpaper);
+    bar->setLevelPopup(osd);
+    osd->setBarCovered([this](const base::Rect &output) {
+        return m_dockLayout.workspaceStateFor(output) == wm::WorkspaceState::Fullscreen;
+    });
     if (m_computerControl) {
         bar->setAgentControl(m_computerControl->isActive());
         bar->onStopAgentControl = [this] { m_computerControl->stop(); };
