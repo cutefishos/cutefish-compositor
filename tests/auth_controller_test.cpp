@@ -375,6 +375,26 @@ TEST(AuthControllerTest, SomeoneAtTheLockOrAWakeOffersTheReaderAgain)
     EXPECT_EQ(backend.fingerprintStartCount, 3);
 }
 
+TEST(AuthControllerTest, AWakeIsPassedOnSoTheClockCatchesUp)
+{
+    for (const AuthController::Mode mode : {AuthController::Lock, AuthController::Login}) {
+        FakeBackend backend;
+        AuthController controller(mode, &backend);
+        int wakes = 0;
+        auto woke = controller.systemWoke.connect([&] { ++wakes; });
+        controller.start();
+        EXPECT_EQ(wakes, 0);
+
+        backend.wake();
+        EXPECT_EQ(wakes, 1);
+
+        // Also while a password is being checked: the clock still shows.
+        controller.authenticate("checking");
+        backend.wake();
+        EXPECT_EQ(wakes, 2);
+    }
+}
+
 TEST(AuthControllerTest, WithoutAnEnrolledFingerThePasswordLeads)
 {
     FakeBackend backend;
