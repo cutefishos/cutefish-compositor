@@ -44,6 +44,15 @@ inline constexpr double kHeaderHeight = 28;
 inline constexpr double kSectionSpacing = 8;
 inline constexpr double kSeparatorSpacing = 12;
 inline constexpr std::chrono::milliseconds kHeightDuration {380};
+inline constexpr double kBadgeSize = 28;
+inline constexpr double kGlyphSize = 16;
+inline constexpr double kListSpacing = 2;
+inline constexpr double kMinimumRowHeight = 36;
+inline constexpr double kBadgeInset = (kMinimumRowHeight - kBadgeSize) / 2;
+inline constexpr int kDemiBold = 600;
+
+double descent(const ui::Label *label);
+double windowScale(const ui::View *view);
 } // namespace status_panel
 
 class PanelRow : public ui::View

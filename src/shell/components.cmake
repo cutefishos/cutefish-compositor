@@ -151,6 +151,7 @@ add_library(cutefish-shell-controlcenter STATIC
     src/shell/controlcenter/session_services.h
     src/shell/controlcenter/status_panel.cpp
     src/shell/controlcenter/status_panel.h
+    src/shell/controlcenter/status_panels.cpp
     src/shell/controlcenter/tiles.cpp
     src/shell/controlcenter/tiles.h
     src/shell/menubar/menu_bar_panels.h
