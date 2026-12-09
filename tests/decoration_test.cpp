@@ -893,7 +893,7 @@ protected:
     }
 };
 
-TEST_F(ServerResizeTest, OnlyAWindowThatAsksGetsHandles)
+TEST_F(ServerResizeTest, OnlyAWindowThatAsksGetsEdgeHandles)
 {
     Window *window = makeWindow(/*serverResize=*/false);
     const base::PointF right(window->bounds().right() + 2, wm::centerPixel(window->bounds()).y());
@@ -937,6 +937,18 @@ TEST_F(ServerResizeTest, TheCornersFollowTheRoundedOutline)
     EXPECT_EQ(ResizeEdge::TopRight,
               edgeAt(base::PointF(bounds.right() - kResizeAreaCornerSize, bounds.top() - 1)));
     EXPECT_EQ(ResizeEdge::None, edgeAt(base::PointF(wm::centerPixel(bounds))));
+}
+
+TEST_F(ServerResizeTest, AWindowThatDoesNotAskStillGetsTheRoundedCorners)
+{
+    Window *window = makeWindow(/*serverResize=*/false);
+    const base::Rect bounds = window->bounds();
+
+    EXPECT_EQ(ResizeEdge::TopLeft, edgeAt(base::PointF(bounds.topLeft() - base::Point(3, 3))));
+    EXPECT_EQ(ResizeEdge::BottomRight, edgeAt(base::PointF(bounds.bottomRight() + base::Point(2, 2))));
+    EXPECT_EQ(ResizeEdge::None, edgeAt(base::PointF(bounds.topLeft() + base::Point(8, 8))));
+    EXPECT_EQ(ResizeEdge::None, edgeAt(base::PointF(bounds.right() + 2, wm::centerPixel(bounds).y())));
+    EXPECT_EQ(ResizeEdge::None, edgeAt(base::PointF(wm::centerPixel(bounds).x(), bounds.top())));
 }
 
 TEST_F(ServerResizeTest, TheClientLosesThePointerOverAHandle)
@@ -1039,7 +1051,8 @@ TEST_F(ServerResizeTest, AMaximizedWindowGetsHandlesWithoutAsking)
     ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
     attach(shell->rootSurface(), window->bounds().size());
     shell->rootSurface()->commit();
-    EXPECT_EQ(ResizeEdge::None, edgeAt(base::PointF(window->bounds().topLeft())));
+    EXPECT_EQ(ResizeEdge::None,
+              edgeAt(base::PointF(wm::centerPixel(window->bounds()).x(), window->bounds().top())));
 }
 
 TEST_F(DecorationTest, TappingTheCloseButtonAsksTheClientToClose)
