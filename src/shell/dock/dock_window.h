@@ -226,6 +226,7 @@ private:
     std::unique_ptr<MagnificationFrames> m_magnificationFrames;
     bool m_glassDark = false;
     bool m_glassOpaque = false;
+    double m_glassTint = -1;
     base::RectF m_divider;
     base::RectF m_trailingDivider;
     double m_trailingOpacity = 0;

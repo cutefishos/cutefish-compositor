@@ -138,6 +138,13 @@ ShellWindow::ShellWindow(ShellWindow *parent, ui::EmbeddedWindow *popup)
         // closes the chain from its root.
         if (!*alive)
             return;
+        for (ShellWindow *window = this; window && window->m_parent; window = window->m_parent) {
+            if (window->onDismissed) {
+                window->m_window->closePopups();
+                window->onDismissed();
+                return;
+            }
+        }
         if (ShellWindow *root = this->root(); root && root->m_window)
             root->m_window->closePopups();
     });
@@ -365,6 +372,14 @@ void ShellWindow::setBackgroundBlurItems(const std::vector<render::BackdropItem>
         commit();
 }
 
+void ShellWindow::setContentGlass(const std::vector<render::BackdropItem> &items,
+                                  const render::GlassParams &glass)
+{
+    m_surface->setContentGlass(items, glass);
+    if (m_shown)
+        commit();
+}
+
 void ShellWindow::show()
 {
     if (m_shown || m_size.isEmpty() || !m_window)
@@ -561,9 +576,18 @@ void ShellWindow::scheduleRender()
         m_shell->renderer()->scheduleRender(this);
 }
 
+void ShellWindow::setUnderParent(bool underParent)
+{
+    m_underParent = underParent;
+    if (wm::Window *window = wmWindow())
+        window->setUnderPanel(underParent);
+}
+
 void ShellWindow::observeWindow()
 {
     wm::Window *window = wmWindow();
+    if (window)
+        window->setUnderPanel(m_underParent);
     if (window == m_observed)
         return;
     if (m_observed)

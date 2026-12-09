@@ -46,12 +46,10 @@ ResizeEdge resizeEdgeFor(const render::RoundedShape &shape, const base::Rect &fr
     if (shape.distance(base::PointF(point) + base::PointF(0.5, 0.5)) <= -inside)
         return ResizeEdge::None;
 
-    const auto reach = [&](double radius, double halfSize) {
-        const double arc = render::cornerExtent(radius, halfSize);
-        return std::max(corner, int(std::ceil(arc)) + inside);
-    };
-    const int cornerX = reach(shape.radius * shape.radiusScale.width(), shape.bounds.width() / 2);
-    const int cornerY = reach(shape.radius * shape.radiusScale.height(), shape.bounds.height() / 2);
+    const render::CornerShape arc = shape.corners();
+    const auto reach = [&](double extent) { return std::max(corner, int(std::ceil(extent)) + inside); };
+    const int cornerX = reach(arc.rx);
+    const int cornerY = reach(arc.ry);
     const bool nearLeft = point.x() < frame.left() + cornerX;
     const bool nearRight = point.x() >= frame.right() - cornerX;
     const bool nearTop = point.y() < frame.top() + cornerY;

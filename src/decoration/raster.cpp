@@ -28,9 +28,10 @@ bool insideRoundedRect(const base::RectF& rect, double radius, const Corners& co
     if (radius <= 0.0)
         return true;
 
-    const double rx = continuous ? render::continuousCornerExtent(radius, rect.width() / 2)
-                               : std::min(radius, std::min(rect.width(), rect.height()) / 2);
-    const double ry = continuous ? render::continuousCornerExtent(radius, rect.height() / 2) : rx;
+    const render::CornerShape corner =
+            render::cornerShape(radius, radius, rect.width() / 2, rect.height() / 2, continuous);
+    const double rx = corner.rx;
+    const double ry = corner.ry;
     if (rx <= 0 || ry <= 0)
         return true;
     const double left = rect.left() + rx;
@@ -45,12 +46,9 @@ bool insideRoundedRect(const base::RectF& rect, double radius, const Corners& co
     if (!rounded)
         return true;
 
-    if (continuous)
-        return render::RoundedShape {rect, radius}.contains({x, y});
-
-    const double dx = std::max(std::abs(x - rect.center().x()) - rect.width() / 2 + rx, double(0));
-    const double dy = std::max(std::abs(y - rect.center().y()) - rect.height() / 2 + ry, double(0));
-    return dx * dx + dy * dy <= rx * rx;
+    const double dx = std::max(std::abs(x - rect.center().x()) - rect.width() / 2 + rx, double(0)) / rx;
+    const double dy = std::max(std::abs(y - rect.center().y()) - rect.height() / 2 + ry, double(0)) / ry;
+    return std::pow(dx, corner.exponent) + std::pow(dy, corner.exponent) <= 1;
 }
 
 // Runs `test` over a 4x4 grid inside pixel (x, y) and returns the fraction that
@@ -88,9 +86,10 @@ struct SolidPixels {
         : rect(rect)
     {
         if (radius > 0.0) {
-            rx = continuous ? render::continuousCornerExtent(radius, rect.width() / 2)
-                            : std::min(radius, std::min(rect.width(), rect.height()) / 2);
-            ry = continuous ? render::continuousCornerExtent(radius, rect.height() / 2) : rx;
+            const render::CornerShape corner =
+                    render::cornerShape(radius, radius, rect.width() / 2, rect.height() / 2, continuous);
+            rx = corner.rx;
+            ry = corner.ry;
         }
     }
 

@@ -20,6 +20,9 @@ void setShellDataDirectoryForTesting(std::string directory);
 float glassFixed(double value);
 
 render::GlassParams fishuiGlass();
+// Every length and component rounded as it crosses the wire (wl_fixed), so
+// what is sent compares equal to what the compositor keeps.
+render::GlassParams wireGlass(render::GlassParams glass);
 // `tint` is premultiplied, from rgba components rounded to 16 bits each.
 render::GlassParams popupGlass(double red, double green, double blue, double alpha);
 

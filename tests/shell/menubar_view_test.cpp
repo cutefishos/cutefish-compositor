@@ -106,7 +106,16 @@ public:
 
     bool isOpen(Panel panel) const override { return m_isOpen && m_open == panel; }
 
+    bool backFromDetail(Panel panel) override
+    {
+        if (!isOpen(panel) || !showingDetail)
+            return false;
+        showingDetail = false;
+        return true;
+    }
+
     std::vector<Panel> opened;
+    bool showingDetail = false;
     int closes = 0;
     shell::ShellWindow *lastBar = nullptr;
     base::Rect lastAnchor;
@@ -421,6 +430,15 @@ TEST_F(MenuBarViewTest, AnIconTogglesItsPanelUnderItsPlate)
     EXPECT_FALSE(wm::WindowVisualController::evaluate(*bar->window()->wmWindow()).drawOutline);
 
     const ui::RectF clock = onScreen(bar->clock());
+
+    // On a detail page, the icon goes back to the main page and leaves the
+    // panel open.
+    panels.showingDetail = true;
+    const int closes = panels.closes;
+    click(control.x + 20, 16);
+    EXPECT_FALSE(panels.showingDetail);
+    EXPECT_EQ(closes, panels.closes);
+    EXPECT_TRUE(bar->controlIcon()->isChecked());
 
     click(control.x + 20, 16);
     EXPECT_EQ(1u, panels.opened.size());
@@ -769,4 +787,53 @@ TEST(MenuPopupTest, LabelsLoseTheirMnemonics)
     EXPECT_EQ("File", compositor::plainMenuLabel("_File"));
     EXPECT_EQ("Save_As", compositor::plainMenuLabel("Save__As"));
     EXPECT_EQ("Tom & Jerry", compositor::plainMenuLabel("Tom & Jerry"));
+}
+
+class FakeLevelPopup final : public shell::MenuBarLevelPopup
+{
+public:
+    void setBarItems(shell::MenuBarLevelItems *items) override { this->items = items; }
+    void dismiss() override { ++dismissed; }
+
+    shell::MenuBarLevelItems *items = nullptr;
+    int dismissed = 0;
+};
+
+TEST_F(MenuBarViewTest, AKeysLevelPopupLightsItsItemAndCanWearAnotherIcon)
+{
+    using Item = shell::MenuBarLevelItems::Item;
+    FakeIndicators indicators;
+    indicators.m_audio = {true, false, 0.5};
+    bar->setIndicators(&indicators);
+    FakeLevelPopup popup;
+    bar->setLevelPopup(&popup);
+    ASSERT_EQ(static_cast<shell::MenuBarLevelItems *>(bar), popup.items);
+    frame();
+
+    // Anchored on the item, in the bar's coordinates.
+    const std::optional<base::Rect> sound = bar->levelAnchor(Item::Sound);
+    ASSERT_TRUE(sound);
+    const ui::PointF origin = bar->volumeIcon()->mapToWindow({0, 0});
+    EXPECT_EQ(int(std::lround(origin.x)), sound->x());
+    EXPECT_EQ(int(std::lround(bar->volumeIcon()->geometry().width)), sound->width());
+
+    // Nothing open on the bar shows the levels' controls.
+    EXPECT_FALSE(bar->showsLevelControls(shell::MenuBarLevelItems::Level::Volume));
+    EXPECT_FALSE(bar->showsLevelControls(shell::MenuBarLevelItems::Level::Display));
+
+    bar->showLevel(Item::Sound, {});
+    EXPECT_TRUE(bar->volumeIcon()->isChecked());
+    bar->showLevel(Item::ControlCenter, "display");
+    EXPECT_FALSE(bar->volumeIcon()->isChecked());
+    EXPECT_TRUE(bar->controlIcon()->isChecked());
+    EXPECT_EQ("display", bar->controlIcon()->iconName());
+    bar->showLevel(std::nullopt, {});
+    EXPECT_FALSE(bar->controlIcon()->isChecked());
+    EXPECT_EQ("control", bar->controlIcon()->iconName());
+
+    // Opening anything else from the bar takes it down.
+    bar->closePopups();
+    EXPECT_EQ(1, popup.dismissed);
+    bar->setLevelPopup(nullptr);
+    EXPECT_EQ(nullptr, popup.items);
 }

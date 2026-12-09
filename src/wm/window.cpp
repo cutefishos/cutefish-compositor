@@ -492,6 +492,15 @@ void Window::setAlwaysOnTop(bool alwaysOnTop)
         m_manager->onWindowStackingChanged(this);
 }
 
+void Window::setUnderPanel(bool underPanel)
+{
+    if (underPanel == m_underPanel)
+        return;
+    m_underPanel = underPanel;
+    if (m_manager)
+        m_manager->onWindowStackingChanged(this);
+}
+
 bool Window::isActive() const
 {
     return m_active;

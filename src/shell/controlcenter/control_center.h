@@ -11,11 +11,15 @@
 
 #include "base/geometry.h"
 #include "base/signal.h"
+#include "render/glass.h"
 #include "shell/controlcenter/control_center_services.h"
+#include "shell/glass_presence.h"
 #include "shell/shell.h"
 #include "shell/menubar/menu_bar_panels.h"
+#include "ui/geometry.h"
 
 namespace cutefish::ui {
+class Animation;
 class Window;
 } // namespace cutefish::ui
 
@@ -44,6 +48,7 @@ public:
     void openPanel(Panel panel, ShellWindow *bar, const base::Rect &anchor) override;
     void closePanels() override;
     bool isOpen(Panel panel) const override;
+    bool backFromDetail(Panel panel) override;
 
     Audio audio() const override;
     Network network() const override;
@@ -70,6 +75,8 @@ private:
 
     struct Open {
         std::unique_ptr<ui::Window> window;
+        // The Control Center coming in or going: destroyed before its window.
+        std::unique_ptr<GlassPresenceAnimator> presence;
         PopupRoot *root = nullptr;
         ControlCenterView *controlCenter = nullptr;
         ControlCenterPager *pager = nullptr;
@@ -78,6 +85,10 @@ private:
         base::Rect anchor;
         base::Rect geometry;
         bool dark = false;
+        std::vector<render::BackdropItem> glassItems;
+        render::GlassParams glass;
+        // Held sliders' knobs, lifted into lenses over the window's content.
+        std::vector<render::BackdropItem> knobItems;
     };
 
     static size_t index(Panel panel);
@@ -86,7 +97,16 @@ private:
     void retranslate();
     void updateWindow(Panel panel);
     void resizeControlCenter();
+    // In screen coordinates.
+    int controlCenterFrameX(ShellWindow *bar, const base::Rect &anchor) const;
+    ui::Margins controlCenterMargins(ShellWindow *bar, const base::Rect &anchor) const;
+    void syncControlCenterGlass();
+    void syncKnobGlass(Open &open);
+    void syncControlCenterGlass(Open &open);
+    // The Control Center as it goes, its window kept until it has.
+    void finishClosing();
     void showDetail(Panel panel);
+    void showDetail(std::unique_ptr<StatusPanelView> page);
     void escape(Panel panel);
     double detailMaximumHeight() const;
     void fitToWorkArea(Panel panel);
@@ -97,6 +117,7 @@ private:
     PowerActions *m_powerActions;
     std::unique_ptr<PowerDialog> m_powerDialog;
     std::array<Open, 5> m_open;
+    Open m_closing;
     Audio m_audio;
     Network m_network;
     Bluetooth m_bluetooth;

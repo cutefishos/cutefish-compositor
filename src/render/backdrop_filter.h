@@ -42,7 +42,7 @@ public:
     std::optional<base::Rect> keptChange(uint64_t scope, uint64_t owner) const;
     // The blurs of `fresh` redraw what they kept, redone where their backdrop
     // changed; the others' results are dropped.
-    void beginPass(uint64_t scope, const std::vector<KeptBackdrop> &fresh);
+    void beginPass(uint64_t scope, const std::vector<KeptBackdrop> &kept);
     // `lens` is the exact device rectangle; with a `scope`, the result is kept
     // for the next pass, by `owner`. Non-empty `items` (in device coordinates)
     // share the captured blur and draw one glass lens per item.
@@ -68,6 +68,16 @@ private:
         bool anonymous = false;
     };
 
+    // The aura's heavier blur of a glass result, at a fraction of its size.
+    struct Frost {
+        base::Size size;
+        float sigma = 0;
+        std::unique_ptr<Texture> wide;
+        std::unique_ptr<Texture> reduced;
+        std::unique_ptr<Texture> temp;
+        std::unique_ptr<Texture> result;
+    };
+
     // Kept per size, so blurs drawn in one frame do not reallocate each other's
     // textures.
     struct Scratch {
@@ -80,12 +90,14 @@ private:
         std::unique_ptr<Texture> source;
         std::unique_ptr<Texture> temp;
         std::unique_ptr<Texture> result;
+        Frost frost;
         Users users;
     };
     // `shape` is relative to its own bounds, so a moving popup keeps its mask.
     struct Mask {
         ui::Path shape;
         ShapeRaster raster;
+        bool distance = false;
         uint64_t used = 0;
         std::unique_ptr<Texture> texture;
         Users users;
@@ -104,6 +116,7 @@ private:
         bool drawn = false;
         uint64_t used = 0;
         std::unique_ptr<Texture> result;
+        Frost frost;
     };
 
     // A plain blur's set may be larger than `size`, unless `exact`.
@@ -118,7 +131,9 @@ private:
     // False when it cannot, and nothing is drawn.
     bool blitReduced(const BackdropSource &source, const base::Rect &coverage,
                      const base::Size &reduced, unsigned int destination);
-    Texture *mask(Renderer &renderer, const User &user, const ui::Path &shape, const ShapeRaster &raster);
+    // `distance` encodes the distance to the shape's edge, which refracting glass bends along.
+    Texture *mask(Renderer &renderer, const User &user, const ui::Path &shape, const ShapeRaster &raster,
+                  bool distance);
     // Whether a set still matches the size one of its users keeps a blur at.
     bool fitsKept(const Scratch &scratch) const;
     bool hasKept(const User &user) const;

@@ -39,6 +39,7 @@ public:
     }
 
     bool hasSink() const override { return bool(m_sinks.defaultNode()); }
+    std::string sinkName() const override { return sink() ? sink()->displayName() : std::string(); }
     double volume() const override { return sink() ? sink()->volume() : 0; }
     bool muted() const override { return sink() && sink()->muted(); }
     void setVolume(double volume) override

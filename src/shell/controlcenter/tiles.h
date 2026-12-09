@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "shell/controlcenter/control_center_services.h"
+#include "shell/controlcenter/panel_style.h"
 #include "ui/icon.h"
 #include "ui/view.h"
 
@@ -19,6 +20,7 @@ namespace cutefish::ui {
 class Animation;
 class ImageView;
 class Label;
+class Window;
 } // namespace cutefish::ui
 
 namespace cutefish::shell {
@@ -37,41 +39,87 @@ private:
     std::optional<ui::Color> m_tint;
 };
 
-class DetailChevron : public ui::Icon
+// A value that fades between 0 and 1 over panel::kHoverFade, for a module's
+// hover affordances.
+class HoverFade
 {
 public:
-    static constexpr double kSize = 12;
-
-    DetailChevron();
-    ~DetailChevron() override;
+    HoverFade(ui::View *owner, std::function<void(double value)> apply);
+    ~HoverFade();
 
     void setShown(bool shown);
+    // There at once, without the fade.
+    void jumpTo(bool shown);
+    double value() const { return m_value; }
 
 private:
-    std::unique_ptr<ui::Animation> m_fade;
+    void set(double value);
+
+    ui::View *m_owner;
+    std::function<void(double)> m_apply;
+    std::unique_ptr<ui::Animation> m_animation;
+    ui::Window *m_animationWindow = nullptr;
+    double m_value = 0;
     double m_from = 0;
-    double m_to = 0;
+    double m_target = 0;
 };
 
+// The chevron a module shows at its trailing edge under the pointer when a
+// click on it opens a detail page.
+class DetailChevron : public ui::View
+{
+public:
+    static constexpr double kSize = 14;
+
+    DetailChevron();
+
+    void setShown(bool shown) { m_fade.setShown(shown); }
+    double shown() const { return m_fade.value(); }
+
+protected:
+    void layout() override;
+
+private:
+    SvgIcon *m_icon;
+    HoverFade m_fade;
+};
+
+// A toggle module: a pill with a disc, its title and status, or a circle
+// that is all disc.
 class CardItem : public ui::View
 {
 public:
-    static constexpr double kPlateSize = 28;
-    static constexpr double kIconSize = 16;
-    static constexpr double kHeight = kPlateSize + 12 * 2 + 4;
+    enum class Shape {
+        Pill,
+        Circle,
+    };
+
+    static constexpr double kHeight = panel::kModuleCell;
+    // The disc keeps one gap to the pill's edges.
+    static constexpr double kPlateGap = 13;
+    static constexpr double kPlateSize = kHeight - 2 * kPlateGap;
+    static constexpr double kIconSize = 18;
+    static constexpr double kCircleIconSize = 24;
+    // From the disc to the title, and from the chevron's box to the end.
+    static constexpr double kTextGap = 7;
+    static constexpr double kChevronInset = 8;
 
     CardItem();
     ~CardItem() override;
 
+    void setShape(Shape shape);
+    Shape shape() const { return m_shape; }
     void setArtwork(std::string name);
     void setGlyph(std::string name);
     void setChecked(bool checked);
     bool isChecked() const { return m_checked; }
     void setTitle(std::string title);
+    const std::string &title() const;
     void setStatus(std::string status);
     void setHasDetail(bool detail);
     bool hasDetail() const { return m_hasDetail; }
-    // In the card's coordinates.
+    // In the card's coordinates; a circle is all plate. A pill with a detail
+    // opens it from the rest, and shows a chevron under the pointer.
     ui::RectF plateRect() const;
     DetailChevron *chevron() const { return m_chevron; }
 
@@ -84,14 +132,15 @@ public:
 protected:
     void layout() override;
     void paint(ui::Painter &painter) override;
-    void hoverChanged() override;
     void pointerPress(const ui::PointerEvent &event) override;
     void pointerRelease(const ui::PointerEvent &event) override;
+    void hoverChanged() override;
 
 private:
     void updateIcon();
     bool onPlate(const ui::PointF &point) const;
 
+    Shape m_shape = Shape::Pill;
     std::string m_artwork;
     bool m_checked = false;
     bool m_pressed = false;
@@ -99,9 +148,9 @@ private:
     bool m_platePressed = false;
     SvgIcon *m_svg;
     ui::Icon *m_glyph;
-    DetailChevron *m_chevron;
     ui::Label *m_title;
     ui::Label *m_status;
+    DetailChevron *m_chevron;
 };
 
 class IconButton : public ui::View
@@ -110,7 +159,12 @@ public:
     IconButton();
 
     void setFile(std::string file);
+    void setTint(std::optional<ui::Color> tint);
     void setSurfaceColor(ui::Color color);
+    // A filled button shows its disc at rest, not only under the pointer.
+    void setFilled(bool filled);
+    // Zero is three quarters of the button.
+    void setIconSize(double size);
 
     std::function<void()> onClicked;
 
@@ -128,14 +182,18 @@ protected:
 private:
     SvgIcon *m_icon;
     ui::Color m_surface;
+    double m_iconSize = 0;
+    bool m_filled = false;
     bool m_pressed = false;
     bool m_inside = false;
 };
 
+// Now Playing, a square of two by two cells.
 class MediaTile : public ui::View
 {
 public:
-    static constexpr double kHeight = 60;
+    static constexpr double kHeight = 2 * panel::kModuleCell + panel::kModuleGap;
+    static constexpr double kArtSize = 44;
 
     MediaTile();
 
@@ -169,40 +227,44 @@ private:
     bool m_artReady = false;
 };
 
+// The applications using the camera or the microphone, as a small capsule
+// over the modules: a badge in the device's colour, then their names. A
+// click opens the page that allows each.
 class DeviceUsersTile : public ui::View
 {
 public:
-    static constexpr double kIconSize = 20;
+    static constexpr double kHeight = 26;
+    static constexpr double kBadgeSize = 18;
+    static constexpr double kBadgeInset = (kHeight - kBadgeSize) / 2;
+    static constexpr double kTextGap = 6;
+    static constexpr double kTrailingPadding = 12;
 
     DeviceUsersTile();
 
     void setUsers(const std::vector<DeviceUser> &users);
     const std::vector<DeviceUser> &users() const { return m_users; }
-    void retranslate();
+    // Its width with every name whole, at most `limit`.
+    double widthFor(double limit) const;
 
-    double heightForWidth(double width) const override;
-    ui::SizeF sizeHint() const override { return {0, heightForWidth(0)}; }
+    std::function<void()> onClicked;
+
+    bool acceptsPointer() const override { return true; }
+    double heightForWidth(double) const override { return m_users.empty() ? 0 : kHeight; }
+    ui::SizeF sizeHint() const override { return {widthFor(1e6), heightForWidth(0)}; }
 
 protected:
     void layout() override;
-    void paint(ui::Painter &painter) override;
+    void pointerPress(const ui::PointerEvent &event) override;
+    void pointerRelease(const ui::PointerEvent &event) override;
 
 private:
-    struct Row {
-        ui::View *icon;
-        ui::Label *sentence;
-        ui::Color dot;
-    };
-
-    double sentenceWidth(double width) const;
-    double rowHeight(const Row &row, double width) const;
-    double inset() const;
+    class Badge;
 
     std::vector<DeviceUser> m_users;
-    std::vector<Row> m_rows;
+    Badge *m_badge;
+    ui::Label *m_names;
+    bool m_pressed = false;
 };
-
-std::string deviceUsageText(const DeviceUser &user);
 
 } // namespace cutefish::shell
 

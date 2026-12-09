@@ -71,7 +71,7 @@ void Scene::render(render::Renderer &renderer) const
             return renderer.keepsBackdrop(scope, owner);
         };
         renderer.prepareDamage(damage, tracker.samples(kept));
-        backdrops.emplace(renderer, scope, tracker.freshBackdrops(kept));
+        backdrops.emplace(renderer, scope, tracker.keptBackdrops(kept));
     }
     // Under a node covering the output, a clear is a full-screen write for nothing.
     if (!m_root->subtreeOccludesOutput(renderer))

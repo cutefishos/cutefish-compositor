@@ -309,6 +309,8 @@ add_library(cutefish-scene STATIC
     src/scene/overlay_candidate.h
     src/render/cursor_sink.h
     src/render/scanout.h
+    src/render/glass_material.cpp
+    src/render/glass_material.h
     src/render/renderer.cpp
     src/render/renderer.h
     src/render/rounded_shape.cpp
@@ -905,6 +907,8 @@ target_link_libraries(cutefish-switcher PUBLIC cutefish-wm cutefish-decoration c
 add_library(cutefish-shell STATIC
     src/shell/shell.cpp src/shell/shell.h
     src/shell/shell_data.cpp src/shell/shell_data.h
+    src/shell/shell_glass.cpp src/shell/shell_glass.h
+    src/shell/glass_presence.cpp src/shell/glass_presence.h
     src/shell/shell_drag.cpp src/shell/shell_drag.h
     src/shell/shell_host.cpp src/shell/shell_host.h
     src/shell/shell_input.cpp src/shell/shell_input.h

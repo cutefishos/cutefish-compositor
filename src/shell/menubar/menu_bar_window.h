@@ -35,7 +35,7 @@ class StopItem;
 class SystemTrayView;
 class Wallpaper;
 
-class MenuBarWindow : public Component, public BarContext
+class MenuBarWindow : public Component, public BarContext, public MenuBarLevelItems
 {
 public:
     static constexpr int kHeight = 32;
@@ -63,6 +63,13 @@ public:
     void togglePanel(MenuBarPanels::Panel panel);
     void closePanels();
     void closePopups();
+    // The popup the volume and brightness keys show, hung from the bar's
+    // items; null to take it off.
+    void setLevelPopup(MenuBarLevelPopup *popup);
+    ShellWindow *levelBar() const override { return m_window.get(); }
+    std::optional<base::Rect> levelAnchor(Item item) const override;
+    void showLevel(std::optional<Item> item, const std::string &icon) override;
+    bool showsLevelControls(Level level) const override;
 
     void setRecording(bool recording);
     std::function<void()> onStopRecording;
@@ -128,6 +135,8 @@ private:
     std::vector<MenuBarPanels *> m_panels;
     std::vector<base::Subscription> m_panelSubscriptions;
     MenuBarIndicators *m_indicators = nullptr;
+    MenuBarLevelPopup *m_levelPopup = nullptr;
+    std::optional<Item> m_levelItem;
     base::Subscription m_indicatorsChanged;
     // A wall-clock timerfd: it fires on the minute (or second) the clock
     // shows next, after a suspend, and whenever the system time is set.

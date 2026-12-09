@@ -4,6 +4,7 @@
 
 #include "scene/surface_node.h"
 #include "base/region.h"
+#include "ui/geometry_conversions.h"
 
 namespace cutefish::scene {
 
@@ -53,12 +54,18 @@ void SurfaceNode::setBackgroundBlur(const base::Rect &rect, int radius, const re
     if (m_blurRect == rect && m_blurRadius == radius && m_glass == glass && m_blurShape == shape
         && m_blurItems == items)
         return;
+    // As glass comes and goes only the glass over the blur changes:
+    // it repaints, and the blur kept behind it stays.
+    const bool resampled = m_blurRect != rect || m_blurShape != shape || !render::samplesAlike(m_glass, glass);
     m_blurRect = rect;
     m_blurRadius = radius;
     m_blurShape = shape;
     m_blurItems = items;
     m_glass = glass;
-    notifyChanged();
+    if (resampled)
+        notifyChanged();
+    else
+        notifyDamage(rect.united(ui::toBase(shape.boundingRect()).toEnclosingRect()));
 }
 
 void SurfaceNode::setSubsurfaceBlur(const base::Rect &rect, int radius, const ui::Path &shape,
@@ -72,6 +79,31 @@ void SurfaceNode::setSubsurfaceBlur(const base::Rect &rect, int radius, const ui
     m_subsurfaceBlurShape = shape;
     m_subsurfaceBlurFill = fill;
     notifyChanged();
+}
+
+void SurfaceNode::setContentGlass(const std::vector<render::BackdropItem> &items, const render::GlassParams &glass)
+{
+    base::RectF bounds;
+    std::vector<render::BackdropItem> shown;
+    for (const render::BackdropItem &item : items) {
+        const base::RectF visible = item.clip.isEmpty() ? item.rect : item.rect.intersected(item.clip);
+        if (item.opacity <= 0.001f || visible.isEmpty())
+            continue;
+        shown.push_back(item);
+        bounds = bounds.isEmpty() ? visible : bounds.united(visible);
+    }
+    const base::Rect rect = bounds.isEmpty() ? base::Rect() : bounds.toEnclosingRect();
+    if (m_contentGlassItems == shown && m_contentGlass == glass && m_contentGlassRect == rect)
+        return;
+    // Only where the lens was and is repaints, not the whole surface, nor
+    // its background blur.
+    base::Region repaint(m_contentGlassRect);
+    repaint += rect;
+    m_contentGlassItems = std::move(shown);
+    m_contentGlass = glass;
+    m_contentGlassRect = rect;
+    ++m_contentGlassRevision;
+    notifyDamage(repaint);
 }
 
 void SurfaceNode::render(render::Renderer &renderer) const
@@ -106,8 +138,34 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
     } else {
         renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
     }
+    paintContentGlass(renderer, absoluteGeometry);
     if (m_alpha > 0)
         renderer.recordPresentation(m_presentationContent, absoluteGeometry);
+}
+
+static std::vector<render::BackdropItem> translated(std::vector<render::BackdropItem> items,
+                                                    const base::Point &origin)
+{
+    for (render::BackdropItem &item : items) {
+        item.rect.translate(base::PointF(origin));
+        if (!item.clip.isEmpty())
+            item.clip.translate(base::PointF(origin));
+    }
+    return items;
+}
+
+void SurfaceNode::paintContentGlass(render::Renderer &renderer, const base::Rect &absoluteGeometry) const
+{
+    if (!readsContentGlass())
+        return;
+    const base::Rect bounds = m_contentGlassRect.translated(absoluteGeometry.topLeft());
+    if (!renderer.drawsInto(bounds))
+        return;
+    // Part of the surface's own look, so drawn whatever its backdrop is, but
+    // kept only when its blur is.
+    renderer.drawBackgroundBlurItems(bounds, translated(m_contentGlassItems, absoluteGeometry.topLeft()),
+                                     absoluteGeometry, m_contentGlass,
+                                     renderer.suppressBackgroundBlur ? 0 : m_contentGlassId);
 }
 
 // Subsurfaces placed below this surface are drawn after the blur, not blurred into it.
@@ -118,15 +176,9 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
     if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
         return;
     if (!m_blurItems.empty()) {
-        std::vector<render::BackdropItem> items = m_blurItems;
-        const base::PointF origin(absoluteGeometry.topLeft());
-        for (render::BackdropItem &item : items) {
-            item.rect.translate(origin);
-            if (!item.clip.isEmpty())
-                item.clip.translate(origin);
-        }
-        renderer.drawBackgroundBlurItems(m_blurRect.translated(absoluteGeometry.topLeft()), items,
-                                         absoluteGeometry, m_glass, damageId());
+        renderer.drawBackgroundBlurItems(m_blurRect.translated(absoluteGeometry.topLeft()),
+                                         translated(m_blurItems, absoluteGeometry.topLeft()), absoluteGeometry,
+                                         m_glass, damageId());
         return;
     }
     renderer.drawBackgroundBlur(m_blurRect.translated(absoluteGeometry.topLeft()), m_blurRadius, absoluteGeometry,

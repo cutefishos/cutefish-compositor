@@ -29,12 +29,8 @@ namespace cutefish::shell {
 using namespace status_panel;
 
 static constexpr double kTitleFontSize = 10.5 * 4 / 3;
-static constexpr double kBadgeSize = 28;
 static constexpr double kGlyphSize = 16;
 static constexpr double kRowSpacing = 12;
-static constexpr double kListSpacing = 2;
-static constexpr double kMinimumRowHeight = 36;
-static constexpr double kBadgeInset = (kMinimumRowHeight - kBadgeSize) / 2;
 static constexpr double kFooterGap = 14;
 static constexpr int kDemiBold = 600;
 static constexpr ui::Color kLightArtwork = ui::Color::rgb(0x383838);
@@ -58,9 +54,9 @@ static bool insideRect(const ui::RectF &rect, const ui::PointF &point)
     return point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height;
 }
 
-static ui::Color rowColor(bool pressed, bool hovered)
+static ui::Color rowColor(const ui::View *view, bool pressed, bool hovered)
 {
-    const ui::Color surface = panel::statusSurfaceColor();
+    const ui::Color surface = panel::statusSurfaceColor(view);
     if (pressed)
         return panel::on(surface, 0.14);
     return hovered ? panel::on(surface, 0.08) : ui::Color {0, 0, 0, 0};
@@ -182,13 +178,17 @@ double PanelRow::heightForWidth(double) const
 
 void PanelRow::layout()
 {
-    const ui::Theme &theme = ui::Theme::current();
-    const bool white = theme.darkMode || m_active;
-    m_glyph->setColor(white ? kWhite : kLightArtwork);
-    m_artwork->setTint(white ? kWhite : kLightArtwork);
-    m_lock->setColor(panel::secondaryTextColor());
-    m_detail->setColor(panel::secondaryTextColor());
-    m_trailing->setColor(panel::secondaryTextColor());
+    // A lit disc: white with an accent glyph in the Control Center, inverted on its own.
+    const ui::Theme &theme = panel::palette(this);
+    const bool accentDisc = !panel::inControlCenter(this);
+    const ui::Color ink = m_active ? (accentDisc ? kWhite : theme.highlight)
+                                   : theme.darkMode ? kWhite : kLightArtwork;
+    m_glyph->setColor(ink);
+    m_artwork->setTint(ink);
+    m_label->setColor(panel::textColor(this));
+    m_lock->setColor(panel::secondaryTextColor(this));
+    m_detail->setColor(panel::secondaryTextColor(this));
+    m_trailing->setColor(panel::secondaryTextColor(this));
 
     const double inset = kRowMargin - kBackgroundMargin + kRowInset;
     const double height = geometry().height;
@@ -228,16 +228,20 @@ void PanelRow::layout()
 void PanelRow::paint(ui::Painter &painter)
 {
     const bool enabled = m_rowEnabled && isEnabled();
-    const ui::Color background = rowColor(enabled && m_pressed, enabled && isHovered());
+    const ui::Color background = rowColor(this, enabled && m_pressed, enabled && isHovered());
     if (background.a > 0)
         painter.fillRoundedRect(localRect(), kBackgroundRadius, background);
-    const ui::Color surface = panel::statusSurfaceColor();
-    const ui::Color badge = m_active ? ui::Theme::current().highlight
-                                     : panel::on(surface, panel::isDark(surface) ? 0.16 : 0.12);
+    const ui::Color surface = panel::statusSurfaceColor(this);
+    const ui::Color badge = m_active ? panel::levelFillColor(this) : panel::on(surface, panel::isDark(surface) ? 0.16 : 0.12);
     const double inset = kRowMargin - kBackgroundMargin + kRowInset;
     const ui::RectF slot {inset, (geometry().height - kBadgeSize) / 2, kBadgeSize, kBadgeSize};
     const ui::RectF plate = panel::parityPlate(slot, kGlyphSize, painter.scale());
     painter.fillRoundedRect(plate, plate.width / 2, badge);
+}
+
+void Separator::paint(ui::Painter &painter)
+{
+    painter.fillRect(localRect(), panel::textColor(this, 0.08));
 }
 
 void PanelRow::hoverChanged()
@@ -266,15 +270,16 @@ void PanelRow::pointerRelease(const ui::PointerEvent &event)
 class StatusPanelView::SettingsLink final : public ui::View
 {
 public:
+    // The link ends in an ellipsis: it opens a window.
     explicit SettingsLink(std::string text)
     {
-        m_label = addChild<ui::Label>(std::move(text));
+        m_label = addChild<ui::Label>(std::move(text) + "…");
         setTracksHover(true);
     }
 
     void setText(std::string text)
     {
-        m_label->setText(std::move(text));
+        m_label->setText(std::move(text) + "…");
         requestLayout();
     }
 
@@ -292,11 +297,15 @@ public:
     bool acceptsPointer() const override { return true; }
 
 protected:
-    void layout() override { placeLabel(); }
+    void layout() override
+    {
+        m_label->setColor(panel::textColor(this));
+        placeLabel();
+    }
 
     void paint(ui::Painter &painter) override
     {
-        const ui::Color background = rowColor(m_pressed, isHovered());
+        const ui::Color background = rowColor(this, m_pressed, isHovered());
         if (background.a > 0)
             painter.fillRoundedRect(localRect(), kBackgroundRadius, background);
     }
@@ -343,6 +352,7 @@ StatusPanelView::StatusPanelView(std::string title, std::string settingsText, st
     m_body = m_clip->addChild<ui::View>();
     m_title = m_clip->addChild<ui::Label>(std::move(title));
     m_title->setFontSize(kTitleFontSize);
+    m_title->setWeight(kDemiBold);
     m_title->setElide(ui::Label::Elide::Right);
     m_detail = m_clip->addChild<ui::Label>();
     m_detail->setVisible(false);
@@ -515,6 +525,8 @@ void StatusPanelView::setShownBottom(double bottom)
 void StatusPanelView::layout()
 {
     const double scale = windowScale(this);
+    // Inside the Control Center its palette, else the appearance's.
+    m_title->setColor(panel::textColor(this));
     const double textBaseline = kHorizontalPadding - kContentPadding + m_title->capHeight();
     const double footer = footerTop();
     m_clip->setGeometry({0, kContentPadding, panelWidth(), std::max(0.0, footer - kContentPadding)});
@@ -531,7 +543,7 @@ void StatusPanelView::layout()
         headerRight -= size.width + kSectionSpacing;
     }
     if (m_detail->isVisible()) {
-        m_detail->setColor(panel::secondaryTextColor());
+        m_detail->setColor(panel::secondaryTextColor(this));
         const double width = m_detail->sizeHint().width;
         m_detail->setGeometry({headerRight - width, alignedLabelTop(m_detail, textBaseline, scale), width,
                                m_detail->sizeHint().height});
@@ -555,14 +567,8 @@ void StatusPanelView::layout()
 void StatusPanelView::paint(ui::Painter &painter)
 {
     painter.fillRect({kHorizontalPadding, footerLineY(), panelWidth() - 2 * kHorizontalPadding, 1},
-                     panel::textColor(0.08));
+                     panel::textColor(this, 0.08));
 }
-
-class Separator final : public ui::View
-{
-protected:
-    void paint(ui::Painter &painter) override { painter.fillRect(localRect(), panel::textColor(0.08)); }
-};
 
 class PanelRowList final : public ui::View
 {
@@ -699,7 +705,6 @@ double NetworkPanel::listHeight() const
     return m_list->heightForWidth(kWidth);
 }
 
-static constexpr double kHeaderLineGap = 14;
 
 double NetworkPanel::listLead() const
 {
@@ -733,7 +738,12 @@ VolumePanel::VolumePanel(ControlCenterServices &services)
     : StatusPanelView(tr("Sound"), tr("Sound Settings"), "sound", services)
 {
     m_noOutput = body()->addChild<ui::Label>(tr("No output device"));
+    m_low = body()->addChild<SvgIcon>();
+    m_high = body()->addChild<SvgIcon>();
     m_slider = body()->addChild<LevelSlider>();
+    // The modules' line, its knob always shown, between a quiet and a loud
+    // speaker.
+    m_slider->setKnobOpacity(1);
     m_slider->setRange(0, 1, 0.01);
     m_slider->onMoved = [this](double value) {
         if (!this->services().hasSink())
@@ -766,7 +776,8 @@ void VolumePanel::refresh()
     m_noOutput->setVisible(!sink);
     m_slider->setVisible(sink);
     m_slider->setValue(sink ? services.volume() : 0);
-    m_slider->setIcon(panel::artwork(volumeIconName(sink, services.volume()), false));
+    m_low->setVisible(sink);
+    m_high->setVisible(sink);
 
     std::vector<AudioOutput> outputs = services.outputs();
     if (outputs != m_outputs) {
@@ -796,6 +807,8 @@ void VolumePanel::refresh()
 
 static constexpr double kOutputLineAbove = 14;
 static constexpr double kOutputLineBelow = 10;
+static constexpr double kLowIcon = 14;
+static constexpr double kHighIcon = 18;
 
 double VolumePanel::bodyInkInset() const
 {
@@ -831,14 +844,26 @@ void VolumePanel::layoutBody(double top)
     const double x = kHorizontalPadding;
     const double width = panelWidth() - 2 * kHorizontalPadding;
     double y = top;
-    m_noOutput->setColor(panel::secondaryTextColor());
-    m_heading->setColor(panel::secondaryTextColor());
+    m_noOutput->setColor(panel::secondaryTextColor(this));
+    m_heading->setColor(panel::secondaryTextColor(this));
     if (m_noOutput->isVisible()) {
         m_noOutput->setGeometry({x, y, width, m_noOutput->sizeHint().height});
         y += m_noOutput->sizeHint().height + kSectionSpacing;
     }
     if (m_slider->isVisible()) {
-        m_slider->setGeometry({x, y, width, LevelSlider::kHeight});
+        const bool white = panel::dark(this);
+        const ui::Color tint = panel::textColor(this);
+        m_low->setFile(panel::artwork("audio-volume-low-symbolic", white));
+        m_high->setFile(panel::artwork("audio-volume-high-symbolic", white));
+        m_low->setTint(tint);
+        m_high->setTint(tint);
+        const double centre = y + LevelSlider::kHeight / 2;
+        const double spacing = ui::Theme::current().smallSpacing * 1.5;
+        m_low->setGeometry({x, centre - kLowIcon / 2, kLowIcon, kLowIcon});
+        m_high->setGeometry({x + width - kHighIcon, centre - kHighIcon / 2, kHighIcon, kHighIcon});
+        const double left = x + kLowIcon + spacing;
+        const double right = x + width - kHighIcon - spacing;
+        m_slider->setGeometry({left, y, std::max(0.0, right - left), LevelSlider::kHeight});
         y += LevelSlider::kHeight + kSectionSpacing;
     }
     m_separator->setVisible(!m_outputs.empty());
@@ -1074,9 +1099,9 @@ void BatteryPanel::layoutBody(double top)
 {
     const double x = kHorizontalPadding;
     const double width = kWidth - 2 * kHorizontalPadding;
-    m_source->setColor(panel::secondaryTextColor());
-    m_state->setColor(panel::secondaryTextColor());
-    m_heading->setColor(panel::secondaryTextColor());
+    m_source->setColor(panel::secondaryTextColor(this));
+    m_state->setColor(panel::secondaryTextColor(this));
+    m_heading->setColor(panel::secondaryTextColor(this));
     double y = top;
     const double sourceHeight = m_source->heightForWidth(width);
     m_source->setGeometry({x, y, width, sourceHeight});

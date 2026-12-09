@@ -4,7 +4,10 @@
 
 #include "shell/controlcenter/control_center_view.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <vector>
 
 #include "base/i18n.h"
@@ -25,6 +28,11 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     : m_services(services)
 {
     m_users = addChild<DeviceUsersTile>();
+    m_users->onClicked = [this] {
+        m_detailSource = m_users;
+        if (onPrivacyDetail)
+            onPrivacyDetail();
+    };
 
     m_wireless = addChild<CardItem>();
     m_wireless->setGlyph("network-wireless-connected-100");
@@ -32,6 +40,7 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_wireless->onClicked = [this] { m_services.enableWireless(!m_wireless->isChecked()); };
     m_wireless->setHasDetail(true);
     m_wireless->onDetail = [this] {
+        m_detailSource = m_wireless;
         if (onWirelessDetail)
             onWirelessDetail();
     };
@@ -42,29 +51,10 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_bluetooth->onClicked = [this] { m_services.setBluetoothEnabled(!m_services.bluetoothEnabled()); };
     m_bluetooth->setHasDetail(true);
     m_bluetooth->onDetail = [this] {
+        m_detailSource = m_bluetooth;
         if (onBluetoothDetail)
             onBluetoothDetail();
     };
-
-    m_darkMode = addChild<CardItem>();
-    m_darkMode->setArtwork("dark-mode");
-    m_darkMode->setTitle(tr("Dark Mode"));
-    m_darkMode->onClicked = [this] { m_services.setDarkMode(!ui::Theme::current().darkMode); };
-
-    m_doNotDisturb = addChild<CardItem>();
-    m_doNotDisturb->setArtwork("do-not-disturb");
-    m_doNotDisturb->setTitle(tr("Do Not Disturb"));
-    m_doNotDisturb->onClicked = [this] { m_services.setDoNotDisturb(!m_services.doNotDisturb()); };
-
-    m_camera = addChild<CardItem>();
-    m_camera->setArtwork("camera");
-    m_camera->setTitle(tr("Camera"));
-    m_camera->onClicked = [this] { m_services.setCameraEnabled(!m_camera->isChecked()); };
-
-    m_microphone = addChild<CardItem>();
-    m_microphone->setArtwork("microphone");
-    m_microphone->setTitle(tr("Microphone"));
-    m_microphone->onClicked = [this] { m_services.setMicrophoneEnabled(!m_microphone->isChecked()); };
 
     m_media = addChild<MediaTile>();
     m_media->onPrevious = [this] { m_services.mediaPrevious(); };
@@ -74,15 +64,18 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
 
     // TRANSLATORS: the title of the screen brightness slider.
     m_brightness = addChild<TileSlider>(tr("Display"));
+    m_brightness->setIcons(panel::artwork("brightness", true), panel::artwork("brightness", true));
     m_brightness->slider()->setRange(1, 100, 1);
-    m_brightness->slider()->setIcon(panel::artwork("brightness", false));
     m_brightness->slider()->onMoved = [this](double value) {
         m_services.setBrightness(int(std::lround(value)));
     };
 
     m_sound = addChild<TileSlider>(tr("Sound"));
+    m_sound->setIcons(panel::artwork("audio-volume-low-symbolic", true),
+                      panel::artwork("audio-volume-high-symbolic", true));
     m_sound->setHasDetail(true);
     m_sound->onDetail = [this] {
+        m_detailSource = m_sound;
         if (onSoundDetail)
             onSoundDetail();
     };
@@ -92,6 +85,28 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
             return;
         m_services.setVolume(value);
         m_services.setMuted(value == 0);
+    };
+
+    m_doNotDisturb = addChild<CardItem>();
+    m_doNotDisturb->setArtwork("do-not-disturb");
+    m_doNotDisturb->setTitle(tr("Do Not Disturb"));
+    m_doNotDisturb->onClicked = [this] { m_services.setDoNotDisturb(!m_services.doNotDisturb()); };
+
+    m_darkMode = addChild<CardItem>();
+    m_darkMode->setShape(CardItem::Shape::Circle);
+    m_darkMode->setArtwork("dark-mode");
+    m_darkMode->setTitle(tr("Dark Mode"));
+    m_darkMode->onClicked = [this] { m_services.setDarkMode(!ui::Theme::current().darkMode); };
+
+    // Opens the page that allows each, rather than toggling either.
+    m_privacy = addChild<CardItem>();
+    m_privacy->setShape(CardItem::Shape::Circle);
+    m_privacy->setArtwork("camera");
+    m_privacy->setTitle(tr("Camera & Microphone"));
+    m_privacy->onClicked = [this] {
+        m_detailSource = m_privacy;
+        if (onPrivacyDetail)
+            onPrivacyDetail();
     };
 
     refresh();
@@ -105,12 +120,10 @@ void ControlCenterView::retranslate()
     m_bluetooth->setTitle(tr("Bluetooth"));
     m_darkMode->setTitle(tr("Dark Mode"));
     m_doNotDisturb->setTitle(tr("Do Not Disturb"));
-    m_camera->setTitle(tr("Camera"));
-    m_microphone->setTitle(tr("Microphone"));
+    m_privacy->setTitle(tr("Camera & Microphone"));
     // TRANSLATORS: the title of the screen brightness slider.
     m_brightness->setTitle(tr("Display"));
     m_sound->setTitle(tr("Sound"));
-    m_users->retranslate();
     refresh();
 }
 
@@ -131,13 +144,8 @@ void ControlCenterView::refresh()
     m_bluetooth->setStatus(m_bluetooth->isChecked() ? tr("On") : tr("Off"));
 
     m_darkMode->setChecked(ui::Theme::current().darkMode);
-    m_darkMode->setStatus(m_darkMode->isChecked() ? tr("On") : tr("Off"));
     m_doNotDisturb->setChecked(m_services.doNotDisturb());
     m_doNotDisturb->setStatus(m_doNotDisturb->isChecked() ? tr("On") : tr("Off"));
-    m_camera->setChecked(m_services.cameraEnabled());
-    m_camera->setStatus(m_camera->isChecked() ? tr("On") : tr("Off"));
-    m_microphone->setChecked(m_services.microphoneEnabled());
-    m_microphone->setStatus(m_microphone->isChecked() ? tr("On") : tr("Off"));
 
     m_media->setState(m_services.media());
 
@@ -147,39 +155,50 @@ void ControlCenterView::refresh()
     const bool sink = m_services.hasSink();
     m_sound->setVisible(sink);
     m_sound->slider()->setValue(sink ? m_services.volume() : 0);
-    m_sound->slider()->setIcon(panel::artwork(volumeIconName(sink, m_services.volume()), false));
 
     requestLayout();
     if (layoutHeight() != before && onHeightChanged)
         onHeightChanged();
 }
 
+std::vector<CardItem *> ControlCenterView::pills() const
+{
+    std::vector<CardItem *> result;
+    for (CardItem *card : {m_wireless, m_bluetooth}) {
+        if (card->isVisible())
+            result.push_back(card);
+    }
+    return result;
+}
+
+std::vector<CardItem *> ControlCenterView::circles() const
+{
+    return {m_darkMode, m_privacy};
+}
+
+// The device users on top; Wi-Fi and Bluetooth beside Now Playing; the
+// sliders; Do Not Disturb and a row of circles.
 double ControlCenterView::layoutHeight() const
 {
-    const double width = kWidth - 2 * kGap;
     std::vector<double> heights;
     if (m_users->isVisible())
-        heights.push_back(m_users->heightForWidth(width));
-    int cards = 0;
-    for (const CardItem *card : {m_wireless, m_bluetooth, m_darkMode, m_doNotDisturb, m_camera, m_microphone})
-        cards += card->isVisible();
-    const int rows = (cards + 1) / 2;
-    if (rows > 0)
-        heights.push_back(rows * CardItem::kHeight + (rows - 1) * kGap);
-    heights.push_back(MediaTile::kHeight);
-    if (m_brightness->isVisible())
-        heights.push_back(m_brightness->heightForWidth(width));
-    if (m_sound->isVisible())
-        heights.push_back(m_sound->heightForWidth(width));
+        heights.push_back(m_users->heightForWidth(kWidth));
+    const size_t pills = this->pills().size();
+    heights.push_back(std::max(MediaTile::kHeight, pills * kCell + (pills > 0 ? pills - 1 : 0) * kGap));
+    for (const TileSlider *slider : {m_brightness, m_sound}) {
+        if (slider->isVisible())
+            heights.push_back(TileSlider::kHeight);
+    }
+    heights.push_back(kCell);
     double height = 0;
     for (double value : heights)
         height += value;
     return height + (heights.size() - 1) * kGap;
 }
 
-double ControlCenterView::windowHeight(double scale) const
+double ControlCenterView::contentHeight(double scale) const
 {
-    double size = std::ceil(layoutHeight() + kGap * 2);
+    double size = std::ceil(layoutHeight());
     for (int i = 0; i < 120 && std::abs(size * scale - std::round(size * scale)) > 0.001; ++i)
         ++size;
     return size;
@@ -190,44 +209,89 @@ void ControlCenterView::layout()
     if (m_darkModeShown != ui::Theme::current().darkMode) {
         m_darkModeShown = ui::Theme::current().darkMode;
         m_darkMode->setChecked(m_darkModeShown);
-        m_darkMode->setStatus(m_darkModeShown ? tr("On") : tr("Off"));
         m_media->setState(m_services.media());
     }
 
-    const double width = kWidth - 2 * kGap;
-    double y = kGap;
-
+    double y = 0;
     if (m_users->isVisible()) {
-        const double height = m_users->heightForWidth(width);
-        m_users->setGeometry({kGap, y, width, height});
+        const double height = m_users->heightForWidth(kWidth);
+        const double width = m_users->widthFor(kWidth);
+        m_users->setGeometry({(kWidth - width) / 2, y, width, height});
         y += height + kGap;
     }
 
-    const double cellWidth = (width - kGap) / 2;
-    int index = 0;
-    for (CardItem *card : {m_wireless, m_bluetooth, m_darkMode, m_doNotDisturb, m_camera, m_microphone}) {
-        if (!card->isVisible())
-            continue;
-        const int row = index / 2;
-        const int column = index % 2;
-        card->setGeometry({kGap + column * (cellWidth + kGap), y + row * (CardItem::kHeight + kGap), cellWidth,
-                           CardItem::kHeight});
-        ++index;
+    const double half = 2 * kCell + kGap;
+    double pillY = y;
+    for (CardItem *card : pills()) {
+        card->setGeometry({0, pillY, half, kCell});
+        pillY += kCell + kGap;
     }
-    const int rows = (index + 1) / 2;
-    if (rows > 0)
-        y += rows * CardItem::kHeight + (rows - 1) * kGap + kGap;
-
-    m_media->setGeometry({kGap, y, width, MediaTile::kHeight});
-    y += MediaTile::kHeight + kGap;
+    m_media->setGeometry({half + kGap, y, half, MediaTile::kHeight});
+    y = std::max(pillY, y + MediaTile::kHeight + kGap);
 
     for (TileSlider *slider : {m_brightness, m_sound}) {
         if (!slider->isVisible())
             continue;
-        const double height = slider->heightForWidth(width);
-        slider->setGeometry({kGap, y, width, height});
-        y += height + kGap;
+        slider->setGeometry({0, y, kWidth, TileSlider::kHeight});
+        y += TileSlider::kHeight + kGap;
     }
+
+    m_doNotDisturb->setGeometry({0, y, half, kCell});
+    double x = half + kGap;
+    for (CardItem *circle : circles()) {
+        circle->setGeometry({x, y, kCell, kCell});
+        x += kCell + kGap;
+    }
+}
+
+static base::RectF windowRect(const ui::View *view)
+{
+    const ui::PointF origin = view->mapToWindow({0, 0});
+    const ui::PointF end = view->mapToWindow({view->geometry().width, view->geometry().height});
+    return base::RectF(origin.x, origin.y, end.x - origin.x, end.y - origin.y);
+}
+
+double ControlCenterView::radiusOf(const ui::View *module) const
+{
+    if (module == m_wireless || module == m_bluetooth || module == m_doNotDisturb)
+        return kCell / 2;
+    if (module == m_users)
+        return DeviceUsersTile::kHeight / 2;
+    for (const CardItem *circle : circles()) {
+        if (module == circle)
+            return kCell / 2;
+    }
+    return module == m_media ? panel::kMediaRadius : panel::kModuleRadius;
+}
+
+void ControlCenterView::appendGlass(std::vector<render::BackdropItem> &items, float opacity,
+                                    const ui::View *skip) const
+{
+    const auto add = [&](const ui::View *view, double radius, bool circular) {
+        if (!view->isVisible() || view == skip)
+            return;
+        const base::RectF rect = windowRect(view);
+        if (rect.isEmpty())
+            return;
+        // At its full size throughout: only its glass fills in, the lensing
+        // growing in from nothing, which alone reads as a gentle swell.
+        render::BackdropItem item;
+        item.rect = rect;
+        item.radius = radius;
+        item.opacity = opacity;
+        item.circular = circular;
+        items.push_back(presentItem(
+                item, shellGlass(GlassRole::Module, {view->geometry().width, view->geometry().height}), m_presence));
+    };
+    add(m_users, DeviceUsersTile::kHeight / 2, true);
+    for (const CardItem *card : pills())
+        add(card, kCell / 2, true);
+    add(m_media, panel::kMediaRadius, false);
+    add(m_brightness, panel::kModuleRadius, false);
+    add(m_sound, panel::kModuleRadius, false);
+    add(m_doNotDisturb, kCell / 2, true);
+    for (const CardItem *circle : circles())
+        add(circle, kCell / 2, true);
 }
 
 static double windowScale(const ui::View *view)
@@ -236,14 +300,43 @@ static double windowScale(const ui::View *view)
     return window && window->scale() > 0 ? window->scale() : 1;
 }
 
+// The page grows out of its module's glass while the other modules fade out.
+static constexpr std::chrono::milliseconds kMorphDuration {380};
+// The share of the morph the other modules take to fade out.
+static constexpr double kFadeOut = 0.35;
+// How much higher the panel sits as it comes and goes, as well as larger.
+static constexpr double kPresenceRise = 1.2;
+// Where in the morph the page's contents start and finish fading in.
+static constexpr double kContentFrom = 0.25;
+static constexpr double kContentTo = 0.85;
+
+static double lerp(double a, double b, double t)
+{
+    return a + (b - a) * t;
+}
+
+static double ramp(double from, double to, double t)
+{
+    return std::clamp((t - from) / (to - from), 0.0, 1.0);
+}
+
 ControlCenterPager::ControlCenterPager(std::unique_ptr<ControlCenterView> main)
 {
+    // Its modules and pages wear the Control Center's own palette.
+    panel::setControlCenterRoot(this, true);
+    m_frame = addChild<ui::View>();
     m_main = main.get();
-    addChild(std::move(main));
+    m_frame->addChild(std::move(main));
+    m_sheet = m_frame->addChild<ui::View>();
+    m_sheet->setClipsChildren(true);
+    m_sheet->setVisible(false);
     m_main->onHeightChanged = [this] { sizeChanged(); };
 }
 
-ControlCenterPager::~ControlCenterPager() = default;
+ControlCenterPager::~ControlCenterPager()
+{
+    panel::setControlCenterRoot(this, false);
+}
 
 bool ControlCenterPager::isSliding() const
 {
@@ -253,16 +346,31 @@ bool ControlCenterPager::isSliding() const
 void ControlCenterPager::showDetail(std::unique_ptr<StatusPanelView> page)
 {
     if (m_detail)
-        takeChild(m_detail);
+        m_sheet->takeChild(m_detail);
     m_detail = page.get();
-    addChild(std::move(page));
+    m_sheet->addChild(std::move(page));
     m_detail->onShownBottomChanged = [this] {
         requestLayout();
         sizeChanged();
     };
-    m_detail->setGeometry({0, 0, status_panel::kWidth, m_detail->contentHeight()});
+    m_detail->setGeometry({0, 0, ControlCenterView::kWidth, m_detail->contentHeight()});
     m_detail->setShown(false);
     m_detail->setShown(true);
+    // From the module that asked for it, or, with none, from the page's own
+    // place.
+    m_sourceView = m_main->detailSource();
+    if (m_sourceView && m_sourceView->isVisible()) {
+        const ui::RectF geometry = m_sourceView->geometry();
+        const ui::PointF origin = m_sourceView->parent() == m_main ? ui::PointF {geometry.x, geometry.y}
+                                                                    : ui::PointF {};
+        m_source = {origin.x, origin.y, geometry.width, geometry.height};
+        m_sourceRadius = m_main->radiusOf(m_sourceView);
+    } else {
+        m_sourceView = nullptr;
+        m_source = {0, 0, ControlCenterView::kWidth, detailHeight()};
+        m_sourceRadius = kPageRadius;
+    }
+    m_sheet->setVisible(true);
     slideTo(1);
 }
 
@@ -270,6 +378,22 @@ void ControlCenterPager::showMain()
 {
     if (m_detail)
         slideTo(0);
+}
+
+void ControlCenterPager::setPresence(const GlassPresence &presence)
+{
+    m_main->setPresence(presence);
+    // Once over the whole frame, which has its own layer as it swells.
+    m_frame->setOpacity(presence.contentOpacity());
+    requestLayout();
+}
+
+void ControlCenterPager::setMargins(const ui::Margins &margins)
+{
+    if (margins == m_margins)
+        return;
+    m_margins = margins;
+    requestLayout();
 }
 
 void ControlCenterPager::slideTo(double target)
@@ -284,7 +408,7 @@ void ControlCenterPager::slideTo(double target)
     }
     if (!m_tween) {
         m_tween = std::make_unique<ui::Animation>(window());
-        m_tween->setDuration(status_panel::kHeightDuration);
+        m_tween->setDuration(kMorphDuration);
         m_tween->setEasing(ui::Animation::Easing::Linear);
         m_tween->onUpdate = [this](double t) { setProgress(m_from + (m_target - m_from) * panel::glide(t)); };
         m_tween->onFinished = [this] { settle(); };
@@ -294,8 +418,6 @@ void ControlCenterPager::slideTo(double target)
     m_main->setVisible(true);
     m_main->setLayered(true);
     m_detail->setLayered(true);
-    setClipsChildren(true);
-    setChildClipRadius(panel::kPanelRadius);
     m_tween->start();
 }
 
@@ -311,14 +433,15 @@ void ControlCenterPager::setProgress(double progress)
 void ControlCenterPager::settle()
 {
     if (m_target == 0 && m_detail) {
-        takeChild(m_detail);
+        m_sheet->takeChild(m_detail);
         m_detail = nullptr;
+        m_sourceView = nullptr;
+        m_sheet->setVisible(false);
     }
     m_main->setVisible(m_target == 0);
     m_main->setLayered(false);
     if (m_detail)
         m_detail->setLayered(false);
-    setClipsChildren(false);
     requestLayout();
     sizeChanged();
 }
@@ -329,38 +452,95 @@ void ControlCenterPager::sizeChanged()
         onSizeChanged();
 }
 
-double ControlCenterPager::windowWidth() const
+double ControlCenterPager::detailHeight() const
 {
-    const double main = ControlCenterView::kWidth;
-    if (!m_detail)
-        return main;
-    return std::round(main + (status_panel::kWidth - main) * m_progress);
+    return m_detail ? std::max(1.0, std::round(m_detail->shownBottom())) : 0;
 }
 
-double ControlCenterPager::windowHeight(double scale) const
+double ControlCenterPager::frameWidth() const
 {
-    const double main = m_main->windowHeight(scale);
-    if (!m_detail)
-        return main;
-    const double detail = std::max(1.0, std::round(m_detail->shownBottom()));
-    if (m_progress <= 0)
+    return ControlCenterView::kWidth;
+}
+
+double ControlCenterPager::frameHeight(double scale) const
+{
+    const double main = m_main->contentHeight(scale);
+    if (!m_detail || m_progress <= 0)
         return main;
     if (m_progress >= 1)
-        return detail;
-    return std::round(main + (detail - main) * m_progress);
+        return detailHeight();
+    // Room for the whole morph at once, so the window is not resized each frame.
+    const double sheetBottom = std::max(m_source.y + m_source.height, detailHeight());
+    double height = std::ceil(std::max(main, sheetBottom));
+    for (int i = 0; i < 120 && std::abs(height * scale - std::round(height * scale)) > 0.001; ++i)
+        ++height;
+    return height;
+}
+
+ui::RectF ControlCenterPager::frameRect() const
+{
+    return {m_margins.left, m_margins.top, frameWidth(), frameHeight(windowScale(this))};
+}
+
+ui::RectF ControlCenterPager::sheetRect() const
+{
+    const double t = m_progress;
+    const ui::RectF target {0, 0, ControlCenterView::kWidth, detailHeight()};
+    return {lerp(m_source.x, target.x, t), lerp(m_source.y, target.y, t), lerp(m_source.width, target.width, t),
+            lerp(m_source.height, target.height, t)};
+}
+
+double ControlCenterPager::sheetRadius() const
+{
+    const ui::RectF sheet = sheetRect();
+    return std::min(lerp(m_sourceRadius, kPageRadius, m_progress), std::min(sheet.width, sheet.height) / 2);
+}
+
+std::vector<render::BackdropItem> ControlCenterPager::glass() const
+{
+    std::vector<render::BackdropItem> items;
+    const ui::PointF origin = m_frame->mapToWindow({0, 0});
+    const double scale = windowScale(this);
+    const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
+    if (m_main->isVisible() && m_progress < 1)
+        m_main->appendGlass(items, float(1 - ramp(0, kFadeOut, m_progress)), m_detail ? m_sourceView : nullptr);
+    if (m_detail) {
+        const ui::RectF sheet = sheetRect();
+        render::BackdropItem page;
+        // Through the frame's swell as it comes and goes, as its contents.
+        const ui::PointF start = m_frame->mapToWindow({sheet.x, sheet.y});
+        const ui::PointF end = m_frame->mapToWindow({sheet.x + sheet.width, sheet.y + sheet.height});
+        page.rect = base::RectF(snapped(start.x), snapped(start.y), snapped(end.x - start.x),
+                                snapped(end.y - start.y));
+        page.radius = sheetRadius();
+        page.opacity = float(m_sourceView ? 1.0 : m_progress);
+        // The page is the modules' own glass, made for its shape.
+        items.push_back(presentItem(page, shellGlass(GlassRole::Module, {sheet.width, sheet.height}),
+                                    m_main->presence()));
+    }
+    return items;
 }
 
 void ControlCenterPager::layout()
 {
     const double scale = windowScale(this);
     const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
-    m_main->setGeometry({0, 0, ControlCenterView::kWidth, m_main->windowHeight(scale)});
-    m_main->setOpacity(1 - m_progress);
-    m_main->setTransform({{snapped(-kSlide * m_progress), 0}, 1});
+    const ui::RectF frame = frameRect();
+    m_frame->setGeometry(frame);
+    // The whole panel a touch larger and higher as it comes and goes, about its centre.
+    const GlassPresence &presence = m_main->presence();
+    const ui::Transform swell {{0, -kPresenceRise * (1 - presence.value)}, presence.scale()};
+    m_frame->setTransform(swell.isIdentity() ? ui::Transform {} : swell);
+    m_main->setGeometry({0, 0, ControlCenterView::kWidth, m_main->contentHeight(scale)});
+    m_main->setOpacity(m_detail ? 1 - ramp(0, kFadeOut, m_progress) : 1);
+    m_main->setTransform({});
     if (m_detail) {
-        m_detail->setGeometry({0, 0, status_panel::kWidth, std::max(1.0, std::ceil(m_detail->shownBottom()))});
-        m_detail->setOpacity(m_progress);
-        m_detail->setTransform({{snapped(kSlide * (1 - m_progress)), 0}, 1});
+        const ui::RectF sheet = sheetRect();
+        m_sheet->setGeometry({snapped(sheet.x), snapped(sheet.y), snapped(sheet.width), snapped(sheet.height)});
+        m_sheet->setChildClipRadius(sheetRadius());
+        m_detail->setGeometry({0, 0, ControlCenterView::kWidth, std::max(1.0, std::ceil(m_detail->shownBottom()))});
+        m_detail->setOpacity(ramp(kContentFrom, kContentTo, m_progress));
+        m_detail->setTransform({});
     }
 }
 

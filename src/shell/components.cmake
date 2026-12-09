@@ -11,14 +11,12 @@ target_link_libraries(cutefish-shell-wallpaper PUBLIC cutefish-shell Cutefish::A
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-wallpaper)
 
 add_library(cutefish-shell-osd STATIC
-    src/shell/osd/level_track.cpp
-    src/shell/osd/level_track.h
     src/shell/osd/osd.cpp
     src/shell/osd/osd.h
     src/shell/osd/osd_levels.cpp
 )
 target_link_libraries(cutefish-shell-osd PUBLIC cutefish-shell cutefish-shell-menubar
-    Cutefish::AudioClient)
+    cutefish-shell-controlcenter Cutefish::AudioClient)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-osd)
 
 add_library(cutefish-shell-dock-view STATIC
@@ -149,13 +147,15 @@ add_library(cutefish-shell-controlcenter STATIC
     src/shell/controlcenter/power_dialog.h
     src/shell/controlcenter/session_services.cpp
     src/shell/controlcenter/session_services.h
+    src/shell/controlcenter/privacy_panel.cpp
+    src/shell/controlcenter/privacy_panel.h
     src/shell/controlcenter/status_panel.cpp
     src/shell/controlcenter/status_panel.h
     src/shell/controlcenter/tiles.cpp
     src/shell/controlcenter/tiles.h
     src/shell/menubar/menu_bar_panels.h
 )
-target_link_libraries(cutefish-shell-controlcenter PUBLIC cutefish-shell cutefish-shell-osd
+target_link_libraries(cutefish-shell-controlcenter PUBLIC cutefish-shell
     cutefish-shell-menubar cutefish-shell-notification Cutefish::NetworkManagerClient
     Cutefish::BluezClient Cutefish::AudioClient)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-controlcenter)

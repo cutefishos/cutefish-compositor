@@ -139,22 +139,29 @@ std::optional<base::Rect> BackdropFilter::keptChange(uint64_t scope, uint64_t ow
     return std::nullopt;
 }
 
-void BackdropFilter::beginPass(uint64_t scope, const std::vector<KeptBackdrop> &fresh)
+void BackdropFilter::beginPass(uint64_t scope, const std::vector<KeptBackdrop> &kept)
 {
     const auto find = [&](uint64_t owner) {
-        return std::find_if(fresh.begin(), fresh.end(), [&](const KeptBackdrop &backdrop) {
+        return std::find_if(kept.begin(), kept.end(), [&](const KeptBackdrop &backdrop) {
             return backdrop.owner == owner;
         });
     };
     // A result whose redo the last pass never drew is out of date.
     if (m_kept.remove_if([&](const Kept &entry) {
-            return entry.scope == scope && (find(entry.owner) == fresh.end() || !entry.changed.isEmpty());
+            return entry.scope == scope && (find(entry.owner) == kept.end() || !entry.changed.isEmpty());
         }))
         m_mayHoldUnshown = true;
     for (Kept &entry : m_kept) {
         if (entry.scope != scope)
             continue;
-        entry.changed = find(entry.owner)->changed;
+        const KeptBackdrop &backdrop = *find(entry.owner);
+        // Stale, as a growing blur is, it is made again in the textures it
+        // has rather than new ones.
+        if (backdrop.stale) {
+            entry.coverage = base::Rect();
+            entry.frost.size = base::Size();
+        }
+        entry.changed = backdrop.changed;
         entry.drawn = false;
         entry.used = m_frame;
     }
@@ -197,13 +204,16 @@ BackdropFilter::Scratch &BackdropFilter::scratch(const User &user, const base::S
 }
 
 Texture *BackdropFilter::mask(Renderer &renderer, const User &user, const ui::Path &shape,
-                              const ShapeRaster &raster)
+                              const ShapeRaster &raster, bool distance)
 {
     auto found = std::find_if(m_masks.begin(), m_masks.end(), [&](const Mask &entry) {
-        return entry.raster == raster && entry.shape == shape;
+        return entry.raster == raster && entry.distance == distance && entry.shape == shape;
     });
     if (found == m_masks.end()) {
-        const ui::Bitmap image = rasterizeShape(shape, raster);
+        ui::Bitmap image = rasterizeShape(shape, raster);
+        // Only refracting glass bends along the shape; a plain blur reads its coverage.
+        if (distance)
+            encodeShapeDistance(image);
         auto texture = labelled(renderer.createTexture(image.size(), image.constBits(), int(image.stride()),
                                                        PixelFormat::Rgba8888),
                                 "glass mask");
@@ -211,7 +221,7 @@ Texture *BackdropFilter::mask(Renderer &renderer, const User &user, const ui::Pa
             return nullptr;
         if (m_masks.size() == kCachedSizes)
             m_masks.pop_back();
-        m_masks.push_front({shape, raster, 0, std::move(texture)});
+        m_masks.push_front({shape, raster, distance, 0, std::move(texture)});
     } else {
         m_masks.splice(m_masks.begin(), m_masks, found);
     }
@@ -438,11 +448,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         captured = captured.expandedTo(
                 base::Size(int(std::ceil(exact.width())) + 1, int(std::ceil(exact.height())) + 1));
     }
-    // Three sigmas, kBackdropBlurSupport at the plain blur's full size.
-    const float support = glass.enabled
-            ? float(kBackdropBlurSupport)
-            : std::min(3 * glass.plainSigma, float(kBackdropBlurSupport));
-    const int halo = base::ceilToInt(support * scale);
+    const int halo = base::ceilToInt(backdropSupport(glass) * scale);
     // Moved inside the output rather than cut by its edge, so its size and
     // scratch textures stay the same near the edge.
     base::Rect coverage(visibleBounds.topLeft() - base::Point(halo, halo),
@@ -608,6 +614,44 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             drawQuad(m_blurProgram, input, reducedBounds, true, used);
         });
     };
+    // The captured backdrop blurred by `texelSigma`, apart from the glass's own blur, at reduced size.
+    const auto blurFrost = [&](Frost &frost, float texelSigma, bool fresh) -> Texture * {
+        const int factor = std::max(2, int(std::ceil(texelSigma / 6)));
+        const base::Size size(std::max(1, (reduced.width() + factor - 1) / factor),
+                              std::max(1, (reduced.height() + factor - 1) / factor));
+        if (!fresh && frost.result && frost.size == size && frost.sigma == texelSigma)
+            return frost.result.get();
+        frost.size = base::Size();
+        const float prefilter = factor / 2.0f;
+        const float rest = std::sqrt(std::max(0.0f, texelSigma * texelSigma - prefilter * prefilter)) / factor;
+        const base::Size wide(size.width(), reduced.height());
+        const auto pass = [&](Texture *input, const base::Size &inputSize, const base::Rect &inputTexels,
+                              const base::SizeF &share, std::unique_ptr<Texture> &output,
+                              const base::Size &outputSize, float passSigma, bool horizontal) {
+            const base::Rect outputBounds(base::Point(), outputSize);
+            return renderer.renderToTexture(output, outputBounds, {}, [&] {
+                glUseProgram(m_blurProgram);
+                glDisable(GL_BLEND);
+                setGaussianKernel(m_blurProgram, passSigma, horizontal ? 1.0f / inputSize.width() : 0,
+                                  horizontal ? 0 : 1.0f / inputSize.height());
+                setGaussianClamp(m_blurProgram, inputTexels, inputSize);
+                drawQuad(m_blurProgram, input, outputBounds, true, share);
+            });
+        };
+        const base::Rect wideTexels(base::Point(), wide);
+        const base::Rect texelsOfSize(base::Point(), size);
+        // The capture when it was all just taken; else the blurred result,
+        // whole after a redo, which only adds the glass's small blur.
+        Texture *captured = textures && textures->source && !redoing ? textures->source.get() : result.get();
+        if (!pass(captured, allocated, texels, used, frost.wide, wide, prefilter, true)
+            || !pass(frost.wide.get(), wide, wideTexels, {1, 1}, frost.reduced, size, prefilter, false)
+            || !pass(frost.reduced.get(), size, texelsOfSize, {1, 1}, frost.temp, size, rest, true)
+            || !pass(frost.temp.get(), size, texelsOfSize, {1, 1}, frost.result, size, rest, false))
+            return nullptr;
+        frost.size = size;
+        frost.sigma = texelSigma;
+        return frost.result.get();
+    };
     if (redoing) {
         // The vertical pass reads the horizontal one's rows the kernel reaches.
         const base::Rect rows =
@@ -632,6 +676,21 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     }
     if (kept)
         kept->changed = base::Rect();
+
+    Texture *frosted = nullptr;
+    base::Size frostSize;
+    const bool frostShown = glass.enabled && glass.auraSigma > 0.0f && glass.auraSpread > 0.0f && !items.empty()
+            && !opaque;
+    if (frostShown && glass.auraOpacity <= 0.001f) {
+        // Unseen, it is not kept up either: made again once it shows.
+        if (kept)
+            kept->frost.size = base::Size();
+    } else if (frostShown) {
+        Frost &frost = kept ? kept->frost : textures->frost;
+        const float texelSigma = glass.auraSigma * float(scale) * float(reduced.width()) / float(coverage.width());
+        frosted = blurFrost(frost, texelSigma, !reused || redoing);
+        frostSize = frost.size;
+    }
 
     glEnable(GL_SCISSOR_TEST);
     glScissor(scissor.x(), scissor.y(), std::max(0, scissor.width()),
@@ -666,7 +725,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             for (const BackdropItem &item : items) {
                 if (auraCount >= 24)
                     break;
-                const float opacity = std::clamp(item.opacity, 0.0f, 1.0f);
+                const float opacity =
+                        std::clamp(item.opacity, 0.0f, 1.0f) * std::clamp(glass.auraOpacity, 0.0f, 1.0f);
                 if (opacity <= 0.001f || item.rect.isEmpty())
                     continue;
                 const base::RectF visible = item.clip.isEmpty() ? item.rect : item.rect.intersected(item.clip);
@@ -682,16 +742,42 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                 auraParams[auraCount * 2 + 1] = opacity;
                 ++auraCount;
             }
+            if (glass.auraJoined && auraCount > 1) {
+                float left = auraRects[0], top = auraRects[1];
+                float right = left + auraRects[2], bottom = top + auraRects[3];
+                float radius = auraParams[0], opacity = auraParams[1];
+                for (int i = 1; i < auraCount; ++i) {
+                    left = std::min(left, auraRects[i * 4]);
+                    top = std::min(top, auraRects[i * 4 + 1]);
+                    right = std::max(right, auraRects[i * 4] + auraRects[i * 4 + 2]);
+                    bottom = std::max(bottom, auraRects[i * 4 + 1] + auraRects[i * 4 + 3]);
+                    radius = std::max(radius, auraParams[i * 2]);
+                    opacity = std::max(opacity, auraParams[i * 2 + 1]);
+                }
+                auraRects[0] = left;
+                auraRects[1] = top;
+                auraRects[2] = right - left;
+                auraRects[3] = bottom - top;
+                auraParams[0] = radius;
+                auraParams[1] = opacity;
+                auraCount = 1;
+            }
             if (auraCount > 0) {
+                Texture *auraSource = frosted ? frosted : result.get();
+                const float auraU = frosted ? 1 : u;
+                const float auraV = frosted ? 1 : v;
                 glUseProgram(m_blurMaskProgram);
                 clips = restoreClips.saved;
                 applyRoundedClip(m_blurMaskProgram);
-                setGaussianClamp(m_blurMaskProgram, texels, allocated);
+                if (frosted)
+                    setGaussianClamp(m_blurMaskProgram, base::Rect(base::Point(), frostSize), frostSize);
+                else
+                    setGaussianClamp(m_blurMaskProgram, texels, allocated);
                 glUniform4f(m_blurMaskProgram.uniform("uSampleRect"),
-                            float(bounds.x() - coverage.x()) / coverage.width() * u,
-                            float(bounds.y() - coverage.y()) / coverage.height() * v,
-                            float(bounds.width()) / coverage.width() * u,
-                            float(bounds.height()) / coverage.height() * v);
+                            float(bounds.x() - coverage.x()) / coverage.width() * auraU,
+                            float(bounds.y() - coverage.y()) / coverage.height() * auraV,
+                            float(bounds.width()) / coverage.width() * auraU,
+                            float(bounds.height()) / coverage.height() * auraV);
                 glUniform2f(m_blurMaskProgram.uniform("uSize"), float(bounds.width()), float(bounds.height()));
                 glUniform1f(m_blurMaskProgram.uniform("uRadius"), 0);
                 glUniform1f(m_blurMaskProgram.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
@@ -705,12 +791,22 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                 glUniform1f(m_blurMaskProgram.uniform("uAuraSpread"), auraSpread);
                 glUniform4fv(m_blurMaskProgram.uniform("uAuraRects"), auraCount, auraRects);
                 glUniform2fv(m_blurMaskProgram.uniform("uAuraParams"), auraCount, auraParams);
-                drawQuad(m_blurMaskProgram, result.get(), bounds, false);
+                drawQuad(m_blurMaskProgram, auraSource, bounds, false);
                 glUniform1i(m_blurMaskProgram.uniform("uAuraCount"), 0);
                 glUseProgram(program);
             }
         }
         glUniform1f(program.uniform("uHasShape"), 0);
+        // Glass over the frost reads the frost it sits on, unless it is to
+        // have only its own blur.
+        Texture *itemFrost = glass.itemsReadAura ? frosted : nullptr;
+        Texture *itemSource = itemFrost ? itemFrost : result.get();
+        const float itemU = itemFrost ? 1 : u;
+        const float itemV = itemFrost ? 1 : v;
+        if (itemFrost) {
+            setGaussianClamp(program, base::Rect(base::Point(), frostSize), frostSize);
+            glUniform2f(program.uniform("uBackdropSize"), frostSize.width(), frostSize.height());
+        }
         for (const BackdropItem &item : items) {
             const float opacity = std::clamp(glass.opacity * item.opacity, 0.0f, 1.0f);
             if (opacity <= 0.001f || item.rect.isEmpty())
@@ -727,22 +823,26 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             const double itemRadius =
                     std::clamp(item.radius, 0.0, std::min(item.rect.width(), item.rect.height()) * 0.5);
             clips = restoreClips.saved;
-            if (glass.enabled)
+            if (glass.enabled) {
                 clips.push_back({item.rect, itemRadius});
+                applyGlassMaterial(program, item.glass && item.glass->enabled ? *item.glass : glass,
+                                   coverage.size(), scale);
+            }
             applyRoundedClip(program);
             if (item.circular)
                 glUniform1f(program.uniform("uContinuousCorners"), 0.0f);
+            glUniform2f(program.uniform("uSampleLimit"), itemU, itemV);
             glUniform4f(program.uniform("uSampleRect"),
-                        float(item.rect.x() - coverage.x()) / coverage.width() * u,
-                        float(item.rect.y() - coverage.y()) / coverage.height() * v,
-                        float(item.rect.width()) / coverage.width() * u,
-                        float(item.rect.height()) / coverage.height() * v);
+                        float(item.rect.x() - coverage.x()) / coverage.width() * itemU,
+                        float(item.rect.y() - coverage.y()) / coverage.height() * itemV,
+                        float(item.rect.width()) / coverage.width() * itemU,
+                        float(item.rect.height()) / coverage.height() * itemV);
             glUniform2f(program.uniform("uSize"), float(item.rect.width()), float(item.rect.height()));
             glUniform1f(program.uniform("uRadius"), float(itemRadius));
             glUniform1f(program.uniform("uOpacity"), opacity);
             if (glass.enabled)
                 glUniform4f(program.uniform("uLens"), 0, 0, float(item.rect.width()), float(item.rect.height()));
-            drawQuad(program, result.get(), item.rect, false);
+            drawQuad(program, itemSource, item.rect, false);
             if (item.circular)
                 glUniform1f(program.uniform("uContinuousCorners"), continuousCorners() ? 1.0f : 0.0f);
         }
@@ -753,6 +853,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                      double(std::clamp(radius, 0, std::min(bounds.width(), bounds.height()) / 2))});
         }
         applyRoundedClip(program);
+        glUniform2f(program.uniform("uSampleLimit"), u, v);
         glUniform4f(program.uniform("uSampleRect"),
                     float(bounds.x() - coverage.x()) / coverage.width() * u,
                     float(bounds.y() - coverage.y()) / coverage.height() * v,
@@ -771,7 +872,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             const base::PointF origin = ui::toBase(shape.boundingRect()).topLeft();
             Texture *shapeMask =
                     mask(renderer, user, shape.translated(-origin.x(), -origin.y()),
-                         {scale, origin * scale - base::PointF(bounds.topLeft()), bounds.size()});
+                         {scale, origin * scale - base::PointF(bounds.topLeft()), bounds.size()}, glass.enabled);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, shapeMask ? static_cast<GlTexture *>(shapeMask)->name() : 0);
             glUniform1i(program.uniform("uShape"), 1);
