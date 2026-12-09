@@ -94,3 +94,12 @@ TEST_F(GlassMaterialTest, ReducedTransparencyMakesRegularGlassAFrostedSolid)
     EXPECT_EQ(glass.displacement, 0.0f);
     EXPECT_GT(glass.tintAlpha, 0.5f);
 }
+
+TEST_F(GlassMaterialTest, ATintBlendPassesThroughItsThreeValues)
+{
+    EXPECT_DOUBLE_EQ(render::glassTintBlend(0.0, 0.6, 1.0, 8.0), 0.6);
+    EXPECT_DOUBLE_EQ(render::glassTintBlend(0.5, 0.6, 1.0, 8.0), 1.0);
+    EXPECT_DOUBLE_EQ(render::glassTintBlend(1.0, 0.6, 1.0, 8.0), 8.0);
+    EXPECT_LT(render::glassTintBlend(0.75, 0.6, 1.0, 8.0), 8.0);
+    EXPECT_GT(render::glassTintBlend(0.75, 0.6, 1.0, 8.0), 1.0);
+}

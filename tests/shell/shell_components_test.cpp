@@ -83,6 +83,10 @@ TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStr
     // The desktop's glass, made for the dock's shape.
     EXPECT_EQ(shell::shellGlass(shell::GlassRole::Dock, {double(panel.width()), double(panel.height())}), glass);
     EXPECT_FLOAT_EQ(0.5f, glass.rim);
+    // The lens and frost the dock had before glass took roles.
+    EXPECT_FLOAT_EQ(shell::glassFixed(1.0), glass.blurSigma);
+    EXPECT_FLOAT_EQ(shell::glassFixed(36), glass.displacement);
+    EXPECT_FLOAT_EQ(shell::glassFixed(14), glass.bevel);
     EXPECT_FLOAT_EQ(shell::glassFixed(1.3), glass.saturation);
     EXPECT_NEAR(1.0, glass.tintRed, 1.0 / 256);
     EXPECT_NEAR(0.25 * 0.85, glass.tintAlpha, 1.0 / 256);

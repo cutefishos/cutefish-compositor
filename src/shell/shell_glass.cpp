@@ -43,9 +43,9 @@ render::GlassParams moduleGlass(const render::GlassShape &shape)
     return glass;
 }
 
-// The dock's lens is steeper and bends less than the material's: along its
-// long straight edges a soft, far-reaching lip would mirror the windows
-// behind it as a stripe rather than gathering them into a thin rim.
+// The dock keeps the lens and frost it had before glass took roles: a steeper
+// lip and a lighter blur than the material's, so along its long straight
+// edges the windows behind it gather into a thin rim rather than a stripe.
 render::GlassParams dockGlass(const render::GlassShape &shape, bool darkMode, double tint)
 {
     render::GlassParams glass = render::glassMaterial(shape, render::GlassStyle::Regular, darkMode, tint);
@@ -55,7 +55,8 @@ render::GlassParams dockGlass(const render::GlassShape &shape, bool darkMode, do
     glass.bevel = float(std::min(14.0, side / 2));
     glass.depth = glass.bevel * 16.0f / 14.0f;
     glass.profile = 2.5f;
-    glass.displacement = std::min(glass.displacement, 36.0f);
+    glass.displacement = float(render::glassTintBlend(tint, 36, 36, 0));
+    glass.blurSigma = float(render::glassTintBlend(tint, 0.6, 1.0, 8.0));
     glass.chroma = 0;
     // Its edge lines, fainter than the Control Center's.
     glass.rim = 0.5f;

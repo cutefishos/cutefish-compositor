@@ -25,6 +25,10 @@ enum class GlassStyle {
 
 inline constexpr double kDefaultGlassTint = 0.5;
 
+// A value at `tint` that is `clear`, `middle` and `tinted` at 0, 0.5 and 1,
+// changing along the tint as the material does.
+double glassTintBlend(double tint, double clear, double middle, double tinted);
+
 // `tint` runs from 0 (clear) through 0.5 to 1 (filled in); Clear ignores it.
 GlassParams glassMaterial(const GlassShape &shape, GlassStyle style, bool darkMode,
                           double tint = kDefaultGlassTint);

@@ -63,6 +63,11 @@ double mix(double a, double b, double t)
 
 } // namespace
 
+double glassTintBlend(double tint, double clear, double middle, double tinted)
+{
+    return blend(amountFor(tint), clear, middle, tinted);
+}
+
 GlassParams glassMaterial(const GlassShape &shape, GlassStyle style, bool darkMode, double tint)
 {
     const double side = std::max(1.0, std::min(shape.width, shape.height));
