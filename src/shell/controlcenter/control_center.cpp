@@ -14,6 +14,7 @@
 #include "shell/controlcenter/power_dialog.h"
 #include "shell/controlcenter/session_services.h"
 #include "shell/controlcenter/status_panel.h"
+#include "shell/glass_presence.h"
 #include "shell/shell_host.h"
 #include "shell/shell_style.h"
 #include "shell/shell_window.h"
@@ -37,6 +38,8 @@ public:
         m_content = content.get();
         addChild(std::move(content));
     }
+
+    ui::View *content() const { return m_content; }
 
     std::function<void()> onLayout;
     std::function<void()> onEscape;
@@ -82,10 +85,13 @@ ControlCenter::ControlCenter(Shell *shell, std::unique_ptr<ControlCenterServices
             m_panelRadius = shellStyle().menubarPanel.radius;
             m_centerRadius = shellStyle().controlCenter.radius;
             closePanels();
+            finishClosing();
             return;
         }
         for (Panel panel : {Panel::ControlCenter, Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery})
             updateWindow(panel);
+        applyPresence(m_open[0]);
+        applyPresence(m_closing);
     }));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] {
         for (Panel panel : {Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery})
@@ -103,8 +109,11 @@ ControlCenter::~ControlCenter()
 {
     *m_alive = false;
     m_subscriptions.clear();
-    for (Open &open : m_open)
+    m_closing = Open();
+    for (Open &open : m_open) {
+        open.presence.reset();
         open.window.reset();
+    }
     m_powerDialog.reset();
 }
 
@@ -169,8 +178,13 @@ ui::Window *ControlCenter::popup(Panel panel) const
 
 ShellWindow *ControlCenter::popupWindow(Panel panel) const
 {
-    ui::Window *window = popup(panel);
-    return window ? m_shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(window)) : nullptr;
+    return hasPanel(panel) ? shellWindow(m_open[index(panel)]) : nullptr;
+}
+
+ShellWindow *ControlCenter::shellWindow(const Open &open) const
+{
+    return open.window ? m_shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(open.window.get()))
+                       : nullptr;
 }
 
 // `geometry` is in screen coordinates.
@@ -222,6 +236,11 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
     Open &open = m_open[index(panel)];
     if (open.window)
         close(panel);
+    if (panel == Panel::ControlCenter) {
+        if (turnBack(bar, anchor))
+            return;
+        finishClosing();
+    }
 
     std::unique_ptr<ui::View> content;
     switch (panel) {
@@ -301,7 +320,23 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
         open.panel->setShown(true);
         open.panel->opened();
     }
+    const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
+    ShellWindow *window = panel == Panel::ControlCenter && presence ? popupWindow(panel) : nullptr;
+    if (window) {
+        // A press outside sends it out as its glass goes.
+        window->onDismissed = [this, panel] {
+            const std::shared_ptr<bool> alive = m_alive;
+            core::mainLoop()->post([this, alive, panel] {
+                if (*alive)
+                    close(panel);
+            });
+        };
+        open.presence = makePresence();
+        open.presence->setNone();
+    }
     updateWindow(panel);
+    if (window)
+        open.presence->show(open.window.get(), presence->open);
     panelsChanged();
 }
 
@@ -312,16 +347,103 @@ void ControlCenter::updateWindow(Panel panel)
     if (!window)
         return;
     open.dark = ui::Theme::current().darkMode;
-    int height = open.geometry.height();
-    if (open.panel) {
-        height = std::max(1, int(std::lround(open.panel->shownBottom())));
-        open.window->resize({double(open.geometry.width()), double(height)});
-    }
-    const ShellComponent component =
-            panel == Panel::ControlCenter ? ShellComponent::ControlCenter : ShellComponent::MenubarPanel;
-    window->setBackgroundBlur(base::Rect(0, 0, open.geometry.width(), height),
-                              int(std::lround(componentRadius(component, panel::kPanelRadius))),
-                              componentGlass(component, panel::panelGlass(), open.dark));
+    if (open.panel)
+        open.window->resize({double(open.geometry.width()), double(glassHeight(open))});
+    applyGlass(open, panel == Panel::ControlCenter ? ShellComponent::ControlCenter : ShellComponent::MenubarPanel);
+}
+
+int ControlCenter::glassHeight(const Open &open)
+{
+    return open.panel ? std::max(1, int(std::lround(open.panel->shownBottom()))) : open.geometry.height();
+}
+
+void ControlCenter::applyGlass(Open &open, ShellComponent component)
+{
+    ShellWindow *window = shellWindow(open);
+    if (!window)
+        return;
+    const double radius = componentRadius(component, panel::kPanelRadius);
+    render::GlassParams glass = componentGlass(component, panel::panelGlass(), open.dark);
+    const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
+    if (open.presence && presence)
+        glass = presentSurface(glass, radius, *presence, open.presence->state());
+    window->setBackgroundBlur(base::Rect(0, 0, open.geometry.width(), glassHeight(open)), int(std::lround(radius)),
+                              glass);
+}
+
+void ControlCenter::applyPresence(Open &open)
+{
+    if (!open.presence || !open.root)
+        return;
+    const std::optional<PresenceStyle> &style = shellStyle().controlCenter.presence;
+    const GlassPresence presence = style ? open.presence->state() : GlassPresence {};
+    // On a layer of its own while it comes and goes, so a step repaints
+    // nothing of it.
+    ui::View *content = open.root->content();
+    content->setLayered(!presence.isWhole());
+    content->setOpacity(presence.contentOpacity());
+    content->setTransform(style ? presence.contentTransform(*style) : ui::Transform {});
+    applyGlass(open, ShellComponent::ControlCenter);
+}
+
+std::unique_ptr<GlassPresenceAnimator> ControlCenter::makePresence()
+{
+    // It moves with its Control Center from open to going and back.
+    return std::make_unique<GlassPresenceAnimator>([this] {
+        applyPresence(m_open[0]);
+        applyPresence(m_closing);
+    });
+}
+
+// A Control Center asked for again while it goes comes back from where it is.
+bool ControlCenter::turnBack(ShellWindow *bar, const base::Rect &anchor)
+{
+    const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
+    ShellWindow *window = shellWindow(m_closing);
+    if (!presence || !window || !window->isShown() || m_closing.bar != bar || m_closing.anchor != anchor)
+        return false;
+    Open &open = m_open[0];
+    open = std::move(m_closing);
+    m_closing = Open();
+    window->setAcceptsInput(true);
+    if (auto *network = dynamic_cast<NetworkPanel *>(open.pager->detailPage()))
+        network->setShownForScans(network->isShown());
+    open.presence->show(open.window.get(), presence->open);
+    panelsChanged();
+    return true;
+}
+
+// Out as its glass goes, the window kept until it has gone; it takes no input
+// meanwhile. Its handlers find it through m_open, which it has left.
+bool ControlCenter::goOut(Open &open)
+{
+    const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
+    ShellWindow *window = shellWindow(open);
+    if (!presence || !open.pager || !window || !window->isShown())
+        return false;
+    finishClosing();
+    window->setAcceptsInput(false);
+    if (auto *network = dynamic_cast<NetworkPanel *>(open.pager->detailPage()))
+        network->setShownForScans(false);
+    m_closing = std::move(open);
+    open = Open();
+    if (!m_closing.presence)
+        m_closing.presence = makePresence();
+    m_closing.presence->hide(m_closing.window.get(), presence->close, [this] { finishClosing(); });
+    panelsChanged();
+    return true;
+}
+
+void ControlCenter::finishClosing()
+{
+    if (!m_closing.window)
+        return;
+    m_closing.presence.reset();
+    std::shared_ptr<ui::Window> doomed(std::move(m_closing.window));
+    doomed->hide();
+    m_closing = Open();
+    // Not from inside its own event handling.
+    core::mainLoop()->post([doomed] {});
 }
 
 void ControlCenter::fitToWorkArea(Panel panel)
@@ -407,6 +529,8 @@ void ControlCenter::close(Panel panel)
     Open &open = m_open[index(panel)];
     if (!open.window)
         return;
+    if (panel == Panel::ControlCenter && goOut(open))
+        return;
     if (open.panel) {
         open.panel->onShownBottomChanged = nullptr;
         open.panel->onCloseRequested = nullptr;
@@ -426,6 +550,7 @@ void ControlCenter::close(Panel panel)
                 network->setShownForScans(false);
         }
     }
+    open.presence.reset();
     std::shared_ptr<ui::Window> doomed(std::move(open.window));
     doomed->hide();
     open = Open();

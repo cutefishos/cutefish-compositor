@@ -127,3 +127,63 @@ TEST_F(LookTest, OneBadValueKeepsTheRest)
 }
 
 } // namespace
+
+TEST_F(LookTest, APresenceIsReadForTheControlCenterAndTheOsd)
+{
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"presence": {"open": {"stiffness": 24, "duration": 400},
+                                       "close": {"stiffness": 30, "duration": 300},
+                                       "lens": 1.5, "tint": 2, "rim": [2, 1.5], "swell": 0.01, "rise": 1.5}},
+        "osd": {"presence": {"open": {"stiffness": 20, "duration": 250},
+                             "close": {"stiffness": 40, "duration": 200}, "rim": 3, "swell": -0.04}},
+        "menubar_panel": {"presence": {"open": {"stiffness": 24, "duration": 400},
+                                       "close": {"stiffness": 30, "duration": 300}}}
+    })")).style;
+    PresenceStyle center;
+    center.open = {24, 400};
+    center.close = {30, 300};
+    center.lens = 1.5;
+    center.tint = 2;
+    center.rimOpen = 2;
+    center.rimClose = 1.5;
+    center.swell = 0.01;
+    center.rise = 1.5;
+    EXPECT_EQ(center, style.controlCenter.presence);
+    // What is left out follows the spring evenly, in place.
+    PresenceStyle osd;
+    osd.open = {20, 250};
+    osd.close = {40, 200};
+    osd.rimOpen = 3;
+    osd.rimClose = 3;
+    osd.swell = -0.04;
+    EXPECT_EQ(osd, style.osd.presence);
+    EXPECT_FALSE(style.menubarPanel.presence);
+    EXPECT_FALSE(style.dockTooltip.presence);
+}
+
+TEST_F(LookTest, APresenceNeedsBothSpringsAndDropsItsBadValues)
+{
+    EXPECT_FALSE(readLookFile(write(R"({"osd": {"presence": {}}})")).style.osd.presence);
+    EXPECT_FALSE(readLookFile(write(R"({"osd": {"presence": true}})")).style.osd.presence);
+    EXPECT_FALSE(readLookFile(write(R"({"osd": {"presence": {"open": {"stiffness": 24, "duration": 400}}}})"))
+                         .style.osd.presence);
+    EXPECT_FALSE(readLookFile(write(R"({"osd": {"presence": {"open": {"stiffness": 24, "duration": 400},
+                                                             "close": {"stiffness": 30}}}})"))
+                         .style.osd.presence);
+    EXPECT_FALSE(readLookFile(write(R"({"osd": {"presence": {"open": {"stiffness": 0.5, "duration": 400},
+                                                             "close": {"stiffness": 30, "duration": 300}}}})"))
+                         .style.osd.presence);
+    EXPECT_FALSE(readLookFile(write(R"({"osd": {"presence": {"open": {"stiffness": 24, "duration": 400},
+                                                             "close": {"stiffness": 30, "duration": 3000}}}})"))
+                         .style.osd.presence);
+
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"presence": {"open": {"stiffness": 24, "duration": 400},
+                                       "close": {"stiffness": 30, "duration": 300},
+                                       "lens": 5, "tint": "2", "rim": [2, 1.5, 1], "swell": 0.5, "rise": -40}}
+    })")).style;
+    PresenceStyle kept;
+    kept.open = {24, 400};
+    kept.close = {30, 300};
+    EXPECT_EQ(kept, style.controlCenter.presence);
+}

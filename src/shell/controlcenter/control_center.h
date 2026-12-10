@@ -24,9 +24,11 @@ namespace cutefish::shell {
 
 class ControlCenterPager;
 class ControlCenterView;
+class GlassPresenceAnimator;
 class NotificationSettings;
 class PowerActions;
 class PowerDialog;
+enum class ShellComponent;
 class ShellWindow;
 class MenuBar;
 class StatusPanelView;
@@ -79,6 +81,9 @@ private:
         base::Rect anchor;
         base::Rect geometry;
         bool dark = false;
+        // The Control Center's glass coming and going, where the look gives
+        // it a presence.
+        std::unique_ptr<GlassPresenceAnimator> presence;
     };
 
     static size_t index(Panel panel);
@@ -86,6 +91,15 @@ private:
     void refresh();
     void retranslate();
     void updateWindow(Panel panel);
+    ShellWindow *shellWindow(const Open &open) const;
+    static int glassHeight(const Open &open);
+    void applyGlass(Open &open, ShellComponent component);
+    // The Control Center's glass and content as its presence has them.
+    void applyPresence(Open &open);
+    std::unique_ptr<GlassPresenceAnimator> makePresence();
+    bool turnBack(ShellWindow *bar, const base::Rect &anchor);
+    bool goOut(Open &open);
+    void finishClosing();
     void resizeControlCenter();
     // A status panel's row radius, one gap inside the panel that holds it:
     // its own, or the Control Center's for a detail page.
@@ -101,6 +115,8 @@ private:
     PowerActions *m_powerActions;
     std::unique_ptr<PowerDialog> m_powerDialog;
     std::array<Open, 5> m_open;
+    // The Control Center on its way out, kept until its glass has gone.
+    Open m_closing;
     // The look's radii the open panels were made with.
     std::optional<double> m_panelRadius;
     std::optional<double> m_centerRadius;

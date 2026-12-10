@@ -243,6 +243,17 @@ protected:
         }
     }
 
+    static PresenceStyle presence()
+    {
+        PresenceStyle presence;
+        presence.open = {24, 320};
+        presence.close = {30, 240};
+        presence.tint = 2;
+        presence.swell = 0.01;
+        presence.rise = 2;
+        return presence;
+    }
+
     void move(double x, double y) { input.onPointerMotionAbsolute(at(time += 5), {x, y}); }
 
     void press(double x, double y)
@@ -867,4 +878,187 @@ TEST_F(ControlCenterTest, AMaterialChangeRestylesTheOpenPanelsAndACornerChangeCl
     center->openPanel(Panel::Network, bar.get(), item(293));
     frame();
     EXPECT_EQ(20, center->popupWindow(Panel::Network)->surface()->backgroundBlurRadius());
+}
+
+TEST_F(ControlCenterTest, WithoutAPresenceTheControlCenterOpensWholeAndClosesAtOnce)
+{
+    const size_t windows = shell->windows().size();
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    shell::ShellWindow *window = center->popupWindow(Panel::ControlCenter);
+    ASSERT_NE(nullptr, window);
+    const render::GlassParams whole = window->surface()->glass();
+    EXPECT_TRUE(whole.enabled);
+    EXPECT_GT(whole.blurSigma, 0);
+    EXPECT_EQ(1, whole.opacity);
+    const ui::View *content = center->controlCenterPager();
+    EXPECT_EQ(1, content->opacity());
+    EXPECT_TRUE(content->transform().isIdentity());
+    EXPECT_FALSE(content->isLayered());
+    EXPECT_FALSE(window->onDismissed);
+    frames(std::chrono::milliseconds(64));
+    EXPECT_EQ(whole, window->surface()->glass());
+    EXPECT_EQ(1, content->opacity());
+
+    center->closePanels();
+    EXPECT_FALSE(center->isOpen(Panel::ControlCenter));
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_EQ(windows, shell->windows().size());
+}
+
+TEST_F(ControlCenterTest, WithAPresenceTheControlCentersGlassComesAndGoesAndItsWindowStaysUntilItHasGone)
+{
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    const render::GlassParams whole = center->popupWindow(Panel::ControlCenter)->surface()->glass();
+    center->closePanels();
+    test::runFor(std::chrono::milliseconds(5));
+    const size_t windows = shell->windows().size();
+
+    ShellStyle style;
+    style.controlCenter.presence = presence();
+    restyle(style);
+    int changes = 0;
+    base::Subscription subscription = center->panelsChanged.connect([&] { ++changes; });
+
+    // It starts with nothing of it there.
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
+    shell::ShellWindow *window = center->popupWindow(Panel::ControlCenter);
+    const compositor::Surface *surface = window->surface();
+    const ui::View *content = center->controlCenterPager();
+    EXPECT_EQ(0, surface->glass().blurSigma);
+    EXPECT_EQ(0, surface->glass().opacity);
+    EXPECT_EQ(0, content->opacity());
+    EXPECT_DOUBLE_EQ(1.01, content->transform().scale);
+    EXPECT_DOUBLE_EQ(-2, content->transform().translation.y);
+
+    // The blur is there at once; the fill and the content follow.
+    frames(std::chrono::milliseconds(64));
+    EXPECT_EQ(whole.blurSigma, surface->glass().blurSigma);
+    EXPECT_EQ(1, surface->glass().opacity);
+    EXPECT_GT(surface->glass().tintAlpha, 0);
+    EXPECT_LT(surface->glass().tintAlpha, whole.tintAlpha);
+    EXPECT_GT(content->opacity(), 0);
+    EXPECT_LT(content->opacity(), 1);
+    EXPECT_TRUE(content->isLayered());
+    EXPECT_EQ(base::Rect(base::Point(), window->size()), surface->backgroundBlurRect());
+    frames(std::chrono::milliseconds(320));
+    EXPECT_EQ(whole, surface->glass());
+    EXPECT_EQ(1, content->opacity());
+    EXPECT_TRUE(content->transform().isIdentity());
+    EXPECT_FALSE(content->isLayered());
+    EXPECT_FALSE(surface->inputRegion());
+    const base::PointF card = centre(Panel::ControlCenter, center->controlCenterView()->doNotDisturbCard());
+
+    // Going, it is closed at once to the bar; its window stays, taking no
+    // input, while the glass goes, the blur first.
+    center->closePanels();
+    EXPECT_FALSE(center->isOpen(Panel::ControlCenter));
+    EXPECT_EQ(nullptr, center->popupWindow(Panel::ControlCenter));
+    EXPECT_EQ(2, changes);
+    ASSERT_EQ(windows + 1, shell->windows().size());
+    EXPECT_TRUE(window->isShown());
+    ASSERT_TRUE(surface->inputRegion());
+    EXPECT_TRUE(surface->inputRegion()->isEmpty());
+    frames(std::chrono::milliseconds(64));
+    EXPECT_EQ(0, surface->glass().blurSigma);
+    EXPECT_GT(surface->glass().tintAlpha, 0);
+    EXPECT_LT(surface->glass().tintAlpha, whole.tintAlpha);
+    click(card.x(), card.y());
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_FALSE(services->dnd);
+    ASSERT_EQ(windows + 1, shell->windows().size());
+    const double left = content->opacity();
+    EXPECT_GT(left, 0);
+    EXPECT_LT(left, 1);
+
+    // Asked for again, it turns back from where it is.
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
+    EXPECT_EQ(window, center->popupWindow(Panel::ControlCenter));
+    EXPECT_EQ(3, changes);
+    EXPECT_EQ(left, content->opacity());
+    EXPECT_EQ(whole.blurSigma, surface->glass().blurSigma);
+    EXPECT_FALSE(surface->inputRegion());
+    frames(std::chrono::milliseconds(32));
+    EXPECT_GT(content->opacity(), left);
+    frames(std::chrono::milliseconds(320));
+    EXPECT_EQ(whole, surface->glass());
+    click(card.x(), card.y());
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_TRUE(services->dnd);
+
+    // A press outside sends it out the same way.
+    click(700, 600);
+    test::runFor(std::chrono::milliseconds(20));
+    EXPECT_FALSE(center->isOpen(Panel::ControlCenter));
+    ASSERT_EQ(windows + 1, shell->windows().size());
+    EXPECT_TRUE(window->isShown());
+    frames(std::chrono::milliseconds(64));
+    EXPECT_EQ(0, surface->glass().blurSigma);
+    frames(std::chrono::milliseconds(240));
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_EQ(windows, shell->windows().size());
+    EXPECT_EQ(4, changes);
+}
+
+TEST_F(ControlCenterTest, ALookChangeMidwayLeavesTheControlCenterWholeAndItStillCloses)
+{
+    const size_t windows = shell->windows().size();
+    ShellStyle style;
+    style.controlCenter.presence = presence();
+    restyle(style);
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frames(std::chrono::milliseconds(64));
+    const compositor::Surface *surface = center->popupWindow(Panel::ControlCenter)->surface();
+    const ui::View *content = center->controlCenterPager();
+    ASSERT_LT(content->opacity(), 1);
+
+    // Without its presence it is whole, and closes at once.
+    restyle({});
+    ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
+    EXPECT_EQ(1, content->opacity());
+    EXPECT_TRUE(content->transform().isIdentity());
+    EXPECT_EQ(1, surface->glass().opacity);
+    EXPECT_GT(surface->glass().blurSigma, 0);
+    frames(std::chrono::milliseconds(320));
+    EXPECT_EQ(1, content->opacity());
+    center->closePanels();
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_EQ(windows, shell->windows().size());
+
+    // A presence given while it is open takes it out from whole.
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    content = center->controlCenterPager();
+    restyle(style);
+    EXPECT_EQ(1, content->opacity());
+    center->closePanels();
+    EXPECT_FALSE(center->isOpen(Panel::ControlCenter));
+    ASSERT_EQ(windows + 1, shell->windows().size());
+    frames(std::chrono::milliseconds(64));
+    EXPECT_LT(content->opacity(), 1);
+
+    // New corners take it down at once: it would come back with the old ones.
+    style.controlCenter.radius = 22;
+    restyle(style);
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_EQ(windows, shell->windows().size());
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frames(std::chrono::milliseconds(400));
+    center->closePanels();
+    frames(std::chrono::milliseconds(64));
+    ASSERT_EQ(windows + 1, shell->windows().size());
+
+    // Opened from another item meanwhile, a new one comes in its place.
+    center->openPanel(Panel::ControlCenter, bar.get(), base::Rect(100, 0, 40, kMenuBar));
+    ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_EQ(windows + 1, shell->windows().size());
+    EXPECT_EQ(103, center->popupWindow(Panel::ControlCenter)->drawnBounds().x());
+    EXPECT_EQ(0, center->controlCenterPager()->opacity());
+    center->closePanels();
+    frames(std::chrono::milliseconds(320));
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_EQ(windows, shell->windows().size());
 }

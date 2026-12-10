@@ -10,6 +10,7 @@
 #include "base/dbus.h"
 #include "base/logging.h"
 #include "core/main_loop.h"
+#include "shell/glass_presence.h"
 #include "shell/osd/level_track.h"
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
@@ -42,13 +43,15 @@ Osd::Osd(Shell *shell, std::unique_ptr<OsdLevels> levels)
     auto track = std::make_unique<LevelTrack>();
     m_track = track.get();
     auto content = std::make_unique<ui::View>();
+    m_content = content.get();
     content->addChild(std::move(track));
     m_track->setGeometry({double(kPadding), double(kPadding), double(kWidth - 2 * kPadding),
                           double(kTrackHeight)});
     m_window->setContentView(std::move(content));
     m_window->setSize(base::Size(kWidth, kHeight));
+    m_presence = std::make_unique<GlassPresenceAnimator>([this] { applyPresence(); });
     applyGlass();
-    m_subscriptions.push_back(m_shell->styleChanged.connect([this] { applyGlass(); }));
+    m_subscriptions.push_back(m_shell->styleChanged.connect([this] { applyPresence(); }));
 
     m_hideTimer.setSingleShot(true);
     m_hideTimer.setInterval(kHideDelay);
@@ -81,6 +84,7 @@ Osd::~Osd()
     if (m_service && m_shell->bus())
         m_shell->bus()->releaseName("org.cutefish.Osd");
     m_service.reset();
+    m_presence.reset();
     m_window.reset();
 }
 
@@ -131,11 +135,25 @@ void Osd::place()
 void Osd::applyGlass()
 {
     const bool dark = ui::Theme::current().darkMode;
-    const render::GlassParams glass = componentGlass(
+    render::GlassParams glass = componentGlass(
             ShellComponent::Osd, dark ? popupGlass(0.10, 0.10, 0.11, 0.75) : popupGlass(0.90, 0.90, 0.92, 0.72),
             dark);
-    m_window->setBackgroundBlur(base::Rect(0, 0, kWidth, kHeight),
-                                int(std::lround(componentRadius(ShellComponent::Osd, kRadius))), glass);
+    const double radius = componentRadius(ShellComponent::Osd, kRadius);
+    if (const std::optional<PresenceStyle> &presence = shellStyle().osd.presence)
+        glass = presentSurface(glass, radius, *presence, m_presence->state());
+    m_window->setBackgroundBlur(base::Rect(0, 0, kWidth, kHeight), int(std::lround(radius)), glass);
+}
+
+void Osd::applyPresence()
+{
+    const std::optional<PresenceStyle> &style = shellStyle().osd.presence;
+    const GlassPresence presence = style ? m_presence->state() : GlassPresence {};
+    // On a layer of its own while it comes and goes, so a step repaints
+    // nothing of it.
+    m_content->setLayered(!presence.isWhole());
+    m_content->setOpacity(presence.contentOpacity());
+    m_content->setTransform(style ? presence.contentTransform(*style) : ui::Transform {});
+    applyGlass();
 }
 
 void Osd::present(Kind kind)
@@ -143,14 +161,28 @@ void Osd::present(Kind kind)
     m_kind = kind;
     update();
     place();
-    applyGlass();
+    const std::optional<PresenceStyle> &presence = shellStyle().osd.presence;
+    // In from none, or from wherever a going left it.
+    if (!presence)
+        m_presence->setWhole();
+    else if (!isShown())
+        m_presence->setNone();
+    applyPresence();
     m_window->show();
+    if (presence)
+        m_presence->show(m_window->window(), presence->open);
     m_hideTimer.start();
 }
 
 void Osd::hide()
 {
-    m_window->hide();
+    const std::optional<PresenceStyle> &presence = shellStyle().osd.presence;
+    if (!presence || !isShown()) {
+        m_window->hide();
+        return;
+    }
+    // The window stays until its glass has gone.
+    m_presence->hide(m_window->window(), presence->close, [this] { m_window->hide(); });
 }
 
 void Osd::settle()

@@ -16,8 +16,13 @@ namespace cutefish::base::dbus {
 class Object;
 }
 
+namespace cutefish::ui {
+class View;
+}
+
 namespace cutefish::shell {
 
+class GlassPresenceAnimator;
 class LevelTrack;
 class ShellWindow;
 
@@ -103,6 +108,7 @@ private:
     void place();
     void update();
     void applyGlass();
+    void applyPresence();
     void settle();
     double position() const;
     std::string iconFile() const;
@@ -118,7 +124,10 @@ private:
     Shell *m_shell;
     std::unique_ptr<OsdLevels> m_levels;
     std::unique_ptr<ShellWindow> m_window;
+    ui::View *m_content = nullptr;
     LevelTrack *m_track = nullptr;
+    // The glass coming and going, where the look gives it a presence.
+    std::unique_ptr<GlassPresenceAnimator> m_presence;
     Kind m_kind = Kind::Volume;
     // Negative for none.
     double m_pendingVolume = -1;
