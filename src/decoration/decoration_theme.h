@@ -13,6 +13,7 @@
 
 #include <string>
 
+#include "core/look.h"
 #include "decoration/raster.h"
 #include "decoration/shadow.h"
 #include "decoration/text.h"
@@ -135,6 +136,9 @@ public:
     void setAccentColor(int index);
     int accentColor() const { return m_accentColor; }
 
+    void setLook(const Look &look);
+    const Look &look() const { return m_look; }
+
     const Palette &palette() const;
 
     render::Color captionColor(bool active) const;
@@ -158,6 +162,7 @@ private:
     int m_accentColor = 0;
     bool m_reduceTransparency = false;
     bool m_coloredWindowControls = false;
+    Look m_look;
     std::vector<ThemeObserver *> m_observers;
 
     render::Renderer *m_renderer = nullptr;

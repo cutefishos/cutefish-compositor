@@ -50,6 +50,12 @@ ThemePreferences::ThemePreferences(Theme &theme)
                         setAccentColor(index);
                 }));
         m_signals.push_back(m_appearance.onSignal(
+                "lookChanged", [this](const base::dbus::Message &message) {
+                    std::string id;
+                    if (message.read(id))
+                        setLook(id);
+                }));
+        m_signals.push_back(m_appearance.onSignal(
                 "systemFontPointSizeChanged",
                 [this](const base::dbus::Message &) { reloadCaptionPointSize(); }));
     }
@@ -65,6 +71,7 @@ void ThemePreferences::reload()
     setColoredWindowControls(m_settings.boolValue("Appearance/ColoredWindowControls", false));
     setAccentColor(int(m_settings.intValue("Appearance/AccentColor", 0)));
     setCaptionPointSize(m_settings.doubleValue("Appearance/FontSize", 9));
+    setLook(m_settings.stringValue("Appearance/Look", ""));
 }
 
 void ThemePreferences::reloadCaptionPointSize()
@@ -111,6 +118,11 @@ void ThemePreferences::setColoredWindowControls(bool colored)
 void ThemePreferences::setAccentColor(int index)
 {
     m_theme.setAccentColor(index);
+}
+
+void ThemePreferences::setLook(const std::string &id)
+{
+    m_theme.setLook(readLook(id));
 }
 
 void ThemePreferences::setDarkMode(bool dark)

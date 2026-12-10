@@ -189,6 +189,8 @@ set_target_properties(cutefish-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON
 add_library(cutefish-core STATIC
     src/core/logging.cpp
     src/core/logging.h
+    src/core/look.cpp
+    src/core/look.h
     src/core/main_loop.cpp
     src/core/main_loop.h
     src/core/preferences.cpp

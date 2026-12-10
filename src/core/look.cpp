@@ -1,0 +1,204 @@
+// Copyright 2026 Reion Wong <reionwong@gmail.com>
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "core/look.h"
+
+#include "base/file.h"
+#include "base/json.h"
+#include "base/paths.h"
+
+namespace cutefish {
+
+namespace {
+
+using base::json::Value;
+
+struct Range
+{
+    double minimum;
+    double maximum;
+};
+
+constexpr Range kBlur {0, 8};
+constexpr Range kRefraction {0, 100};
+constexpr Range kChroma {0, 0.1};
+constexpr Range kSaturation {0.5, 2};
+constexpr Range kRim {0, 1};
+constexpr Range kBevel {2, 40};
+constexpr Range kComponent {0, 1};
+// Text sits on the panels, the tooltip and the OSD.
+constexpr Range kTextTintAlpha {0.3, 1};
+
+std::optional<double> number(const Value &value, Range range)
+{
+    if (!value.isNumber())
+        return std::nullopt;
+    const double number = value.toDouble();
+    if (!(number >= range.minimum && number <= range.maximum))
+        return std::nullopt;
+    return number;
+}
+
+// A number, or an array of `count` numbers.
+template<size_t count>
+std::optional<std::array<double, count>> numbers(const Value &value, Range range)
+{
+    std::array<double, count> result {};
+    if (const std::optional<double> single = number(value, range)) {
+        result.fill(*single);
+        return result;
+    }
+    if (!value.isArray() || value.size() != count)
+        return std::nullopt;
+    for (size_t i = 0; i < count; ++i) {
+        const std::optional<double> element = number(value[i], range);
+        if (!element)
+            return std::nullopt;
+        result[i] = *element;
+    }
+    return result;
+}
+
+std::optional<TintRamp> tintRamp(const Value &value, Range range)
+{
+    const std::optional<std::array<double, 3>> ends = numbers<3>(value, range);
+    if (!ends)
+        return std::nullopt;
+    return TintRamp {(*ends)[0], (*ends)[1], (*ends)[2]};
+}
+
+std::optional<int> hexDigit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return std::nullopt;
+}
+
+// "#RRGGBB", "#RRGGBBAA" or [red, green, blue, alpha] from 0 to 1.
+std::optional<GlassColor> color(const Value &value, Range alpha)
+{
+    std::array<double, 4> components {0, 0, 0, 1};
+    if (value.isString()) {
+        const std::string text = value.toString();
+        if ((text.size() != 7 && text.size() != 9) || text[0] != '#')
+            return std::nullopt;
+        for (size_t i = 0; i * 2 + 1 < text.size(); ++i) {
+            const std::optional<int> high = hexDigit(text[i * 2 + 1]);
+            const std::optional<int> low = hexDigit(text[i * 2 + 2]);
+            if (!high || !low)
+                return std::nullopt;
+            components[i] = (*high * 16 + *low) / 255.0;
+        }
+    } else {
+        const std::optional<std::array<double, 4>> array =
+                value.isArray() ? numbers<4>(value, kComponent) : std::nullopt;
+        if (!array)
+            return std::nullopt;
+        components = *array;
+    }
+    if (!(components[3] >= alpha.minimum && components[3] <= alpha.maximum))
+        return std::nullopt;
+    return GlassColor {components[0], components[1], components[2], components[3]};
+}
+
+// One color for every end, or one for each of the clear, default and tinted
+// ends.
+std::optional<std::array<GlassColor, 3>> tintColors(const Value &value)
+{
+    if (const std::optional<GlassColor> single = color(value, kComponent))
+        return std::array<GlassColor, 3> {*single, *single, *single};
+    if (!value.isArray() || value.size() != 3)
+        return std::nullopt;
+    std::array<GlassColor, 3> result;
+    for (size_t i = 0; i < 3; ++i) {
+        const std::optional<GlassColor> end = color(value[i], kComponent);
+        if (!end)
+            return std::nullopt;
+        result[i] = *end;
+    }
+    return result;
+}
+
+DockMaterial dockMaterial(const Value &role)
+{
+    DockMaterial material;
+    material.blur = tintRamp(role["blur"], kBlur);
+    material.refraction = tintRamp(role["refraction"], kRefraction);
+    material.chroma = number(role["chroma"], kChroma);
+    material.saturation = tintRamp(role["saturation"], kSaturation);
+    material.rim = number(role["rim"], kRim);
+    material.bevel = number(role["bevel"], kBevel);
+    material.tintLight = tintColors(role["tint_light"]);
+    material.tintDark = tintColors(role["tint_dark"]);
+    return material;
+}
+
+GlassMaterial componentMaterial(const Value &role)
+{
+    GlassMaterial material;
+    material.blur = number(role["blur"], kBlur);
+    material.refraction = number(role["refraction"], kRefraction);
+    material.chroma = number(role["chroma"], kChroma);
+    material.saturation = number(role["saturation"], kSaturation);
+    material.rim = number(role["rim"], kRim);
+    material.bevel = number(role["bevel"], kBevel);
+    material.tintLight = color(role["tint_light"], kTextTintAlpha);
+    material.tintDark = color(role["tint_dark"], kTextTintAlpha);
+    return material;
+}
+
+constexpr Range kDockRadius {0.1, 0.5};
+constexpr Range kRadius {4, 32};
+// A live change from no shadow would not show one until the window moves.
+constexpr Range kShadow {0.05, 1.5};
+
+ShellStyle shellStyle(const Value &root)
+{
+    const auto component = [&](const Value &value, bool ownsShadow) {
+        ComponentStyle style;
+        style.material = componentMaterial(value["material"]);
+        style.radius = number(value["radius"], kRadius);
+        if (ownsShadow)
+            style.shadow = number(value["shadow"], kShadow);
+        return style;
+    };
+    ShellStyle style;
+    const Value &dock = root["dock"];
+    style.dock.material = dockMaterial(dock["material"]);
+    style.dock.radius = number(dock["radius"], kDockRadius);
+    style.dock.shadow = number(dock["shadow"], kShadow);
+    style.dockTooltip = component(root["dock_tooltip"], false);
+    style.menubarPanel = component(root["menubar_panel"], false);
+    style.controlCenter = component(root["controlcenter"], false);
+    style.osd = component(root["osd"], true);
+    return style;
+}
+
+} // namespace
+
+Look readLook(const std::string &id)
+{
+    if (id.empty() || id.find("..") != std::string::npos)
+        return {};
+    return readLookFile(base::paths::dataHome() + "/cutefish/looks/" + id + "/look.json");
+}
+
+Look readLookFile(const std::string &path)
+{
+    Look look;
+    const std::optional<std::string> text = base::file::read(path);
+    if (!text)
+        return look;
+    const std::optional<base::json::Value> root = base::json::Value::parse(*text);
+    if (!root)
+        return look;
+    look.style = shellStyle(*root);
+    return look;
+}
+
+} // namespace cutefish

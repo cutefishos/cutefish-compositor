@@ -74,6 +74,14 @@ void Theme::setReduceTransparency(bool reduce)
     notifyObservers();
 }
 
+void Theme::setLook(const Look &look)
+{
+    if (look == m_look)
+        return;
+    m_look = look;
+    notifyObservers();
+}
+
 void Theme::applyOpaqueBackdrop()
 {
     render::setOpaqueBackdrop(m_reduceTransparency ? std::optional(palette().opaqueBackdrop) : std::nullopt);

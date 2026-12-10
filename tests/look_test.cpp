@@ -1,0 +1,129 @@
+// Copyright 2026 Reion Wong <reionwong@gmail.com>
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <string>
+
+#include "base/file.h"
+#include "core/look.h"
+
+using namespace cutefish;
+
+namespace {
+
+class LookTest : public ::testing::Test
+{
+protected:
+    std::string write(const std::string &text)
+    {
+        const std::string path = m_directory.path() + "/look.json";
+        EXPECT_TRUE(base::file::writeAtomically(path, text));
+        return path;
+    }
+
+private:
+    base::file::TemporaryDirectory m_directory {std::filesystem::temp_directory_path().string()};
+};
+
+TEST_F(LookTest, MissingOrBrokenPackKeepsTheBuiltInLook)
+{
+    EXPECT_EQ(readLookFile("/nonexistent/look.json"), Look {});
+    EXPECT_EQ(readLookFile(write("")), Look {});
+    EXPECT_EQ(readLookFile(write(R"({"schema": 1)")), Look {});
+    EXPECT_EQ(readLook(""), Look {});
+    EXPECT_EQ(readLook("../escape"), Look {});
+}
+
+TEST_F(LookTest, NoStyleKeepsEveryBuiltInValue)
+{
+    EXPECT_EQ(readLookFile(write(R"({"schema": 1, "name": "Empty"})")).style, ShellStyle {});
+    EXPECT_EQ(readLookFile(write(R"({"material": {}, "dock": {}})")).style, ShellStyle {});
+    EXPECT_EQ(readLookFile(write(R"({"dock": {"material": {}}, "osd": {"material": {}}})")).style, ShellStyle {});
+    EXPECT_EQ(readLookFile("/nonexistent/look.json").style, ShellStyle {});
+}
+
+TEST_F(LookTest, StylesAreReadPerComponent)
+{
+    const ShellStyle style = readLookFile(write(R"({
+        "dock": {"material": {"blur": [0.5, 1, 7], "refraction": 30, "chroma": 0.01,
+                              "saturation": [1.4, 1.3, 1], "rim": 0.25, "bevel": 12,
+                              "tint_light": ["#FFFFFF22", [1, 1, 1, 0.2], "#FFFFFF80"], "tint_dark": "#10101040"},
+                 "radius": 0.3, "shadow": 0.5},
+        "menubar_panel": {"material": {"blur": 4, "refraction": 40, "chroma": 0.03,
+                                       "saturation": 1.2, "rim": 0.5, "bevel": 10,
+                                       "tint_light": "#F0F0F0B0", "tint_dark": [0.1, 0.1, 0.1, 0.6]},
+                          "radius": 14},
+        "dock_tooltip": {"radius": 8},
+        "controlcenter": {"material": {"saturation": 1.4}, "radius": 20},
+        "osd": {"material": {"blur": 3}, "radius": 18, "shadow": 1.2}
+    })")).style;
+    const DockMaterial &dock = style.dock.material;
+    EXPECT_EQ((TintRamp {0.5, 1, 7}), dock.blur);
+    EXPECT_EQ((TintRamp {30, 30, 30}), dock.refraction);
+    EXPECT_EQ(0.01, dock.chroma);
+    EXPECT_EQ((TintRamp {1.4, 1.3, 1}), dock.saturation);
+    EXPECT_EQ(0.25, dock.rim);
+    EXPECT_EQ(12, dock.bevel);
+    ASSERT_TRUE(dock.tintLight);
+    EXPECT_EQ((GlassColor {1, 1, 1, 0x22 / 255.0}), (*dock.tintLight)[0]);
+    EXPECT_EQ((GlassColor {1, 1, 1, 0.2}), (*dock.tintLight)[1]);
+    EXPECT_EQ((GlassColor {1, 1, 1, 0x80 / 255.0}), (*dock.tintLight)[2]);
+    ASSERT_TRUE(dock.tintDark);
+    EXPECT_EQ((*dock.tintDark)[0], (*dock.tintDark)[2]);
+    EXPECT_EQ(0x40 / 255.0, (*dock.tintDark)[1].alpha);
+    EXPECT_EQ(0.3, style.dock.radius);
+    EXPECT_EQ(0.5, style.dock.shadow);
+
+    const GlassMaterial &panel = style.menubarPanel.material;
+    EXPECT_EQ(4, panel.blur);
+    EXPECT_EQ(40, panel.refraction);
+    EXPECT_EQ(0.03, panel.chroma);
+    EXPECT_EQ(1.2, panel.saturation);
+    EXPECT_EQ(0.5, panel.rim);
+    EXPECT_EQ(10, panel.bevel);
+    EXPECT_EQ((GlassColor {0xF0 / 255.0, 0xF0 / 255.0, 0xF0 / 255.0, 0xB0 / 255.0}), panel.tintLight);
+    EXPECT_EQ((GlassColor {0.1, 0.1, 0.1, 0.6}), panel.tintDark);
+    EXPECT_EQ(14, style.menubarPanel.radius);
+
+    EXPECT_EQ(8, style.dockTooltip.radius);
+    EXPECT_EQ(GlassMaterial {}, style.dockTooltip.material);
+    EXPECT_EQ(1.4, style.controlCenter.material.saturation);
+    EXPECT_EQ(20, style.controlCenter.radius);
+    EXPECT_EQ(3, style.osd.material.blur);
+    EXPECT_EQ(18, style.osd.radius);
+    EXPECT_EQ(1.2, style.osd.shadow);
+}
+
+TEST_F(LookTest, OutOfRangeOrMistypedValuesAreDropped)
+{
+    const ShellStyle style = readLookFile(write(R"({
+        "dock": {"material": {"blur": 9, "refraction": [10, 20], "chroma": "0.01",
+                              "saturation": [1, 1, 3], "rim": -0.1, "bevel": 1,
+                              "tint_light": ["#FFFFFF", "#FFFFFF"], "tint_dark": "#1010"},
+                 "radius": 0.9, "shadow": 2},
+        "menubar_panel": {"material": {"blur": [1, 2, 3], "refraction": 101, "chroma": 0.2,
+                                       "saturation": 0.4, "rim": 2, "bevel": "18",
+                                       "tint_light": "#FFFFFF20", "tint_dark": [0.1, 0.1, 1.1, 0.6]},
+                          "radius": 2, "shadow": 1},
+        "controlcenter": {"material": {"tint_light": "#GGFFFFFF", "tint_dark": [0.1, 0.1, 0.1]},
+                          "radius": "16", "shadow": 0.5},
+        "dock_tooltip": {"radius": 40, "shadow": 1},
+        "osd": {"material": [], "radius": -1, "shadow": 0}
+    })")).style;
+    EXPECT_EQ(ShellStyle {}, style);
+}
+
+TEST_F(LookTest, OneBadValueKeepsTheRest)
+{
+    const ShellStyle style =
+            readLookFile(write(R"({"menubar_panel": {"material": {"blur": 20, "saturation": 1.1}, "radius": 99}})"))
+                    .style;
+    EXPECT_FALSE(style.menubarPanel.material.blur);
+    EXPECT_EQ(1.1, style.menubarPanel.material.saturation);
+    EXPECT_FALSE(style.menubarPanel.radius);
+}
+
+} // namespace
