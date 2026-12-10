@@ -761,3 +761,11 @@ msgstr "Kaappaa tai tallenna näyttö, ikkuna tai valittu alue"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "kuvakaappaus;näytön tallennus;kaappaa;tallenna;"
+
+#: data/cutefish-overview.desktop
+msgid "Overview"
+msgstr "Yleisnäkymä"
+
+#: data/cutefish-overview.desktop
+msgid "See all open windows and desktops at once"
+msgstr "Näytä kaikki avoimet ikkunat ja työpöydät kerralla"
