@@ -259,7 +259,9 @@ target_compile_definitions(window_visual_toolkit_test PRIVATE
     TOOLKIT_RESIZE_CLIENT="$<TARGET_FILE:toolkit-resize-client>"
     ELECTRON_VISUAL_CLIENT="${CMAKE_CURRENT_SOURCE_DIR}/visuals/electron_client.js")
 add_dependencies(window_visual_toolkit_test toolkit-resize-client)
-set_tests_properties(window_visual_toolkit_test PROPERTIES TIMEOUT 70
+# Its GTK and Electron clients render in software too, and miss their resize
+# deadlines while the other pixel tests share the CPU.
+set_tests_properties(window_visual_toolkit_test PROPERTIES TIMEOUT 70 RUN_SERIAL TRUE
     ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 
 if(CUTEFISH_ENABLE_XWAYLAND)
