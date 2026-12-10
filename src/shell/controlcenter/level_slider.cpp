@@ -83,15 +83,47 @@ double LevelSlider::position() const
     return m_to > m_from ? std::clamp((m_visualValue - m_from) / (m_to - m_from), 0.0, 1.0) : 0;
 }
 
+void LevelSlider::setKnobOpacity(double opacity)
+{
+    opacity = std::clamp(opacity, 0.0, 1.0);
+    if (opacity == m_knobOpacity)
+        return;
+    m_knobOpacity = opacity;
+    m_track->setKnobOpacity(m_knobOpacity);
+}
+
+void LevelSlider::setPressed(bool pressed)
+{
+    if (pressed == m_pressed)
+        return;
+    m_pressed = pressed;
+    if (onPressedChanged)
+        onPressedChanged();
+}
+
+void LevelSlider::cancelPress()
+{
+    if (!m_pressed)
+        return;
+    setPressed(false);
+    if (!m_settling)
+        setVisualValue(m_value);
+}
+
 void LevelSlider::setIcon(std::string file)
 {
     m_track->setIcon(std::move(file));
 }
 
+const std::string &LevelSlider::icon() const
+{
+    return m_track->icon();
+}
+
 void LevelSlider::setVisualValue(double value)
 {
     m_visualValue = value;
-    m_track->setAnimated(m_gliding && !m_pressed);
+    m_track->setAnimated((m_gliding || m_glides) && !m_pressed);
     m_track->setPosition(position());
 }
 
@@ -113,7 +145,7 @@ void LevelSlider::setFromFraction(double fraction)
 
 void LevelSlider::wheel(const ui::ScrollEvent &event)
 {
-    if (m_to == m_from)
+    if (m_to == m_from || !isEnabled())
         return;
     const double step = m_stepSize > 0 ? m_stepSize : (m_to - m_from) / 20;
     m_gliding = true;
@@ -134,9 +166,9 @@ void LevelSlider::layout()
 
 void LevelSlider::pointerPress(const ui::PointerEvent &event)
 {
-    if (event.button != ui::MouseButton::Left)
+    if (event.button != ui::MouseButton::Left || !isEnabled())
         return;
-    m_pressed = true;
+    setPressed(true);
     dragTo(event.position.x);
 }
 
@@ -150,7 +182,7 @@ void LevelSlider::pointerRelease(const ui::PointerEvent &event)
 {
     if (event.button != ui::MouseButton::Left || !m_pressed)
         return;
-    m_pressed = false;
+    setPressed(false);
     if (!m_settling)
         setVisualValue(m_value);
 }
@@ -186,12 +218,27 @@ void TileSlider::setHasDetail(bool detail)
     requestLayout();
 }
 
-double TileSlider::heightForWidth(double) const
+double TileSlider::titledHeight(const ui::Label *title, double scale)
 {
     const double padding = ui::Theme::current().largeSpacing;
     const double spacing = ui::Theme::current().smallSpacing;
-    return padding + alignedLabelHeight(m_title, m_title->capHeight(), windowScale(this)) + spacing
-            + LevelSlider::kHeight + padding;
+    return padding + alignedLabelHeight(title, title->capHeight(), scale) + spacing + LevelSlider::kHeight + padding;
+}
+
+double TileSlider::heightForWidth(double) const
+{
+    return titledHeight(m_title, windowScale(this));
+}
+
+void TileSlider::layoutTitled(ui::Label *title, LevelSlider *slider, double width, double scale, double trailing)
+{
+    const double padding = ui::Theme::current().largeSpacing;
+    const double spacing = ui::Theme::current().smallSpacing;
+    const double inner = width - 2 * padding;
+    const double labelTop = alignedLabelTop(title, title->capHeight(), scale);
+    const double labelHeight = title->sizeHint().height;
+    title->setGeometry({padding + 3, padding + labelTop, std::max(0.0, inner - 3 - trailing), labelHeight});
+    slider->setGeometry({padding, padding + labelTop + labelHeight + spacing, inner, LevelSlider::kHeight});
 }
 
 ui::SizeF TileSlider::sizeHint() const
@@ -202,21 +249,18 @@ ui::SizeF TileSlider::sizeHint() const
 void TileSlider::layout()
 {
     const double padding = ui::Theme::current().largeSpacing;
-    const double spacing = ui::Theme::current().smallSpacing;
     const double scale = windowScale(this);
     const double width = geometry().width - 2 * padding;
     const double labelTop = alignedLabelTop(m_title, m_title->capHeight(), scale);
-    const double labelHeight = m_title->sizeHint().height;
-    double titleWidth = width - 3;
+    double trailing = 0;
     if (m_hasDetail) {
         const double size = DetailChevron::kSize;
         const double capCenter = padding + labelTop + m_title->baselineOffset() - m_title->capHeight() / 2;
         m_chevron->setColor(panel::secondaryTextColor());
         m_chevron->setGeometry({padding + width - size, snapToDevice(capCenter - size / 2, scale), size, size});
-        titleWidth -= size + ui::Theme::current().smallSpacing;
+        trailing = size + ui::Theme::current().smallSpacing;
     }
-    m_title->setGeometry({padding + 3, padding + labelTop, std::max(0.0, titleWidth), labelHeight});
-    m_slider->setGeometry({padding, padding + labelTop + labelHeight + spacing, width, LevelSlider::kHeight});
+    layoutTitled(m_title, m_slider, geometry().width, scale, trailing);
 }
 
 void TileSlider::paint(ui::Painter &painter)

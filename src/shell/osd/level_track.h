@@ -33,6 +33,8 @@ public:
     // Whether a change of position glides (120 ms, OutCubic) rather than snaps.
     void setAnimated(bool animated) { m_animated = animated; }
     void setSunken(bool sunken);
+    // The knob's own drawing, from none (0) to whole (1).
+    void setKnobOpacity(double opacity);
 
     // The icon's side and its distance from the cap's edge.
     static constexpr double kIconSize = 14;
@@ -46,6 +48,7 @@ private:
     double m_from = 0;
     bool m_animated = false;
     bool m_sunken = false;
+    double m_knobOpacity = 1;
     std::string m_icon;
     std::unique_ptr<ui::Animation> m_animation;
 };

@@ -157,6 +157,11 @@ constexpr Range kRadius {4, 32};
 // A live change from no shadow would not show one until the window moves.
 constexpr Range kShadow {0.05, 1.5};
 
+OsdPosition osdPosition(const Value &value)
+{
+    return value.isString() && value.toString() == "bar_item" ? OsdPosition::BarItem : OsdPosition::Top;
+}
+
 ShellStyle shellStyle(const Value &root)
 {
     const auto component = [&](const Value &value, bool ownsShadow) {
@@ -175,7 +180,9 @@ ShellStyle shellStyle(const Value &root)
     style.dockTooltip = component(root["dock_tooltip"], false);
     style.menubarPanel = component(root["menubar_panel"], false);
     style.controlCenter = component(root["controlcenter"], false);
-    style.osd = component(root["osd"], true);
+    const Value &osd = root["osd"];
+    static_cast<ComponentStyle &>(style.osd) = component(osd, true);
+    style.osd.position = osdPosition(osd["position"]);
     return style;
 }
 

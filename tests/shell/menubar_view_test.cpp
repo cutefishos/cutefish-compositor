@@ -764,6 +764,68 @@ TEST_F(MenuBarViewTest, ApplicationItemsSitBeforeTheTrayOnWholePixels)
     EXPECT_FALSE(bar->statusItems()->isVisible());
 }
 
+class FakeLevelPopup final : public shell::MenuBarLevelPopup
+{
+public:
+    void setBarItems(shell::MenuBarLevelItems *items) override { this->items = items; }
+    void dismiss() override { ++dismissed; }
+
+    shell::MenuBarLevelItems *items = nullptr;
+    int dismissed = 0;
+};
+
+TEST_F(MenuBarViewTest, AKeysLevelPopupHangsFromItsItemAndLightsIt)
+{
+    using Item = shell::MenuBarLevelItems::Item;
+    using Level = shell::MenuBarLevelItems::Level;
+    FakeIndicators indicators;
+    indicators.m_audio = {true, false, 0.5};
+    bar->setIndicators(&indicators);
+    FakePanels panels;
+    bar->addPanels(&panels);
+    FakeLevelPopup popup;
+    bar->setLevelPopup(&popup);
+    ASSERT_EQ(static_cast<shell::MenuBarLevelItems *>(bar), popup.items);
+    EXPECT_EQ(bar->window(), bar->levelBar());
+    frame();
+
+    // Anchored on the item, in the bar's coordinates.
+    const std::optional<base::Rect> sound = bar->levelAnchor(Item::Sound);
+    ASSERT_TRUE(sound);
+    const ui::PointF origin = bar->volumeIcon()->mapToWindow({0, 0});
+    EXPECT_EQ(int(std::lround(origin.x)), sound->x());
+    EXPECT_EQ(int(std::lround(bar->volumeIcon()->geometry().width)), sound->width());
+    ASSERT_TRUE(bar->levelAnchor(Item::ControlCenter));
+    EXPECT_EQ(int(std::lround(bar->controlIcon()->mapToWindow({0, 0}).x)), bar->levelAnchor(Item::ControlCenter)->x());
+
+    bar->showLevel(Item::Sound);
+    EXPECT_TRUE(bar->volumeIcon()->isChecked());
+    bar->showLevel(Item::ControlCenter);
+    EXPECT_FALSE(bar->volumeIcon()->isChecked());
+    EXPECT_TRUE(bar->controlIcon()->isChecked());
+    bar->showLevel(std::nullopt);
+    EXPECT_FALSE(bar->controlIcon()->isChecked());
+
+    // An open panel has the levels' controls: the Control Center both, the
+    // Sound panel the volume's.
+    EXPECT_FALSE(bar->showsLevelControls(Level::Volume));
+    EXPECT_FALSE(bar->showsLevelControls(Level::Display));
+    bar->togglePanel(Panel::ControlCenter);
+    EXPECT_TRUE(bar->showsLevelControls(Level::Volume));
+    EXPECT_TRUE(bar->showsLevelControls(Level::Display));
+    // Opening anything from the bar takes the popup down.
+    EXPECT_EQ(1, popup.dismissed);
+    bar->togglePanel(Panel::Volume);
+    EXPECT_TRUE(bar->showsLevelControls(Level::Volume));
+    EXPECT_FALSE(bar->showsLevelControls(Level::Display));
+    bar->closePopups();
+    EXPECT_EQ(3, popup.dismissed);
+
+    bar->setLevelPopup(nullptr);
+    EXPECT_EQ(nullptr, popup.items);
+    bar->removePanels(&panels);
+}
+
 TEST(MenuPopupTest, LabelsLoseTheirMnemonics)
 {
     EXPECT_EQ("File", compositor::plainMenuLabel("_File"));
