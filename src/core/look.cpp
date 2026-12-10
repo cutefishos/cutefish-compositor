@@ -215,6 +215,11 @@ std::optional<PresenceStyle> presence(const Value &value)
     return style;
 }
 
+OsdPosition osdPosition(const Value &value)
+{
+    return value.isString() && value.toString() == "bar_item" ? OsdPosition::BarItem : OsdPosition::Top;
+}
+
 // `directory` is the pack's own folder.
 ShellStyle shellStyle(const Value &root, const std::string &directory)
 {
@@ -238,8 +243,10 @@ ShellStyle shellStyle(const Value &root, const std::string &directory)
     if (controlCenter["icons"].isString() && controlCenter["icons"].toString() == "pack")
         style.controlCenter.iconsDirectory = directory + "/icons";
     style.controlCenter.presence = presence(controlCenter["presence"]);
-    style.osd = component(root["osd"], true);
-    style.osd.presence = presence(root["osd"]["presence"]);
+    const Value &osd = root["osd"];
+    static_cast<ComponentStyle &>(style.osd) = component(osd, true);
+    style.osd.presence = presence(osd["presence"]);
+    style.osd.position = osdPosition(osd["position"]);
     return style;
 }
 

@@ -147,6 +147,22 @@ struct ControlCenterStyle : ComponentStyle
     bool operator==(const ControlCenterStyle &) const = default;
 };
 
+// Where the OSD shows a level.
+enum class OsdPosition {
+    // At the top of the screen, centred under the bar.
+    Top,
+    // Hung under the bar's item the level belongs to, as a slider module of
+    // the Control Center's.
+    BarItem,
+};
+
+struct OsdStyle : ComponentStyle
+{
+    OsdPosition position = OsdPosition::Top;
+
+    bool operator==(const OsdStyle &) const = default;
+};
+
 // The compositor-drawn shell components' styles; an unset value keeps the
 // built-in one.
 struct ShellStyle
@@ -155,7 +171,7 @@ struct ShellStyle
     ComponentStyle dockTooltip;
     ComponentStyle menubarPanel;
     ControlCenterStyle controlCenter;
-    ComponentStyle osd;
+    OsdStyle osd;
 
     bool operator==(const ShellStyle &) const = default;
 };

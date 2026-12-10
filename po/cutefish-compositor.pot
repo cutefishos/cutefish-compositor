@@ -109,17 +109,20 @@ msgid "Camera"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr ""
 
 #. TRANSLATORS: the title of the screen brightness slider.
 #: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/osd/osd.cpp
 msgid "Display"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
 #: src/shell/controlcenter/status_panel.cpp
+#: src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr ""
 
@@ -444,6 +447,10 @@ msgstr ""
 
 #: src/shell/notresponding/not_responding_sheets.cpp
 msgid "Wait"
+msgstr ""
+
+#: src/shell/osd/osd.cpp
+msgid "Keyboard Brightness"
 msgstr ""
 
 #: src/shell/screenshot/capture_notifier.cpp

@@ -213,3 +213,16 @@ TEST_F(LookTest, APresenceNeedsBothSpringsAndDropsItsBadValues)
     kept.close = {30, 300};
     EXPECT_EQ(kept, style.controlCenter.presence);
 }
+
+TEST_F(LookTest, TheOsdShowsAtTheTopUnlessTheLookHangsItFromTheBar)
+{
+    EXPECT_EQ(OsdPosition::Top, readLookFile(write(R"({"osd": {}})")).style.osd.position);
+    EXPECT_EQ(OsdPosition::Top, readLookFile(write(R"({"osd": {"position": "top"}})")).style.osd.position);
+    EXPECT_EQ(OsdPosition::Top, readLookFile(write(R"({"osd": {"position": "center"}})")).style.osd.position);
+    EXPECT_EQ(OsdPosition::Top, readLookFile(write(R"({"osd": {"position": 1}})")).style.osd.position);
+    EXPECT_EQ(OsdPosition::Top,
+              readLookFile(write(R"({"controlcenter": {"position": "bar_item"}})")).style.osd.position);
+    const ShellStyle style = readLookFile(write(R"({"osd": {"position": "bar_item", "radius": 20}})")).style;
+    EXPECT_EQ(OsdPosition::BarItem, style.osd.position);
+    EXPECT_EQ(20, style.osd.radius);
+}

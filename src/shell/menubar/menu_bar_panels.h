@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_MENUBAR_MENU_BAR_PANELS_H_
 #define CUTEFISH_SHELL_MENUBAR_MENU_BAR_PANELS_H_
 
+#include <optional>
 #include <string>
 
 #include "base/geometry.h"
@@ -36,6 +37,44 @@ public:
     virtual bool isOpen(Panel panel) const = 0;
 
     base::Signal<> panelsChanged;
+};
+
+// The bar's items a level popup hangs from: under the item, centred on it,
+// the item lit meanwhile.
+class MenuBarLevelItems
+{
+public:
+    enum class Item {
+        Sound,
+        ControlCenter,
+    };
+    // The levels a panel on the bar has controls for.
+    enum class Level {
+        Volume,
+        Display,
+    };
+
+    virtual ~MenuBarLevelItems() = default;
+
+    virtual ShellWindow *levelBar() const = 0;
+    // In the bar window's coordinates; none while the item is not shown.
+    virtual std::optional<base::Rect> levelAnchor(Item item) const = 0;
+    // Lights `item`; none for no item.
+    virtual void showLevel(std::optional<Item> item) = 0;
+    // An open panel already shows the level's controls, so the keys move
+    // those instead.
+    virtual bool showsLevelControls(Level level) const = 0;
+};
+
+class MenuBarLevelPopup
+{
+public:
+    virtual ~MenuBarLevelPopup() = default;
+
+    // Null when the bar goes.
+    virtual void setBarItems(MenuBarLevelItems *items) = 0;
+    // The bar opened something else.
+    virtual void dismiss() = 0;
 };
 
 class MenuBarIndicators

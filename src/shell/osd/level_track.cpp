@@ -54,6 +54,15 @@ void LevelTrack::setSunken(bool sunken)
     requestPaint();
 }
 
+void LevelTrack::setKnobOpacity(double opacity)
+{
+    opacity = std::clamp(opacity, 0.0, 1.0);
+    if (opacity == m_knobOpacity)
+        return;
+    m_knobOpacity = opacity;
+    requestPaint();
+}
+
 void LevelTrack::setIcon(std::string file)
 {
     if (file == m_icon)
@@ -84,16 +93,23 @@ void LevelTrack::paint(ui::Painter &painter)
     const ui::RectF fillRect {0, 0, height + travel * m_drawn, height};
     painter.drawRoundedRect(fillRect, pill, fill, hairline, outline);
 
-    // The shadow's deviation is (3 dpr + 1) / 3.3333 device pixels.
-    const ui::RectF knob {fillRect.width - height, 0, height, height};
-    const double sigma = (3 * painter.scale() + 1) / 3.3333 / painter.scale();
-    painter.drawShadow(knob, height / 2, sigma,
-                       ui::color(m_sunken ? toolkit::CompositorColor::LevelTrackSunkenKnobShadow
-                                          : toolkit::CompositorColor::LevelTrackKnobShadow),
-                       m_sunken ? ui::PointF {0, 0} : ui::PointF {0, 1});
-    painter.drawRoundedRect(knob, pill,
-                            m_sunken ? white : ui::color(toolkit::CompositorColor::LevelTrackKnob), hairline,
-                            m_sunken ? ui::color(toolkit::CompositorColor::LevelTrackSunkenKnobOutline) : outline);
+    if (m_knobOpacity > 0) {
+        painter.save();
+        if (m_knobOpacity < 1)
+            painter.multiplyOpacity(m_knobOpacity);
+        // The shadow's deviation is (3 dpr + 1) / 3.3333 device pixels.
+        const ui::RectF knob {fillRect.width - height, 0, height, height};
+        const double sigma = (3 * painter.scale() + 1) / 3.3333 / painter.scale();
+        painter.drawShadow(knob, height / 2, sigma,
+                           ui::color(m_sunken ? toolkit::CompositorColor::LevelTrackSunkenKnobShadow
+                                              : toolkit::CompositorColor::LevelTrackKnobShadow),
+                           m_sunken ? ui::PointF {0, 0} : ui::PointF {0, 1});
+        painter.drawRoundedRect(knob, pill,
+                                m_sunken ? white : ui::color(toolkit::CompositorColor::LevelTrackKnob), hairline,
+                                m_sunken ? ui::color(toolkit::CompositorColor::LevelTrackSunkenKnobOutline)
+                                         : outline);
+        painter.restore();
+    }
 
     if (!m_icon.empty()) {
         painter.save();

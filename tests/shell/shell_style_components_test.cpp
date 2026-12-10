@@ -6,6 +6,8 @@
 #include <chrono>
 #include <memory>
 
+#include <linux/input-event-codes.h>
+
 #include <gtest/gtest.h>
 
 #include "compositor/compositor.h"
@@ -24,6 +26,10 @@
 #include "shell/dock/dock_tooltip.h"
 #include "shell/dock/dock_window.h"
 #include "shell/dock/trash_monitor.h"
+#include "shell/controlcenter/level_slider.h"
+#include "shell/controlcenter/panel_style.h"
+#include "shell/menubar/menu_bar_panels.h"
+#include "shell/osd/level_track.h"
 #include "shell/osd/osd.h"
 #include "shell/shell.h"
 #include "shell/shell_data.h"
@@ -33,7 +39,9 @@
 #include "shell_test_util.h"
 #include "temporary_directory.h"
 #include "ui/embedded_window.h"
+#include "ui/label.h"
 #include "ui/theme.h"
+#include "wm/window.h"
 #include "wm/window_manager.h"
 
 using namespace cutefish;
@@ -63,6 +71,60 @@ public:
 
 private:
     double m_volume = 0.36;
+};
+
+class SteppedLevels final : public shell::OsdLevels
+{
+public:
+    bool hasSink() const override { return true; }
+    double volume() const override { return m_volume; }
+    bool muted() const override { return m_muted; }
+    void setVolume(double volume) override { m_volume = volume; }
+    void setMuted(bool muted) override { m_muted = muted; }
+    bool hasMicrophone() const override { return true; }
+    double microphoneVolume() const override { return 0.5; }
+    bool microphoneMuted() const override { return m_microphoneMuted; }
+    void setMicrophoneMuted(bool muted) override { m_microphoneMuted = muted; }
+    bool brightnessEnabled() const override { return true; }
+    int brightness() const override { return m_brightness; }
+    void setBrightness(int value) override { m_brightness = value; }
+    int keyboardMaximum() const override { return m_keyboardMaximum; }
+    int keyboardBrightness() const override { return m_keyboard; }
+    void setKeyboardBrightness(int value) override { m_keyboard = value; }
+
+    double m_volume = 0.36;
+    bool m_muted = false;
+    bool m_microphoneMuted = false;
+    int m_brightness = 63;
+    int m_keyboardMaximum = 15;
+    int m_keyboard = 0;
+};
+
+class FakeLevelItems final : public shell::MenuBarLevelItems
+{
+public:
+    shell::ShellWindow *levelBar() const override { return nullptr; }
+    std::optional<base::Rect> levelAnchor(Item item) const override
+    {
+        if (item == Item::Sound)
+            return soundShown ? std::optional<base::Rect>(base::Rect(1100, 0, 36, 32)) : std::nullopt;
+        return base::Rect(1180, 0, 36, 32);
+    }
+    void showLevel(std::optional<Item> item) override
+    {
+        lit = item;
+        ++shown;
+    }
+    bool showsLevelControls(Level level) const override
+    {
+        return controlCenterOpen || (level == Level::Volume && soundOpen);
+    }
+
+    bool controlCenterOpen = false;
+    bool soundOpen = false;
+    bool soundShown = true;
+    std::optional<Item> lit;
+    int shown = 0;
 };
 
 class ShellStyleComponentsTest : public testing::Test
@@ -108,6 +170,18 @@ protected:
     void move(int ms, double x, double y)
     {
         input.onPointerMotionAbsolute(input::Timestamp(std::chrono::milliseconds(ms)), {x, y});
+    }
+
+    void button(int ms, bool pressed)
+    {
+        input.onPointerButton(input::Timestamp(std::chrono::milliseconds(ms)), BTN_LEFT, pressed);
+    }
+
+    static ShellStyle hung()
+    {
+        ShellStyle style;
+        style.osd.position = OsdPosition::BarItem;
+        return style;
     }
 
     void restyle(const ShellStyle &style)
@@ -462,4 +536,228 @@ TEST_F(ShellStyleComponentsTest, ALookChangeOnTheThemeRestylesTheShell)
     // A shell that goes takes its look's styles with it.
     EXPECT_EQ(ShellStyle {}, shell::shellStyle());
     ui::Theme::setCurrent(ui::Theme::light());
+}
+
+TEST_F(ShellStyleComponentsTest, AtTheTopTheOsdTakesNothingFromTheBar)
+{
+    using Item = shell::MenuBarLevelItems::Item;
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<SteppedLevels>()));
+    FakeLevelItems items;
+    items.controlCenterOpen = true;
+    osd->setBarItems(&items);
+    EXPECT_FALSE(osd->hangsFromBar());
+
+    // Centred at the top whatever the bar shows, no item lit, and there
+    // whatever the bar opens.
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_EQ(base::Rect((1440 - shell::Osd::kWidth) / 2, shell::Osd::kTopMargin, shell::Osd::kWidth,
+                         shell::Osd::kHeight),
+              osd->window()->wmWindow()->bounds());
+    EXPECT_EQ(0, items.shown);
+    EXPECT_TRUE(osd->track()->isVisible());
+    EXPECT_FALSE(osd->slider()->parent()->isVisible());
+    EXPECT_TRUE(osd->window()->surface()->castsShadow());
+    osd->dismiss();
+    EXPECT_TRUE(osd->isShown());
+    test::runFor(shell::Osd::kHideDelay + std::chrono::milliseconds(20));
+    EXPECT_FALSE(osd->isShown());
+    EXPECT_EQ(0, items.shown);
+    osd->setBarItems(nullptr);
+}
+
+TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)
+{
+    using Item = shell::MenuBarLevelItems::Item;
+    ShellStyle style = hung();
+    style.controlCenter.material.refraction = 20;
+    style.controlCenter.radius = 22;
+    restyle(style);
+    auto levels = std::make_unique<SteppedLevels>();
+    SteppedLevels *values = levels.get();
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::move(levels)));
+    ASSERT_TRUE(osd->hangsFromBar());
+    FakeLevelItems items;
+    osd->setBarItems(&items);
+    const compositor::Surface *surface = osd->window()->surface();
+
+    // The volume from the Sound item, centred under it and lighting it: the
+    // level's name over a slider, a dot for each key press.
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    frame();
+    const base::Rect bounds = osd->window()->wmWindow()->bounds();
+    const int width = shell::Osd::kModuleWidth;
+    EXPECT_EQ(292, width);
+    EXPECT_EQ(base::Rect(1100 + 18 - width / 2, 32 + 6, width, bounds.height()), bounds);
+    EXPECT_EQ(Item::Sound, items.lit);
+    EXPECT_EQ("Sound", osd->title()->text());
+    EXPECT_NEAR(0.40, values->m_volume, 1e-9);
+    EXPECT_NEAR(0.40, osd->slider()->visualValue(), 1e-9);
+    EXPECT_EQ(25, osd->steps());
+    EXPECT_DOUBLE_EQ(10.0 / 25, osd->stepPosition(10));
+    EXPECT_FALSE(osd->track()->isVisible());
+    EXPECT_EQ(shell::panel::artwork("audio-volume-medium-symbolic", false), osd->slider()->icon());
+    // As a slider tile of the Control Center's lays them out.
+    EXPECT_EQ(12, osd->slider()->geometry().x);
+    EXPECT_EQ(width - 24, osd->slider()->geometry().width);
+    EXPECT_EQ(shell::LevelSlider::kHeight, osd->slider()->geometry().height);
+    EXPECT_LT(osd->title()->geometry().y, osd->slider()->geometry().y);
+    EXPECT_LT(osd->slider()->geometry().y + osd->slider()->geometry().height + 6, bounds.height());
+    // A module of the Control Center's on its own: the Control Center's
+    // glass and corner, and no shadow.
+    EXPECT_EQ(shell::componentGlass(shell::ShellComponent::ControlCenter, shell::panel::panelGlass(), false),
+              surface->glass());
+    EXPECT_FLOAT_EQ(shell::glassFixed(20), surface->glass().displacement);
+    EXPECT_EQ(base::Rect(0, 0, width, bounds.height()), surface->backgroundBlurRect());
+    EXPECT_EQ(22, surface->backgroundBlurRadius());
+    EXPECT_FALSE(surface->castsShadow());
+
+    // Brightness from the Control Center's item.
+    osd->brightnessUp();
+    EXPECT_EQ(base::Rect(1180 + 18 - width / 2, 32 + 6, width, bounds.height()), osd->window()->wmWindow()->bounds());
+    EXPECT_EQ(Item::ControlCenter, items.lit);
+    EXPECT_EQ("Display", osd->title()->text());
+    EXPECT_EQ(69, values->m_brightness);
+    EXPECT_EQ(16, osd->steps());
+
+    // Without a Sound item, the volume goes there too.
+    items.soundShown = false;
+    osd->volumeUp();
+    EXPECT_EQ(Item::ControlCenter, items.lit);
+
+    // The bar opening something else sends it away, the item dark again.
+    osd->dismiss();
+    EXPECT_EQ(std::nullopt, items.lit);
+    EXPECT_FALSE(osd->isShown());
+
+    // With the Control Center open the keys move its own sliders: nothing
+    // hangs. The Sound panel does so for the volume alone.
+    items.soundShown = true;
+    items.controlCenterOpen = true;
+    osd->volumeUp();
+    osd->brightnessUp();
+    EXPECT_FALSE(osd->isShown());
+    EXPECT_NEAR(0.48, values->m_volume, 1e-9);
+    // It has no keyboard backlight: that still shows, its dots where the
+    // presses land.
+    osd->keyboardBrightnessUp();
+    EXPECT_TRUE(osd->isShown());
+    EXPECT_EQ("Keyboard Brightness", osd->title()->text());
+    ASSERT_EQ(2, values->m_keyboard);
+    ASSERT_EQ(8, osd->steps());
+    EXPECT_DOUBLE_EQ(2.0 / 15, osd->stepPosition(1));
+    EXPECT_DOUBLE_EQ(1, osd->stepPosition(8));
+    osd->dismiss();
+    items.controlCenterOpen = false;
+    items.soundOpen = true;
+    osd->volumeUp();
+    EXPECT_FALSE(osd->isShown());
+    osd->brightnessUp();
+    EXPECT_TRUE(osd->isShown());
+    EXPECT_EQ(Item::ControlCenter, items.lit);
+
+    // Over full-screen content the bar is away: centred across the screen,
+    // no item lit.
+    items.soundOpen = false;
+    bool covered = true;
+    osd->setBarCovered([&covered](const base::Rect &) { return covered; });
+    osd->volumeUp();
+    EXPECT_EQ((1440 - width) / 2, osd->window()->wmWindow()->bounds().x());
+    EXPECT_EQ(std::nullopt, items.lit);
+    covered = false;
+    osd->volumeUp();
+    EXPECT_EQ(Item::Sound, items.lit);
+
+    // The look's own OSD material goes over the Control Center's glass, and
+    // its radius over the Control Center's.
+    style.osd.material.blur = 2;
+    style.osd.radius = 12;
+    restyle(style);
+    EXPECT_FLOAT_EQ(shell::glassFixed(2), surface->glass().blurSigma);
+    EXPECT_FLOAT_EQ(shell::glassFixed(20), surface->glass().displacement);
+    EXPECT_EQ(12, surface->backgroundBlurRadius());
+
+    // No key steps the microphone's level, and nothing here sets it.
+    osd->toggleMicrophoneMute();
+    EXPECT_EQ("Microphone", osd->title()->text());
+    EXPECT_EQ(0, osd->steps());
+    EXPECT_FALSE(osd->slider()->isEnabled());
+
+    // Back at the top it is the track again, in its own glass.
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    restyle({});
+    EXPECT_FALSE(osd->isShown());
+    EXPECT_FALSE(osd->hangsFromBar());
+    osd->volumeUp();
+    EXPECT_EQ(base::Size(shell::Osd::kWidth, shell::Osd::kHeight), osd->window()->wmWindow()->bounds().size());
+    EXPECT_EQ(18, surface->backgroundBlurRadius());
+    EXPECT_TRUE(surface->castsShadow());
+    EXPECT_TRUE(osd->track()->isVisible());
+    osd->setBarCovered(nullptr);
+    osd->setBarItems(nullptr);
+}
+
+TEST_F(ShellStyleComponentsTest, AHungOsdGoesAtOnceWithItsBarWithoutCallingIt)
+{
+    restyle(hung());
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<SteppedLevels>()));
+    FakeLevelItems items;
+    osd->setBarItems(&items);
+    osd->volumeUp();
+    ASSERT_EQ(shell::MenuBarLevelItems::Item::Sound, items.lit);
+
+    osd->setBarItems(nullptr);
+    EXPECT_FALSE(osd->isShown());
+    EXPECT_EQ(shell::MenuBarLevelItems::Item::Sound, items.lit);
+
+    // With no bar to hang from, at the top centre.
+    osd->volumeUp();
+    EXPECT_EQ((1440 - shell::Osd::kModuleWidth) / 2, osd->window()->wmWindow()->bounds().x());
+}
+
+TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsTheLevel)
+{
+    restyle(hung());
+    auto levels = std::make_unique<SteppedLevels>();
+    SteppedLevels *values = levels.get();
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::move(levels)));
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(500));
+    const base::Rect bounds = osd->window()->geometry();
+    const std::chrono::milliseconds gone = shell::Osd::kHideDelay + std::chrono::milliseconds(500);
+
+    // Its knob shows only under the pointer, which holds it open.
+    EXPECT_EQ(0, osd->slider()->knobOpacity());
+    move(1, bounds.x() + 20, bounds.y() + 8);
+    frames(std::chrono::milliseconds(300));
+    EXPECT_EQ(1, osd->slider()->knobOpacity());
+    frames(gone);
+    EXPECT_TRUE(osd->isShown());
+
+    // Held, the slider sets the level.
+    const ui::RectF slider = osd->slider()->geometry();
+    const ui::PointF origin = osd->slider()->mapToWindow({0, 0});
+    move(2, bounds.x() + origin.x + slider.width * 0.75, bounds.y() + origin.y + slider.height / 2);
+    button(3, true);
+    frames(std::chrono::milliseconds(200));
+    ASSERT_TRUE(osd->slider()->isPressed());
+    EXPECT_GT(values->m_volume, 0.7);
+    EXPECT_LT(values->m_volume, 0.8);
+
+    // Gone mid-drag, as the bar opening something makes it, no release ever
+    // comes: it lets go by itself.
+    osd->dismiss();
+    EXPECT_FALSE(osd->isShown());
+    EXPECT_FALSE(osd->slider()->isPressed());
+    button(4, false);
+
+    // Left alone it goes after its delay.
+    move(5, 10, 500);
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(300));
+    EXPECT_EQ(0, osd->slider()->knobOpacity());
+    frames(gone);
+    EXPECT_FALSE(osd->isShown());
 }
