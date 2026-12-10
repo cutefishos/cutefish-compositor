@@ -528,10 +528,10 @@ std::optional<base::Rect> EglRenderer::keptBackdropChange(uint64_t scope, uint64
     return m_backdrop ? m_backdrop->keptChange(scope, owner) : std::nullopt;
 }
 
-void EglRenderer::beginBackdropPass(uint64_t scope, const std::vector<KeptBackdrop> &fresh)
+void EglRenderer::beginBackdropPass(uint64_t scope, const std::vector<KeptBackdrop> &kept)
 {
     if (m_backdrop)
-        m_backdrop->beginPass(scope, fresh);
+        m_backdrop->beginPass(scope, kept);
 }
 
 void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,
@@ -608,6 +608,7 @@ void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::v
         scaled.radius = item.radius * scale;
         scaled.opacity = item.opacity;
         scaled.circular = item.circular;
+        scaled.glass = item.glass;
         if (!item.clip.isEmpty())
             scaled.clip = base::RectF((item.clip.topLeft() + snap) * scale, item.clip.size() * scale);
         deviceItems.push_back(scaled);
