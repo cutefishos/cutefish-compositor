@@ -416,6 +416,22 @@ bool DrmBackend::createOutputs()
         ok = true;
     } else {
         std::vector<DrmPlane> planes = enumeratePlanes(m_fd);
+        bool hasPrimary = false;
+        bool allPrimarySupportXrgb = true;
+        bool allPrimarySupportArgb = true;
+        for (const DrmPlane &plane : planes) {
+            if (plane.type != DRM_PLANE_TYPE_PRIMARY)
+                continue;
+            hasPrimary = true;
+            if (!plane.formats.contains(DRM_FORMAT_XRGB8888))
+                allPrimarySupportXrgb = false;
+            if (!plane.formats.contains(DRM_FORMAT_ARGB8888))
+                allPrimarySupportArgb = false;
+        }
+        if (hasPrimary && !allPrimarySupportXrgb && allPrimarySupportArgb && m_format == DRM_FORMAT_XRGB8888) {
+            m_format = DRM_FORMAT_ARGB8888;
+            CF_INFO(cfDrm) << "Primary plane lacks XRGB8888; using ARGB8888 for scanout";
+        }
         std::vector<DrmCrtcCandidate> crtcCandidates;
         for (int i = 0; i < resources->count_crtcs; ++i)
             crtcCandidates.push_back({resources->crtcs[i], i, {}});
