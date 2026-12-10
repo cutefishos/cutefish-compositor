@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <unordered_set>
 
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
@@ -110,15 +112,57 @@ void paintTile(ui::Painter &painter, const ui::RectF &rect)
     painter.fillRoundedRect(rect, radius, tileColor(), ui::themeCorners());
 }
 
+// The SVG files of the look's icons folder, as paths under it: listed once
+// for each style set, so finding an icon reads no disk.
+static const std::unordered_set<std::string> &packIcons()
+{
+    static std::unordered_set<std::string> s_icons;
+    static uint64_t s_generation = ~uint64_t(0);
+    if (s_generation == shellStyleGeneration())
+        return s_icons;
+    s_generation = shellStyleGeneration();
+    s_icons.clear();
+    const std::string &directory = shellStyle().controlCenter.iconsDirectory;
+    if (directory.empty())
+        return s_icons;
+    for (const char *folder : {"", "light/", "dark/"}) {
+        std::error_code error;
+        for (std::filesystem::directory_iterator entry(directory + "/" + folder, error), end; !error && entry != end;
+             entry.increment(error)) {
+            const std::filesystem::path &path = entry->path();
+            std::error_code ignored;
+            if (path.extension() == ".svg" && entry->is_regular_file(ignored) && !entry->is_symlink(ignored)
+                && entry->file_size(ignored) <= kPackIconBytes)
+                s_icons.insert(folder + path.filename().string());
+        }
+    }
+    return s_icons;
+}
+
+static std::string packOrBuiltIn(const std::string &file)
+{
+    const std::string &directory = shellStyle().controlCenter.iconsDirectory;
+    if (!directory.empty() && packIcons().contains(file))
+        return directory + "/" + file;
+    return shellDataFile("controlcenter/" + file);
+}
+
 std::string artwork(std::string_view name, bool white)
 {
-    return shellDataFile(std::string("controlcenter/") + (white ? "dark/" : "light/") + std::string(name)
-                         + ".svg");
+    return packOrBuiltIn((white ? "dark/" : "light/") + std::string(name) + ".svg");
 }
 
 std::string artwork(std::string_view name)
 {
-    return shellDataFile(std::string("controlcenter/") + std::string(name) + ".svg");
+    return packOrBuiltIn(std::string(name) + ".svg");
+}
+
+bool hasPackArtwork(std::string_view name)
+{
+    if (shellStyle().controlCenter.iconsDirectory.empty())
+        return false;
+    const std::unordered_set<std::string> &icons = packIcons();
+    return icons.contains("light/" + std::string(name) + ".svg") && icons.contains("dark/" + std::string(name) + ".svg");
 }
 
 double cubicBezier(double x1, double y1, double x2, double y2, double t)

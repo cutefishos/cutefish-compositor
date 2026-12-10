@@ -83,6 +83,16 @@ struct ComponentStyle
     bool operator==(const ComponentStyle &) const = default;
 };
 
+struct ControlCenterStyle : ComponentStyle
+{
+    // The pack's folder of artwork for the modules, where the look brings
+    // its own: each icon found there stands in for the built-in one. Empty,
+    // all are built in.
+    std::string iconsDirectory;
+
+    bool operator==(const ControlCenterStyle &) const = default;
+};
+
 // The compositor-drawn shell components' styles; an unset value keeps the
 // built-in one.
 struct ShellStyle
@@ -90,7 +100,7 @@ struct ShellStyle
     DockStyle dock;
     ComponentStyle dockTooltip;
     ComponentStyle menubarPanel;
-    ComponentStyle controlCenter;
+    ControlCenterStyle controlCenter;
     ComponentStyle osd;
 
     bool operator==(const ShellStyle &) const = default;

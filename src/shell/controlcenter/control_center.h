@@ -104,6 +104,7 @@ private:
     // The look's radii the open panels were made with.
     std::optional<double> m_panelRadius;
     std::optional<double> m_centerRadius;
+    std::string m_icons;
     Audio m_audio;
     Network m_network;
     Bluetooth m_bluetooth;

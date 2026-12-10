@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_CONTROLCENTER_PANEL_STYLE_H_
 #define CUTEFISH_SHELL_CONTROLCENTER_PANEL_STYLE_H_
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -44,9 +45,15 @@ void paintTile(ui::Painter &painter, const ui::RectF &rect);
 double cubicBezier(double x1, double y1, double x2, double y2, double t);
 double glide(double t);
 
-// `white` picks dark/<name>.svg, else light/<name>.svg, under controlcenter/.
+// `white` picks dark/<name>.svg, else light/<name>.svg, under controlcenter/;
+// the look's own file of that name where its pack holds one.
 std::string artwork(std::string_view name, bool white);
 std::string artwork(std::string_view name);
+// Whether the look's pack holds `name` for both surfaces, for artwork that
+// has no built-in file to fall back to.
+bool hasPackArtwork(std::string_view name);
+// A pack's icon larger than this is left out.
+inline constexpr uintmax_t kPackIconBytes = 64 * 1024;
 
 } // namespace cutefish::shell::panel
 

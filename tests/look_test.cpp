@@ -127,3 +127,17 @@ TEST_F(LookTest, OneBadValueKeepsTheRest)
 }
 
 } // namespace
+
+TEST_F(LookTest, ALookBringsItsOwnModuleArtworkFromItsIconsFolder)
+{
+    EXPECT_TRUE(readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter.iconsDirectory.empty());
+    EXPECT_TRUE(readLookFile(write(R"({"controlcenter": {"icons": "theme"}})"))
+                        .style.controlCenter.iconsDirectory.empty());
+    EXPECT_TRUE(readLookFile(write(R"({"controlcenter": {"icons": "/usr/share/icons"}})"))
+                        .style.controlCenter.iconsDirectory.empty());
+    EXPECT_TRUE(readLookFile(write(R"({"osd": {"icons": "pack"}})")).style.controlCenter.iconsDirectory.empty());
+
+    // Beside the pack's look.json, wherever the pack lies.
+    const std::string path = write(R"({"controlcenter": {"icons": "pack"}})");
+    EXPECT_EQ(path.substr(0, path.rfind('/')) + "/icons", readLookFile(path).style.controlCenter.iconsDirectory);
+}

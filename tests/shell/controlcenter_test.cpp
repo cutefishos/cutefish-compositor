@@ -25,6 +25,7 @@
 #include "shell/controlcenter/control_center.h"
 #include "shell/controlcenter/control_center_view.h"
 #include "shell/controlcenter/level_slider.h"
+#include "shell/controlcenter/panel_style.h"
 #include "shell/controlcenter/power_dialog.h"
 #include "shell/controlcenter/status_panel.h"
 #include "shell/controlcenter/tiles.h"
@@ -867,4 +868,61 @@ TEST_F(ControlCenterTest, AMaterialChangeRestylesTheOpenPanelsAndACornerChangeCl
     center->openPanel(Panel::Network, bar.get(), item(293));
     frame();
     EXPECT_EQ(20, center->popupWindow(Panel::Network)->surface()->backgroundBlurRadius());
+}
+
+TEST_F(ControlCenterTest, ALooksPackStandsInForTheArtworkItHolds)
+{
+    const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 2h12v12H2z"/></svg>)";
+    test::TemporaryDirectory pack;
+    ASSERT_TRUE(pack.write("icons/dark/camera.svg", svg));
+    ASSERT_TRUE(pack.write("icons/light/camera.svg", svg));
+    ASSERT_TRUE(pack.write("icons/dark/microphone.svg", svg));
+    ASSERT_TRUE(pack.write("icons/light/network-wireless.svg", svg));
+    ASSERT_TRUE(pack.write("icons/dark/network-wireless.svg", svg));
+    ASSERT_TRUE(pack.write("icons/refresh.svg", svg));
+    ASSERT_TRUE(pack.write("icons/dark/dark-mode.png", svg));
+    ASSERT_TRUE(pack.write("icons/dark/do-not-disturb.svg", std::string(shell::panel::kPackIconBytes + 1, ' ')));
+    const std::string icons = pack.filePath("icons");
+    const auto builtIn = [](const std::string &file) { return shell::shellDataFile("controlcenter/" + file); };
+
+    // Built in until the look asks for its pack's.
+    EXPECT_EQ(builtIn("dark/camera.svg"), shell::panel::artwork("camera", true));
+    EXPECT_FALSE(shell::panel::hasPackArtwork("network-wireless"));
+
+    ShellStyle style;
+    style.controlCenter.iconsDirectory = icons;
+    restyle(style);
+    EXPECT_EQ(icons + "/dark/camera.svg", shell::panel::artwork("camera", true));
+    EXPECT_EQ(icons + "/light/camera.svg", shell::panel::artwork("camera", false));
+    EXPECT_EQ(icons + "/refresh.svg", shell::panel::artwork("refresh"));
+    // Each icon it lacks, in the variant it lacks, stays built in; so does
+    // what is no SVG, and one too large to be an icon.
+    EXPECT_EQ(icons + "/dark/microphone.svg", shell::panel::artwork("microphone", true));
+    EXPECT_EQ(builtIn("light/microphone.svg"), shell::panel::artwork("microphone", false));
+    EXPECT_EQ(builtIn("dark/dark-mode.svg"), shell::panel::artwork("dark-mode", true));
+    EXPECT_EQ(builtIn("dark/do-not-disturb.svg"), shell::panel::artwork("do-not-disturb", true));
+    EXPECT_EQ(builtIn("power-profile-balanced.svg"), shell::panel::artwork("power-profile-balanced"));
+    EXPECT_FALSE(shell::panel::hasPackArtwork("microphone"));
+
+    // The folder is listed once for a look: a file that comes later waits
+    // for the next.
+    ASSERT_TRUE(pack.write("icons/light/microphone.svg", svg));
+    EXPECT_EQ(builtIn("light/microphone.svg"), shell::panel::artwork("microphone", false));
+
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    shell::ControlCenterView *view = center->controlCenterView();
+    EXPECT_EQ(icons + "/light/camera.svg", view->cameraCard()->artwork()->file());
+    // Wi-Fi's glyph gives way to the pack's artwork.
+    EXPECT_TRUE(view->wirelessCard()->artwork()->isVisible());
+    EXPECT_EQ(icons + "/dark/network-wireless.svg", view->wirelessCard()->artwork()->file());
+
+    // Another look's artwork opens with it.
+    restyle({});
+    EXPECT_FALSE(center->isOpen(Panel::ControlCenter));
+    EXPECT_EQ(builtIn("dark/camera.svg"), shell::panel::artwork("camera", true));
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    EXPECT_FALSE(center->controlCenterView()->wirelessCard()->artwork()->isVisible());
+    EXPECT_EQ(builtIn("light/camera.svg"), center->controlCenterView()->cameraCard()->artwork()->file());
 }

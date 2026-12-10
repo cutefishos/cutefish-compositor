@@ -5,6 +5,8 @@
 #ifndef CUTEFISH_SHELL_SHELL_STYLE_H_
 #define CUTEFISH_SHELL_SHELL_STYLE_H_
 
+#include <cstdint>
+
 #include "core/look.h"
 #include "render/glass.h"
 
@@ -20,6 +22,8 @@ enum class ShellComponent {
 // The active look's styles; the shell sets them from its theme.
 const ShellStyle &shellStyle();
 void setShellStyle(const ShellStyle &style);
+// Counts the styles set, for caches of what a style decides.
+uint64_t shellStyleGeneration();
 
 // The look's material over a component's built-in glass, where it sets a
 // value; under Reduce Transparency the built-in glass stays.

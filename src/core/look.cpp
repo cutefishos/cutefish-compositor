@@ -157,7 +157,8 @@ constexpr Range kRadius {4, 32};
 // A live change from no shadow would not show one until the window moves.
 constexpr Range kShadow {0.05, 1.5};
 
-ShellStyle shellStyle(const Value &root)
+// `directory` is the pack's own folder.
+ShellStyle shellStyle(const Value &root, const std::string &directory)
 {
     const auto component = [&](const Value &value, bool ownsShadow) {
         ComponentStyle style;
@@ -174,7 +175,10 @@ ShellStyle shellStyle(const Value &root)
     style.dock.shadow = number(dock["shadow"], kShadow);
     style.dockTooltip = component(root["dock_tooltip"], false);
     style.menubarPanel = component(root["menubar_panel"], false);
-    style.controlCenter = component(root["controlcenter"], false);
+    const Value &controlCenter = root["controlcenter"];
+    static_cast<ComponentStyle &>(style.controlCenter) = component(controlCenter, false);
+    if (controlCenter["icons"].isString() && controlCenter["icons"].toString() == "pack")
+        style.controlCenter.iconsDirectory = directory + "/icons";
     style.osd = component(root["osd"], true);
     return style;
 }
@@ -197,7 +201,8 @@ Look readLookFile(const std::string &path)
     const std::optional<base::json::Value> root = base::json::Value::parse(*text);
     if (!root)
         return look;
-    look.style = shellStyle(*root);
+    const size_t slash = path.rfind('/');
+    look.style = shellStyle(*root, slash == std::string::npos ? std::string(".") : path.substr(0, slash));
     return look;
 }
 

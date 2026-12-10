@@ -27,6 +27,7 @@ class SvgIcon : public ui::View
 {
 public:
     void setFile(std::string file);
+    const std::string &file() const { return m_file; }
     void setTint(std::optional<ui::Color> tint);
 
 protected:
@@ -74,6 +75,7 @@ public:
     // In the card's coordinates.
     ui::RectF plateRect() const;
     DetailChevron *chevron() const { return m_chevron; }
+    SvgIcon *artwork() const { return m_svg; }
 
     std::function<void()> onClicked;
     std::function<void()> onDetail;

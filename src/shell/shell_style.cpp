@@ -13,6 +13,7 @@
 namespace cutefish::shell {
 
 static ShellStyle s_style;
+static uint64_t s_generation = 0;
 
 static const ComponentStyle &componentStyle(ShellComponent component)
 {
@@ -43,6 +44,12 @@ const ShellStyle &shellStyle()
 void setShellStyle(const ShellStyle &style)
 {
     s_style = style;
+    ++s_generation;
+}
+
+uint64_t shellStyleGeneration()
+{
+    return s_generation;
 }
 
 render::GlassParams componentGlass(ShellComponent component, const render::GlassParams &builtIn, bool dark)

@@ -28,7 +28,12 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_users = addChild<DeviceUsersTile>();
 
     m_wireless = addChild<CardItem>();
-    m_wireless->setGlyph("network-wireless-connected-100");
+    // The look's own artwork where its pack brings some; the icon theme's
+    // glyph else.
+    if (panel::hasPackArtwork("network-wireless"))
+        m_wireless->setArtwork("network-wireless");
+    else
+        m_wireless->setGlyph("network-wireless-connected-100");
     m_wireless->setTitle(tr("Wi-Fi"));
     m_wireless->onClicked = [this] { m_services.enableWireless(!m_wireless->isChecked()); };
     m_wireless->setHasDetail(true);

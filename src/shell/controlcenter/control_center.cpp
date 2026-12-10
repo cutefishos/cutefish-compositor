@@ -76,11 +76,15 @@ ControlCenter::ControlCenter(Shell *shell, std::unique_ptr<ControlCenterServices
     }
     m_panelRadius = shellStyle().menubarPanel.radius;
     m_centerRadius = shellStyle().controlCenter.radius;
+    m_icons = shellStyle().controlCenter.iconsDirectory;
     m_subscriptions.push_back(m_shell->styleChanged.connect([this] {
-        // New corners reach into the panels' contents; they open again with them.
-        if (shellStyle().menubarPanel.radius != m_panelRadius || shellStyle().controlCenter.radius != m_centerRadius) {
+        // New corners reach into the panels' contents, and other artwork
+        // goes through them all; they open again with them.
+        if (shellStyle().menubarPanel.radius != m_panelRadius || shellStyle().controlCenter.radius != m_centerRadius
+            || shellStyle().controlCenter.iconsDirectory != m_icons) {
             m_panelRadius = shellStyle().menubarPanel.radius;
             m_centerRadius = shellStyle().controlCenter.radius;
+            m_icons = shellStyle().controlCenter.iconsDirectory;
             closePanels();
             return;
         }
