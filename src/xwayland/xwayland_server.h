@@ -14,6 +14,7 @@
 #include <wayland-server-core.h>
 
 #include "base/timer.h"
+#include "runtime_directory.h"
 #include "surface_association.h"
 
 namespace cutefish::base {
@@ -149,8 +150,7 @@ private:
     double m_scale = 1;
     std::string m_cursorTheme = "default";
     int m_cursorSize = 24;
-    // The private runtime directory, removed with what is in it.
-    std::string m_runtime;
+    RuntimeDirectory m_runtime;
     std::unique_ptr<SurfaceAssociation> m_association;
     std::unique_ptr<XwaylandShell> m_shell;
     std::unique_ptr<XwaylandKeyboardGrab> m_keyboardGrab;

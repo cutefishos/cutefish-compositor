@@ -980,6 +980,7 @@ if(CUTEFISH_ENABLE_XWAYLAND)
     cutefish_wayland_protocol(xwayland-keyboard-grab-unstable-v1
         ${WAYLAND_PROTOCOLS_DATADIR}/unstable/xwayland-keyboard-grab/xwayland-keyboard-grab-unstable-v1.xml)
     add_library(cutefish-xwayland STATIC
+        src/xwayland/runtime_directory.cpp
         src/xwayland/surface_association.cpp
         src/xwayland/xwayland_shell.cpp
         src/xwayland/xwayland_keyboard_grab.cpp

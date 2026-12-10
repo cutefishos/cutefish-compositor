@@ -267,6 +267,7 @@ set_tests_properties(window_visual_toolkit_test PROPERTIES TIMEOUT 70 RUN_SERIAL
     ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 
 if(CUTEFISH_ENABLE_XWAYLAND)
+    cutefish_add_test(xwayland_runtime_test cutefish-xwayland)
     cutefish_add_test(xwayland_test cutefish-xwayland cutefish-wayland-shell cutefish-wayland-input cutefish-render cutefish-decoration PkgConfig::WaylandClient)
     add_executable(xwayland-startup-fault manual/xwayland_startup_fault.cpp)
     target_compile_definitions(xwayland_test PRIVATE XWAYLAND_FAULT_PATH="$<TARGET_FILE:xwayland-startup-fault>")

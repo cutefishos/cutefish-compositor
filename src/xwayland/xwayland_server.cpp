@@ -119,14 +119,11 @@ bool XwaylandServer::start(const Options& options)
     m_restarts.clear();
     m_readinessFile = options.readinessFile;
     const char* runtime = getenv("XDG_RUNTIME_DIR");
-    std::string pattern = std::string(runtime && *runtime ? runtime : "/tmp")
-            + "/cutefish-xwayland-XXXXXX";
-    if (!mkdtemp(pattern.data())) {
+    if (!m_runtime.create(runtime && *runtime ? runtime : "/tmp")) {
         fail("cannot create private runtime directory");
         return false;
     }
-    m_runtime = pattern;
-    m_authority = m_runtime + "/Xauthority";
+    m_authority = m_runtime.path() + "/Xauthority";
     const int auth = open(m_authority.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (auth < 0) {
         fail("cannot create Xauthority");
@@ -730,10 +727,7 @@ void XwaylandServer::teardown(bool keepSession)
         closeSockets();
         if (!m_readinessFile.empty())
             unlink(m_readinessFile.c_str());
-        if (!m_runtime.empty()) {
-            std::error_code error;
-            std::filesystem::remove_all(std::exchange(m_runtime, {}), error);
-        }
+        m_runtime.remove();
         m_displayName.clear();
         m_authority.clear();
     }
