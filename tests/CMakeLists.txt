@@ -281,6 +281,10 @@ endif()
 cutefish_add_test(display_runtime_test cutefish-display-runtime cutefish-session)
 
 cutefish_add_test(capture_pixel_test cutefish-render)
+cutefish_add_test(capture_readback_test cutefish-render)
+# Fault-inject a failed PBO mapping without production GL hooks.
+target_link_options(capture_readback_test PRIVATE "-Wl,--wrap=glMapBufferRange")
+set_tests_properties(capture_readback_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 cutefish_add_test(render_internals_test cutefish-render PkgConfig::Gbm PkgConfig::Libdrm)
 set_tests_properties(render_internals_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 set_tests_properties(capture_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")

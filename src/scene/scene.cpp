@@ -28,20 +28,27 @@ base::Rect Scene::viewportFor(const render::OutputRenderContext &context) const
     return context.logicalViewport.isEmpty() ? m_root->geometry() : context.logicalViewport;
 }
 
+namespace {
+
+bool subtreeRequiresFullRepaint(const Node &node, const base::Rect &viewport)
+{
+    if (!node.isVisible())
+        return false;
+    if (node.requiresFullRepaint() && node.absoluteGeometry().intersects(viewport))
+        return true;
+    for (const Node *child : node.children()) {
+        if (subtreeRequiresFullRepaint(*child, viewport))
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
 bool Scene::requiresFullRepaint(const base::Rect &viewport) const
 {
-    const std::function<bool(const Node &)> visit = [&](const Node &node) {
-        if (!node.isVisible())
-            return false;
-        if (node.requiresFullRepaint() && node.absoluteGeometry().intersects(viewport))
-            return true;
-        for (const Node *child : node.children()) {
-            if (visit(*child))
-                return true;
-        }
-        return false;
-    };
-    return visit(*m_root);
+    // Animation predicates can change without a mutation; query them live.
+    return !viewport.isEmpty() && subtreeRequiresFullRepaint(*m_root, viewport);
 }
 
 bool Scene::hasDamage(const render::OutputRenderContext &context) const

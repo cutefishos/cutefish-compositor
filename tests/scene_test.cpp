@@ -295,6 +295,69 @@ TEST(Scene, SizeIsTheRootGeometry)
     EXPECT_EQ(scene.root()->geometry(), base::Rect(0, 0, 1920, 1080));
 }
 
+TEST(Scene, FullRepaintReadsAnimationStateOnEveryFrameRequest)
+{
+    Scene scene;
+    const base::Rect viewport(0, 0, 200, 100);
+    auto* window = static_cast<WindowAnimation*>(scene.root()->addChild(
+        std::make_unique<WindowAnimation>()));
+    window->setGeometry(viewport);
+    window->finish();
+    std::vector<bool> requests;
+    scene.root()->setChangeCallback([&] { requests.push_back(scene.requiresFullRepaint(viewport)); });
+
+    const auto before = Node::mutations();
+    window->requestFrame();
+    window->start(WindowAnimation::Type::Bounds, viewport, viewport, false);
+    window->requestFrame();
+    window->start(WindowAnimation::Type::Open, viewport, viewport, false);
+    window->requestFrame();
+    EXPECT_EQ(Node::mutations(), before);
+    EXPECT_EQ(requests, (std::vector<bool>{false, true, false}));
+}
+
+TEST(Scene, FullRepaintFollowsViewportVisibilityAndTreeMembership)
+{
+    class Filter : public Node
+    {
+    public:
+        bool paintsSubtree() const override { return true; }
+    };
+
+    Scene scene;
+    const base::Rect left(-100, 0, 100, 100), right(0, 0, 100, 100);
+    auto* group = scene.root()->addChild(std::make_unique<Node>());
+    // A parent's empty geometry does not clip its children.
+    group->setPosition({-50, 10});
+    auto* node = group->addChild(std::make_unique<Filter>());
+    node->setGeometry({40, 0, 10, 10});
+    EXPECT_TRUE(scene.requiresFullRepaint(left));
+    EXPECT_FALSE(scene.requiresFullRepaint(right)); // just touches the edge
+    group->setPosition({-45, 10});
+    EXPECT_TRUE(scene.requiresFullRepaint(left));
+    EXPECT_TRUE(scene.requiresFullRepaint(right));
+    EXPECT_FALSE(scene.requiresFullRepaint({}));
+
+    std::vector<bool> requests;
+    scene.root()->setChangeCallback([&] { requests.push_back(scene.requiresFullRepaint(left)); });
+    group->setVisible(false);
+    EXPECT_EQ(requests, (std::vector<bool>{true})); // hide notifies before the change
+    EXPECT_FALSE(scene.requiresFullRepaint(left));
+    EXPECT_FALSE(scene.requiresFullRepaint(right));
+    group->setVisible(true);
+    EXPECT_TRUE(scene.requiresFullRepaint(left));
+    requests.clear();
+    auto detached = scene.root()->removeChild(group);
+    EXPECT_EQ(requests, (std::vector<bool>{false})); // detached from child order before notify
+    EXPECT_FALSE(scene.requiresFullRepaint(left));
+    detached->setPosition({0, 10});
+    scene.root()->addChild(std::move(detached));
+    EXPECT_FALSE(scene.requiresFullRepaint(left));
+    EXPECT_TRUE(scene.requiresFullRepaint(right));
+    node->setGeometry({40, 0, 0, 10});
+    EXPECT_FALSE(scene.requiresFullRepaint(right));
+}
+
 TEST(Scene, ClearsBeforePaintingTheTree)
 {
     Scene scene;

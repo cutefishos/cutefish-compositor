@@ -182,7 +182,11 @@ bool EglContext::makeCurrent(EGLSurface surface)
             return false;
         surface = m_retirementTarget->eglSurface();
     }
-    if (!eglMakeCurrent(m_display, surface, surface, m_context))
+    // Uploads and a new frame commonly use the display, context, and both
+    // surfaces already bound on this thread.
+    if ((eglGetCurrentDisplay() != m_display || eglGetCurrentContext() != m_context
+         || eglGetCurrentSurface(EGL_DRAW) != surface || eglGetCurrentSurface(EGL_READ) != surface)
+        && !eglMakeCurrent(m_display, surface, surface, m_context))
         return false;
     if (m_glesRenderer.empty()) {
         m_glExtensions = glString(GL_EXTENSIONS);

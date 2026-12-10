@@ -117,3 +117,82 @@ TEST(DamageGbm, RealBufferAgeMatchesCompleteFrames)
     renderer.reset();
     eglReleaseThread();
 }
+
+TEST(DamageGbm, HeldFrontBufferKeepsOneFrameSerialOnEveryScanline)
+{
+    const char *path = std::getenv("CUTEFISH_TEST_DRM_DEVICE");
+    if (!path || !*path)
+        GTEST_SKIP() << "Set CUTEFISH_TEST_DRM_DEVICE to an accessible render node";
+    ScopedFd fd(open(path, O_RDWR | O_CLOEXEC));
+    ASSERT_GE(fd.get(), 0);
+    std::unique_ptr<gbm_device, decltype(&gbm_device_destroy)> device(gbm_create_device(fd.get()),
+                                                                      gbm_device_destroy);
+    ASSERT_TRUE(device);
+    auto renderer = render::EglRenderer::create(device.get(), DRM_FORMAT_XRGB8888);
+    ASSERT_TRUE(renderer);
+    constexpr base::Size size {320, 193};
+    std::unique_ptr<gbm_surface, decltype(&gbm_surface_destroy)> surface(
+            gbm_surface_create(device.get(), size.width(), size.height(), DRM_FORMAT_XRGB8888,
+                               GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT), gbm_surface_destroy);
+    ASSERT_TRUE(surface);
+    auto target = renderer->createTarget(surface.get(), size);
+    ASSERT_TRUE(target);
+    renderer->setOutputContext({"serial", base::Rect(size), size, 1, 0});
+
+    const auto release = [&](gbm_bo *bo) { gbm_surface_release_buffer(surface.get(), bo); };
+    std::unique_ptr<gbm_bo, decltype(release)> front(nullptr, release);
+    render::DmaBufAttributes attributes;
+    std::shared_ptr<render::Texture> heldTexture;
+    constexpr int frames = 128;
+    for (int frame = 0; frame <= frames; ++frame) {
+        ASSERT_TRUE(renderer->beginFrame(target.get()));
+        renderer->invalidateFrame();
+        // The eight stripes encode the same serial across every row. Adjacent
+        // frames always differ, even if only the bottom scanline is stale.
+        for (int bit = 0; bit < 8; ++bit) {
+            const bool set = (frame >> bit) & 1;
+            renderer->fillRect({bit * 40, 0, 40, size.height()},
+                               set ? render::Color {1, 0, 0, 1} : render::Color {0, 1, 0, 1});
+        }
+        if (heldTexture) {
+            const auto readback = renderer->captureFrame([&] {
+                renderer->drawTexture(heldTexture.get(), base::Rect(size), 1);
+            });
+            ASSERT_EQ(readback.size(), size);
+            for (int y = 0; y < size.height(); ++y) {
+                for (int x = 0; x < size.width(); ++x) {
+                    const auto expected = ((frame - 1) >> (x / 40)) & 1 ? 0xffff0000u : 0xff00ff00u;
+                    ASSERT_EQ(readback.pixel(x, y), expected) << "serial=" << frame - 1
+                                                             << " x=" << x << " y=" << y;
+                }
+            }
+        }
+        ASSERT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+        if (frame == frames) {
+            renderer->cancelFrame();
+            break;
+        }
+        render::SyncFence ready;
+        ASSERT_TRUE(renderer->endFrame(&ready));
+        if (ready.isValid())
+            ASSERT_TRUE(ready.wait(1000));
+        auto *next = gbm_surface_lock_front_buffer(surface.get());
+        ASSERT_NE(next, nullptr);
+        ASSERT_NE(next, front.get());
+        heldTexture.reset();
+        front.reset(next);
+        attributes = {};
+        attributes.size = size;
+        attributes.format = gbm_bo_get_format(next);
+        attributes.modifier = gbm_bo_get_modifier(next);
+        for (int plane = 0; plane < gbm_bo_get_plane_count(next); ++plane) {
+            attributes.planes.push_back({ScopedFd(gbm_bo_get_fd_for_plane(next, plane)),
+                                         gbm_bo_get_offset(next, plane),
+                                         gbm_bo_get_stride_for_plane(next, plane)});
+            ASSERT_GE(attributes.planes.back().fd.get(), 0);
+        }
+        heldTexture = renderer->importDmaBuf(attributes);
+        ASSERT_TRUE(heldTexture);
+    }
+    renderer->releaseTarget(target.get());
+}

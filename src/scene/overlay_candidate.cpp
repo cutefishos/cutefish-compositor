@@ -205,12 +205,17 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
 void removeOccludedPresentation(Node &root, const base::Size &logicalSize,
                                 render::PresentationSubmission &submission)
 {
+    if (submission.empty())
+        return;
     std::vector<SceneItem> items;
     flatten(root, base::Rect(base::Point(), logicalSize), items);
     base::Region covered;
     for (auto it = items.rbegin(); it != items.rend(); ++it) {
-        if ((base::Region(it->bounds) - covered).isEmpty())
+        if (it->presentation && covered.contains(it->bounds)) {
             submission.remove(it->presentation);
+            if (submission.empty())
+                return;
+        }
         if (it->opaque)
             covered += it->bounds;
     }

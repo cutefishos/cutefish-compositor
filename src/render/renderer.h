@@ -370,6 +370,11 @@ public:
         return nullptr;
     }
 
+    // Snapshot the already composed output without repainting it. Call only
+    // when its pixels exactly match the capture policy and cursor selection.
+    // Null preserves the ordinary captureFrameLater fallback.
+    virtual std::shared_ptr<PendingImage> readOutputFrameLater() { return nullptr; }
+
     virtual std::shared_ptr<PendingImage> captureImageLater(const OutputRenderContext &context,
                                                             const base::Size &size,
                                                             const std::function<void()> &paint)

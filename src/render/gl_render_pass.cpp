@@ -7,6 +7,7 @@
 #include <GLES3/gl3.h>
 // Extension declarations require the core GL types first.
 #include <GLES2/gl2ext.h>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -25,8 +26,10 @@ namespace {
 class ScopedGlState
 {
 public:
-    explicit ScopedGlState(const EglContext &context)
+    ScopedGlState(const EglContext &context, std::array<int, 4> &trackedViewport)
         : es3(context.glVersion().starts_with("OpenGL ES 3"))
+        , m_trackedViewport(trackedViewport)
+        , m_savedTrackedViewport(trackedViewport)
     {
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
         if (es3) {
@@ -46,6 +49,7 @@ public:
         if (es3)
             glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        m_trackedViewport = m_savedTrackedViewport;
         glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         scissored ? glEnable(GL_SCISSOR_TEST) : glDisable(GL_SCISSOR_TEST);
     }
@@ -55,6 +59,8 @@ public:
 
 private:
     bool es3;
+    std::array<int, 4> &m_trackedViewport;
+    std::array<int, 4> m_savedTrackedViewport;
     GLint framebuffer = 0, readFramebuffer = 0, viewport[4] = {}, scissor[4] = {};
     bool scissored = false;
 };
@@ -136,13 +142,24 @@ std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, 
     return std::make_unique<GlTexture>(name, size, PixelFormat::Rgba8888, GL_TEXTURE_2D, context);
 }
 
+// Convert the red and blue bytes of one RGBA pixel, regardless of alignment.
+uint32_t swappedRedBlue(const uint8_t *bytes)
+{
+    uint32_t pixel;
+    std::memcpy(&pixel, bytes, sizeof(pixel));
+    constexpr uint32_t redBlue = std::endian::native == std::endian::little
+            ? 0x00ff00ffu : 0xff00ff00u;
+    return (pixel & ~redBlue) | std::rotl(pixel & redBlue, 16);
+}
+
 class GlPendingImage : public PendingImage
 {
 public:
-    GlPendingImage(std::shared_ptr<EglContext> context, GLuint buffer, const base::Size &size)
+    GlPendingImage(std::shared_ptr<EglContext> context, GLuint buffer, const base::Size &size, bool bottomUp)
         : m_context(std::move(context))
         , m_buffer(buffer)
         , m_size(size)
+        , m_bottomUp(bottomUp)
     {
     }
 
@@ -166,7 +183,7 @@ public:
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previous);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, m_buffer);
         const size_t bytes = size_t(m_size.width()) * m_size.height() * 4;
-        ui::Bitmap image(m_size, ui::Bitmap::Format::Rgba8888Premultiplied);
+        ui::Bitmap image(m_size, ui::Bitmap::Format::Argb32Premultiplied);
         const void *pixels = image.isNull()
                 ? nullptr
                 : glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT);
@@ -175,8 +192,32 @@ public:
             glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         }
         glBindBuffer(GL_PIXEL_PACK_BUFFER, previous);
-        if (pixels)
-            m_image = image.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+        if (pixels) {
+            // Keep the contiguous PBO read: mappings may be uncached. Flip
+            // rows and swap red/blue in owned CPU memory, without extra images.
+            uint8_t *data = image.bits();
+            const int pairs = m_bottomUp ? m_size.height() / 2 : 0;
+            for (int y = 0; y < pairs; ++y) {
+                uint8_t *top = data + size_t(y) * image.stride();
+                uint8_t *bottom = data + size_t(m_size.height() - 1 - y) * image.stride();
+                for (int x = 0; x < m_size.width(); ++x) {
+                    const size_t i = size_t(x) * 4;
+                    const uint32_t first = swappedRedBlue(top + i);
+                    const uint32_t last = swappedRedBlue(bottom + i);
+                    std::memcpy(top + i, &last, sizeof(last));
+                    std::memcpy(bottom + i, &first, sizeof(first));
+                }
+            }
+            for (int y = pairs; y < m_size.height() - pairs; ++y) {
+                uint8_t *row = data + size_t(y) * image.stride();
+                for (int x = 0; x < m_size.width(); ++x) {
+                    uint8_t *bytes = row + size_t(x) * 4;
+                    const uint32_t pixel = swappedRedBlue(bytes);
+                    std::memcpy(bytes, &pixel, sizeof(pixel));
+                }
+            }
+            m_image = std::move(image);
+        }
         return m_image;
     }
 
@@ -184,6 +225,7 @@ private:
     std::shared_ptr<EglContext> m_context;
     GLuint m_buffer;
     base::Size m_size;
+    bool m_bottomUp;
     bool m_taken = false;
     ui::Bitmap m_image;
 };
@@ -209,6 +251,12 @@ base::Rect BackdropSource::framebufferRect(const base::Rect &rect) const
     }
     return base::Rect(turned.x(), size.height() - turned.y() - turned.height(), turned.width(),
                  turned.height());
+}
+
+void GlRenderPass::setGlViewport(int x, int y, int width, int height)
+{
+    m_glViewport = {x, y, width, height};
+    glViewport(x, y, width, height);
 }
 
 std::vector<BackdropSource> GlRenderPass::backdropSources(double scale, uint32_t transform) const
@@ -241,6 +289,14 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
         return nullptr;
     auto texture = allocate(m_context, size, GL_NEAREST);
     Framebuffer framebuffer(texture->name());
+    // Match the window-system row order when filtering the capture. Opposite
+    // blit directions can round the same background sample differently.
+    static const auto setParameter = reinterpret_cast<PFNGLFRAMEBUFFERPARAMETERIMESAPROC>(
+            eglGetProcAddress("glFramebufferParameteriMESA"));
+    if (!m_topDownCapture.has_value())
+        m_topDownCapture = setParameter && m_context->supportsGl("GL_MESA_framebuffer_flip_y");
+    if (*m_topDownCapture)
+        setParameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, GL_TRUE);
     if (!framebuffer.complete())
         return nullptr;
     ScopedValue viewport(m_viewport);
@@ -253,21 +309,21 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
                                                               : context.nativeContentRect;
     m_viewport = content.size();
     m_offset = context.logicalViewport.topLeft();
-    glViewport(content.x(), size.height() - content.y() - content.height(), content.width(),
-               content.height());
+    setGlViewport(content.x(), size.height() - content.y() - content.height(), content.width(),
+                  content.height());
     glDisable(GL_SCISSOR_TEST);
     renderer.capturing = true;
     renderer.clear({0, 0, 0, 0});
     paint();
-    // Rows are bottom-up, as with every render into a texture here.
-    texture->inverted = true;
+    // The flip belongs to this framebuffer. A new attachment reads the stored rows.
+    texture->inverted = !*m_topDownCapture;
     return texture;
 }
 
 ui::Bitmap GlRenderPass::captureImage(Renderer &renderer, const OutputRenderContext &context,
                                       const base::Size &size, const std::function<void()> &paint)
 {
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     RendererState rendererState(renderer);
     ui::Bitmap image(size, ui::Bitmap::Format::Rgba8888Premultiplied);
     if (image.isNull())
@@ -282,7 +338,9 @@ ui::Bitmap GlRenderPass::captureImage(Renderer &renderer, const OutputRenderCont
     glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
     if (glGetError() != GL_NO_ERROR)
         return {};
-    return image.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+    if (texture->inverted)
+        image = image.mirrored(false, true);
+    return image.converted(ui::Bitmap::Format::Argb32Premultiplied);
 }
 
 std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
@@ -292,7 +350,7 @@ std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
 {
     if (!m_context->glVersion().starts_with("OpenGL ES 3"))
         return nullptr;
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     RendererState rendererState(renderer);
     auto texture = captureTexture(renderer, context, size, paint);
     if (!texture)
@@ -302,12 +360,59 @@ std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
         return nullptr;
     GLuint buffer = 0;
     glGenBuffers(1, &buffer);
-    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size);
+    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size, texture->inverted);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
     glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(size.width()) * size.height() * 4, nullptr,
                  GL_STREAM_READ);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     // Into the buffer: returns once queued, not once the GPU is done.
+    glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (glGetError() != GL_NO_ERROR)
+        return nullptr;
+    return pending;
+}
+
+std::shared_ptr<PendingImage> GlRenderPass::readFramebuffer(unsigned int framebuffer,
+                                                          const base::Size &size,
+                                                          std::optional<bool> &supportedFormat)
+{
+    if (!m_context->glVersion().starts_with("OpenGL ES 3") || size.isEmpty())
+        return nullptr;
+    const int limit = maxTextureSize();
+    if (size.width() > limit || size.height() > limit)
+        return nullptr;
+    ScopedGlState state(*m_context, m_glViewport);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    // The existing capture resolves into RGBA8 first. Restrict the shortcut
+    // to equivalent single-sample 8-bit sources; other formats keep that path.
+    if (!supportedFormat.has_value()) {
+        GLint red = 0, green = 0, blue = 0, alpha = 0, samples = 0, encoding = 0, component = 0;
+        glGetIntegerv(GL_RED_BITS, &red);
+        glGetIntegerv(GL_GREEN_BITS, &green);
+        glGetIntegerv(GL_BLUE_BITS, &blue);
+        glGetIntegerv(GL_ALPHA_BITS, &alpha);
+        glGetIntegerv(GL_SAMPLES, &samples);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,
+                                              framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &encoding);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,
+                                              framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &component);
+        if (glGetError() != GL_NO_ERROR)
+            return nullptr;
+        supportedFormat = red == 8 && green == 8 && blue == 8 && (alpha == 0 || alpha == 8)
+                && samples == 0 && encoding == GL_LINEAR && component == GL_UNSIGNED_NORMALIZED;
+    }
+    if (!*supportedFormat)
+        return nullptr;
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    auto pending = std::make_shared<GlPendingImage>(m_context, buffer, size, true);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+    glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(size.width()) * size.height() * 4, nullptr,
+                 GL_STREAM_READ);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     if (glGetError() != GL_NO_ERROR)
@@ -321,7 +426,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
                                   const base::Size &size, EGLImageKHR image,
                                   const std::function<void()> &paint)
 {
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     RendererState rendererState(renderer);
     auto imageTargetTexture = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
             eglGetProcAddress("glEGLImageTargetTexture2DOES"));
@@ -343,8 +448,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
         Framebuffer framebuffer(name);
         complete = framebuffer.complete();
         if (complete) {
-            // Sampling the bottom-up capture as top-down lands it top-down in
-            // the target's memory.
+            // Write the first image row to the first row in DMA-BUF memory.
             OutputRenderContext flat;
             flat.outputId = context.outputId;
             flat.logicalViewport = base::Rect(base::Point(), size);
@@ -358,9 +462,9 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
             m_offset = base::PointF();
             // The client reuses its buffers, so every pixel has to be written.
             m_blendMode = BlendMode::Copy;
-            glViewport(0, 0, size.width(), size.height());
+            setGlViewport(0, 0, size.width(), size.height());
             glDisable(GL_SCISSOR_TEST);
-            texture->inverted = false;
+            texture->inverted = !texture->inverted;
             renderer.drawTexture(texture.get(), base::Rect(base::Point(), size));
             glFlush();
         }
@@ -375,7 +479,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     RendererState rendererState(renderer);
     if (size.isEmpty())
         return {};
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     const GLint limit = maxTextureSize();
     if (size.width() > limit || size.height() > limit)
         return {};
@@ -403,7 +507,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     renderer.Renderer::setOutputContext(context);
     m_viewport = size;
     m_offset = base::PointF();
-    glViewport(0, 0, size.width(), size.height());
+    setGlViewport(0, 0, size.width(), size.height());
     glDisable(GL_SCISSOR_TEST);
     renderer.clear({0, 0, 0, 0});
     paint();
@@ -421,7 +525,7 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     RendererState rendererState(renderer);
     if (bounds.isEmpty())
         return false;
-    ScopedGlState state(*m_context);
+    ScopedGlState state(*m_context, m_glViewport);
     // Device pixels from the viewport's origin, which may fall inside a pixel
     // at a fractional scale.
     const base::PointF origin = renderer.outputContext().logicalViewport.topLeft();
@@ -485,7 +589,7 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     renderer.Renderer::setOutputContext(context);
     m_viewport = allocation;
     m_offset = origin + base::PointF(coverage.topLeft()) / renderer.rasterScale();
-    glViewport(0, 0, allocation.width(), allocation.height());
+    setGlViewport(0, 0, allocation.width(), allocation.height());
     if (scissor.isEmpty()) {
         glDisable(GL_SCISSOR_TEST);
     } else {
