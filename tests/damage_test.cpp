@@ -128,7 +128,7 @@ TEST(Damage, ABlurReadsOnlyWhatIsDrawnBeforeIt)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(base::Rect(500, 400, 10, 10)) + base::Rect(10, 50, 10, 10));
     EXPECT_TRUE(tracker.samples(kept).empty());
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{first->damageId()}, {second->damageId()}}));
     EXPECT_EQ(tracker.samples(), (std::vector<base::Rect> {firstSampled, secondSampled}));
 
@@ -143,7 +143,7 @@ TEST(Damage, ABlurReadsOnlyWhatIsDrawnBeforeIt)
     EXPECT_EQ(tracker.samples(kept),
               (std::vector<base::Rect> {grown(firstChanged, read).intersected(firstSampled),
                                         grown(secondChanged, read).intersected(secondSampled)}));
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{first->damageId(), firstChanged},
                                                   {second->damageId(), secondChanged}}));
 
@@ -154,7 +154,7 @@ TEST(Damage, ABlurReadsOnlyWhatIsDrawnBeforeIt)
     const base::Rect changed(300, 100, 10, 10);
     EXPECT_EQ(tracker.samples(kept),
               (std::vector<base::Rect> {grown(changed, read).intersected(secondSampled)}));
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{first->damageId()}, {second->damageId(), changed}}));
 }
 
@@ -190,11 +190,11 @@ TEST(Damage, ABlurIsRedoneOnlyWhereItReadsTheChange)
         EXPECT_EQ(tracker.samples(kept),
                   std::vector<base::Rect> {changed.adjusted(-read, -read, read, read).intersected(sampled)})
                 << "glass=" << glassy;
-        EXPECT_EQ(tracker.freshBackdrops(kept),
+        EXPECT_EQ(tracker.keptBackdrops(kept),
                   (std::vector<render::KeptBackdrop> {{node->damageId(), changed}}));
         EXPECT_EQ(tracker.samples(), std::vector<base::Rect> {sampled});
         EXPECT_TRUE(tracker.update(root, viewport).isEmpty());
-        EXPECT_EQ(tracker.freshBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId()}}));
+        EXPECT_EQ(tracker.keptBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId()}}));
     }
 }
 
@@ -254,7 +254,7 @@ TEST(Damage, ABlurRedoneInPartOutOfSightRepaintsOnlyThatPart)
     EXPECT_EQ(tracker.samples(kept),
               std::vector<base::Rect> {changed.adjusted(-read, -read, read, read).intersected(
                       base::Rect(100, 100, 600, 400).adjusted(-halo, -halo, halo, halo))});
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{node->damageId(), changed}}));
 }
 
@@ -325,7 +325,7 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(base::Rect(20, 20, 10, 10)) + base::Rect(30, 20, 10, 10));
     EXPECT_TRUE(tracker.samples(kept).empty());
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{exempt->damageId()}}));
 
     below->setPosition({320, 20});
@@ -423,7 +423,7 @@ TEST(Damage, PartialSurfaceBlurSamplesOnlyItsBlurRect)
     const base::Region damage = tracker.update(root, viewport);
     EXPECT_EQ(damage, base::Region(base::Rect(600, 100, 200, 150)) + base::Rect(610, 100, 200, 150));
     EXPECT_TRUE(tracker.samples(kept).empty());
-    EXPECT_EQ(tracker.freshBackdrops(kept),
+    EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{overlay->damageId()}}));
 }
 
@@ -720,4 +720,40 @@ TEST(Damage, RemovingASubsurfaceDamagesOnlyWhereItWas)
     EXPECT_TRUE(f.parent->pendingDamage().isEmpty());
     EXPECT_EQ(f.update(), base::Region(base::Rect(20, 10, 64, 128)));
     EXPECT_TRUE(f.update().isEmpty());
+}
+
+TEST(Damage, AGlassChangeOverABlurRepaintsItAndKeepsTheBlur)
+{
+    scene::Node root;
+    auto *node = static_cast<scene::SurfaceNode *>(root.addChild(std::make_unique<scene::SurfaceNode>()));
+    node->setGeometry({100, 100, 300, 200});
+    render::GlassParams glass;
+    glass.enabled = true;
+    render::BackdropItem item;
+    item.rect = base::RectF(0, 0, 300, 200);
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    const auto kept = [](uint64_t) {
+        return true;
+    };
+    scene::DamageTracker tracker;
+    const base::Rect viewport(0, 0, 800, 600);
+    tracker.update(root, viewport);
+
+    // An item's opacity and its own material, and the surface's tint, are
+    // drawn over the blur as it was captured.
+    item.opacity = 0.5f;
+    item.glass = glass;
+    item.glass->displacement = 12;
+    glass.tintAlpha = 0.3f;
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(100, 100, 300, 200)));
+    EXPECT_TRUE(tracker.samples(kept).empty());
+    EXPECT_EQ(tracker.keptBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId()}}));
+
+    // A different blur is captured again.
+    glass.blurSigma = 3;
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    tracker.update(root, viewport);
+    EXPECT_EQ(tracker.samples(kept).size(), 1u);
+    EXPECT_EQ(tracker.keptBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId(), {}, true}}));
 }

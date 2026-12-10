@@ -4,6 +4,7 @@
 
 #include "scene/surface_node.h"
 #include "base/region.h"
+#include "ui/geometry_conversions.h"
 
 namespace cutefish::scene {
 
@@ -53,12 +54,18 @@ void SurfaceNode::setBackgroundBlur(const base::Rect &rect, int radius, const re
     if (m_blurRect == rect && m_blurRadius == radius && m_glass == glass && m_blurShape == shape
         && m_blurItems == items)
         return;
+    // As glass comes and goes only the glass over the blur changes:
+    // it repaints, and the blur kept behind it stays.
+    const bool resampled = m_blurRect != rect || m_blurShape != shape || !render::samplesAlike(m_glass, glass);
     m_blurRect = rect;
     m_blurRadius = radius;
     m_blurShape = shape;
     m_blurItems = items;
     m_glass = glass;
-    notifyChanged();
+    if (resampled)
+        notifyChanged();
+    else
+        notifyDamage(rect.united(ui::toBase(shape.boundingRect()).toEnclosingRect()));
 }
 
 void SurfaceNode::setSubsurfaceBlur(const base::Rect &rect, int radius, const ui::Path &shape,

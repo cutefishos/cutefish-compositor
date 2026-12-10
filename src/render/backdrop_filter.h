@@ -40,9 +40,10 @@ public:
     bool keeps(uint64_t scope, uint64_t owner) const;
     // Nothing when that draw starts from scratch.
     std::optional<base::Rect> keptChange(uint64_t scope, uint64_t owner) const;
-    // The blurs of `fresh` redraw what they kept, redone where their backdrop
-    // changed; the others' results are dropped.
-    void beginPass(uint64_t scope, const std::vector<KeptBackdrop> &fresh);
+    // The blurs of `kept` redraw what they kept, redone where their backdrop
+    // changed, or made again in their textures when stale; the others'
+    // results are dropped.
+    void beginPass(uint64_t scope, const std::vector<KeptBackdrop> &kept);
     // `lens` is the exact device rectangle; with a `scope`, the result is kept
     // for the next pass, by `owner`. Non-empty `items` (in device coordinates)
     // share the captured blur and draw one glass lens per item.
@@ -68,6 +69,16 @@ private:
         bool anonymous = false;
     };
 
+    // The aura's heavier blur of a glass result, at a fraction of its size.
+    struct Frost {
+        base::Size size;
+        float sigma = 0;
+        std::unique_ptr<Texture> wide;
+        std::unique_ptr<Texture> reduced;
+        std::unique_ptr<Texture> temp;
+        std::unique_ptr<Texture> result;
+    };
+
     // Kept per size, so blurs drawn in one frame do not reallocate each other's
     // textures.
     struct Scratch {
@@ -80,6 +91,7 @@ private:
         std::unique_ptr<Texture> source;
         std::unique_ptr<Texture> temp;
         std::unique_ptr<Texture> result;
+        Frost frost;
         Users users;
     };
     // `shape` is relative to its own bounds, so a moving popup keeps its mask.
@@ -104,6 +116,7 @@ private:
         bool drawn = false;
         uint64_t used = 0;
         std::unique_ptr<Texture> result;
+        Frost frost;
     };
 
     // A plain blur's set may be larger than `size`, unless `exact`.

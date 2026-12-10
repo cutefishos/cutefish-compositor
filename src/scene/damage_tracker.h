@@ -77,12 +77,12 @@ public:
         return result;
     }
 
-    std::vector<render::KeptBackdrop> freshBackdrops(const std::function<bool(uint64_t)> &kept) const
+    std::vector<render::KeptBackdrop> keptBackdrops(const std::function<bool(uint64_t)> &kept) const
     {
         std::vector<render::KeptBackdrop> result;
         for (const Blur &blur : m_blurs)
-            if (!blur.stale && kept(blur.owner))
-                result.push_back({blur.owner, blur.changed});
+            if (kept(blur.owner))
+                result.push_back({blur.owner, blur.stale ? base::Rect() : blur.changed, blur.stale});
         return result;
     }
 
@@ -221,7 +221,8 @@ private:
                         steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
                         frame.blurs.push_back({sampled, node.damageId(),
                                                changed || redrawn || outside == sampled,
-                                               render::backdropReach(surface->glass(), scale),
+                                               render::backdropReach(surface->glass(),
+                                                                     surface->backgroundBlurItems(), scale),
                                                {}, {}, outside});
                     }
                 }

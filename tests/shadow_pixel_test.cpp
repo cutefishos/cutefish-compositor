@@ -1106,3 +1106,86 @@ TEST_F(ShadowPixelTest, GlassItemsRenderContourAuraAndFloatingCards)
     // Pill corners stay circular: bounding box corner is aura, not pill glass.
     EXPECT_LT(channel(actual, 241, 57), 80);
 }
+
+TEST_F(ShadowPixelTest, GlassItemsTakeTheirOwnMaterialOverTheSurfaces)
+{
+    renderer->clear({0, 0, 0, 1});
+    const base::Rect bounds(200, 20, 400, 260);
+    render::GlassParams glass = bareGlass();
+    glass.displacement = 0;
+
+    render::BackdropItem tinted;
+    tinted.rect = base::RectF(240, 60, 100, 100);
+    tinted.radius = 20;
+    tinted.glass = glass;
+    tinted.glass->tintRed = 1;
+    tinted.glass->tintGreen = 1;
+    tinted.glass->tintBlue = 1;
+    tinted.glass->tintAlpha = 1;
+
+    render::BackdropItem plain;
+    plain.rect = base::RectF(400, 60, 100, 100);
+    plain.radius = 20;
+
+    renderer->drawBackgroundBlurItems(bounds, {tinted, plain}, bounds, glass);
+    const auto actual = pixels();
+    EXPECT_NEAR(channel(actual, 290, 110), 255, 2);
+    EXPECT_NEAR(channel(actual, 450, 110), 0, 2);
+}
+
+TEST_F(ShadowPixelTest, AJoinedAuraIsOneFieldWithoutSeamsBetweenItsItems)
+{
+    const auto gapLight = [this](bool joined) {
+        renderer->clear({0, 0, 0, 1});
+        const base::Rect bounds(200, 20, 400, 260);
+        render::GlassParams glass = bareGlass();
+        glass.displacement = 0;
+        glass.auraSpread = 32;
+        glass.auraTint[0] = glass.auraTint[1] = glass.auraTint[2] = 1;
+        glass.auraTint[3] = 1;
+        glass.auraJoined = joined;
+        render::BackdropItem left;
+        left.rect = base::RectF(260, 80, 100, 100);
+        left.radius = 20;
+        render::BackdropItem right = left;
+        right.rect = base::RectF(440, 80, 100, 100);
+        renderer->drawBackgroundBlurItems(bounds, {left, right}, bounds, glass);
+        const auto actual = pixels();
+        // Midway between the two items, and past the group's outer edge.
+        return std::pair {channel(actual, 400, 130), channel(actual, 230, 130)};
+    };
+    const auto [huggingGap, huggingOutside] = gapLight(false);
+    const auto [joinedGap, joinedOutside] = gapLight(true);
+    EXPECT_LT(huggingGap, 60);
+    EXPECT_NEAR(joinedGap, 255, 2);
+    // Outside the group both still fade the same way.
+    EXPECT_NEAR(joinedOutside, huggingOutside, 2);
+}
+
+TEST_F(ShadowPixelTest, TheAuraOwnSigmaFrostsFartherThanTheGlassAndTheGlassReadsIt)
+{
+    const auto edgeLight = [this](float auraSigma) {
+        renderer->clear({0, 0, 0, 1});
+        renderer->fillRect({450, 0, 450, height}, {1, 1, 1, 1});
+        const base::Rect bounds(250, 20, 400, 300);
+        render::GlassParams glass = bareGlass();
+        glass.blurSigma = 1;
+        glass.displacement = 0;
+        glass.auraSpread = 32;
+        glass.auraSigma = auraSigma;
+        render::BackdropItem item;
+        item.rect = base::RectF(330, 100, 110, 60);
+        item.radius = 30;
+        item.circular = true;
+        renderer->drawBackgroundBlurItems(bounds, {item}, bounds, glass);
+        const auto actual = pixels();
+        // In the aura beside the item, and inside the item, short of the edge.
+        return std::pair {channel(actual, 446, 130), channel(actual, 430, 130)};
+    };
+    const auto [sharpAura, sharpGlass] = edgeLight(0);
+    const auto [frostAura, frostGlass] = edgeLight(16);
+    EXPECT_LT(sharpAura, 10);
+    EXPECT_LT(sharpGlass, 10);
+    EXPECT_GT(frostAura, sharpAura + 40);
+    EXPECT_GT(frostGlass, sharpGlass + 25);
+}

@@ -61,6 +61,8 @@ inline bool usesOpaqueBackdrop(const GlassParams &glass)
 struct KeptBackdrop {
     uint64_t owner = 0;
     base::Rect changed;
+    // Sampled afresh: only its textures are kept, for the new result.
+    bool stale = false;
 
     friend bool operator==(const KeptBackdrop &, const KeptBackdrop &) = default;
 };
@@ -286,7 +288,7 @@ public:
     {
         return std::nullopt;
     }
-    virtual void beginBackdropPass(uint64_t /*scope*/, const std::vector<KeptBackdrop> & /*fresh*/) { }
+    virtual void beginBackdropPass(uint64_t /*scope*/, const std::vector<KeptBackdrop> & /*kept*/) { }
     // Zero outside a BackdropPass, and in the passes nested in one.
     uint64_t backdropScope = 0;
 
@@ -437,16 +439,17 @@ private:
     uint64_t m_textureCacheMisses = 0;
 };
 
-// The blurs of `fresh` draw what they kept, redone where their backdrop
-// changed; the others' results are dropped.
+// The blurs of `kept` draw what they kept, redone where their backdrop
+// changed, or made again in their textures when stale; the others' results
+// are dropped.
 class BackdropPass
 {
 public:
-    BackdropPass(Renderer &renderer, uint64_t scope, const std::vector<KeptBackdrop> &fresh)
+    BackdropPass(Renderer &renderer, uint64_t scope, const std::vector<KeptBackdrop> &kept)
         : m_renderer(renderer)
         , m_saved(std::exchange(renderer.backdropScope, scope))
     {
-        renderer.beginBackdropPass(scope, fresh);
+        renderer.beginBackdropPass(scope, kept);
     }
 
     ~BackdropPass() { m_renderer.backdropScope = m_saved; }
