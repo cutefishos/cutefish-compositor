@@ -607,6 +607,19 @@ void Window::beginMinimizeHandoff()
     });
 }
 
+void Window::finishMinimizeWithoutHandoff()
+{
+    auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node);
+    if (!m_state->isMinimized() || (animation && (animation->isRunning() || animation->isHolding())))
+        return;
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowMinimizeLanded(this);
+    });
+    m_manager->restackScene();
+    if (m_manager->compositor())
+        m_manager->compositor()->scheduleRepaint();
+}
+
 void Window::endMinimizeHandoff()
 {
     ++m_minimizeHandoff;

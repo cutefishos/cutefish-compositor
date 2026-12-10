@@ -60,6 +60,12 @@ bool Dock::registerService()
                       dbus::ArgumentNames{{"tint"}, {}});
     object->addMethod("setMinimizedArea", [this](bool enabled) { m_settings.setMinimizedArea(enabled); },
                       dbus::ArgumentNames{{"enabled"}, {}});
+    object->addMethod(
+            "setMinimizeEffect",
+            [this](int32_t effect) {
+                m_settings.setMinimizeEffect(scene::minimizeEffectFromInt(effect));
+            },
+            dbus::ArgumentNames{{"effect"}, {}});
     object->addMethod("setMagnifiedIconSize", [this](int32_t size) { m_settings.setMagnifiedIconSize(size); },
                       dbus::ArgumentNames{{"size"}, {}});
     if (!object->publish() || !m_bus->requestName("org.cutefish.Dock", dbus::Connection::DoNotQueue)) {

@@ -77,11 +77,19 @@ base::Rect WindowAnimation::absolutePaintBounds() const
     }
     if (!animating())
         return bounds.united(m_coverage);
-    return bounds.united(m_coverage)
-            .united(m_oldCoverage)
-            .united(m_presented.bounds.toEnclosingRect())
-            .united(m_from.toEnclosingRect())
-            .united(m_to.toEnclosingRect());
+    bounds = bounds.united(m_coverage)
+                     .united(m_oldCoverage)
+                     .united(m_presented.bounds.toEnclosingRect())
+                     .united(m_from.toEnclosingRect())
+                     .united(m_to.toEnclosingRect());
+    if (usesGenie()) {
+        bounds = bounds.united(m_dockWindow.toEnclosingRect())
+                         .united(m_dockSlot.toEnclosingRect());
+        if (!m_genie.dockRect.isEmpty())
+            bounds = bounds.united(m_genie.dockRect.toEnclosingRect());
+        bounds = bounds.adjusted(-2, -2, 2, 2);
+    }
+    return bounds;
 }
 
 base::Rect WindowAnimation::textureCoverage() const
@@ -572,7 +580,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
         }
     }
 
-    if (m_running && m_type == Type::Minimize)
+    if (m_running && m_type == Type::Minimize && !usesGenie())
         renderer.enableTrilinearFiltering(m_texture.get());
     if (m_snapshot && m_type == Type::Minimize && !m_presentedAt)
         readSnapshot(renderer);
@@ -620,6 +628,8 @@ void WindowAnimation::render(render::Renderer &renderer) const
         const float exterior = exteriorOpacity(value);
         if (m_presentedAt) {
             drawPresented(renderer, value);
+        } else if (usesGenie() && (m_running || m_holding) && !isPresentedHidden()) {
+            drawGenie(renderer, value);
         } else if (morphsExterior()) {
             drawExteriorMorph(renderer, value, blend);
         } else {
@@ -664,6 +674,8 @@ void WindowAnimation::render(render::Renderer &renderer) const
             m_running = false;
             m_holding = m_holdAtEnd && m_type == Type::Minimize;
             m_oldTexture.reset();
+            if (!m_holding)
+                resetGenieState();
             if (m_finished)
                 m_finished();
         }

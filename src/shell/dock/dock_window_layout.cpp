@@ -522,52 +522,104 @@ base::Rect DockWindow::applicationSlot(double position) const
                       int(alongStart), size, size);
 }
 
-void DockWindow::updateMinimizeTargets()
+void DockWindow::updateMinimizeTargetFor(uint64_t id, const base::Rect &next, bool useLiveMagnified)
 {
     wm::Window *panel = m_window->wmWindow();
     if (!panel)
         return;
-    wm::WindowManager *manager = m_shell->windowManager();
-    TaskWindows &windows = m_shell->taskWindows();
+    const TaskWindow *window = m_shell->taskWindows().window(id);
+    if (!window || !window->isTaskListWindow())
+        return;
+
     MinimizedWindows &minimized = m_dock->minimizedWindows();
     const bool area = m_dock->settings().minimizedArea();
-    const base::Rect next = minimizedSlot(minimized.count(), minimized.count() + 1);
-    for (uint64_t id : windows.windows()) {
-        const TaskWindow *window = windows.window(id);
-        if (!window || !window->isTaskListWindow())
-            continue;
-        base::Rect target;
-        if (!area) {
-            const std::string application = m_dock->applications().appIdForWindow(id);
-            target = next;
-            for (const DockPresentation::Entry &entry : m_applications->entries()) {
-                if (entry.key == application && !entry.leaving)
-                    target = applicationSlot(m_applications->targetPosition(entry));
-            }
-        } else if (window->minimized) {
-            const auto &entries = minimized.entries();
-            const auto entry = std::find_if(entries.begin(), entries.end(),
-                                            [id](const MinimizedWindows::Entry &e) { return e.id == id; });
-            const DockIcon *icon = minimizedIcon(id);
-            if (entry == entries.end() || !icon)
-                continue;
-            if (!entry->landed) {
-                target = minimizedSlot(int(entry - entries.begin()), minimized.count());
-            } else {
-                const ui::RectF rect = icon->restIconRect();
-                target = base::Rect(int(std::lround(rect.x)), int(std::lround(rect.y)), int(rect.width),
-                                    int(rect.height));
-            }
-        } else {
-            target = next;
-        }
-        const base::Rect fitted = fitToWindow(target, window->geometry);
-        if (fitted.isEmpty() || m_sentTargets[id] == fitted)
-            continue;
-        m_sentTargets[id] = fitted;
-        if (wm::Window *wmWindow = manager->windowById(id))
-            wmWindow->setMinimizedGeometry(panel, fitted);
+    bool active = m_activeMinimizes.contains(id);
+    const auto &entries = minimized.entries();
+    auto entry = entries.end();
+    const DockIcon *minIcon = nullptr;
+    if (area && window->minimized) {
+        entry = std::find_if(entries.begin(), entries.end(),
+                             [id](const MinimizedWindows::Entry &e) { return e.id == id; });
+        minIcon = minimizedIcon(id);
+        if (entry == entries.end() || !minIcon)
+            return;
+        active = active || !entry->landed;
     }
+
+    // Idle minimized windows do not consume target geometry while sweeping the
+    // pointer across a magnified Dock; syncMinimizeTarget() pushes the current
+    // magnified icon rectangle right before restoring.
+    if (window->minimized && !active && !useLiveMagnified && m_magnifier.amount() > 0
+        && m_sentTargets.contains(id)) {
+        return;
+    }
+
+    const auto drawnIconRect = [](const DockIcon *icon) -> base::Rect {
+        if (!icon)
+            return {};
+        const ui::RectF geo = icon->geometry();
+        const ui::RectF mag = icon->magnifiedIconRect();
+        if (mag.width <= 0 || mag.height <= 0)
+            return {};
+        return base::Rect(int(std::lround(geo.x + mag.x)), int(std::lround(geo.y + mag.y)),
+                          int(std::lround(mag.width)), int(std::lround(mag.height)));
+    };
+
+    const bool wantLiveRect = active || useLiveMagnified;
+    base::Rect target;
+    if (!area) {
+        const std::string application = m_dock->applications().appIdForWindow(id);
+        target = next;
+        for (const DockPresentation::Entry &appEntry : m_applications->entries()) {
+            if (appEntry.key == application && !appEntry.leaving) {
+                const base::Rect drawn = window->minimized && wantLiveRect
+                        ? drawnIconRect(applicationIcon(application))
+                        : base::Rect();
+                target = !drawn.isEmpty()
+                        ? drawn
+                        : applicationSlot(m_applications->targetPosition(appEntry));
+            }
+        }
+    } else if (window->minimized) {
+        if (!entry->landed && m_magnifier.amount() <= 0) {
+            target = minimizedSlot(int(entry - entries.begin()), minimized.count());
+        } else {
+            const base::Rect drawn = wantLiveRect ? drawnIconRect(minIcon) : base::Rect();
+            if (!drawn.isEmpty()) {
+                target = drawn;
+            } else {
+                const ui::RectF rect = minIcon->restIconRect();
+                target = base::Rect(int(std::lround(rect.x)), int(std::lround(rect.y)),
+                                    int(std::lround(rect.width)), int(std::lround(rect.height)));
+            }
+        }
+    } else {
+        target = next;
+    }
+    const bool genieToAppIcon = !area
+            && m_dock->settings().minimizeEffect() == DockSettings::Genie;
+    const base::Rect fitted = genieToAppIcon ? target : fitToWindow(target, window->geometry);
+    if (fitted.isEmpty() || m_sentTargets[id] == fitted)
+        return;
+    m_sentTargets[id] = fitted;
+    if (wm::Window *wmWindow = m_shell->windowManager()->windowById(id))
+        wmWindow->setMinimizedGeometry(panel, fitted);
+}
+
+void DockWindow::syncMinimizeTarget(uint64_t id)
+{
+    const int count = m_dock->minimizedWindows().count();
+    updateMinimizeTargetFor(id, minimizedSlot(count, count + 1), true);
+}
+
+void DockWindow::updateMinimizeTargets()
+{
+    if (!m_window->wmWindow())
+        return;
+    const int count = m_dock->minimizedWindows().count();
+    const base::Rect next = minimizedSlot(count, count + 1);
+    for (uint64_t id : m_shell->taskWindows().windows())
+        updateMinimizeTargetFor(id, next, false);
 }
 
 void DockWindow::handOffLanded()

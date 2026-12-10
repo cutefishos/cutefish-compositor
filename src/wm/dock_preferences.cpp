@@ -55,6 +55,10 @@ void DockPreferences::reload()
     m_settings.reload();
     m_layout.setBehavior(behaviorFromSetting(int(m_settings.intValue("Dock/Visibility", 0))));
     m_manager.setDockTransitionsAbovePanels(m_settings.boolValue("Dock/MinimizedArea", true));
+    m_manager.setMinimizeEdge(
+            scene::minimizeEdgeFromDockDirection(int(m_settings.intValue("Dock/Direction", 1))));
+    m_manager.setMinimizeEffect(scene::minimizeEffectFromInt(
+            int(m_settings.intValue("Dock/MinimizeEffect", int(scene::MinimizeEffect::Scale)))));
 }
 
 } // namespace cutefish::wm
