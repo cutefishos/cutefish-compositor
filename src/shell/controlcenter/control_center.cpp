@@ -15,6 +15,7 @@
 #include "shell/controlcenter/session_services.h"
 #include "shell/controlcenter/status_panel.h"
 #include "shell/shell_host.h"
+#include "shell/shell_style.h"
 #include "shell/shell_window.h"
 #include "shell/menubar/power_actions.h"
 #include "shell/menubar/menu_bar.h"
@@ -73,6 +74,19 @@ ControlCenter::ControlCenter(Shell *shell, std::unique_ptr<ControlCenterServices
         m_subscriptions.push_back(m_powerActions->pendingChanged.connect([this] { updatePower(); }));
         m_subscriptions.push_back(m_powerActions->requested.connect([this] { updatePower(); }));
     }
+    m_panelRadius = shellStyle().menubarPanel.radius;
+    m_centerRadius = shellStyle().controlCenter.radius;
+    m_subscriptions.push_back(m_shell->styleChanged.connect([this] {
+        // New corners reach into the panels' contents; they open again with them.
+        if (shellStyle().menubarPanel.radius != m_panelRadius || shellStyle().controlCenter.radius != m_centerRadius) {
+            m_panelRadius = shellStyle().menubarPanel.radius;
+            m_centerRadius = shellStyle().controlCenter.radius;
+            closePanels();
+            return;
+        }
+        for (Panel panel : {Panel::ControlCenter, Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery})
+            updateWindow(panel);
+    }));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] {
         for (Panel panel : {Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery})
             fitToWorkArea(panel);
@@ -302,9 +316,11 @@ void ControlCenter::updateWindow(Panel panel)
         height = std::max(1, int(std::lround(open.panel->shownBottom())));
         open.window->resize({double(open.geometry.width()), double(height)});
     }
+    const ShellComponent component =
+            panel == Panel::ControlCenter ? ShellComponent::ControlCenter : ShellComponent::MenubarPanel;
     window->setBackgroundBlur(base::Rect(0, 0, open.geometry.width(), height),
-                              int(panel::kPanelRadius),
-                              panel::panelGlass());
+                              int(std::lround(componentRadius(component, panel::kPanelRadius))),
+                              componentGlass(component, panel::panelGlass(), open.dark));
 }
 
 void ControlCenter::fitToWorkArea(Panel panel)

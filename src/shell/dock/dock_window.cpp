@@ -5,7 +5,9 @@
 #include "shell/dock/dock_window.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 
 #include "base/dbus.h"
 #include "base/i18n.h"
@@ -21,6 +23,7 @@
 #include "shell/dock/dock_presentation.h"
 #include "shell/dock/dock_tooltip.h"
 #include "shell/shell_data.h"
+#include "shell/shell_style.h"
 #include "shell/shell_window.h"
 #include "toolkit/compositor_colors.h"
 #include "ui/application.h"
@@ -333,6 +336,11 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         updateGlass();
     }));
     m_subscriptions.push_back(settings.glassTintChanged.connect([this] { updateGlass(); }));
+    m_subscriptions.push_back(m_shell->styleChanged.connect([this] {
+        hideTooltip();
+        resize(false);
+        updateGlass();
+    }));
     m_subscriptions.push_back(settings.minimizedAreaChanged.connect([this] {
         m_sentTargets.clear();
         updateMinimizeTargets();
@@ -412,8 +420,13 @@ double DockWindow::cornerRadius() const
     const DockSettings &settings = m_dock->settings();
     const bool bottom = settings.direction() == DockSettings::Bottom;
     const double thickness = bottom ? m_restPanelRect.height() : m_restPanelRect.width();
-    const double baseRadius = settings.style() == DockSettings::Docked ? 20.0 : 28.0;
-    return (thickness > 0 ? thickness : m_metrics.thickness()) * baseRadius / 86.0;
+    const bool docked = settings.style() == DockSettings::Docked;
+    const double across = thickness > 0 ? thickness : m_metrics.thickness();
+    // Docked keeps the floating dock's 20:28.
+    if (const std::optional<double> radius = shellStyle().dock.radius)
+        return across * *radius * (docked ? 20.0 / 28.0 : 1.0);
+    const double baseRadius = docked ? 20.0 : 28.0;
+    return across * baseRadius / 86.0;
 }
 
 base::Rect DockWindow::windowRect(int thickness) const
@@ -517,13 +530,39 @@ render::GlassParams DockWindow::glass() const
     const auto blend = [amount](double clear, double middle, double tinted) {
         return glassBlend(amount, clear, middle, tinted);
     };
+    const auto ramp = [&blend](const std::optional<TintRamp> &look, TintRamp builtIn) {
+        const TintRamp ends = look.value_or(builtIn);
+        return blend(ends.clear, ends.middle, ends.tinted);
+    };
+    const DockMaterial &material = shellStyle().dock.material;
     render::GlassParams glass = fishuiGlass();
     // The glass blur kernel is 30 device pixels wide; a larger sigma truncates.
-    glass.blurSigma = glassFixed(blend(0.6, 1.0, 8.0));
-    glass.displacement = glassFixed(blend(36.0, 36.0, 0.0));
-    glass.chroma = 0;
-    glass.saturation = glassFixed(blend(1.4, 1.3, 1.0));
-    glass.rim = glassFixed(1.0);
+    glass.blurSigma = glassFixed(ramp(material.blur, {0.6, 1.0, 8.0}));
+    glass.displacement = glassFixed(ramp(material.refraction, {36.0, 36.0, 0.0}));
+    glass.chroma = glassFixed(material.chroma.value_or(0));
+    glass.saturation = glassFixed(ramp(material.saturation, {1.4, 1.3, 1.0}));
+    glass.rim = glassFixed(material.rim.value_or(1.0));
+    if (material.bevel) {
+        // The built-in lens keeps its depth a seventh past its bevel.
+        glass.bevel = glassFixed(*material.bevel);
+        glass.depth = glassFixed(*material.bevel * 16.0 / 14.0);
+    }
+    if (const std::optional<std::array<GlassColor, 3>> &ends = dark ? material.tintDark : material.tintLight) {
+        // Premultiplied, so a clear end fades the colour with it.
+        const GlassColor &clear = (*ends)[0], &middle = (*ends)[1], &tinted = (*ends)[2];
+        const double alpha = blend(clear.alpha, middle.alpha, tinted.alpha);
+        const auto channel = [&](double GlassColor::*value) {
+            if (alpha <= 0)
+                return 0.0;
+            return blend(clear.*value * clear.alpha, middle.*value * middle.alpha, tinted.*value * tinted.alpha)
+                    / alpha;
+        };
+        glass.tintRed = component(channel(&GlassColor::red));
+        glass.tintGreen = component(channel(&GlassColor::green));
+        glass.tintBlue = component(channel(&GlassColor::blue));
+        glass.tintAlpha = component(alpha);
+        return glass;
+    }
     const double alpha = dark ? blend(0.12, 0.29, 0.50) : blend(0.16, 0.25, 0.53);
     const double value = (dark ? blend(0.046, 0.110, 0.190) : blend(0.060, 0.150, 0.530)) / alpha;
     glass.tintRed = glass.tintGreen = glass.tintBlue = component(value);

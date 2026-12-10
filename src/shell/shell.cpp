@@ -23,6 +23,7 @@
 #include "shell/common/wm_task_windows.h"
 #include "shell/shell_host.h"
 #include "shell/shell_input.h"
+#include "shell/shell_style.h"
 #include "shell/window_renderer.h"
 #include "toolkit/toolkit_host.h"
 #include "ui/application.h"
@@ -36,9 +37,10 @@ namespace cutefish::shell {
 class Shell::ThemeFollower : public decoration::ThemeObserver
 {
 public:
-    ThemeFollower(decoration::Theme *theme, base::dbus::Connection *bus,
+    ThemeFollower(Shell *shell, decoration::Theme *theme, base::dbus::Connection *bus,
                   const std::string &settingsPath)
-        : m_theme(theme)
+        : m_shell(shell)
+        , m_theme(theme)
         , m_settingsPath(settingsPath.empty() ? preferencesFile("services") : settingsPath)
     {
         const base::Settings settings(m_settingsPath);
@@ -62,6 +64,7 @@ public:
     {
         if (m_theme)
             m_theme->removeObserver(this);
+        setShellStyle({});
     }
 
     void onThemeChanged() override { apply(); }
@@ -93,8 +96,15 @@ private:
         theme.fontPointSize = m_fontPointSize > 0 ? m_fontPointSize : 9;
         theme.continuousCorners = ui::Theme::current().continuousCorners;
         ui::Theme::setCurrent(theme);
+        // After the toolkit theme, so the components restyle in its colours.
+        const ShellStyle style = m_theme ? m_theme->look().style : ShellStyle {};
+        if (style != shellStyle()) {
+            setShellStyle(style);
+            m_shell->styleChanged();
+        }
     }
 
+    Shell *m_shell;
     decoration::Theme *m_theme;
     std::string m_settingsPath;
     base::dbus::Proxy m_appearance;
@@ -118,7 +128,7 @@ Shell::Shell(const ShellEnvironment &environment)
     m_renderer = std::make_unique<WindowRenderer>(m_environment.compositor);
     m_input = std::make_unique<ShellInput>(this);
     m_host = std::make_unique<ShellHost>(this, m_environment.inputMethod);
-    m_theme = std::make_unique<ThemeFollower>(m_environment.theme, m_environment.bus,
+    m_theme = std::make_unique<ThemeFollower>(this, m_environment.theme, m_environment.bus,
                                               m_environment.servicesSettings);
     m_outputsChanged = windowManager()->outputsChanged.connect([this] { updateOutputs(); });
     updateOutputs();

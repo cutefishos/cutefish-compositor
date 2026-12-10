@@ -122,6 +122,8 @@ public:
     const Output *output(const std::string &name) const;
     const Output *outputAt(const base::Point &point) const;
     base::Signal<> outputsChanged;
+    // The active look's component styles changed (shell_style.h).
+    base::Signal<> styleChanged;
     base::Rect workArea(const Output &output) const;
 
     Applications &applications();

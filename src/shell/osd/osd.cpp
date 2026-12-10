@@ -12,6 +12,7 @@
 #include "core/main_loop.h"
 #include "shell/osd/level_track.h"
 #include "shell/shell_data.h"
+#include "shell/shell_style.h"
 #include "shell/shell_window.h"
 #include "ui/embedded_window.h"
 #include "ui/theme.h"
@@ -47,6 +48,7 @@ Osd::Osd(Shell *shell, std::unique_ptr<OsdLevels> levels)
     m_window->setContentView(std::move(content));
     m_window->setSize(base::Size(kWidth, kHeight));
     applyGlass();
+    m_subscriptions.push_back(m_shell->styleChanged.connect([this] { applyGlass(); }));
 
     m_hideTimer.setSingleShot(true);
     m_hideTimer.setInterval(kHideDelay);
@@ -129,9 +131,11 @@ void Osd::place()
 void Osd::applyGlass()
 {
     const bool dark = ui::Theme::current().darkMode;
-    const render::GlassParams glass = dark ? popupGlass(0.10, 0.10, 0.11, 0.75)
-                                           : popupGlass(0.90, 0.90, 0.92, 0.72);
-    m_window->setBackgroundBlur(base::Rect(0, 0, kWidth, kHeight), int(kRadius), glass);
+    const render::GlassParams glass = componentGlass(
+            ShellComponent::Osd, dark ? popupGlass(0.10, 0.10, 0.11, 0.75) : popupGlass(0.90, 0.90, 0.92, 0.72),
+            dark);
+    m_window->setBackgroundBlur(base::Rect(0, 0, kWidth, kHeight),
+                                int(std::lround(componentRadius(ShellComponent::Osd, kRadius))), glass);
 }
 
 void Osd::present(Kind kind)

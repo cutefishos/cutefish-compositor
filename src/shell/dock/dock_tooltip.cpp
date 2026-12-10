@@ -11,6 +11,7 @@
 #include "shell/dock/dock_window.h"
 #include "shell/shell_data.h"
 #include "shell/shell_host.h"
+#include "shell/shell_style.h"
 #include "shell/shell_window.h"
 #include "ui/bubble_shape.h"
 #include "ui/embedded_window.h"
@@ -64,7 +65,7 @@ void DockTooltip::place(const std::string &text, const base::PointF &target, dou
     const DockSettings::Direction direction = m_dock->dock().settings().direction();
     const ui::Theme &theme = ui::Theme::current();
     ui::BubbleShape bubble;
-    bubble.radius = theme.mediumRadius;
+    bubble.radius = componentRadius(ShellComponent::DockTooltip, theme.mediumRadius);
     bubble.continuousCorners = true;
     bubble.arrowEdge = across ? ui::BubbleShape::Edge::None : ui::BubbleShape::Edge::Bottom;
 
@@ -131,8 +132,10 @@ void DockTooltip::place(const std::string &text, const base::PointF &target, dou
             m_shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(m_window.get()));
     if (!popup)
         return;
-    const render::GlassParams glass = theme.darkMode ? popupGlass(0.17, 0.17, 0.19, 0.6)
-                                                     : popupGlass(1, 1, 1, 0.6);
+    const render::GlassParams glass =
+            componentGlass(ShellComponent::DockTooltip,
+                           theme.darkMode ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6),
+                           theme.darkMode);
     const base::Rect region(int(std::floor(body.x)), int(std::floor(body.y)), int(std::ceil(body.width)),
                             int(std::ceil(body.height)));
     const double radius = std::min(bubble.radius, std::min(body.width, body.height) / 2);

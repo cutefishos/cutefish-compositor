@@ -7,6 +7,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "base/geometry.h"
@@ -97,6 +98,9 @@ private:
     PowerActions *m_powerActions;
     std::unique_ptr<PowerDialog> m_powerDialog;
     std::array<Open, 5> m_open;
+    // The look's radii the open panels were made with.
+    std::optional<double> m_panelRadius;
+    std::optional<double> m_centerRadius;
     Audio m_audio;
     Network m_network;
     Bluetooth m_bluetooth;

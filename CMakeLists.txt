@@ -910,6 +910,7 @@ add_library(cutefish-shell STATIC
     src/shell/shell_drag.cpp src/shell/shell_drag.h
     src/shell/shell_host.cpp src/shell/shell_host.h
     src/shell/shell_input.cpp src/shell/shell_input.h
+    src/shell/shell_style.cpp src/shell/shell_style.h
     src/shell/shell_text_input.cpp src/shell/shell_text_input.h
     src/shell/shell_window.cpp src/shell/shell_window.h
     src/shell/window_renderer.cpp src/shell/window_renderer.h)
