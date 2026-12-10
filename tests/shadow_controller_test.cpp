@@ -201,6 +201,15 @@ TEST_F(ShadowControllerTest, DockShadowFollowsPanelGlass)
     EXPECT_EQ(shadow->elevation(), ShadowElevation::None);
 }
 
+TEST_F(ShadowControllerTest, TheOsdHasItsOwnShadow)
+{
+    ShellSurface *shell = makeToplevel({296, 64}, false);
+    Window *window = shell->window();
+    window->setRole(WindowRole::Osd);
+    controller->handlePossibleShadowVisibilityChange(window);
+    EXPECT_EQ(elevationOf(window), ShadowElevation::Osd);
+}
+
 TEST_F(ShadowControllerTest, DockGlassPastTheSurfaceIsCutSquareThere)
 {
     ShellSurface *shell = makeToplevel({800, 86}, false);

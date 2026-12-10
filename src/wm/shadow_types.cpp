@@ -19,6 +19,8 @@ const char *toString(ShadowElevation elevation)
         return "dock";
     case ShadowElevation::Popup:
         return "popup";
+    case ShadowElevation::Osd:
+        return "osd";
     case ShadowElevation::MenuOrTooltip:
         return "menu";
     case ShadowElevation::Inactive:

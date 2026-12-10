@@ -66,6 +66,8 @@ struct Metrics {
             return lobes(10, 4, 3, 0.25f, 0.0f);
         case wm::ShadowElevation::Popup:
             return lobes(8, 4, 3, 0.7f);
+        case wm::ShadowElevation::Osd:
+            return lobes(8, 4, 3, 0.7f);
         case wm::ShadowElevation::MenuOrTooltip:
             return lobes(14, 6, 8, 0.85f);
         case wm::ShadowElevation::Inactive:

@@ -14,6 +14,7 @@ namespace cutefish::wm {
 enum class ShadowElevation {
     None,
     Popup,
+    Osd,
     Dock,
     MenuOrTooltip,
     Inactive,

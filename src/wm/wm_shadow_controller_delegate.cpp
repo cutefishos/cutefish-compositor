@@ -59,8 +59,9 @@ ShadowElevation WmShadowControllerDelegate::elevationForWindow(const Window *win
         return ShadowElevation::MenuOrTooltip;
     if (window->role() == WindowRole::Dock)
         return ShadowElevation::Dock;
-    if (window->role() == WindowRole::Notification || window->role() == WindowRole::Osd
-        || window->role() == WindowRole::Picker)
+    if (window->role() == WindowRole::Osd)
+        return ShadowElevation::Osd;
+    if (window->role() == WindowRole::Notification || window->role() == WindowRole::Picker)
         return ShadowElevation::Popup;
     if (window->isDragged())
         return ShadowElevation::Active;
