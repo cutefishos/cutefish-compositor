@@ -31,6 +31,7 @@
 #include "shell/osd/level_track.h"
 #include "shell/shell.h"
 #include "shell/shell_data.h"
+#include "shell/shell_style.h"
 #include "shell/shell_window.h"
 #include "shell/menubar/menu_bar.h"
 #include "shell/menubar/menu_bar_window.h"
@@ -225,6 +226,13 @@ protected:
     }
 
     void frame() { compositor.updateTextures(renderer); }
+
+    void restyle(const ShellStyle &style)
+    {
+        shell::setShellStyle(style);
+        shell->styleChanged();
+        frame();
+    }
 
     // One frame every 16 ms for `duration`.
     void frames(std::chrono::milliseconds duration)
@@ -784,4 +792,79 @@ TEST_F(ControlCenterTest, TheBarsItemsOpenEveryPanel)
     }
     menuBar->removePanels(center);
     menuBar->setIndicators(nullptr);
+}
+
+TEST_F(ControlCenterTest, TheControlCenterAndTheBarsPanelsTakeTheirOwnStyles)
+{
+    ShellStyle style;
+    style.controlCenter.radius = 22;
+    style.controlCenter.material.saturation = 1.6;
+    style.menubarPanel.radius = 12;
+    style.menubarPanel.material.blur = 3;
+    restyle(style);
+
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    const compositor::Surface *centre = center->popupWindow(Panel::ControlCenter)->surface();
+    EXPECT_EQ(22, centre->backgroundBlurRadius());
+    EXPECT_FLOAT_EQ(shell::glassFixed(1.6), centre->glass().saturation);
+    EXPECT_FLOAT_EQ(shell::glassFixed(6), centre->glass().blurSigma);
+    center->closePanels();
+    test::runFor(std::chrono::milliseconds(5));
+
+    center->openPanel(Panel::Network, bar.get(), item(293));
+    frame();
+    const compositor::Surface *network = center->popupWindow(Panel::Network)->surface();
+    EXPECT_EQ(12, network->backgroundBlurRadius());
+    EXPECT_FLOAT_EQ(shell::glassFixed(3), network->glass().blurSigma);
+    EXPECT_FLOAT_EQ(shell::glassFixed(1.2), network->glass().saturation);
+    // The rows keep one gap to the panel's corner.
+    EXPECT_EQ(12 - shell::status_panel::kBackgroundMargin, center->statusPanel(Panel::Network)->rowRadius());
+}
+
+TEST_F(ControlCenterTest, WithoutAStyleThePanelsKeepTheirCorners)
+{
+    center->openPanel(Panel::Network, bar.get(), item(293));
+    frame();
+    EXPECT_EQ(16, center->popupWindow(Panel::Network)->surface()->backgroundBlurRadius());
+    EXPECT_EQ(shell::status_panel::kBackgroundRadius, center->statusPanel(Panel::Network)->rowRadius());
+}
+
+TEST_F(ControlCenterTest, ADetailPageTakesTheControlCentersCorner)
+{
+    ShellStyle style;
+    style.controlCenter.radius = 24;
+    style.menubarPanel.radius = 10;
+    restyle(style);
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    clickView(Panel::ControlCenter, center->controlCenterView()->wirelessCard());
+    test::runFor(std::chrono::milliseconds(5));
+    shell::StatusPanelView *page = center->controlCenterPager()->detailPage();
+    ASSERT_NE(nullptr, page);
+    EXPECT_EQ(24 - shell::status_panel::kBackgroundMargin, page->rowRadius());
+}
+
+TEST_F(ControlCenterTest, AMaterialChangeRestylesTheOpenPanelsAndACornerChangeClosesThem)
+{
+    center->openPanel(Panel::Network, bar.get(), item(293));
+    frame();
+    const compositor::Surface *network = center->popupWindow(Panel::Network)->surface();
+    const render::GlassParams builtIn = network->glass();
+
+    ShellStyle style;
+    style.menubarPanel.material.blur = 2;
+    restyle(style);
+    ASSERT_TRUE(center->isOpen(Panel::Network));
+    EXPECT_FLOAT_EQ(shell::glassFixed(2), network->glass().blurSigma);
+    restyle({});
+    EXPECT_EQ(builtIn, network->glass());
+
+    style.menubarPanel.radius = 20;
+    restyle(style);
+    test::runFor(std::chrono::milliseconds(5));
+    EXPECT_FALSE(center->isOpen(Panel::Network));
+    center->openPanel(Panel::Network, bar.get(), item(293));
+    frame();
+    EXPECT_EQ(20, center->popupWindow(Panel::Network)->surface()->backgroundBlurRadius());
 }

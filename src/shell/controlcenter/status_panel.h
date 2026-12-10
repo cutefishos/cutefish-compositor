@@ -118,6 +118,10 @@ public:
     virtual void opened() {}
     virtual void retranslate() = 0;
 
+    // Its rows' backgrounds, one gap inside whatever holds the panel.
+    void setRowRadius(double radius);
+    double rowRadius() const { return m_rowRadius; }
+
     ui::View *settingsLink() const;
     // In the panel's coordinates.
     double footerLineY() const;
@@ -165,6 +169,7 @@ private:
     ui::View *m_accessory = nullptr;
     SettingsLink *m_link;
     std::string m_settingsPage;
+    double m_rowRadius = status_panel::kBackgroundRadius;
     double m_maximumHeight = 0;
     double m_shownBottom = 0;
     double m_tweenFrom = 0;

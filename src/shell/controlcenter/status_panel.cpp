@@ -45,6 +45,15 @@ double status_panel::windowScale(const ui::View *view)
     return window && window->scale() > 0 ? window->scale() : 1;
 }
 
+static double panelRowRadius(const ui::View *view)
+{
+    for (const ui::View *ancestor = view; ancestor; ancestor = ancestor->parent()) {
+        if (const auto *panel = dynamic_cast<const StatusPanelView *>(ancestor))
+            return panel->rowRadius();
+    }
+    return kBackgroundRadius;
+}
+
 static bool insideRect(const ui::RectF &rect, const ui::PointF &point)
 {
     return point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height;
@@ -222,7 +231,7 @@ void PanelRow::paint(ui::Painter &painter)
     const bool enabled = m_rowEnabled && isEnabled();
     const ui::Color background = rowColor(enabled && m_pressed, enabled && isHovered());
     if (background.a > 0)
-        painter.fillRoundedRect(localRect(), kBackgroundRadius, background);
+        painter.fillRoundedRect(localRect(), panelRowRadius(this), background);
     const ui::Color surface = panel::statusSurfaceColor();
     const ui::Color badge = m_active ? ui::Theme::current().highlight
                                      : panel::on(surface, panel::isDark(surface) ? 0.16 : 0.12);
@@ -290,7 +299,7 @@ protected:
     {
         const ui::Color background = rowColor(m_pressed, isHovered());
         if (background.a > 0)
-            painter.fillRoundedRect(localRect(), kBackgroundRadius, background);
+            painter.fillRoundedRect(localRect(), panelRowRadius(this), background);
     }
 
     void hoverChanged() override { requestPaint(); }
@@ -359,6 +368,14 @@ void StatusPanelView::setTitles(std::string title, std::string settingsText)
     m_title->setText(std::move(title));
     m_link->setText(std::move(settingsText));
     requestLayout();
+}
+
+void StatusPanelView::setRowRadius(double radius)
+{
+    if (radius == m_rowRadius)
+        return;
+    m_rowRadius = radius;
+    requestPaint();
 }
 
 void StatusPanelView::setTitleDetail(std::string detail)

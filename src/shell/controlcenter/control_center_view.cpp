@@ -13,6 +13,7 @@
 #include "shell/controlcenter/panel_style.h"
 #include "shell/controlcenter/status_panel.h"
 #include "shell/controlcenter/tiles.h"
+#include "shell/shell_style.h"
 #include "ui/animation.h"
 #include "ui/theme.h"
 #include "ui/window.h"
@@ -295,7 +296,7 @@ void ControlCenterPager::slideTo(double target)
     m_main->setLayered(true);
     m_detail->setLayered(true);
     setClipsChildren(true);
-    setChildClipRadius(panel::kPanelRadius);
+    setChildClipRadius(componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius));
     m_tween->start();
 }
 

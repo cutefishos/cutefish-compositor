@@ -4,9 +4,11 @@
 
 #include "shell/controlcenter/panel_style.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "shell/shell_data.h"
+#include "shell/shell_style.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
 
@@ -100,9 +102,12 @@ ui::RectF parityPlate(const ui::RectF &slot, double glyph, double scale)
 
 void paintTile(ui::Painter &painter, const ui::RectF &rect)
 {
-    painter.drawOuterShadow(rect, kTileRadius, ui::themeCorners(), kTileShadowSigma,
+    // One gap from the Control Center's corner, whatever radius the look gives it.
+    const double radius =
+            std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
+    painter.drawOuterShadow(rect, radius, ui::themeCorners(), kTileShadowSigma,
                             dark() ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
-    painter.fillRoundedRect(rect, kTileRadius, tileColor(), ui::themeCorners());
+    painter.fillRoundedRect(rect, radius, tileColor(), ui::themeCorners());
 }
 
 std::string artwork(std::string_view name, bool white)
