@@ -12,6 +12,15 @@
 
 namespace cutefish::render {
 
+// What the lit part of the rim shows.
+enum class GlassRim {
+    // A bright line along the top edge, dimmer along the bottom.
+    Line,
+    // The top and bottom edges mirror what lies past the far edge, across the
+    // glass.
+    Reflection,
+};
+
 // Lengths are logical pixels and angles degrees; the defaults are the shell
 // panel material.
 struct GlassParams {
@@ -41,6 +50,7 @@ struct GlassParams {
     float saturation = 1.0f;
     // When set it replaces the window outline.
     float rim = 0.0f;
+    GlassRim rimStyle = GlassRim::Line;
     float tintRed = 1.0f;
     float tintGreen = 1.0f;
     float tintBlue = 1.0f;
@@ -99,7 +109,8 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.shininess == b.shininess && a.sheen == b.sheen
             && a.ambientOcclusion == b.ambientOcclusion
             && a.ambientOcclusionRadius == b.ambientOcclusionRadius
-            && a.saturation == b.saturation && a.rim == b.rim && a.tintRed == b.tintRed
+            && a.saturation == b.saturation && a.rim == b.rim && a.rimStyle == b.rimStyle
+            && a.tintRed == b.tintRed
             && a.tintGreen == b.tintGreen && a.tintBlue == b.tintBlue && a.tintAlpha == b.tintAlpha
             && a.opacity == b.opacity && a.plainSigma == b.plainSigma && a.fillMode == b.fillMode
             && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop

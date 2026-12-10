@@ -542,6 +542,8 @@ render::GlassParams DockWindow::glass() const
     glass.chroma = glassFixed(material.chroma.value_or(0));
     glass.saturation = glassFixed(ramp(material.saturation, {1.4, 1.3, 1.0}));
     glass.rim = glassFixed(material.rim.value_or(1.0));
+    if (material.rimStyle)
+        glass.rimStyle = glassRim(*material.rimStyle);
     if (material.bevel) {
         // The built-in lens keeps its depth a seventh past its bevel.
         glass.bevel = glassFixed(*material.bevel);

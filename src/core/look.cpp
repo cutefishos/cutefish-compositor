@@ -70,6 +70,18 @@ std::optional<TintRamp> tintRamp(const Value &value, Range range)
     return TintRamp {(*ends)[0], (*ends)[1], (*ends)[2]};
 }
 
+std::optional<RimStyle> rimStyle(const Value &value)
+{
+    if (!value.isString())
+        return std::nullopt;
+    const std::string name = value.toString();
+    if (name == "line")
+        return RimStyle::Line;
+    if (name == "reflection")
+        return RimStyle::Reflection;
+    return std::nullopt;
+}
+
 std::optional<int> hexDigit(char c)
 {
     if (c >= '0' && c <= '9')
@@ -134,6 +146,7 @@ DockMaterial dockMaterial(const Value &role)
     material.chroma = number(role["chroma"], kChroma);
     material.saturation = tintRamp(role["saturation"], kSaturation);
     material.rim = number(role["rim"], kRim);
+    material.rimStyle = rimStyle(role["rim_style"]);
     material.bevel = number(role["bevel"], kBevel);
     material.depth = number(role["depth"], kDepth);
     material.profile = number(role["profile"], kProfile);
@@ -150,6 +163,7 @@ GlassMaterial componentMaterial(const Value &role)
     material.chroma = number(role["chroma"], kChroma);
     material.saturation = number(role["saturation"], kSaturation);
     material.rim = number(role["rim"], kRim);
+    material.rimStyle = rimStyle(role["rim_style"]);
     material.bevel = number(role["bevel"], kBevel);
     material.depth = number(role["depth"], kDepth);
     material.profile = number(role["profile"], kProfile);

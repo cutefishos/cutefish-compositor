@@ -399,6 +399,24 @@ TEST(Damage, BackdropReachFollowsGlassSigma)
     EXPECT_LT(lightReach.read, 25);
 }
 
+TEST(Damage, AReflectingRimShowsAChangeAcrossTheGlass)
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.displacement = 0;
+    glass.chroma = 0;
+    glass.rim = 1;
+    const auto line = render::backdropReach(glass, 1);
+    glass.rimStyle = render::GlassRim::Reflection;
+    const auto reflection = render::backdropReach(glass, 1);
+    EXPECT_GE(reflection.shown, render::kRimReflectionReach);
+    EXPECT_EQ(line.shown + render::kRimReflectionReach, reflection.shown);
+    EXPECT_EQ(line.read, reflection.read);
+    // Unlit, it reflects nothing.
+    glass.rim = 0;
+    EXPECT_EQ(line.shown, render::backdropReach(glass, 1).shown);
+}
+
 TEST(Damage, PartialSurfaceBlurSamplesOnlyItsBlurRect)
 {
     scene::Node root;

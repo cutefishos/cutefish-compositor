@@ -52,6 +52,7 @@ void expectSameGlass(const render::GlassParams &expected, const render::GlassPar
     EXPECT_NEAR(expected.chroma, actual.chroma, kStep);
     EXPECT_NEAR(expected.saturation, actual.saturation, kStep);
     EXPECT_NEAR(expected.rim, actual.rim, kStep);
+    EXPECT_EQ(expected.rimStyle, actual.rimStyle);
     EXPECT_NEAR(expected.tintRed, actual.tintRed, kStep);
     EXPECT_NEAR(expected.tintGreen, actual.tintGreen, kStep);
     EXPECT_NEAR(expected.tintBlue, actual.tintBlue, kStep);
@@ -74,9 +75,9 @@ TEST_F(ShellStyleTest, ThePopupsClassicValuesChangeNoGlass)
 {
     const ShellStyle classic = read(R"({
         "dock_tooltip": {"material": {"blur": 6, "refraction": 20, "chroma": 0.03, "saturation": 1.2, "rim": 0,
-                                      "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [1, 1, 1, 0.6], "tint_dark": [0.17, 0.17, 0.19, 0.6]}},
+                                      "rim_style": "line", "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [1, 1, 1, 0.6], "tint_dark": [0.17, 0.17, 0.19, 0.6]}},
         "osd": {"material": {"blur": 6, "refraction": 20, "chroma": 0.03, "saturation": 1.2, "rim": 0,
-                             "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [0.9, 0.9, 0.92, 0.72], "tint_dark": [0.1, 0.1, 0.11, 0.75]}}
+                             "rim_style": "line", "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [0.9, 0.9, 0.92, 0.72], "tint_dark": [0.1, 0.1, 0.11, 0.75]}}
     })");
     shell::setShellStyle(classic);
     expectSameGlass(shell::popupGlass(1, 1, 1, 0.6),
@@ -136,6 +137,26 @@ TEST_F(ShellStyleTest, TheLipsDepthAndProfileReachItsComponentsGlass)
     const render::GlassParams panel = shell::componentGlass(ShellComponent::MenubarPanel, bubble, false);
     EXPECT_FLOAT_EQ(shell::glassFixed(24), panel.depth);
     EXPECT_FLOAT_EQ(shell::glassFixed(4), panel.profile);
+}
+
+TEST_F(ShellStyleTest, TheRimStyleReachesItsComponentsGlass)
+{
+    const render::GlassParams bubble = shell::popupGlass(1, 1, 1, 0.6);
+    ASSERT_EQ(render::GlassRim::Line, bubble.rimStyle);
+    shell::setShellStyle(read(R"({"controlcenter": {"material": {"rim": 1, "rim_style": "reflection"}},
+                                   "osd": {"material": {"rim": 1, "rim_style": "line"}},
+                                   "menubar_panel": {"material": {"rim": 1, "rim_style": "mirror"}}})"));
+    EXPECT_EQ(render::GlassRim::Reflection,
+              shell::componentGlass(ShellComponent::ControlCenter, bubble, false).rimStyle);
+    EXPECT_EQ(render::GlassRim::Line, shell::componentGlass(ShellComponent::Osd, bubble, false).rimStyle);
+    EXPECT_EQ(render::GlassRim::Line, shell::componentGlass(ShellComponent::MenubarPanel, bubble, false).rimStyle);
+    EXPECT_EQ(render::GlassRim::Line, shell::componentGlass(ShellComponent::DockTooltip, bubble, false).rimStyle);
+    // A built-in reflection stays where the look names no style.
+    render::GlassParams reflecting = bubble;
+    reflecting.rimStyle = render::GlassRim::Reflection;
+    EXPECT_EQ(render::GlassRim::Reflection,
+              shell::componentGlass(ShellComponent::MenubarPanel, reflecting, false).rimStyle);
+    EXPECT_EQ(render::GlassRim::Line, shell::componentGlass(ShellComponent::Osd, reflecting, false).rimStyle);
 }
 
 TEST_F(ShellStyleTest, ReduceTransparencyWinsOverThePack)

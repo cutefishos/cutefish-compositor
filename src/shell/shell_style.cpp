@@ -68,6 +68,8 @@ render::GlassParams componentGlass(ShellComponent component, const render::Glass
         glass.saturation = glassFixed(*material.saturation);
     if (material.rim)
         glass.rim = glassFixed(*material.rim);
+    if (material.rimStyle)
+        glass.rimStyle = glassRim(*material.rimStyle);
     if (material.bevel) {
         // The built-in lens keeps its depth a seventh past its bevel.
         glass.bevel = glassFixed(*material.bevel);
@@ -84,6 +86,11 @@ render::GlassParams componentGlass(ShellComponent component, const render::Glass
         glass.tintAlpha = colorComponent(tint->alpha);
     }
     return glass;
+}
+
+render::GlassRim glassRim(RimStyle style)
+{
+    return style == RimStyle::Reflection ? render::GlassRim::Reflection : render::GlassRim::Line;
 }
 
 double componentRadius(ShellComponent component, double builtIn)
