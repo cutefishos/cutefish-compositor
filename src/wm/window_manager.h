@@ -23,6 +23,7 @@
 #include "decoration/window_visual_style.h"
 #include "display/display_types.h"
 #include "input/event_sink.h"
+#include "scene/animation_types.h"
 #include "wm/activation.h"
 #include "wm/placement.h"
 #include "wm/stacking.h"
@@ -254,6 +255,13 @@ public:
     void setDeskOverlays(std::vector<scene::Node *> overlays);
 
     void setDockTransitionsAbovePanels(bool above);
+    bool dockTransitionsAbovePanels() const { return m_dockTransitionsAbovePanels; }
+
+    scene::MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
+    void setMinimizeEffect(scene::MinimizeEffect effect) { m_minimizeEffect = effect; }
+
+    scene::MinimizeEdge minimizeEdge() const { return m_minimizeEdge; }
+    void setMinimizeEdge(scene::MinimizeEdge edge) { m_minimizeEdge = edge; }
 
     void pushPopupGrab(ShellSurface *popup);
     void removePopupGrab(ShellSurface *popup);
@@ -402,6 +410,8 @@ private:
     std::unique_ptr<StatusItems> m_statusItems;
     std::vector<scene::Node *> m_deskOverlays;
     bool m_dockTransitionsAbovePanels = true;
+    scene::MinimizeEffect m_minimizeEffect = scene::MinimizeEffect::Scale;
+    scene::MinimizeEdge m_minimizeEdge = scene::MinimizeEdge::Bottom;
     std::unique_ptr<ToplevelEventHandler> m_eventHandler;
     Placement m_placement;
     WindowModalityController m_modality;

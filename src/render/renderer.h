@@ -267,6 +267,28 @@ public:
             drawTextureMapped(texture, rect.target.toEnclosingRect(), alpha, rect.mapping);
     }
 
+    struct MeshVertex {
+        base::PointF position; // logical coordinates
+        base::PointF texCoord; // normalized [0, 1] inside texture (top-left origin)
+    };
+
+    // Draws an indexed triangle list (`indices.size()` a multiple of 3) sampling `texture`.
+    virtual void drawTextureMesh(Texture *texture, const std::vector<MeshVertex> &vertices,
+                                 const std::vector<uint16_t> &indices, float alpha = 1.0f)
+    {
+        if (!texture || vertices.empty() || indices.size() < 3)
+            return;
+        double minX = vertices[0].position.x(), maxX = minX;
+        double minY = vertices[0].position.y(), maxY = minY;
+        for (size_t i = 1; i < vertices.size(); ++i) {
+            minX = std::min(minX, vertices[i].position.x());
+            maxX = std::max(maxX, vertices[i].position.x());
+            minY = std::min(minY, vertices[i].position.y());
+            maxY = std::max(maxY, vertices[i].position.y());
+        }
+        drawTextureF(texture, base::RectF::fromEdges(minX, minY, maxX, maxY), alpha);
+    }
+
     // A non-empty `shape`, in the coordinates of `bounds`, masks the blur
     // instead of the rounded rectangle.
     virtual void drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,

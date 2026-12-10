@@ -27,37 +27,70 @@ void EglRenderer::quadFor(const base::RectF &rect, float *vertices) const
     quadFor({rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()}, vertices);
 }
 
+base::PointF EglRenderer::logicalToNdc(const base::PointF &local, double invWidth,
+                                       double invHeight) const
+{
+    base::PointF normalized(local.x() * invWidth, local.y() * invHeight);
+    switch (outputContext().transform) {
+    case 1:
+        normalized = {normalized.y(), 1.0 - normalized.x()};
+        break;
+    case 2:
+        normalized = {1.0 - normalized.x(), 1.0 - normalized.y()};
+        break;
+    case 3:
+        normalized = {1.0 - normalized.y(), normalized.x()};
+        break;
+    default:
+        break;
+    }
+    return base::PointF(normalized.x() * 2.0 - 1.0, 1.0 - normalized.y() * 2.0);
+}
+
+bool EglRenderer::prepareTextureProgram(const GlTexture &glTexture, float shaderAlpha,
+                                        bool hasAlpha)
+{
+    const bool external = glTexture.target() == GL_TEXTURE_EXTERNAL_OES;
+    if (external && !m_externalProgram)
+        return false;
+    const GlProgram &program = external ? m_externalProgram : m_textureProgram;
+    TextureUniforms &uniforms = external ? m_externalUniforms : m_textureUniforms;
+    glUseProgram(program);
+    applyRoundedClip(program);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(glTexture.target(), glTexture.name());
+    if (shaderAlpha != uniforms.lastAlpha) {
+        glUniform1f(uniforms.alpha, shaderAlpha);
+        uniforms.lastAlpha = shaderAlpha;
+    }
+    const float swizzle = !external && pixelFormatIsBgr(glTexture.format()) ? 1.0f : 0.0f;
+    if (!external && swizzle != uniforms.lastSwizzle) {
+        glUniform1f(uniforms.swizzle, swizzle);
+        uniforms.lastSwizzle = swizzle;
+    }
+    if (float(hasAlpha) != uniforms.lastHasAlpha) {
+        glUniform1f(uniforms.hasAlpha, hasAlpha ? 1.0f : 0.0f);
+        uniforms.lastHasAlpha = float(hasAlpha);
+    }
+    return true;
+}
+
 void EglRenderer::quadFor(const std::array<base::PointF, 4> &corners, float *vertices) const
 {
     const bool quarterTurn = outputContext().transform == 1 || outputContext().transform == 3;
-    const float width =
+    const double width =
             (quarterTurn ? m_pass.viewport().height() : m_pass.viewport().width()) / rasterScale();
-    const float height =
+    const double height =
             (quarterTurn ? m_pass.viewport().width() : m_pass.viewport().height()) / rasterScale();
-    if (width <= 0.0f || height <= 0.0f)
+    if (width <= 0.0 || height <= 0.0)
         return;
 
-    const auto map = [&](const base::PointF &point) {
-        base::PointF normalized(point.x() / width, point.y() / height);
-        switch (outputContext().transform) {
-        case 1:
-            normalized = {normalized.y(), 1.0 - normalized.x()};
-            break;
-        case 2:
-            normalized = {1.0 - normalized.x(), 1.0 - normalized.y()};
-            break;
-        case 3:
-            normalized = {1.0 - normalized.y(), normalized.x()};
-            break;
-        default:
-            break;
-        }
-        return base::PointF(normalized.x() * 2.0 - 1.0, 1.0 - normalized.y() * 2.0);
-    };
+    const double invWidth = 1.0 / width;
+    const double invHeight = 1.0 / height;
     for (int index = 0; index < 4; ++index) {
-        const base::PointF point = map(corners[index]);
-        vertices[index * 2] = point.x();
-        vertices[index * 2 + 1] = point.y();
+        const base::PointF point = logicalToNdc(corners[index], invWidth, invHeight);
+        vertices[index * 2] = float(point.x());
+        vertices[index * 2 + 1] = float(point.y());
     }
 }
 
@@ -358,6 +391,79 @@ void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<Map
         drawTextureQuads(glTexture, quads, count, alpha);
 }
 
+void EglRenderer::drawTextureMesh(Texture *texture, const std::vector<MeshVertex> &vertices,
+                                  const std::vector<uint16_t> &indices, float alpha)
+{
+    auto *glTexture = dynamic_cast<GlTexture *>(texture);
+    if (!m_current || !glTexture || vertices.empty() || indices.size() < 3)
+        return;
+    const bool external = glTexture->target() == GL_TEXTURE_EXTERNAL_OES;
+    if (external && !m_externalProgram)
+        return;
+
+    const bool quarterTurn = outputContext().transform == 1 || outputContext().transform == 3;
+    const double width =
+            (quarterTurn ? m_pass.viewport().height() : m_pass.viewport().width()) / rasterScale();
+    const double height =
+            (quarterTurn ? m_pass.viewport().width() : m_pass.viewport().height()) / rasterScale();
+    if (width <= 0.0 || height <= 0.0)
+        return;
+
+    const size_t vertexCount = vertices.size();
+    const size_t indexCount = (indices.size() / 3) * 3;
+    if (std::any_of(indices.data(), indices.data() + indexCount,
+                    [vertexCount](uint16_t index) { return index >= vertexCount; }))
+        return;
+    m_meshPositions.resize(vertexCount * 2);
+    m_meshTexCoords.resize(vertexCount * 2);
+
+    const bool hasContentPixels = !glTexture->contentPixels.isEmpty()
+            && glTexture->size().width() > 0 && glTexture->size().height() > 0;
+    const double cx = hasContentPixels ? glTexture->contentPixels.x() / glTexture->size().width() : 0.0;
+    const double cy = hasContentPixels ? glTexture->contentPixels.y() / glTexture->size().height() : 0.0;
+    const double cw = hasContentPixels ? glTexture->contentPixels.width() / glTexture->size().width() : 1.0;
+    const double ch = hasContentPixels ? glTexture->contentPixels.height() / glTexture->size().height() : 1.0;
+    const double invWidth = 1.0 / width;
+    const double invHeight = 1.0 / height;
+    const base::PointF passOffset = m_pass.offset();
+    const bool inverted = glTexture->inverted;
+
+    for (size_t i = 0; i < vertexCount; ++i) {
+        const base::PointF ndc = logicalToNdc(vertices[i].position - passOffset, invWidth, invHeight);
+        m_meshPositions[i * 2] = float(ndc.x());
+        m_meshPositions[i * 2 + 1] = float(ndc.y());
+
+        const double u = cx + vertices[i].texCoord.x() * cw;
+        const double v = cy + vertices[i].texCoord.y() * ch;
+        m_meshTexCoords[i * 2] = float(u);
+        m_meshTexCoords[i * 2 + 1] = float(inverted ? 1.0 - v : v);
+    }
+
+    const bool hasAlpha = pixelFormatHasAlpha(glTexture->format()) && !glTexture->contentOpaque;
+    if (!prepareTextureProgram(*glTexture, alpha, hasAlpha))
+        return;
+
+    const GLuint positionAttr = GlProgram::kPositionAttribute;
+    const GLuint coordAttr = GlProgram::kTexCoordAttribute;
+    glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, m_meshPositions.data());
+    glEnableVertexAttribArray(positionAttr);
+    glVertexAttribPointer(coordAttr, 2, GL_FLOAT, GL_FALSE, 0, m_meshTexCoords.data());
+    glEnableVertexAttribArray(coordAttr);
+
+    if (m_pass.blendMode() == GlRenderPass::BlendMode::Copy) {
+        glDisable(GL_BLEND);
+    } else {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    glDrawElements(GL_TRIANGLES, GLsizei(indexCount), GL_UNSIGNED_SHORT, indices.data());
+    glDisable(GL_BLEND);
+
+    glDisableVertexAttribArray(positionAttr);
+    glDisableVertexAttribArray(coordAttr);
+    glBindTexture(glTexture->target(), 0);
+}
+
 void EglRenderer::alignTextureDraw(const Texture *texture, const base::RectF &target,
                                    const base::AffineTransform &mapping, base::RectF &aligned,
                                    base::AffineTransform &texelMapping) const
@@ -463,12 +569,6 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
         }
     }
 
-    const GlProgram &program = external ? m_externalProgram : m_textureProgram;
-    TextureUniforms &uniforms = external ? m_externalUniforms : m_textureUniforms;
-    glUseProgram(program);
-    applyRoundedClip(program);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(glTexture->target(), glTexture->name());
     const bool hasAlpha = pixelFormatHasAlpha(glTexture->format()) && !glTexture->contentOpaque;
     // An XRGB buffer drawn whole shades to alpha 1; blending it only costs a read.
     const bool opaque = !hasAlpha && (alpha >= 1 || overwriteOpaque)
@@ -478,19 +578,8 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
     const bool darkened =
             opaque && alpha < 1 && m_pass.blendMode() != GlRenderPass::BlendMode::Copy;
     const float shaderAlpha = darkened ? 1.0f : alpha;
-    if (shaderAlpha != uniforms.lastAlpha) {
-        glUniform1f(uniforms.alpha, shaderAlpha);
-        uniforms.lastAlpha = shaderAlpha;
-    }
-    const float swizzle = !external && pixelFormatIsBgr(glTexture->format()) ? 1.0f : 0.0f;
-    if (!external && swizzle != uniforms.lastSwizzle) {
-        glUniform1f(uniforms.swizzle, swizzle);
-        uniforms.lastSwizzle = swizzle;
-    }
-    if (float(hasAlpha) != uniforms.lastHasAlpha) {
-        glUniform1f(uniforms.hasAlpha, hasAlpha ? 1.0f : 0.0f);
-        uniforms.lastHasAlpha = float(hasAlpha);
-    }
+    if (!prepareTextureProgram(*glTexture, shaderAlpha, hasAlpha))
+        return;
 
     const GLuint positionAttr = GlProgram::kPositionAttribute;
     const GLuint coordAttr = GlProgram::kTexCoordAttribute;
