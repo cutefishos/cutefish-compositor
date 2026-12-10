@@ -16,6 +16,7 @@
 #include "input/drag.h"
 #include "input/seat.h"
 #include "shell/common/file_thread.h"
+#include "shell/common/task_windows.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
@@ -102,14 +103,23 @@ void DockWindow::iconClicked(DockIcon *icon, int button)
 {
     switch (icon->kind()) {
     case DockIcon::Kind::Application:
-        if (button == int(ui::MouseButton::Left))
+        if (button == int(ui::MouseButton::Left)) {
+            for (const DockModel::WindowInfo &win : m_dock->applications().windows(icon->key())) {
+                if (const TaskWindow *tw = m_shell->taskWindows().window(win.id);
+                    tw && tw->minimized) {
+                    syncMinimizeTarget(win.id);
+                }
+            }
             m_dock->applications().clicked(icon->key());
-        else if (button == int(ui::MouseButton::Middle))
+        } else if (button == int(ui::MouseButton::Middle)) {
             m_dock->applications().openNewInstance(icon->key());
+        }
         break;
     case DockIcon::Kind::Minimized:
-        if (button == int(ui::MouseButton::Left))
+        if (button == int(ui::MouseButton::Left)) {
+            syncMinimizeTarget(icon->windowId());
             m_dock->minimizedWindows().restore(icon->windowId());
+        }
         break;
     case DockIcon::Kind::Trash:
         if (button == int(ui::MouseButton::Left)) {
@@ -142,7 +152,13 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
         const auto windows = model.windows(id);
         for (const DockModel::WindowInfo &window : windows) {
             const size_t index = menu->addItem(window.title.empty() ? item.visibleName : window.title,
-                                               [&model, id = window.id] { model.activateWindow(id); });
+                                               [this, &model, id = window.id] {
+                                                   if (const TaskWindow *tw = m_shell->taskWindows().window(id);
+                                                       tw && tw->minimized) {
+                                                       syncMinimizeTarget(id);
+                                                   }
+                                                   model.activateWindow(id);
+                                               });
             menu->setItemChecked(index, window.active);
             menu->setItemMaximumWidth(index, 320);
         }
@@ -165,7 +181,10 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
     case DockIcon::Kind::Minimized: {
         const uint64_t window = icon->windowId();
         MinimizedWindows &minimized = m_dock->minimizedWindows();
-        menu->addItem(tr("Restore"), [&minimized, window] { minimized.restore(window); });
+        menu->addItem(tr("Restore"), [this, &minimized, window] {
+            syncMinimizeTarget(window);
+            minimized.restore(window);
+        });
         menu->addItem(tr("Close"), [&minimized, window] { minimized.close(window); });
         break;
     }

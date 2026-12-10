@@ -105,6 +105,7 @@ public:
     void setMinimizedSnapshot(const ui::Bitmap &snapshot);
 
     void beginMinimizeHandoff();
+    void finishMinimizeWithoutHandoff();
     void endMinimizeHandoff();
 
     static constexpr int kMinimizeHandoffTimeoutMs = 250;

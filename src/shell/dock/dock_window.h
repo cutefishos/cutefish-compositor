@@ -155,6 +155,8 @@ private:
     void updateInputRegion();
     void updateStrut();
     void updateGlass();
+    void updateMinimizeTargetFor(uint64_t id, const base::Rect &next, bool useLiveMagnified);
+    void syncMinimizeTarget(uint64_t id);
     void updateMinimizeTargets();
     void handOffLanded();
     double pixelRatio() const;
@@ -266,6 +268,8 @@ private:
 
     std::vector<uint64_t> m_landed;
     std::map<uint64_t, base::Rect> m_sentTargets;
+    std::set<uint64_t> m_knownMinimized;
+    std::set<uint64_t> m_activeMinimizes;
     base::Timer m_strutSettle;
     std::vector<base::Subscription> m_subscriptions;
 };

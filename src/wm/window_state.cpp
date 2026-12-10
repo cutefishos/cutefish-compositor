@@ -163,16 +163,22 @@ void WindowState::enterState(WindowStateType next)
             target = base::Rect(centerPixel(output).x(), output.bottom() - 1, 1, 1);
         }
         const bool dock = next == WindowStateType::Minimized || previous == WindowStateType::Minimized;
+        const bool holdForDock =
+                next == WindowStateType::Minimized && m_window->manager()->dockTransitionsAbovePanels();
         const base::WeakPtr<WindowManager> manager = weakManager(m_window);
         const uint64_t id = m_window->id();
-        animation->setHoldAtEnd(next == WindowStateType::Minimized);
+        animation->setHoldAtEnd(holdForDock);
         if (next == WindowStateType::Minimized) {
-            animation->setFinishedCallback([manager, id] {
+            animation->setFinishedCallback([manager, id, holdForDock] {
                 if (!manager)
                     return;
-                manager->runLater(std::chrono::milliseconds(0), [manager, id] {
-                    if (Window *window = manager->windowById(id))
-                        window->beginMinimizeHandoff();
+                manager->runLater(std::chrono::milliseconds(0), [manager, id, holdForDock] {
+                    if (Window *window = manager->windowById(id)) {
+                        if (holdForDock)
+                            window->beginMinimizeHandoff();
+                        else
+                            window->finishMinimizeWithoutHandoff();
+                    }
                 });
             });
         } else if (dock) {
@@ -186,9 +192,14 @@ void WindowState::enterState(WindowStateType next)
         } else {
             animation->setFinishedCallback({});
         }
+        if (dock) {
+            animation->setMinimizeEffect(m_window->manager()->minimizeEffect());
+            animation->setMinimizeEdge(m_window->manager()->minimizeEdge());
+        }
         if (next == WindowStateType::Minimized) {
             animation->start(Type::Minimize, previousBounds, target);
-            requestMinimizedSnapshot(animation);
+            if (holdForDock)
+                requestMinimizedSnapshot(animation);
         } else if (previous == WindowStateType::Minimized) {
             animation->start(Type::Restore, target, m_window->bounds());
         } else if (previousBounds != m_window->bounds()) {
