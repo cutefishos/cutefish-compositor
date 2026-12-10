@@ -161,6 +161,8 @@ TEST_F(ShellStyleComponentsTest, TheDockTakesTheLooksMaterialAndRadiusLive)
     ShellStyle style;
     style.dock.material.blur = TintRamp {3, 3, 3};
     style.dock.material.rim = 0.5;
+    style.dock.material.depth = 24;
+    style.dock.material.profile = 2;
     style.dock.material.tintLight = std::array<GlassColor, 3> {GlassColor {1, 0, 0, 0.5}, GlassColor {1, 0, 0, 0.5},
                                                                GlassColor {1, 0, 0, 0.5}};
     style.dock.material.tintDark = style.dock.material.tintLight;
@@ -168,6 +170,9 @@ TEST_F(ShellStyleComponentsTest, TheDockTakesTheLooksMaterialAndRadiusLive)
     restyle(style);
     EXPECT_FLOAT_EQ(shell::glassFixed(3), surface->glass().blurSigma);
     EXPECT_FLOAT_EQ(shell::glassFixed(0.5), surface->glass().rim);
+    EXPECT_FLOAT_EQ(shell::glassFixed(24), surface->glass().depth);
+    EXPECT_FLOAT_EQ(shell::glassFixed(2), surface->glass().profile);
+    EXPECT_EQ(builtIn.bevel, surface->glass().bevel);
     EXPECT_NEAR(1, surface->glass().tintRed, 1.0 / 256);
     EXPECT_NEAR(0, surface->glass().tintGreen, 1.0 / 256);
     EXPECT_NEAR(0.5, surface->glass().tintAlpha, 1.0 / 256);
@@ -191,6 +196,8 @@ TEST_F(ShellStyleComponentsTest, TheDocksClassicValuesChangeNoGlass)
     material.saturation = TintRamp {1.4, 1.3, 1.0};
     material.rim = 1;
     material.bevel = 14;
+    material.depth = 16;
+    material.profile = 2.5;
     material.tintLight = std::array<GlassColor, 3> {GlassColor {0.375, 0.375, 0.375, 0.16},
                                                     GlassColor {0.6, 0.6, 0.6, 0.25}, GlassColor {1, 1, 1, 0.53}};
     material.tintDark = std::array<GlassColor, 3> {GlassColor {0.046 / 0.12, 0.046 / 0.12, 0.046 / 0.12, 0.12},
@@ -210,6 +217,7 @@ TEST_F(ShellStyleComponentsTest, TheDocksClassicValuesChangeNoGlass)
         EXPECT_NEAR(builtIn.saturation, glass.saturation, kStep);
         EXPECT_NEAR(builtIn.bevel, glass.bevel, kStep);
         EXPECT_NEAR(builtIn.depth, glass.depth, kStep);
+        EXPECT_NEAR(builtIn.profile, glass.profile, kStep);
         EXPECT_NEAR(builtIn.rim, glass.rim, kStep);
         EXPECT_NEAR(builtIn.tintRed, glass.tintRed, kStep);
         EXPECT_NEAR(builtIn.tintAlpha, glass.tintAlpha, kStep);

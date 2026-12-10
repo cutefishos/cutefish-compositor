@@ -26,6 +26,8 @@ constexpr Range kChroma {0, 0.1};
 constexpr Range kSaturation {0.5, 2};
 constexpr Range kRim {0, 1};
 constexpr Range kBevel {2, 40};
+constexpr Range kDepth {0, 64};
+constexpr Range kProfile {1.5, 6};
 constexpr Range kComponent {0, 1};
 // Text sits on the panels, the tooltip and the OSD.
 constexpr Range kTextTintAlpha {0.3, 1};
@@ -133,6 +135,8 @@ DockMaterial dockMaterial(const Value &role)
     material.saturation = tintRamp(role["saturation"], kSaturation);
     material.rim = number(role["rim"], kRim);
     material.bevel = number(role["bevel"], kBevel);
+    material.depth = number(role["depth"], kDepth);
+    material.profile = number(role["profile"], kProfile);
     material.tintLight = tintColors(role["tint_light"]);
     material.tintDark = tintColors(role["tint_dark"]);
     return material;
@@ -147,6 +151,8 @@ GlassMaterial componentMaterial(const Value &role)
     material.saturation = number(role["saturation"], kSaturation);
     material.rim = number(role["rim"], kRim);
     material.bevel = number(role["bevel"], kBevel);
+    material.depth = number(role["depth"], kDepth);
+    material.profile = number(role["profile"], kProfile);
     material.tintLight = color(role["tint_light"], kTextTintAlpha);
     material.tintDark = color(role["tint_dark"], kTextTintAlpha);
     return material;

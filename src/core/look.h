@@ -41,6 +41,10 @@ struct DockMaterial
     std::optional<TintRamp> saturation;
     std::optional<double> rim;
     std::optional<double> bevel;
+    // Unset, it follows the bevel.
+    std::optional<double> depth;
+    // The lip's superellipse exponent: lower rolls off softer.
+    std::optional<double> profile;
     // Blended premultiplied from end to end.
     std::optional<std::array<GlassColor, 3>> tintLight;
     std::optional<std::array<GlassColor, 3>> tintDark;
@@ -56,6 +60,10 @@ struct GlassMaterial
     std::optional<double> saturation;
     std::optional<double> rim;
     std::optional<double> bevel;
+    // Unset, it follows the bevel.
+    std::optional<double> depth;
+    // The lip's superellipse exponent: lower rolls off softer.
+    std::optional<double> profile;
     std::optional<GlassColor> tintLight;
     std::optional<GlassColor> tintDark;
 

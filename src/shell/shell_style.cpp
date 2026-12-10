@@ -66,6 +66,10 @@ render::GlassParams componentGlass(ShellComponent component, const render::Glass
         glass.bevel = glassFixed(*material.bevel);
         glass.depth = glassFixed(*material.bevel * 16.0 / 14.0);
     }
+    if (material.depth)
+        glass.depth = glassFixed(*material.depth);
+    if (material.profile)
+        glass.profile = glassFixed(*material.profile);
     if (const std::optional<GlassColor> &tint = dark ? material.tintDark : material.tintLight) {
         glass.tintRed = colorComponent(tint->red);
         glass.tintGreen = colorComponent(tint->green);

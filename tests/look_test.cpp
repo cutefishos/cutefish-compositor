@@ -50,10 +50,12 @@ TEST_F(LookTest, StylesAreReadPerComponent)
     const ShellStyle style = readLookFile(write(R"({
         "dock": {"material": {"blur": [0.5, 1, 7], "refraction": 30, "chroma": 0.01,
                               "saturation": [1.4, 1.3, 1], "rim": 0.25, "bevel": 12,
+                              "depth": 20, "profile": 2,
                               "tint_light": ["#FFFFFF22", [1, 1, 1, 0.2], "#FFFFFF80"], "tint_dark": "#10101040"},
                  "radius": 0.3, "shadow": 0.5},
         "menubar_panel": {"material": {"blur": 4, "refraction": 40, "chroma": 0.03,
                                        "saturation": 1.2, "rim": 0.5, "bevel": 10,
+                                       "depth": 0, "profile": 6,
                                        "tint_light": "#F0F0F0B0", "tint_dark": [0.1, 0.1, 0.1, 0.6]},
                           "radius": 14},
         "dock_tooltip": {"radius": 8},
@@ -67,6 +69,8 @@ TEST_F(LookTest, StylesAreReadPerComponent)
     EXPECT_EQ((TintRamp {1.4, 1.3, 1}), dock.saturation);
     EXPECT_EQ(0.25, dock.rim);
     EXPECT_EQ(12, dock.bevel);
+    EXPECT_EQ(20, dock.depth);
+    EXPECT_EQ(2, dock.profile);
     ASSERT_TRUE(dock.tintLight);
     EXPECT_EQ((GlassColor {1, 1, 1, 0x22 / 255.0}), (*dock.tintLight)[0]);
     EXPECT_EQ((GlassColor {1, 1, 1, 0.2}), (*dock.tintLight)[1]);
@@ -84,6 +88,8 @@ TEST_F(LookTest, StylesAreReadPerComponent)
     EXPECT_EQ(1.2, panel.saturation);
     EXPECT_EQ(0.5, panel.rim);
     EXPECT_EQ(10, panel.bevel);
+    EXPECT_EQ(0, panel.depth);
+    EXPECT_EQ(6, panel.profile);
     EXPECT_EQ((GlassColor {0xF0 / 255.0, 0xF0 / 255.0, 0xF0 / 255.0, 0xB0 / 255.0}), panel.tintLight);
     EXPECT_EQ((GlassColor {0.1, 0.1, 0.1, 0.6}), panel.tintDark);
     EXPECT_EQ(14, style.menubarPanel.radius);
@@ -102,13 +108,16 @@ TEST_F(LookTest, OutOfRangeOrMistypedValuesAreDropped)
     const ShellStyle style = readLookFile(write(R"({
         "dock": {"material": {"blur": 9, "refraction": [10, 20], "chroma": "0.01",
                               "saturation": [1, 1, 3], "rim": -0.1, "bevel": 1,
+                              "depth": 65, "profile": 1,
                               "tint_light": ["#FFFFFF", "#FFFFFF"], "tint_dark": "#1010"},
                  "radius": 0.9, "shadow": 2},
         "menubar_panel": {"material": {"blur": [1, 2, 3], "refraction": 101, "chroma": 0.2,
                                        "saturation": 0.4, "rim": 2, "bevel": "18",
+                                       "depth": -1, "profile": [2, 2, 2],
                                        "tint_light": "#FFFFFF20", "tint_dark": [0.1, 0.1, 1.1, 0.6]},
                           "radius": 2, "shadow": 1},
-        "controlcenter": {"material": {"tint_light": "#GGFFFFFF", "tint_dark": [0.1, 0.1, 0.1]},
+        "controlcenter": {"material": {"tint_light": "#GGFFFFFF", "tint_dark": [0.1, 0.1, 0.1],
+                                       "depth": "16", "profile": 6.5},
                           "radius": "16", "shadow": 0.5},
         "dock_tooltip": {"radius": 40, "shadow": 1},
         "osd": {"material": [], "radius": -1, "shadow": 0}
