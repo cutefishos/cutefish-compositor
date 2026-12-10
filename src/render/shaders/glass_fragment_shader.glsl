@@ -37,12 +37,13 @@ float height(float sd, float band) {
 }
 
 vec2 outwardAt(vec2 p, vec2 halfSize, float r) {
-    vec2 radius = cornerExtent(vec2(r), halfSize);
+    vec3 shape = cornerShape(vec2(r), halfSize);
+    vec2 radius = shape.xy;
     vec2 edge = abs(p) - halfSize;
     vec2 q = edge + radius;
     if (min(radius.x, radius.y) <= 0.0 || min(q.x, q.y) <= 0.0)
         return edge.x > edge.y ? vec2(sign(p.x), 0.0) : vec2(0.0, sign(p.y));
-    return sign(p) * cornerNormal(q / radius, radius);
+    return sign(p) * cornerNormal(q / radius, radius, shape.z);
 }
 
 // One forward sample cannot straddle the corner rounding; the slope is capped

@@ -47,6 +47,7 @@ void expectSameGlass(const render::GlassParams &expected, const render::GlassPar
     EXPECT_NEAR(expected.blurSigma, actual.blurSigma, kStep);
     EXPECT_NEAR(expected.bevel, actual.bevel, kStep);
     EXPECT_NEAR(expected.depth, actual.depth, kStep);
+    EXPECT_NEAR(expected.profile, actual.profile, kStep);
     EXPECT_NEAR(expected.displacement, actual.displacement, kStep);
     EXPECT_NEAR(expected.chroma, actual.chroma, kStep);
     EXPECT_NEAR(expected.saturation, actual.saturation, kStep);
@@ -73,9 +74,9 @@ TEST_F(ShellStyleTest, ThePopupsClassicValuesChangeNoGlass)
 {
     const ShellStyle classic = read(R"({
         "dock_tooltip": {"material": {"blur": 6, "refraction": 20, "chroma": 0.03, "saturation": 1.2, "rim": 0,
-                                      "bevel": 14, "tint_light": [1, 1, 1, 0.6], "tint_dark": [0.17, 0.17, 0.19, 0.6]}},
+                                      "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [1, 1, 1, 0.6], "tint_dark": [0.17, 0.17, 0.19, 0.6]}},
         "osd": {"material": {"blur": 6, "refraction": 20, "chroma": 0.03, "saturation": 1.2, "rim": 0,
-                             "bevel": 14, "tint_light": [0.9, 0.9, 0.92, 0.72], "tint_dark": [0.1, 0.1, 0.11, 0.75]}}
+                             "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [0.9, 0.9, 0.92, 0.72], "tint_dark": [0.1, 0.1, 0.11, 0.75]}}
     })");
     shell::setShellStyle(classic);
     expectSameGlass(shell::popupGlass(1, 1, 1, 0.6),
@@ -115,6 +116,26 @@ TEST_F(ShellStyleTest, AValueReachesItsComponentOnly)
     EXPECT_EQ(18, shell::componentRadius(ShellComponent::Osd, 18));
     shell::setShellStyle(read(R"({"osd": {"radius": 14.5}})"));
     EXPECT_EQ(15, shell::componentRadius(ShellComponent::Osd, 18));
+}
+
+TEST_F(ShellStyleTest, TheLipsDepthAndProfileReachItsComponentsGlass)
+{
+    const render::GlassParams bubble = shell::popupGlass(1, 1, 1, 0.6);
+    shell::setShellStyle(read(R"({"controlcenter": {"material": {"depth": 30, "profile": 2}},
+                                   "osd": {"material": {"bevel": 21, "depth": 10}},
+                                   "menubar_panel": {"material": {"bevel": 21, "profile": 4}}})"));
+    const render::GlassParams center = shell::componentGlass(ShellComponent::ControlCenter, bubble, false);
+    EXPECT_FLOAT_EQ(shell::glassFixed(30), center.depth);
+    EXPECT_FLOAT_EQ(shell::glassFixed(2), center.profile);
+    EXPECT_EQ(bubble.bevel, center.bevel);
+    // Its own depth wins over the one the bevel gives.
+    const render::GlassParams osd = shell::componentGlass(ShellComponent::Osd, bubble, false);
+    EXPECT_FLOAT_EQ(shell::glassFixed(21), osd.bevel);
+    EXPECT_FLOAT_EQ(shell::glassFixed(10), osd.depth);
+    EXPECT_EQ(bubble.profile, osd.profile);
+    const render::GlassParams panel = shell::componentGlass(ShellComponent::MenubarPanel, bubble, false);
+    EXPECT_FLOAT_EQ(shell::glassFixed(24), panel.depth);
+    EXPECT_FLOAT_EQ(shell::glassFixed(4), panel.profile);
 }
 
 TEST_F(ShellStyleTest, ReduceTransparencyWinsOverThePack)
