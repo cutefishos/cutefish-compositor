@@ -32,6 +32,13 @@ struct GlassColor
     bool operator==(const GlassColor &) const = default;
 };
 
+// What the glass's lit edge shows.
+enum class RimStyle {
+    Line,
+    // What lies past the far edge, across the glass.
+    Reflection,
+};
+
 // The dock's glass: its values follow the dock's glass tint setting.
 struct DockMaterial
 {
@@ -40,6 +47,7 @@ struct DockMaterial
     std::optional<double> chroma;
     std::optional<TintRamp> saturation;
     std::optional<double> rim;
+    std::optional<RimStyle> rimStyle;
     std::optional<double> bevel;
     // Blended premultiplied from end to end.
     std::optional<std::array<GlassColor, 3>> tintLight;
@@ -55,6 +63,7 @@ struct GlassMaterial
     std::optional<double> chroma;
     std::optional<double> saturation;
     std::optional<double> rim;
+    std::optional<RimStyle> rimStyle;
     std::optional<double> bevel;
     std::optional<GlassColor> tintLight;
     std::optional<GlassColor> tintDark;

@@ -457,6 +457,83 @@ TEST(DamagePixels, APartlyRedoneBlurMatchesTheCompleteFrame)
     renderer->releaseTarget(target.get());
 }
 
+TEST(DamagePixels, AReflectingRimRedoneInPartMatchesTheCompleteFrame)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(400, 400);
+    const EGLint attributes[] = {EGL_WIDTH, 400, EGL_HEIGHT, 400, EGL_NONE};
+    const auto surface =
+            eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    auto target = std::make_unique<render::EglRenderTarget>(renderer->eglDisplay(), surface,
+                                                            nullptr, size);
+    for (double scale : {1.0, 1.5}) {
+        scene::Scene scene;
+        scene.setSize(size);
+        const auto add = [&](const render::Color &color, const base::Rect &geometry) {
+            auto *node = scene.root()->addChild(std::make_unique<scene::ColorNode>(color));
+            node->setGeometry(geometry);
+            return node;
+        };
+        add({0, 0, 1, 1}, {70, 150, 60, 50});
+        // Where the top edge reflects from, across the glass.
+        auto *far = add({1, 0, 0, 1}, {60, 192, 30, 16});
+        auto *blur = static_cast<scene::SurfaceNode *>(
+                scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+        blur->setGeometry({40, 40, 200, 180});
+        render::GlassParams glass;
+        glass.enabled = true;
+        glass.rim = 1;
+        glass.rimStyle = render::GlassRim::Reflection;
+        blur->setBackgroundBlur({0, 0, 200, 180}, 12, glass);
+        const render::OutputRenderContext context {"test", base::Rect(base::Point(), size), size, scale};
+        renderer->setOutputContext(context);
+        ASSERT_TRUE(renderer->beginFrame(target.get()));
+        std::vector<uint8_t> pixels(200 * 180 * 4, 0);
+        blur->setTexture(renderer->createTexture({200, 180}, pixels.data()));
+        scene::DamageTracker tracker;
+        const auto scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
+        const auto kept = [&](uint64_t owner) {
+            return renderer->keepsBackdrop(scope, owner);
+        };
+        for (int frame = 0; frame < 6; ++frame) {
+            far->setGeometry({60 + frame * 20, 192, 30, 16});
+            const auto damage = tracker.update(*scene.root(), context.logicalViewport, scale);
+            const base::Rect physical = render::physicalDamage(damage, context, size);
+            const base::Rect repaint = render::coverSamples(physical, tracker.samples(kept), context, size);
+            const auto fresh = tracker.freshBackdrops(kept);
+            render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
+            {
+                const render::BackdropPass backdrops(*renderer, scope, fresh);
+                renderer->clear(scene.background());
+                scene.root()->render(*renderer);
+            }
+            ui::Bitmap partial(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, 400, 400, GL_RGBA, GL_UNSIGNED_BYTE, partial.bits());
+            partial = partial.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+            const auto complete = renderer->captureFrame([&] {
+                scene.render(*renderer);
+            });
+            // The top edge carries the red from across the glass.
+            const uint32_t top = complete.pixel(int((75 + frame * 20) * scale), int(40 * scale) + 1);
+            EXPECT_GT(int(top >> 16 & 0xff), int(top >> 8 & 0xff) + 40) << "scale=" << scale << " frame=" << frame;
+            // Glass shading rounds one rim pixel differently in a capture.
+            int worst = 0;
+            for (int y = 0; y < size.height(); ++y) {
+                for (int x = 0; x < size.width(); ++x) {
+                    const uint32_t p = partial.pixel(x, y), c = complete.pixel(x, y);
+                    for (int shift = 0; shift < 32; shift += 8)
+                        worst = std::max(worst, std::abs(int(p >> shift & 0xff) - int(c >> shift & 0xff)));
+                }
+            }
+            EXPECT_LE(worst, 1) << "scale=" << scale << " frame=" << frame;
+        }
+        renderer->cancelFrame();
+    }
+    renderer->releaseTarget(target.get());
+}
+
 TEST(DamagePixels, AWindowBlurRedoneInPartMatchesTheCompleteFrame)
 {
     auto renderer = render::EglRendererTestAccess::create();

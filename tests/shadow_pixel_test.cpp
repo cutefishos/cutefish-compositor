@@ -797,6 +797,94 @@ TEST_F(ShadowPixelTest, GlassRimFadesOverANearlyWhiteBody)
     EXPECT_LE(channel(rimmed, 450, 104), body + 2);
 }
 
+TEST_F(ShadowPixelTest, GlassRimReflectionDarkensTheSidesAndLightsTheTopAndBottomEdges)
+{
+    const base::Rect bounds(300, 100, 300, 400);
+    render::GlassParams glass = bareGlass();
+    glass.rim = 1;
+    glass.rimStyle = render::GlassRim::Reflection;
+    renderer->clear({0.5, 0.5, 0.5, 1});
+    renderer->drawBackgroundBlur(bounds, 24, bounds, glass);
+    const auto rimmed = pixels();
+    const int body = channel(rimmed, 450, 300);
+    EXPECT_NEAR(body, 128, 1);
+    EXPECT_NEAR(channel(rimmed, 300, 300), 102, 3);
+    EXPECT_NEAR(channel(rimmed, 599, 300), 102, 3);
+    EXPECT_GT(channel(rimmed, 450, 100), 185);
+    EXPECT_GT(channel(rimmed, 450, 499), 185);
+    EXPECT_GT(channel(rimmed, 450, 102), body);
+    EXPECT_LT(channel(rimmed, 450, 102), 160);
+    EXPECT_EQ(channel(rimmed, 450, 120), body);
+    EXPECT_EQ(channel(rimmed, 301, 300), body);
+    EXPECT_EQ(channel(rimmed, 450, 99), 128);
+}
+
+TEST_F(ShadowPixelTest, GlassRimReflectionKeepsTheBackdropsHue)
+{
+    const base::Rect bounds(300, 100, 300, 400);
+    render::GlassParams glass = bareGlass();
+    glass.rim = 1;
+    glass.rimStyle = render::GlassRim::Reflection;
+    renderer->clear({0.2, 0.4, 0.1, 1});
+    renderer->drawBackgroundBlur(bounds, 24, bounds, glass);
+    const auto rimmed = pixels();
+    const int red = channel(rimmed, 450, 100, 0);
+    const int green = channel(rimmed, 450, 100, 1);
+    const int blue = channel(rimmed, 450, 100, 2);
+    EXPECT_GT(green, channel(rimmed, 450, 300, 1) + 60);
+    EXPECT_GT(green, red + 40);
+    EXPECT_GT(red, blue);
+}
+
+TEST_F(ShadowPixelTest, GlassRimReflectionMirrorsWhatLiesPastTheFarEdge)
+{
+    const base::Rect bounds(300, 100, 300, 100);
+    const auto backdrop = [&] {
+        renderer->clear({0, 0, 0, 1});
+        // Red along the bottom edge and past it.
+        renderer->fillRect({0, 170, 900, 60}, {1, 0, 0, 1});
+    };
+    render::GlassParams glass = bareGlass();
+    glass.rim = 1;
+    glass.rimStyle = render::GlassRim::Reflection;
+    backdrop();
+    renderer->drawBackgroundBlur(bounds, 24, bounds, glass);
+    const auto mirrored = pixels();
+    // The top line, over black, carries that red.
+    EXPECT_GT(channel(mirrored, 450, 100, 0), channel(mirrored, 450, 100, 1) + 60);
+
+    // A plain line has no colour but its own backdrop's.
+    glass.rimStyle = render::GlassRim::Line;
+    backdrop();
+    renderer->drawBackgroundBlur(bounds, 24, bounds, glass);
+    const auto plain = pixels();
+    EXPECT_EQ(channel(plain, 450, 101, 0), channel(plain, 450, 101, 1));
+    EXPECT_EQ(channel(plain, 450, 100, 0), channel(plain, 450, 100, 1));
+}
+
+TEST_F(ShadowPixelTest, GlassRimReflectionLeavesTheBodyAndAnUnlitRimAlone)
+{
+    const base::Rect bounds(300, 100, 300, 400);
+    const auto draw = [&](render::GlassRim style, float rim) {
+        render::GlassParams glass = bareGlass();
+        glass.rim = rim;
+        glass.rimStyle = style;
+        renderer->clear({0, 0, 0, 1});
+        renderer->fillRect({0, 300, 900, 350}, {0.2, 0.6, 0.9, 1});
+        renderer->drawBackgroundBlur(bounds, 24, bounds, glass);
+        return pixels();
+    };
+    // No rim, no reflection.
+    EXPECT_TRUE(draw(render::GlassRim::Line, 0) == draw(render::GlassRim::Reflection, 0));
+    // Past the strip along the edge the two styles draw the same glass.
+    const auto line = draw(render::GlassRim::Line, 1);
+    const auto reflection = draw(render::GlassRim::Reflection, 1);
+    for (const int y : {130, 300, 470}) {
+        for (int c = 0; c < 3; ++c)
+            EXPECT_EQ(channel(line, 450, y, c), channel(reflection, 450, y, c)) << y;
+    }
+}
+
 TEST_F(ShadowPixelTest, GlassSaturationScalesTheBackdropAroundItsLuma)
 {
     const base::Rect bounds(300, 100, 300, 400);

@@ -246,6 +246,7 @@ void BackdropFilter::applyGlassMaterial(const GlProgram &program, const GlassPar
     glUniform1f(uniform("uSaturation"), std::max(glass.saturation, 0.0f));
     // The shader derives the hairline widths from one logical pixel.
     glUniform2f(uniform("uRim"), std::clamp(glass.rim, 0.0f, 1.0f), std::max(1.0f, float(scale)));
+    glUniform1f(uniform("uRimReflects"), glass.rimStyle == GlassRim::Reflection ? 1.0f : 0.0f);
     glUniform4f(uniform("uTint"), glass.tintRed, glass.tintGreen, glass.tintBlue,
                 std::clamp(glass.tintAlpha, 0.0f, 1.0f));
 }
@@ -653,6 +654,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     } else {
         applyGlassMaterial(program, glass, coverage.size(), scale);
         glUniform2f(program.uniform("uBackdropSize"), reduced.width(), reduced.height());
+        glUniform2f(program.uniform("uSampleLimit"), u, v);
     }
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

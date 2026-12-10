@@ -49,15 +49,16 @@ TEST_F(LookTest, StylesAreReadPerComponent)
 {
     const ShellStyle style = readLookFile(write(R"({
         "dock": {"material": {"blur": [0.5, 1, 7], "refraction": 30, "chroma": 0.01,
-                              "saturation": [1.4, 1.3, 1], "rim": 0.25, "bevel": 12,
+                              "saturation": [1.4, 1.3, 1], "rim": 0.25, "rim_style": "reflection",
+                              "bevel": 12,
                               "tint_light": ["#FFFFFF22", [1, 1, 1, 0.2], "#FFFFFF80"], "tint_dark": "#10101040"},
                  "radius": 0.3, "shadow": 0.5},
         "menubar_panel": {"material": {"blur": 4, "refraction": 40, "chroma": 0.03,
-                                       "saturation": 1.2, "rim": 0.5, "bevel": 10,
+                                       "saturation": 1.2, "rim": 0.5, "rim_style": "line", "bevel": 10,
                                        "tint_light": "#F0F0F0B0", "tint_dark": [0.1, 0.1, 0.1, 0.6]},
                           "radius": 14},
         "dock_tooltip": {"radius": 8},
-        "controlcenter": {"material": {"saturation": 1.4}, "radius": 20},
+        "controlcenter": {"material": {"saturation": 1.4, "rim_style": "reflection"}, "radius": 20},
         "osd": {"material": {"blur": 3}, "radius": 18, "shadow": 1.2}
     })")).style;
     const DockMaterial &dock = style.dock.material;
@@ -66,6 +67,7 @@ TEST_F(LookTest, StylesAreReadPerComponent)
     EXPECT_EQ(0.01, dock.chroma);
     EXPECT_EQ((TintRamp {1.4, 1.3, 1}), dock.saturation);
     EXPECT_EQ(0.25, dock.rim);
+    EXPECT_EQ(RimStyle::Reflection, dock.rimStyle);
     EXPECT_EQ(12, dock.bevel);
     ASSERT_TRUE(dock.tintLight);
     EXPECT_EQ((GlassColor {1, 1, 1, 0x22 / 255.0}), (*dock.tintLight)[0]);
@@ -83,6 +85,7 @@ TEST_F(LookTest, StylesAreReadPerComponent)
     EXPECT_EQ(0.03, panel.chroma);
     EXPECT_EQ(1.2, panel.saturation);
     EXPECT_EQ(0.5, panel.rim);
+    EXPECT_EQ(RimStyle::Line, panel.rimStyle);
     EXPECT_EQ(10, panel.bevel);
     EXPECT_EQ((GlassColor {0xF0 / 255.0, 0xF0 / 255.0, 0xF0 / 255.0, 0xB0 / 255.0}), panel.tintLight);
     EXPECT_EQ((GlassColor {0.1, 0.1, 0.1, 0.6}), panel.tintDark);
@@ -91,6 +94,7 @@ TEST_F(LookTest, StylesAreReadPerComponent)
     EXPECT_EQ(8, style.dockTooltip.radius);
     EXPECT_EQ(GlassMaterial {}, style.dockTooltip.material);
     EXPECT_EQ(1.4, style.controlCenter.material.saturation);
+    EXPECT_EQ(RimStyle::Reflection, style.controlCenter.material.rimStyle);
     EXPECT_EQ(20, style.controlCenter.radius);
     EXPECT_EQ(3, style.osd.material.blur);
     EXPECT_EQ(18, style.osd.radius);
@@ -101,11 +105,12 @@ TEST_F(LookTest, OutOfRangeOrMistypedValuesAreDropped)
 {
     const ShellStyle style = readLookFile(write(R"({
         "dock": {"material": {"blur": 9, "refraction": [10, 20], "chroma": "0.01",
-                              "saturation": [1, 1, 3], "rim": -0.1, "bevel": 1,
+                              "saturation": [1, 1, 3], "rim": -0.1, "rim_style": "mirror",
+                              "bevel": 1,
                               "tint_light": ["#FFFFFF", "#FFFFFF"], "tint_dark": "#1010"},
                  "radius": 0.9, "shadow": 2},
         "menubar_panel": {"material": {"blur": [1, 2, 3], "refraction": 101, "chroma": 0.2,
-                                       "saturation": 0.4, "rim": 2, "bevel": "18",
+                                       "saturation": 0.4, "rim": 2, "rim_style": 1, "bevel": "18",
                                        "tint_light": "#FFFFFF20", "tint_dark": [0.1, 0.1, 1.1, 0.6]},
                           "radius": 2, "shadow": 1},
         "controlcenter": {"material": {"tint_light": "#GGFFFFFF", "tint_dark": [0.1, 0.1, 0.1]},

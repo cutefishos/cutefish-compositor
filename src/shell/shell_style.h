@@ -24,6 +24,7 @@ void setShellStyle(const ShellStyle &style);
 // The look's material over a component's built-in glass, where it sets a
 // value; under Reduce Transparency the built-in glass stays.
 render::GlassParams componentGlass(ShellComponent component, const render::GlassParams &builtIn, bool dark);
+render::GlassRim glassRim(RimStyle style);
 double componentRadius(ShellComponent component, double builtIn);
 
 } // namespace cutefish::shell

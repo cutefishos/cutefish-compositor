@@ -161,6 +161,7 @@ TEST_F(ShellStyleComponentsTest, TheDockTakesTheLooksMaterialAndRadiusLive)
     ShellStyle style;
     style.dock.material.blur = TintRamp {3, 3, 3};
     style.dock.material.rim = 0.5;
+    style.dock.material.rimStyle = RimStyle::Reflection;
     style.dock.material.tintLight = std::array<GlassColor, 3> {GlassColor {1, 0, 0, 0.5}, GlassColor {1, 0, 0, 0.5},
                                                                GlassColor {1, 0, 0, 0.5}};
     style.dock.material.tintDark = style.dock.material.tintLight;
@@ -168,6 +169,8 @@ TEST_F(ShellStyleComponentsTest, TheDockTakesTheLooksMaterialAndRadiusLive)
     restyle(style);
     EXPECT_FLOAT_EQ(shell::glassFixed(3), surface->glass().blurSigma);
     EXPECT_FLOAT_EQ(shell::glassFixed(0.5), surface->glass().rim);
+    EXPECT_EQ(render::GlassRim::Line, builtIn.rimStyle);
+    EXPECT_EQ(render::GlassRim::Reflection, surface->glass().rimStyle);
     EXPECT_NEAR(1, surface->glass().tintRed, 1.0 / 256);
     EXPECT_NEAR(0, surface->glass().tintGreen, 1.0 / 256);
     EXPECT_NEAR(0.5, surface->glass().tintAlpha, 1.0 / 256);
@@ -190,6 +193,7 @@ TEST_F(ShellStyleComponentsTest, TheDocksClassicValuesChangeNoGlass)
     material.chroma = 0;
     material.saturation = TintRamp {1.4, 1.3, 1.0};
     material.rim = 1;
+    material.rimStyle = RimStyle::Line;
     material.bevel = 14;
     material.tintLight = std::array<GlassColor, 3> {GlassColor {0.375, 0.375, 0.375, 0.16},
                                                     GlassColor {0.6, 0.6, 0.6, 0.25}, GlassColor {1, 1, 1, 0.53}};
@@ -211,6 +215,7 @@ TEST_F(ShellStyleComponentsTest, TheDocksClassicValuesChangeNoGlass)
         EXPECT_NEAR(builtIn.bevel, glass.bevel, kStep);
         EXPECT_NEAR(builtIn.depth, glass.depth, kStep);
         EXPECT_NEAR(builtIn.rim, glass.rim, kStep);
+        EXPECT_EQ(builtIn.rimStyle, glass.rimStyle);
         EXPECT_NEAR(builtIn.tintRed, glass.tintRed, kStep);
         EXPECT_NEAR(builtIn.tintAlpha, glass.tintAlpha, kStep);
         EXPECT_NEAR(radius, dock->cornerRadius(), 1e-9);

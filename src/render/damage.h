@@ -45,6 +45,10 @@ inline int backdropKernelReach(const GlassParams &glass, double scale)
     return std::clamp(int(std::ceil(3.5f * scaledSigma)), 0, kGaussianMaxReach);
 }
 
+// The farthest a reflecting rim reads across its glass, in logical pixels:
+// glass_fragment_shader's cap on `across`.
+inline constexpr int kRimReflectionReach = 160;
+
 // In logical pixels.
 struct BackdropReach {
     int shown = 0;
@@ -58,7 +62,10 @@ inline BackdropReach backdropReach(const GlassParams &glass, double scale)
     const double bend = glass.enabled
             ? glass.displacement / 0.45 * (1 + std::clamp(glass.chroma, 0.0f, 1.0f))
             : 0;
-    return {int(std::ceil((reach + 5) * texel + bend)),
+    // A change shows on the edge across the glass from it.
+    const bool reflects = glass.enabled && glass.rim > 0 && glass.rimStyle == GlassRim::Reflection;
+    const double across = reflects ? kRimReflectionReach : 0;
+    return {int(std::ceil((reach + 5) * texel + std::max(bend, across))),
             int(std::ceil((2 * reach + 4) * texel))};
 }
 
