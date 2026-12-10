@@ -79,6 +79,8 @@ void Theme::setLook(const Look &look)
     if (look == m_look)
         return;
     m_look = look;
+    m_metrics.dockShadow = float(look.style.dock.shadow.value_or(Metrics::kDockShadow));
+    m_metrics.osdShadow = float(look.style.osd.shadow.value_or(Metrics::kOsdShadow));
     notifyObservers();
 }
 

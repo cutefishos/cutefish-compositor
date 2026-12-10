@@ -85,6 +85,7 @@ cutefish_add_test(shell_surface_multi_display_test cutefish-decoration)
 cutefish_add_test(shell_surface_popup_test cutefish-decoration)
 cutefish_add_test(shell_surface_shadow_test cutefish-decoration)
 cutefish_add_test(decoration_test cutefish-decoration)
+cutefish_add_test(decoration_look_test cutefish-decoration)
 cutefish_add_test(text_test cutefish-decoration PkgConfig::TitleText)
 cutefish_add_test(xdg_shell_protocol_test cutefish-wayland-shell cutefish-wayland-input
     cutefish-wayland-private-shell PkgConfig::WaylandClient)

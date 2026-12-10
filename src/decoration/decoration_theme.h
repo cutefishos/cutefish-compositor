@@ -43,6 +43,11 @@ struct Metrics {
     int captionMargin = 20;
     // Logical pixels: the session's FontSize points at 96 dpi.
     int textPixelSize = 12;
+    // The look pack may set the shadows of the shell components that own one.
+    static constexpr float kDockShadow = 0.25f;
+    static constexpr float kOsdShadow = 0.7f;
+    float dockShadow = kDockShadow;
+    float osdShadow = kOsdShadow;
 
     ShadowStyle shadow(bool active) const
     {
@@ -64,11 +69,11 @@ struct Metrics {
         case wm::ShadowElevation::None:
             return ShadowStyle {};
         case wm::ShadowElevation::Dock:
-            return lobes(10, 4, 3, 0.25f, 0.0f);
+            return lobes(10, 4, 3, dockShadow, 0.0f);
         case wm::ShadowElevation::Popup:
             return lobes(8, 4, 3, 0.7f);
         case wm::ShadowElevation::Osd:
-            return lobes(8, 4, 3, 0.7f);
+            return lobes(8, 4, 3, osdShadow);
         case wm::ShadowElevation::MenuOrTooltip:
             return lobes(14, 6, 8, 0.85f);
         case wm::ShadowElevation::Inactive:
