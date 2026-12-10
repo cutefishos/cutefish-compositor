@@ -105,6 +105,9 @@ public:
     // In window coordinates; nullopt for the whole window, an empty region for
     // none.
     void setInputRegion(std::optional<base::Region> region);
+    // Over the whole window or none of it; a popup that takes input again
+    // takes back the grab a press outside broke.
+    void setAcceptsInput(bool accepts);
 
     // `image.width() / scale` logical pixels with `hotspot` in logical pixels;
     // unset follows the views.
@@ -134,6 +137,9 @@ public:
     bool isShown() const { return m_shown; }
 
     std::function<void()> onCloseRequested;
+    // For a popup whose owner animates it out: a press outside broke the
+    // grab, and the owner, not the toolkit, takes it off screen.
+    std::function<void()> onDismissed;
     base::Signal<> mappedChanged;
     std::function<void()> onFrameProduced;
     std::function<void(bool focused)> onKeyboardFocusChanged;

@@ -157,6 +157,44 @@ constexpr Range kRadius {4, 32};
 // A live change from no shadow would not show one until the window moves.
 constexpr Range kShadow {0.05, 1.5};
 
+constexpr Range kStiffness {1, 100};
+constexpr Range kDuration {50, 2000};
+constexpr Range kExponent {0.25, 4};
+constexpr Range kSwell {-0.2, 0.2};
+constexpr Range kRise {-32, 32};
+
+std::optional<PresenceSpring> presenceSpring(const Value &value)
+{
+    const std::optional<double> stiffness = number(value["stiffness"], kStiffness);
+    const std::optional<double> duration = number(value["duration"], kDuration);
+    if (!stiffness || !duration)
+        return std::nullopt;
+    return PresenceSpring {*stiffness, *duration};
+}
+
+// Without both springs there is no presence; every other value left out
+// follows the spring evenly, in place.
+std::optional<PresenceStyle> presence(const Value &value)
+{
+    const std::optional<PresenceSpring> open = presenceSpring(value["open"]);
+    const std::optional<PresenceSpring> close = presenceSpring(value["close"]);
+    if (!open || !close)
+        return std::nullopt;
+    PresenceStyle style;
+    style.open = *open;
+    style.close = *close;
+    style.lens = number(value["lens"], kExponent).value_or(1);
+    style.tint = number(value["tint"], kExponent).value_or(1);
+    // One exponent for both ways, or one for each of coming and going.
+    if (const std::optional<std::array<double, 2>> rim = numbers<2>(value["rim"], kExponent)) {
+        style.rimOpen = (*rim)[0];
+        style.rimClose = (*rim)[1];
+    }
+    style.swell = number(value["swell"], kSwell).value_or(0);
+    style.rise = number(value["rise"], kRise).value_or(0);
+    return style;
+}
+
 // `directory` is the pack's own folder.
 ShellStyle shellStyle(const Value &root, const std::string &directory)
 {
@@ -179,7 +217,9 @@ ShellStyle shellStyle(const Value &root, const std::string &directory)
     static_cast<ComponentStyle &>(style.controlCenter) = component(controlCenter, false);
     if (controlCenter["icons"].isString() && controlCenter["icons"].toString() == "pack")
         style.controlCenter.iconsDirectory = directory + "/icons";
+    style.controlCenter.presence = presence(controlCenter["presence"]);
     style.osd = component(root["osd"], true);
+    style.osd.presence = presence(root["osd"]["presence"]);
     return style;
 }
 

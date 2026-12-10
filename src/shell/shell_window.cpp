@@ -138,6 +138,13 @@ ShellWindow::ShellWindow(ShellWindow *parent, ui::EmbeddedWindow *popup)
         // closes the chain from its root.
         if (!*alive)
             return;
+        for (ShellWindow *window = this; window && window->m_parent; window = window->m_parent) {
+            if (window->onDismissed) {
+                window->m_window->closePopups();
+                window->onDismissed();
+                return;
+            }
+        }
         if (ShellWindow *root = this->root(); root && root->m_window)
             root->m_window->closePopups();
     });
@@ -324,6 +331,13 @@ void ShellWindow::setInputRegion(std::optional<base::Region> region)
         m_surface->resetInputRegion();
     if (m_shown)
         commit();
+}
+
+void ShellWindow::setAcceptsInput(bool accepts)
+{
+    setInputRegion(accepts ? std::nullopt : std::optional<base::Region>(base::Region()));
+    if (accepts && m_shown && m_grab)
+        m_shellSurface->grab();
 }
 
 void ShellWindow::setCursor(std::optional<Cursor> cursor)

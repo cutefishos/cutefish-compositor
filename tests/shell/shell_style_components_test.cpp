@@ -117,6 +117,26 @@ protected:
         frame();
     }
 
+    // One frame every 16 ms for `duration`.
+    void frames(std::chrono::milliseconds duration)
+    {
+        for (std::chrono::milliseconds run {0}; run < duration; run += std::chrono::milliseconds(16)) {
+            test::runFor(std::chrono::milliseconds(16));
+            frame();
+        }
+    }
+
+    static PresenceStyle presence()
+    {
+        PresenceStyle presence;
+        presence.open = {24, 320};
+        presence.close = {30, 240};
+        presence.tint = 2;
+        presence.swell = -0.04;
+        presence.rise = 2;
+        return presence;
+    }
+
     shell::DockWindow *openDock(const std::string &settings)
     {
         directory.write("shell.conf", settings);
@@ -268,6 +288,130 @@ TEST_F(ShellStyleComponentsTest, TheOsdTakesTheLooksRadiusAndMaterialLive)
     restyle({});
     EXPECT_EQ(18, surface->backgroundBlurRadius());
     EXPECT_EQ(builtIn, surface->glass());
+}
+
+TEST_F(ShellStyleComponentsTest, WithoutAPresenceTheOsdShowsAndHidesAtOnce)
+{
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<FakeLevels>()));
+    const compositor::Surface *surface = osd->window()->surface();
+    const ui::View *content = osd->window()->window()->contentView();
+
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    const render::GlassParams builtIn = surface->glass();
+    EXPECT_TRUE(builtIn.enabled);
+    EXPECT_FLOAT_EQ(shell::glassFixed(6), builtIn.blurSigma);
+    EXPECT_EQ(1, builtIn.opacity);
+    EXPECT_EQ(1, content->opacity());
+    EXPECT_TRUE(content->transform().isIdentity());
+    EXPECT_FALSE(content->isLayered());
+    frames(std::chrono::milliseconds(64));
+    EXPECT_EQ(builtIn, surface->glass());
+    EXPECT_EQ(1, content->opacity());
+
+    test::runFor(shell::Osd::kHideDelay - std::chrono::milliseconds(64) + std::chrono::milliseconds(20));
+    EXPECT_FALSE(osd->isShown());
+}
+
+TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWindowStaysUntilItHasGone)
+{
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<FakeLevels>()));
+    const compositor::Surface *surface = osd->window()->surface();
+    const ui::View *content = osd->window()->window()->contentView();
+    osd->volumeUp();
+    const render::GlassParams whole = surface->glass();
+    ShellStyle style;
+    style.osd.presence = presence();
+    restyle(style);
+    EXPECT_EQ(whole, surface->glass());
+
+    // Going, the blur leaves at once and the window stays for the rest.
+    test::runFor(shell::Osd::kHideDelay - std::chrono::milliseconds(100));
+    frames(std::chrono::milliseconds(160));
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_EQ(0, surface->glass().blurSigma);
+    EXPECT_EQ(1, surface->glass().opacity);
+    EXPECT_GT(surface->glass().tintAlpha, 0);
+    EXPECT_LT(surface->glass().tintAlpha, whole.tintAlpha);
+    EXPECT_LT(surface->glass().bevel, whole.bevel);
+    EXPECT_EQ(base::Rect(0, 0, 280, 54), surface->backgroundBlurRect());
+    const double left = content->opacity();
+    EXPECT_GT(left, 0);
+    EXPECT_LT(left, 1);
+    EXPECT_TRUE(content->isLayered());
+
+    // Asked for again, it turns back from where it is.
+    osd->volumeUp();
+    EXPECT_EQ(left, content->opacity());
+    EXPECT_EQ(whole.blurSigma, surface->glass().blurSigma);
+    frames(std::chrono::milliseconds(32));
+    EXPECT_GT(content->opacity(), left);
+    frames(std::chrono::milliseconds(320));
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_EQ(whole, surface->glass());
+    EXPECT_EQ(1, content->opacity());
+    EXPECT_TRUE(content->transform().isIdentity());
+    EXPECT_FALSE(content->isLayered());
+
+    test::runFor(shell::Osd::kHideDelay - std::chrono::milliseconds(400));
+    frames(std::chrono::milliseconds(400));
+    EXPECT_FALSE(osd->isShown());
+
+    // Coming, it starts with nothing of it there.
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_EQ(0, surface->glass().blurSigma);
+    EXPECT_EQ(0, surface->glass().opacity);
+    EXPECT_EQ(0, content->opacity());
+    EXPECT_DOUBLE_EQ(0.96, content->transform().scale);
+    EXPECT_DOUBLE_EQ(-2, content->transform().translation.y);
+
+    // The blur is there at once; the fill and the content follow.
+    frames(std::chrono::milliseconds(64));
+    EXPECT_EQ(whole.blurSigma, surface->glass().blurSigma);
+    EXPECT_EQ(1, surface->glass().opacity);
+    EXPECT_GT(surface->glass().tintAlpha, 0);
+    EXPECT_LT(surface->glass().tintAlpha, whole.tintAlpha);
+    EXPECT_GT(content->opacity(), 0);
+    EXPECT_LT(content->opacity(), 1);
+    frames(std::chrono::milliseconds(320));
+    EXPECT_EQ(whole, surface->glass());
+    EXPECT_EQ(1, content->opacity());
+}
+
+TEST_F(ShellStyleComponentsTest, ALookChangeMidwayLeavesTheOsdWholeAndStillTakesItDown)
+{
+    ShellStyle style;
+    style.osd.presence = presence();
+    restyle(style);
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<FakeLevels>()));
+    const compositor::Surface *surface = osd->window()->surface();
+    const ui::View *content = osd->window()->window()->contentView();
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(64));
+    ASSERT_LT(content->opacity(), 1);
+
+    restyle({});
+    EXPECT_EQ(1, content->opacity());
+    EXPECT_TRUE(content->transform().isIdentity());
+    EXPECT_EQ(1, surface->glass().opacity);
+    EXPECT_GT(surface->glass().blurSigma, 0);
+    frames(std::chrono::milliseconds(320));
+    EXPECT_EQ(1, content->opacity());
+
+    test::runFor(shell::Osd::kHideDelay);
+    EXPECT_FALSE(osd->isShown());
+
+    // A presence given while it shows takes it out from whole.
+    osd->volumeUp();
+    restyle(style);
+    EXPECT_EQ(1, content->opacity());
+    test::runFor(shell::Osd::kHideDelay - std::chrono::milliseconds(100));
+    frames(std::chrono::milliseconds(160));
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_LT(content->opacity(), 1);
+    frames(std::chrono::milliseconds(320));
+    EXPECT_FALSE(osd->isShown());
 }
 
 TEST_F(ShellStyleComponentsTest, ALookChangeOnTheThemeRestylesTheShell)
