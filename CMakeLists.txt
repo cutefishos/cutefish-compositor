@@ -79,6 +79,8 @@ cutefish_wayland_protocol(keyboard-shortcuts-inhibit-unstable-v1
 
 cutefish_wayland_protocol(presentation-time
     ${WAYLAND_PROTOCOLS_DATADIR}/stable/presentation-time/presentation-time.xml)
+cutefish_wayland_protocol(color-management-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/color-management/color-management-v1.xml)
 cutefish_wayland_protocol(fractional-scale-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/fractional-scale/fractional-scale-v1.xml)
 cutefish_wayland_protocol(xdg-output-unstable-v1
@@ -171,6 +173,7 @@ add_library(cutefish-protocols STATIC
     ${primary-selection-unstable-v1_SOURCES}
     ${presentation-time_SOURCES}
     ${viewporter_SOURCES}
+    ${color-management-v1_SOURCES}
     ${fractional-scale-v1_SOURCES}
     ${xdg-output-unstable-v1_SOURCES}
     ${ext-data-control-v1_SOURCES} ${wlr-data-control-unstable-v1_SOURCES}
@@ -346,6 +349,8 @@ add_library(cutefish-compositor-core STATIC
     src/wayland/protocols/wp_presentation.cpp
     src/compositor/output.h
     src/compositor/output_scale.h
+    src/wayland/protocols/wp_color_management.cpp
+    src/wayland/protocols/wp_color_management.h
     src/wayland/protocols/wp_fractional_scale.cpp
     src/wayland/protocols/wp_fractional_scale.h
     src/wayland/protocols/wl_subcompositor.cpp
