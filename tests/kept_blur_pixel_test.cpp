@@ -633,3 +633,180 @@ TEST(DamagePixels, StackedBlursRepaintedWithBufferAgeMatchTheCompleteFrame)
     for (auto &target : targets)
         renderer->releaseTarget(target.get());
 }
+
+// A blur that grows or moves samples afresh each frame; it stays kept, marked
+// stale, and is made again in the textures it holds.
+TEST(DamagePixels, AGrowingOrMovingBlurKeptStaleMatchesTheCompleteFrame)
+{
+    enum class Motion { Grow, Move, GrowAndMove, GrowThenShrink };
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(400, 400);
+    const EGLint attributes[] = {EGL_WIDTH, 400, EGL_HEIGHT, 400, EGL_NONE};
+    const auto surface =
+            eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    auto target = std::make_unique<render::EglRenderTarget>(renderer->eglDisplay(), surface,
+                                                            nullptr, size);
+    for (Motion motion : {Motion::Grow, Motion::Move, Motion::GrowAndMove, Motion::GrowThenShrink}) {
+        for (double scale : {1.0, 1.5}) {
+            for (bool glassy : {false, true}) {
+                scene::Scene scene;
+                scene.setSize(size);
+                for (int x = 0; x < 400; x += 16) {
+                    auto *bar = scene.root()->addChild(std::make_unique<scene::ColorNode>(
+                            render::Color {x % 32 ? 1.0f : 0.1f, 0.3f, x % 48 ? 0.2f : 0.9f, 1}));
+                    bar->setGeometry({x, 0, 16, 400});
+                }
+                auto *panel = static_cast<scene::SurfaceNode *>(
+                        scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+                const render::OutputRenderContext context {"test", base::Rect(base::Point(), size), size,
+                                                           scale};
+                renderer->setOutputContext(context);
+                ASSERT_TRUE(renderer->beginFrame(target.get()));
+                scene::DamageTracker tracker;
+                const auto scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
+                const auto kept = [&](uint64_t owner) {
+                    return renderer->keepsBackdrop(scope, owner);
+                };
+                for (int frame = 0; frame < 10; ++frame) {
+                    const int step = motion == Motion::GrowThenShrink && frame > 5 ? 10 - frame : frame;
+                    const bool grows = motion != Motion::Move;
+                    const bool moves = motion == Motion::Move || motion == Motion::GrowAndMove;
+                    const int width = 120 + (grows ? 14 * step : 0);
+                    const int height = 90 + (grows ? 11 * step : 0);
+                    panel->setGeometry({100 + (moves ? 9 * step : 0), 100 + (moves ? 7 * step : 0), width,
+                                        height});
+                    std::vector<uint8_t> pixels(size_t(width) * height * 4, 0);
+                    panel->setTexture(renderer->createTexture({width, height}, pixels.data()));
+                    render::GlassParams glass;
+                    glass.enabled = glassy;
+                    glass.blurSigma = 3;
+                    panel->setBackgroundBlur({0, 0, width, height}, 14, glass);
+                    const auto damage = tracker.update(*scene.root(), context.logicalViewport, scale);
+                    const base::Rect physical = render::physicalDamage(damage, context, size);
+                    const base::Rect repaint = render::coverSamples(physical, tracker.samples(kept),
+                                                               context, size);
+                    const auto keptBackdrops = tracker.keptBackdrops(kept);
+                    if (frame > 0) {
+                        EXPECT_EQ(keptBackdrops,
+                                  (std::vector<render::KeptBackdrop> {{panel->damageId(), {}, true}}))
+                                << "motion=" << int(motion) << " scale=" << scale << " glass=" << glassy
+                                << " frame=" << frame;
+                    }
+                    render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
+                    {
+                        const render::BackdropPass backdrops(*renderer, scope, keptBackdrops);
+                        if (frame > 0) {
+                            EXPECT_TRUE(renderer->keepsBackdrop(scope, panel->damageId()))
+                                    << "motion=" << int(motion) << " scale=" << scale << " glass=" << glassy
+                                    << " frame=" << frame;
+                        }
+                        renderer->clear(scene.background());
+                        scene.root()->render(*renderer);
+                    }
+                    ui::Bitmap partial(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+                    glReadPixels(0, 0, 400, 400, GL_RGBA, GL_UNSIGNED_BYTE, partial.bits());
+                    partial = partial.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+                    const auto complete = renderer->captureFrame([&] {
+                        scene.render(*renderer);
+                    });
+                    int worst = 0;
+                    for (int y = 0; y < size.height(); ++y) {
+                        for (int x = 0; x < size.width(); ++x) {
+                            const uint32_t p = partial.pixel(x, y), c = complete.pixel(x, y);
+                            for (int shift = 0; shift < 32; shift += 8)
+                                worst = std::max(worst, std::abs(int(p >> shift & 0xff) - int(c >> shift & 0xff)));
+                        }
+                    }
+                    // A capture rounds a few blurred pixels of the stripes differently.
+                    EXPECT_LE(worst, 1) << "motion=" << int(motion) << " scale=" << scale
+                                        << " glass=" << glassy << " frame=" << frame;
+                }
+                renderer->cancelFrame();
+            }
+        }
+    }
+    renderer->releaseTarget(target.get());
+}
+
+// Glass that changes over a moving backdrop keeps its blur, redone only where
+// the backdrop changed.
+TEST(DamagePixels, GlassChangingOverAMovingBackdropKeepsItsBlur)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(400, 400);
+    const EGLint attributes[] = {EGL_WIDTH, 400, EGL_HEIGHT, 400, EGL_NONE};
+    const auto surface =
+            eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    auto target = std::make_unique<render::EglRenderTarget>(renderer->eglDisplay(), surface,
+                                                            nullptr, size);
+    for (double scale : {1.0, 1.5}) {
+        scene::Scene scene;
+        scene.setSize(size);
+        for (int x = 0; x < 400; x += 16) {
+            auto *bar = scene.root()->addChild(std::make_unique<scene::ColorNode>(
+                    render::Color {x % 32 ? 1.0f : 0.1f, 0.3f, x % 48 ? 0.2f : 0.9f, 1}));
+            bar->setGeometry({x, 0, 16, 400});
+        }
+        auto *mover = scene.root()->addChild(std::make_unique<scene::ColorNode>(render::Color {1, 1, 1, 1}));
+        auto *panel = static_cast<scene::SurfaceNode *>(
+                scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+        panel->setGeometry({100, 100, 120, 90});
+        const render::OutputRenderContext context {"test", base::Rect(base::Point(), size), size, scale};
+        renderer->setOutputContext(context);
+        ASSERT_TRUE(renderer->beginFrame(target.get()));
+        std::vector<uint8_t> pixels(120 * 90 * 4, 0);
+        panel->setTexture(renderer->createTexture({120, 90}, pixels.data()));
+        scene::DamageTracker tracker;
+        const auto scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
+        const auto kept = [&](uint64_t owner) {
+            return renderer->keepsBackdrop(scope, owner);
+        };
+        for (int frame = 0; frame < 10; ++frame) {
+            mover->setGeometry({60 + 8 * frame, 60, 20, 200});
+            render::GlassParams glass;
+            glass.enabled = true;
+            glass.blurSigma = 3;
+            glass.tintAlpha = 0.05f + 0.04f * frame;
+            glass.displacement = 10 + 3.0f * frame;
+            glass.rim = 0.1f * frame;
+            panel->setBackgroundBlur({0, 0, 120, 90}, 14, glass);
+            const auto damage = tracker.update(*scene.root(), context.logicalViewport, scale);
+            const base::Rect physical = render::physicalDamage(damage, context, size);
+            const base::Rect repaint = render::coverSamples(physical, tracker.samples(kept), context, size);
+            const auto keptBackdrops = tracker.keptBackdrops(kept);
+            if (frame > 0) {
+                EXPECT_TRUE(keptBackdrops.size() == 1 && !keptBackdrops.front().stale
+                            && !keptBackdrops.front().changed.isEmpty())
+                        << "scale=" << scale << " frame=" << frame;
+            }
+            render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
+            {
+                const render::BackdropPass backdrops(*renderer, scope, keptBackdrops);
+                renderer->clear(scene.background());
+                scene.root()->render(*renderer);
+            }
+            ui::Bitmap partial(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, 400, 400, GL_RGBA, GL_UNSIGNED_BYTE, partial.bits());
+            partial = partial.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+            const auto complete = renderer->captureFrame([&] {
+                scene.render(*renderer);
+            });
+            int worst = 0;
+            for (int y = 0; y < size.height(); ++y) {
+                for (int x = 0; x < size.width(); ++x) {
+                    const uint32_t p = partial.pixel(x, y), c = complete.pixel(x, y);
+                    for (int shift = 0; shift < 32; shift += 8)
+                        worst = std::max(worst, std::abs(int(p >> shift & 0xff) - int(c >> shift & 0xff)));
+                }
+            }
+            // Glass shading rounds one rim pixel differently in a capture.
+            EXPECT_LE(worst, 1) << "scale=" << scale << " frame=" << frame;
+        }
+        renderer->cancelFrame();
+    }
+    renderer->releaseTarget(target.get());
+}
