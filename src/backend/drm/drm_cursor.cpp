@@ -106,6 +106,19 @@ void DrmCursor::setTint(const render::ColorTransform& tint)
         upload();
 }
 
+void DrmCursor::setOutputColorDescription(const core::ColorDescription& colorDescription)
+{
+    if (m_outputColor.effectivelyEquals(colorDescription))
+        return;
+    m_outputColor = colorDescription;
+    if (!m_visible || m_image.empty())
+        return;
+    if (holdsForFlip())
+        m_uploadDeferred = true;
+    else
+        upload();
+}
+
 bool DrmCursor::holdsForFlip() const
 {
     return m_flipPending && m_device->cursorWaitsForFlips();
@@ -121,21 +134,35 @@ bool DrmCursor::upload()
     std::memset(buffer.data, 0, buffer.info.size);
     auto* destination = static_cast<uint8_t*>(buffer.data);
     const auto* pixels = reinterpret_cast<const uint8_t*>(m_image.data());
+    const core::ColorConversion colorConv =
+            core::ColorConversion::between(core::ColorDescription::srgb(), m_outputColor);
     const int rowBytes = m_imageSize.width() * 4;
     for (int y = 0; y < m_imageSize.height(); ++y) {
         uint8_t* row = destination + static_cast<size_t>(y) * buffer.info.stride;
         std::memcpy(row, pixels + static_cast<size_t>(y) * m_imageStride,
                     static_cast<size_t>(rowBytes));
-        if (m_tint.isIdentity())
+        if (colorConv.isNoop && m_tint.isIdentity())
             continue;
         const auto scaled = [](uint8_t value, float gain) {
             return uint8_t(std::min(255.0f, value * gain + 0.5f));
         };
         // The plane reads ARGB8888: blue, green, red and alpha in memory.
         for (int x = 0; x < rowBytes; x += 4) {
-            row[x] = scaled(row[x], m_tint.blue);
-            row[x + 1] = scaled(row[x + 1], m_tint.green);
-            row[x + 2] = scaled(row[x + 2], m_tint.red);
+            if (!colorConv.isNoop && row[x + 3] > 0) {
+                const float a = static_cast<float>(row[x + 3]);
+                const float invA = 1.0f / a;
+                const auto dst = colorConv.apply(static_cast<float>(row[x + 2]) * invA,
+                                                 static_cast<float>(row[x + 1]) * invA,
+                                                 static_cast<float>(row[x]) * invA);
+                row[x + 2] = uint8_t(std::min(255.0f, dst[0] * a + 0.5f));
+                row[x + 1] = uint8_t(std::min(255.0f, dst[1] * a + 0.5f));
+                row[x] = uint8_t(std::min(255.0f, dst[2] * a + 0.5f));
+            }
+            if (!m_tint.isIdentity()) {
+                row[x] = scaled(row[x], m_tint.blue);
+                row[x + 1] = scaled(row[x + 1], m_tint.green);
+                row[x + 2] = scaled(row[x + 2], m_tint.red);
+            }
         }
     }
 

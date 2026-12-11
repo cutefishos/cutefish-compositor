@@ -1030,8 +1030,10 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     // A plane the blend cannot reach would show untinted; the cursor's image
     // carries the tint instead.
     const bool blended = blendsColorTransform();
-    if (m_cursor)
+    if (m_cursor) {
+        m_cursor->setOutputColorDescription(m_renderer->outputContext().colorDescription);
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());
+    }
     if (allowPromotion && !blended && !m_secureScanout && !modeset && m_scanout
         && m_scanoutPlanner) {
         plan = m_scanoutPlanner(size(), m_scanout->maxOverlays());

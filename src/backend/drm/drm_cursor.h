@@ -22,6 +22,7 @@
 #include <memory>
 
 #include "backend/drm/drm_device_api.h"
+#include "core/color_description.h"
 #include "render/color_transform.h"
 
 namespace cutefish::backend {
@@ -43,6 +44,8 @@ public:
                   const base::Point& hotspot);
 
     void setTint(const render::ColorTransform& tint);
+
+    void setOutputColorDescription(const core::ColorDescription& colorDescription);
 
     void hide();
 
@@ -75,6 +78,7 @@ private:
     base::Size m_imageSize;
     int m_imageStride = 0;
     render::ColorTransform m_tint;
+    core::ColorDescription m_outputColor = core::ColorDescription::srgb();
     base::Point m_hotspot;
     base::Point m_position;
     // Until the first move the plane stays where the previous DRM master left it.

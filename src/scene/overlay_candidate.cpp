@@ -184,7 +184,7 @@ OverlayCandidate makeCandidate(SurfaceNode &surface, const base::Rect &bounds, b
 // `outputRect` is in logical coordinates and `outputPixels` is the mode.
 bool matchesOutputColor(const SurfaceNode &surface, const core::ColorDescription &outputColor)
 {
-    return core::ColorConversion::between(surface.colorDescription(), outputColor).isNoop;
+    return surface.colorDescription().effectivelyEquals(outputColor);
 }
 
 bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRect,
