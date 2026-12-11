@@ -37,6 +37,7 @@
 #include "wayland/protocols/wl_seat.h"
 #include "wayland/protocols/wl_shm.h"
 #include "wayland/protocols/wl_subcompositor.h"
+#include "wayland/protocols/wp_color_management.h"
 #include "wayland/protocols/wp_fractional_scale.h"
 #include "wayland/protocols/wp_viewporter.h"
 #include "wayland/protocols/xdg_activation.h"
@@ -113,6 +114,7 @@ bool ProtocolGlobals::registerCoreGlobals()
         || !createGtkShellGlobal(display)
         || !createMainMenuGlobal(display, m_seat.get()) || !createFractionalScaleGlobal(display)
         || !createXdgOutputManagerGlobal(display) || !createViewporterGlobal(display)
+        || !createColorManagerGlobal(display, m_deps.compositor)
         || (m_deps.windowManager
             && !createStatusItemGlobal(display, m_deps.windowManager->statusItems()))) {
         CF_CRITICAL(cfWayland) << "Failed to register the globals";

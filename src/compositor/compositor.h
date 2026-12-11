@@ -94,6 +94,8 @@ public:
 
     void refreshOutputScales();
     uint32_t preferredScaleFor(const Surface *surface) const;
+    core::ColorDescription preferredColorDescriptionFor(const Surface *surface) const;
+    std::optional<core::ColorDescription> outputColorDescription(std::string_view waylandName) const;
 
     std::vector<std::shared_ptr<Surface *>> takeMovedSurfaces();
 

@@ -10,6 +10,7 @@
 #include <wayland-client.h>
 
 #include <appmenu-client-protocol.h>
+#include <color-management-v1-client-protocol.h>
 #include <cursor-shape-v1-client-protocol.h>
 #include <cutefish-main-menu-v1-client-protocol.h>
 #include <cutefish-shell-v1-client-protocol.h>
@@ -83,6 +84,7 @@ inline const std::map<std::string, const wl_interface *> &knownInterfaces()
                      &wp_fractional_scale_manager_v1_interface,
                      &zxdg_output_manager_v1_interface,
                      &wp_viewporter_interface,
+                     &wp_color_manager_v1_interface,
                      &zwp_text_input_manager_v1_interface,
                      &zwp_text_input_manager_v3_interface,
                      &zwp_input_method_manager_v2_interface,
