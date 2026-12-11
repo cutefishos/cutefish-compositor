@@ -110,3 +110,38 @@ TEST_F(NightLightTest, AnimatingToTheCurrentStrengthDoesNotTick)
     m_nightLight.animateTo(0.5, 1000ms);
     EXPECT_FALSE(m_nightLight.isAnimating());
 }
+
+TEST(ColorTransformMatrix, MultiplicationAndPositiveRowSumNormalization)
+{
+    const auto nl = render::ColorTransform::fromDiagonal(1.0f, 0.75f, 0.5f);
+    const auto tt = render::ColorTransform::fromMatrix({
+        1.10f, -0.05f, 0.15f,
+        0.02f,  0.90f, 0.04f,
+        0.00f, -0.02f, 0.80f,
+    });
+    const auto prod = nl * tt;
+    // Row 0: unchanged by nl.red = 1.0
+    EXPECT_NEAR(prod.matrix[0], 1.10f, 1e-6f);
+    EXPECT_NEAR(prod.matrix[1], -0.05f, 1e-6f);
+    EXPECT_NEAR(prod.matrix[2], 0.15f, 1e-6f);
+    // Row 1: scaled by nl.green = 0.75
+    EXPECT_NEAR(prod.matrix[3], 0.015f, 1e-6f);
+    EXPECT_NEAR(prod.matrix[4], 0.675f, 1e-6f);
+    EXPECT_NEAR(prod.matrix[5], 0.03f, 1e-6f);
+    // Row 2: scaled by nl.blue = 0.5
+    EXPECT_NEAR(prod.matrix[6], 0.0f, 1e-6f);
+    EXPECT_NEAR(prod.matrix[7], -0.01f, 1e-6f);
+    EXPECT_NEAR(prod.matrix[8], 0.40f, 1e-6f);
+
+    // Positive-entry row sum of row 0 is 1.10 + 0.15 = 1.25 (> 1.0), ignoring -0.05.
+    const auto norm = prod.normalizedForCtm();
+    EXPECT_NEAR(norm.matrix[0], 1.10f / 1.25f, 1e-6f);
+    EXPECT_NEAR(norm.matrix[1], -0.05f / 1.25f, 1e-6f);
+    EXPECT_NEAR(norm.matrix[2], 0.15f / 1.25f, 1e-6f);
+    EXPECT_NEAR(norm.matrix[4], 0.675f / 1.25f, 1e-6f);
+    EXPECT_NEAR(norm.matrix[8], 0.40f / 1.25f, 1e-6f);
+    // Diagonal fields stay synced with matrix[0, 4, 8].
+    EXPECT_FLOAT_EQ(norm.red, norm.matrix[0]);
+    EXPECT_FLOAT_EQ(norm.green, norm.matrix[4]);
+    EXPECT_FLOAT_EQ(norm.blue, norm.matrix[8]);
+}

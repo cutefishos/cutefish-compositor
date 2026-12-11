@@ -1364,4 +1364,48 @@ TEST_F(ScanoutTest, ASecureDirectScanoutConfigurationIsNotSecure)
             backend::DrmOutput::isSecureConfiguration({compositedContent(), compositedContent()}));
 }
 
+
+TEST_F(ScanoutTest, FullThreeByThreeBradfordCtmEncodesSignedS3132)
+{
+    m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
+                                                                colorConfig(true, 0));
+    ASSERT_TRUE(m_controller->supportsColorTransform());
+
+    const auto bradford = render::ColorTransform::fromMatrix({
+        1.0f, -0.025f, 0.0125f,
+        0.0f,  0.875f, -0.05f,
+        0.005f, 0.0f,  0.625f,
+    });
+    ASSERT_FALSE(bradford.isDiagonal());
+    ASSERT_FALSE(bradford.isIdentity());
+    ASSERT_TRUE(m_controller->setColorTransform(bradford));
+
+    ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
+    bool found = false;
+    const uint64_t blob = propertyValue(m_device->commits.back().request, kCrtcId, kCtm, &found);
+    ASSERT_TRUE(found);
+
+    const auto ctm = m_device->blobAs<uint64_t>(uint32_t(blob));
+    ASSERT_EQ(ctm.size(), 9u);
+
+    constexpr uint64_t kSignBit = 1ull << 63;
+    const auto expectedS3132 = [](float v) -> uint64_t {
+        if (v == 0.0f)
+            return 0;
+        const uint64_t mag = static_cast<uint64_t>(
+                std::llround(std::fabs(static_cast<double>(v)) * static_cast<double>(1ull << 32)));
+        return v < 0.0f ? (mag | kSignBit) : mag;
+    };
+
+    for (size_t i = 0; i < 9; ++i)
+        EXPECT_EQ(ctm[i], expectedS3132(bradford.matrix[i])) << "index " << i;
+
+    // Negative entries carry bit 63; positive and zero entries do not.
+    EXPECT_NE(ctm[1] & kSignBit, 0u);
+    EXPECT_NE(ctm[5] & kSignBit, 0u);
+    EXPECT_EQ(ctm[0] & kSignBit, 0u);
+    EXPECT_EQ(ctm[3], 0u);
+    EXPECT_EQ(ctm[7], 0u);
+}
+
 } // namespace cutefish
