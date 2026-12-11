@@ -19,6 +19,7 @@
 #include "base/signal.h"
 
 #include "compositor/output_scale.h"
+#include "core/color_description.h"
 
 namespace cutefish::render {
 class DmaBufDevice;
@@ -59,6 +60,7 @@ public:
         OutputScale scale;
         // `id` is the logical display's session id.
         std::string waylandName;
+        core::ColorDescription colorDescription = core::ColorDescription::srgb();
 
         friend bool operator==(const OutputView &, const OutputView &) = default;
     };

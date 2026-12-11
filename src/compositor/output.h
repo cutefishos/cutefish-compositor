@@ -10,6 +10,7 @@
 #include "base/geometry.h"
 
 #include "compositor/output_scale.h"
+#include "core/color_description.h"
 #include "render/presentation.h"
 
 namespace cutefish::compositor {
@@ -63,5 +64,6 @@ struct Output {
     base::Rect nativeContentRect;
     base::Size logicalExtent;
     std::string displayId;
+    core::ColorDescription colorDescription = core::ColorDescription::srgb();
 };
 } // namespace cutefish::compositor

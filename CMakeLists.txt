@@ -190,6 +190,8 @@ target_link_libraries(cutefish-protocols PUBLIC PkgConfig::WaylandServer)
 set_target_properties(cutefish-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(cutefish-core STATIC
+    src/core/color_description.cpp
+    src/core/color_description.h
     src/core/logging.cpp
     src/core/logging.h
     src/core/look.cpp

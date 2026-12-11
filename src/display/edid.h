@@ -4,8 +4,11 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
+
+#include "core/color_description.h"
 
 namespace cutefish::display {
 
@@ -17,8 +20,13 @@ struct EdidInfo {
     std::string make;
     // The monitor name descriptor; panels often leave it out.
     std::string model;
+    std::optional<core::ColorPrimaries> primaries;
+    std::optional<float> gamma;
 };
 
 EdidInfo parseEdid(std::string_view edid);
+
+// Maps parsed EDID chromaticity to an output SDR color description, falling back to sRGB.
+core::ColorDescription colorDescriptionFromEdid(const EdidInfo &edid);
 
 } // namespace cutefish::display

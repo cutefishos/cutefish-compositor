@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/geometry.h"
+#include "core/color_description.h"
 #include "compositor/output_scale.h"
 
 namespace cutefish::display {
@@ -152,6 +153,7 @@ struct DisplaySnapshot {
     std::vector<DisplayMode> modes;
     std::optional<DisplayMode> currentMode;
     std::optional<DisplayMode> nativeMode;
+    core::ColorDescription colorDescription = core::ColorDescription::srgb();
 
     bool isValid() const;
 };
