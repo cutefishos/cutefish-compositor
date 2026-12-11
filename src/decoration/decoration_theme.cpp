@@ -117,6 +117,14 @@ void Theme::setColoredWindowControls(bool colored)
     notifyObservers();
 }
 
+void Theme::setWindowControlsOnRight(bool right)
+{
+    if (m_windowControlsOnRight == right)
+        return;
+    m_windowControlsOnRight = right;
+    notifyObservers();
+}
+
 void Theme::setAccentColor(int index)
 {
     if (index == m_accentColor)
