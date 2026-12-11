@@ -24,27 +24,7 @@ sudo make install
 
 Pass `-DBUILD_TESTING=ON` to build the tests.
 
-## Open-source references
-
-Parts of the compositor were written with an open-source project as their
-reference:
-
-- `src/input/pointer_acceleration.cpp`: pointer acceleration curves,
-  reimplemented from [IOHIDFamily](https://github.com/apple-oss-distributions/IOHIDFamily)
-  (Apple Public Source License 2.0): `IOHIDParametricAcceleration`'s
-  parametric curve. Its curve table is the `HIDAccelCurves` table of
-  IOHIDFamily's generic HID pointer, converted from 16.16 fixed point, so
-  the file is under the APSL 2.0; see [LICENSE.apsl](LICENSE.apsl).
-
-## License
-
-BSD-3-Clause; see [LICENSE](LICENSE). Files that follow Chromium's code keep
-its notice in [LICENSE.chromium](LICENSE.chromium), code from sommelier
-in [LICENSE.sommelier](LICENSE.sommelier), and
-`src/input/pointer_acceleration.cpp` is under the APSL 2.0
-([LICENSE.apsl](LICENSE.apsl)).
-
-## Other hardware rendering (hybrid)
+## Note: Other hardware rendering (hybrid)
 
 The GPU draws the desktop; the CPUs and memory help it where that is cheaper:
 
@@ -65,7 +45,7 @@ auto), `CUTEFISH_HYBRID=off` (no automatic fallback). Hybrid is on in every
 power profile; nothing in power-save changes it. The software path needs
 Mesa's `kms_swrast` driver installed; it is slow and meant for recovery.
 
-## Shadows and outlines
+## Note: Shadows and outlines
 
 ### Shadows made by the CPU
 
@@ -85,8 +65,26 @@ rings as before. `CUTEFISH_RING=gpu` or `CUTEFISH_HYBRID=off` turns it off.
 
 Shadows of windows in motion in the overview: a ladder size not drawn before is made by the CPU while the
 window keeps the shadow it had, stretched; the first size of a window is still drawn by the GPU at once.
-### Safe mode
 
+## Open-source references
+
+Parts of the compositor were written with an open-source project as their
+reference:
+
+- `src/input/pointer_acceleration.cpp`: pointer acceleration curves,
+  reimplemented from [IOHIDFamily](https://github.com/apple-oss-distributions/IOHIDFamily)
+  (Apple Public Source License 2.0): `IOHIDParametricAcceleration`'s
+  parametric curve. Its curve table is the `HIDAccelCurves` table of
+  IOHIDFamily's generic HID pointer, converted from 16.16 fixed point, so
+  the file is under the APSL 2.0; see [LICENSE.apsl](LICENSE.apsl).
+
+## License
+
+BSD-3-Clause; see [LICENSE](LICENSE). Files that follow Chromium's code keep
+its notice in [LICENSE.chromium](LICENSE.chromium), code from sommelier
+in [LICENSE.sommelier](LICENSE.sommelier), and
+`src/input/pointer_acceleration.cpp` is under the APSL 2.0
+([LICENSE.apsl](LICENSE.apsl)).
 `CUTEFISH_SAFE=1` turns off every optimisation that changes what is drawn or when: occlusion culling,
 the baked window outline, shadows made by the CPU, and the adaptive blur resolution. Each also has its own
 switch (`CUTEFISH_NO_OCCLUSION`, `CUTEFISH_RING=gpu`, `CUTEFISH_SHADOW=gpu`, `CUTEFISH_NO_ADAPTIVE_BLUR`).
