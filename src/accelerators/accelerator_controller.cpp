@@ -7,10 +7,13 @@
 
 #include "accelerators/accelerator_controller.h"
 
+#include <cstdlib>
+
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "accelerators/accelerator_configuration.h"
 #include "accelerators/accelerator_table.h"
+#include "base/process.h"
 #include "core/logging.h"
 #include "session/session_controller.h"
 #include "wm/mru_window_tracker.h"
@@ -145,6 +148,10 @@ bool AcceleratorController::canPerformAction(AcceleratorAction action,
     if (restriction != Restriction::None)
         return restriction == Restriction::PreventProcessingAndPropagation;
 
+    // A custom shortcut with no command left does nothing; let the key through.
+    if (isCustomCommand(action))
+        return m_configuration->customCommand(toActionId(action)).has_value();
+
     // False gives the focused window a chance at the key instead.
     switch (action) {
     case AcceleratorAction::CycleBackwardMru:
@@ -219,6 +226,11 @@ void AcceleratorController::performAction(AcceleratorAction action, const Accele
 
     CF_DEBUG(cfInput) << "Accelerator" << accelerator.shortcutText() << "->"
                      << acceleratorActionName(action);
+
+    if (isCustomCommand(action)) {
+        runCustomCommand(toActionId(action));
+        return;
+    }
 
     switch (action) {
     case AcceleratorAction::CycleBackwardMru:
@@ -353,6 +365,16 @@ void AcceleratorController::performAction(AcceleratorAction action, const Accele
         commands::keyboardBrightnessUp(m_context);
         break;
     }
+}
+
+void AcceleratorController::runCustomCommand(AcceleratorActionId id)
+{
+    const auto command = m_configuration->customCommand(id);
+    if (!command || command->command.empty())
+        return;
+    const char *home = std::getenv("HOME");
+    if (base::Process::startDetached("/bin/sh", {"-c", command->command}, home ? home : "") <= 0)
+        CF_WARNING(cfInput) << "Cannot run custom shortcut" << command->name;
 }
 
 AcceleratorController::Restriction

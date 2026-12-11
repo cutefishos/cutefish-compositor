@@ -8,6 +8,7 @@
 #include "accelerators/accelerator_actions.h"
 
 #include <array>
+#include <string>
 #include <utility>
 
 namespace cutefish::accelerators {
@@ -73,6 +74,8 @@ constexpr std::array<std::pair<AcceleratorAction, const char *>, 51> kActionName
 
 std::string acceleratorActionName(AcceleratorAction action)
 {
+    if (isCustomCommand(action))
+        return "custom-" + std::to_string(toActionId(action) - kCustomCommandFirst);
     for (const auto &[candidate, name] : kActionNames) {
         if (candidate == action)
             return name;
@@ -86,11 +89,28 @@ std::vector<AcceleratorAction> allAcceleratorActions()
     actions.reserve(kActionNames.size());
     for (const auto &[action, name] : kActionNames)
         actions.push_back(action);
+    for (AcceleratorActionId index = 0; index < kCustomCommandCount; ++index)
+        actions.push_back(customCommandAction(index));
     return actions;
 }
 
 std::optional<AcceleratorAction> acceleratorActionFromName(std::string_view name)
 {
+    constexpr std::string_view customPrefix = "custom-";
+    if (name.starts_with(customPrefix)) {
+        const std::string_view digits = name.substr(customPrefix.size());
+        if (digits.empty() || digits.size() > 3)
+            return std::nullopt;
+        AcceleratorActionId index = 0;
+        for (const char c : digits) {
+            if (c < '0' || c > '9')
+                return std::nullopt;
+            index = index * 10 + AcceleratorActionId(c - '0');
+        }
+        if (index >= kCustomCommandCount)
+            return std::nullopt;
+        return customCommandAction(index);
+    }
     for (const auto &[action, candidate] : kActionNames) {
         if (name == candidate)
             return action;

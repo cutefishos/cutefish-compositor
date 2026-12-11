@@ -78,6 +78,7 @@ private:
 
     bool canPerformAction(AcceleratorAction action, const Accelerator &accelerator) const;
     void performAction(AcceleratorAction action, const Accelerator &accelerator);
+    void runCustomCommand(AcceleratorActionId id);
     Restriction acceleratorProcessingRestriction(AcceleratorAction action) const;
 
     AcceleratorManager m_manager;

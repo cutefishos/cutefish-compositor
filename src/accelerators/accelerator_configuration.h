@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "accelerators/accelerator.h"
@@ -70,7 +71,27 @@ public:
     std::vector<Accelerator> defaultAcceleratorsForId(AcceleratorActionId id) const;
 
     bool isValid(AcceleratorActionId id) const;
+    // Changes to built-in actions only; custom command shortcuts don't count.
     bool hasCustomAccelerators() const;
+
+    // A custom command shortcut: what it is called and the command it runs
+    // with /bin/sh -c. Stored in the [CustomCommands] group, one per slot.
+    struct CustomCommand {
+        std::string name;
+        std::string command;
+    };
+    std::optional<CustomCommand> customCommand(AcceleratorActionId id) const;
+    const std::map<AcceleratorActionId, CustomCommand> &customCommands() const
+    {
+        return m_customCommands;
+    }
+    // Creates (no `id`) or changes a custom command. The slot's id, or nothing
+    // when every slot is taken or `id` is not a custom slot.
+    std::optional<AcceleratorActionId> setCustomCommand(std::optional<AcceleratorActionId> id,
+                                                        const std::string &name,
+                                                        const std::string &command);
+    // Forgets the command and its accelerators under both conventions.
+    bool removeCustomCommand(AcceleratorActionId id);
 
     AcceleratorConfigResult addUserAccelerator(AcceleratorActionId id,
                                                const Accelerator &accelerator);
@@ -101,6 +122,7 @@ private:
 
     std::string overridesGroup() const;
     void loadOverrides();
+    void loadCustomCommands();
     void saveOverrides();
     void applyOverrides();
     void updateOverrides(AcceleratorActionId id, const Accelerator &accelerator,
@@ -124,6 +146,7 @@ private:
     int totalNumberOfModifications() const;
 
     base::Settings m_settings;
+    std::map<AcceleratorActionId, CustomCommand> m_customCommands;
     input::ShortcutConvention m_convention = input::ShortcutConvention::Pc;
 
     // Action name -> list of {key, modifiers, state, action} objects.

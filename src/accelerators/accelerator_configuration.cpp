@@ -21,6 +21,7 @@ namespace {
 // Meta is a different key under each convention, so each keeps its own.
 constexpr auto kOverridesGroup = "Shortcuts";
 constexpr auto kCommandOverridesGroup = "CommandShortcuts";
+constexpr auto kCustomCommandsGroup = "CustomCommands";
 constexpr auto kKeyField = "key";
 constexpr auto kModifiersField = "modifiers";
 constexpr auto kStateField = "state";
@@ -173,6 +174,7 @@ void AcceleratorConfiguration::initialize()
     // The defaults' own update saves the override cache, so it must already
     // hold what the file has.
     loadOverrides();
+    loadCustomCommands();
     if (m_convention == input::ShortcutConvention::Command)
         initialize(kCommandAcceleratorData);
     else
@@ -247,6 +249,81 @@ bool AcceleratorConfiguration::isValid(AcceleratorActionId id) const
 bool AcceleratorConfiguration::hasCustomAccelerators() const
 {
     return totalNumberOfModifications() > 0;
+}
+
+std::optional<AcceleratorConfiguration::CustomCommand>
+AcceleratorConfiguration::customCommand(AcceleratorActionId id) const
+{
+    const auto it = m_customCommands.find(id);
+    return it == m_customCommands.end() ? std::nullopt : std::optional(it->second);
+}
+
+void AcceleratorConfiguration::loadCustomCommands()
+{
+    m_customCommands.clear();
+    for (const std::string &key : m_settings.childKeys(kCustomCommandsGroup)) {
+        const auto action = acceleratorActionFromName(key);
+        if (!action || !isCustomCommand(*action))
+            continue;
+        const auto document =
+                base::json::Value::parse(m_settings.stringValue(std::string(kCustomCommandsGroup) + "/" + key));
+        if (!document || !document->isObject())
+            continue;
+        CustomCommand command {(*document)["name"].toString(), (*document)["command"].toString()};
+        if (command.command.empty())
+            continue;
+        m_customCommands[toActionId(*action)] = std::move(command);
+    }
+}
+
+std::optional<AcceleratorActionId>
+AcceleratorConfiguration::setCustomCommand(std::optional<AcceleratorActionId> id,
+                                           const std::string &name, const std::string &command)
+{
+    if (id && !isCustomCommand(*id))
+        return std::nullopt;
+    if (!id) {
+        for (AcceleratorActionId index = 0; index < kCustomCommandCount; ++index) {
+            const AcceleratorActionId candidate = toActionId(customCommandAction(index));
+            // A free slot has neither a command nor leftover accelerators.
+            const auto accelerators = m_idToAccelerators.find(candidate);
+            if (!m_customCommands.contains(candidate)
+                && (accelerators == m_idToAccelerators.end() || accelerators->second.empty())) {
+                id = candidate;
+                break;
+            }
+        }
+        if (!id)
+            return std::nullopt;
+    }
+    m_customCommands[*id] = CustomCommand {name, command};
+    base::json::Value object = base::json::Value::object();
+    object.insert("command", command);
+    object.insert("name", name);
+    m_settings.setValue(std::string(kCustomCommandsGroup) + "/"
+                                + acceleratorActionName(static_cast<AcceleratorAction>(*id)),
+                        object.serialize());
+    if (!m_settings.sync())
+        CF_WARNING(cfInput) << "Cannot persist custom shortcuts to" << m_settings.path();
+    acceleratorsUpdated();
+    return id;
+}
+
+bool AcceleratorConfiguration::removeCustomCommand(AcceleratorActionId id)
+{
+    if (!isCustomCommand(id))
+        return false;
+    const std::string name = acceleratorActionName(static_cast<AcceleratorAction>(id));
+    m_customCommands.erase(id);
+    m_settings.remove(std::string(kCustomCommandsGroup) + "/" + name);
+    // The other convention's bindings are not loaded; drop them from the file.
+    m_settings.remove(std::string(m_convention == input::ShortcutConvention::Command
+                                          ? kOverridesGroup
+                                          : kCommandOverridesGroup)
+                      + "/" + name);
+    // No defaults: this takes away every accelerator and saves.
+    restoreDefault(id);
+    return true;
 }
 
 AcceleratorConfigResult AcceleratorConfiguration::addUserAccelerator(AcceleratorActionId id,
@@ -332,8 +409,23 @@ AcceleratorConfigResult AcceleratorConfiguration::restoreDefault(AcceleratorActi
 
 AcceleratorConfigResult AcceleratorConfiguration::restoreAllDefaults()
 {
+    // Custom command shortcuts are the user's own, not changed defaults: keep them.
+    std::map<std::string, base::json::Value::Array> custom;
+    for (const auto &[name, list] : m_overrides) {
+        const auto action = acceleratorActionFromName(name);
+        if (action && isCustomCommand(*action))
+            custom.emplace(name, list);
+    }
     resetAllAccelerators();
-    m_overrides.clear();
+    m_overrides = custom;
+    for (const auto &[name, list] : custom) {
+        const AcceleratorActionId id = toActionId(*acceleratorActionFromName(name));
+        for (const base::json::Value &value : list) {
+            const auto modification = modificationFromJson(value);
+            if (modification && modification->action == ModificationAction::Add)
+                doAddAccelerator(id, modification->accelerator, /*saveOverride=*/false);
+        }
+    }
     updateAndNotifyAccelerators();
     return AcceleratorConfigResult::Success;
 }
@@ -618,8 +710,12 @@ void AcceleratorConfiguration::resetAllAccelerators()
 int AcceleratorConfiguration::totalNumberOfModifications() const
 {
     int count = 0;
-    for (const auto &[action, list] : m_overrides)
+    for (const auto &[action, list] : m_overrides) {
+        const auto id = acceleratorActionFromName(action);
+        if (id && isCustomCommand(*id))
+            continue;
         count += int(list.size());
+    }
     return count;
 }
 
