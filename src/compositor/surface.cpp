@@ -1310,6 +1310,14 @@ void Surface::setCastsShadow(bool castsShadow)
     notifyWindowHintsChanged();
 }
 
+void Surface::setShadowOpacity(float opacity)
+{
+    if (m_shadowOpacity == opacity)
+        return;
+    m_shadowOpacity = opacity;
+    notifyWindowHintsChanged();
+}
+
 void Surface::setOpacity(float opacity)
 {
     if (m_opacity == opacity)

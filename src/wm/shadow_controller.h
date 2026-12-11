@@ -48,6 +48,7 @@ public:
     void onWindowContentChanged(Window* window) override;
     void onWindowDragStateChanged(Window* window, bool dragged) override;
     void onWindowClientDecorationChanged(Window* window) override;
+    void onWindowShadowOpacityChanged(Window* window) override;
     void onWindowFrameChanged(Window* window) override;
 
 private:

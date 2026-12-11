@@ -112,6 +112,7 @@ Window::Window(WindowManager *manager, compositor::Surface *rootSurface, const s
         m_surfaceAlwaysOnTop = m_rootSurface->alwaysOnTop();
         m_surfaceAboveDock = m_rootSurface->level() == compositor::WindowLevel::AboveDock;
         m_surfaceOpacity = m_rootSurface->opacity();
+        m_shadowOpacity = m_rootSurface->shadowOpacity();
         if (isPopup())
             m_rootSurface->setHidden(false);
     }
@@ -196,6 +197,12 @@ void Window::onSurfaceWindowHintsChanged(compositor::Surface *surface)
             m_visual->update();
         forEachObserver(this, m_observers, [this](WindowObserver *observer) {
             observer->onWindowClientDecorationChanged(this);
+        });
+    }
+    if (surface->shadowOpacity() != m_shadowOpacity) {
+        m_shadowOpacity = surface->shadowOpacity();
+        forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+            observer->onWindowShadowOpacityChanged(this);
         });
     }
     if (surface->opacity() != m_surfaceOpacity) {

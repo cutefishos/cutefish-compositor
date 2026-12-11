@@ -46,6 +46,8 @@ struct GlassPresence {
     // The whole glass, which drops only as the last of it goes.
     double glassOpacity() const;
     double contentOpacity() const;
+    // The shadow the window casts, which comes and goes with the content.
+    double shadowOpacity() const;
     // The content's swell and rise, about its centre.
     ui::Transform contentTransform(const PresenceStyle &style) const;
 };

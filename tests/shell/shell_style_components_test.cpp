@@ -392,6 +392,7 @@ TEST_F(ShellStyleComponentsTest, WithoutAPresenceTheOsdShowsAndHidesAtOnce)
     EXPECT_EQ(1, content->opacity());
     EXPECT_TRUE(content->transform().isIdentity());
     EXPECT_FALSE(content->isLayered());
+    EXPECT_EQ(1, surface->shadowOpacity());
     frames(std::chrono::milliseconds(64));
     EXPECT_EQ(builtIn, surface->glass());
     EXPECT_EQ(1, content->opacity());
@@ -426,6 +427,8 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_GT(left, 0);
     EXPECT_LT(left, 1);
     EXPECT_TRUE(content->isLayered());
+    // Its shadow goes with the content.
+    EXPECT_FLOAT_EQ(float(left), surface->shadowOpacity());
 
     // Asked for again, it turns back from where it is.
     osd->volumeUp();
@@ -450,6 +453,7 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_EQ(0, surface->glass().blurSigma);
     EXPECT_EQ(0, surface->glass().opacity);
     EXPECT_EQ(0, content->opacity());
+    EXPECT_EQ(0, surface->shadowOpacity());
     EXPECT_DOUBLE_EQ(0.96, content->transform().scale);
     EXPECT_DOUBLE_EQ(-2, content->transform().translation.y);
 
@@ -461,9 +465,11 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_LT(surface->glass().tintAlpha, whole.tintAlpha);
     EXPECT_GT(content->opacity(), 0);
     EXPECT_LT(content->opacity(), 1);
+    EXPECT_FLOAT_EQ(float(content->opacity()), surface->shadowOpacity());
     frames(std::chrono::milliseconds(320));
     EXPECT_EQ(whole, surface->glass());
     EXPECT_EQ(1, content->opacity());
+    EXPECT_EQ(1, surface->shadowOpacity());
 }
 
 TEST_F(ShellStyleComponentsTest, ALookChangeMidwayLeavesTheOsdWholeAndStillTakesItDown)
