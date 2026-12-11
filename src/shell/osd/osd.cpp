@@ -208,8 +208,8 @@ void Osd::configure()
     m_track->setVisible(!m_hung);
     m_module->setVisible(m_hung);
     // The track is for the eye only: clicks go to whatever is underneath.
-    // The module's slider sets the level.
-    m_window->setInputRegion(m_hung ? std::nullopt : std::optional<base::Region>(base::Region()));
+    // The module's slider sets the level, but not while it goes.
+    m_window->setAcceptsInput(m_hung && !m_presence->isHiding());
     // A module casts no shadow, as in the Control Center.
     m_window->surface()->setCastsShadow(!m_hung);
     const base::Size size = this->size();
@@ -498,6 +498,8 @@ void Osd::present(Kind kind)
     else if (!isShown())
         m_presence->setNone();
     applyPresence();
+    if (m_hung)
+        m_window->setAcceptsInput(true);
     m_window->show();
     if (presence)
         m_presence->show(m_window->window(), presence->open);
@@ -518,7 +520,9 @@ void Osd::hide()
         m_window->hide();
         return;
     }
-    // The window stays until its glass has gone.
+    // The window stays until its glass has gone, taking no input meanwhile.
+    if (m_hung)
+        m_window->setAcceptsInput(false);
     m_presence->hide(m_window->window(), presence->close, [this] { m_window->hide(); });
 }
 

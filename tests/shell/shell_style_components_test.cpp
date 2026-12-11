@@ -781,3 +781,54 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     frames(gone);
     EXPECT_FALSE(osd->isShown());
 }
+
+TEST_F(ShellStyleComponentsTest, AHungOsdTakesNoInputWhileItsPresenceTakesItOut)
+{
+    ShellStyle style = hung();
+    style.osd.presence = presence();
+    restyle(style);
+    auto levels = std::make_unique<SteppedLevels>();
+    SteppedLevels *values = levels.get();
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::move(levels)));
+    const compositor::Surface *surface = osd->window()->surface();
+    const ui::View *content = osd->window()->window()->contentView();
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(400));
+    ASSERT_EQ(1, content->opacity());
+    EXPECT_FALSE(surface->inputRegion());
+    const base::Rect bounds = osd->window()->geometry();
+    const ui::RectF slider = osd->slider()->geometry();
+    const ui::PointF origin = osd->slider()->mapToWindow({0, 0});
+
+    // Going, a press on its slider sets nothing and holds nothing.
+    frames(shell::Osd::kHideDelay - std::chrono::milliseconds(400) + std::chrono::milliseconds(48));
+    ASSERT_TRUE(osd->isShown());
+    ASSERT_LT(content->opacity(), 1);
+    ASSERT_TRUE(surface->inputRegion());
+    EXPECT_TRUE(surface->inputRegion()->isEmpty());
+    const double level = values->m_volume;
+    move(1, bounds.x() + origin.x + slider.width * 0.9, bounds.y() + origin.y + slider.height / 2);
+    button(2, true);
+    frames(std::chrono::milliseconds(32));
+    EXPECT_FALSE(osd->slider()->isPressed());
+    EXPECT_EQ(level, values->m_volume);
+
+    // A look change meanwhile leaves it so.
+    restyle(style);
+    ASSERT_TRUE(osd->isShown());
+    ASSERT_TRUE(surface->inputRegion());
+    EXPECT_TRUE(surface->inputRegion()->isEmpty());
+    button(3, false);
+    move(4, 10, 500);
+
+    // Asked for again, it turns back and takes input.
+    osd->volumeUp();
+    EXPECT_FALSE(surface->inputRegion());
+    frames(shell::Osd::kHideDelay + std::chrono::milliseconds(400));
+    EXPECT_FALSE(osd->isShown());
+
+    // And so it does shown anew.
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_FALSE(surface->inputRegion());
+}
