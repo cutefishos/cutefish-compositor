@@ -7,7 +7,11 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
+#include "render/glass.h"
+#include "shell/controlcenter/panel_style.h"
+#include "shell/glass_presence.h"
 #include "ui/view.h"
 
 namespace cutefish::ui {
@@ -23,11 +27,16 @@ class MediaTile;
 class StatusPanelView;
 class TileSlider;
 
+// The Control Center's modules: tiles on its panel, or, where the look has
+// them separate, each a piece of glass the window's backdrop draws
+// (appendGlass()) with only its contents painted here.
 class ControlCenterView : public ui::View
 {
 public:
     static constexpr double kWidth = 360;
     static constexpr double kGap = 10;
+    // Separate modules fill a grid four cells wide, edge to edge.
+    static constexpr double kSeparateWidth = 4 * panel::kModuleCell + 3 * panel::kModuleGap;
 
     explicit ControlCenterView(ControlCenterServices &services);
     ~ControlCenterView() override;
@@ -35,12 +44,21 @@ public:
     void refresh();
     void retranslate();
     double windowHeight(double scale) const;
+    bool isSeparate() const { return m_separate; }
+    double width() const { return m_separate ? kSeparateWidth : kWidth; }
+    // Each shown module's glass, in window coordinates.
+    void appendGlass(std::vector<render::BackdropItem> &items, float opacity, const GlassPresence &presence) const;
+    double radiusOf(const ui::View *module) const;
+    // A separate module's glass, fitted to its size.
+    render::GlassParams glassOf(const ui::View *module) const;
 
     CardItem *wirelessCard() const { return m_wireless; }
     CardItem *bluetoothCard() const { return m_bluetooth; }
     CardItem *darkModeCard() const { return m_darkMode; }
     CardItem *doNotDisturbCard() const { return m_doNotDisturb; }
     CardItem *cameraCard() const { return m_camera; }
+    CardItem *microphoneCard() const { return m_microphone; }
+    DeviceUsersTile *deviceUsers() const { return m_users; }
     MediaTile *media() const { return m_media; }
     TileSlider *brightnessSlider() const { return m_brightness; }
     TileSlider *soundSlider() const { return m_sound; }
@@ -55,6 +73,10 @@ protected:
 
 private:
     double layoutHeight() const;
+    double separateHeight() const;
+    void layoutSeparate();
+    std::vector<CardItem *> pills() const;
+    std::vector<CardItem *> circles() const;
 
     ControlCenterServices &m_services;
     DeviceUsersTile *m_users;
@@ -68,6 +90,8 @@ private:
     TileSlider *m_brightness;
     TileSlider *m_sound;
     bool m_darkModeShown = false;
+    // As the look had it when this was made.
+    bool m_separate = false;
 };
 
 class ControlCenterPager : public ui::View
@@ -91,11 +115,19 @@ public:
 
     double windowWidth() const;
     double windowHeight(double scale) const;
+    double pageWidth() const;
+
+    // The modules' glass and the page's, in window coordinates, where the
+    // modules are separate.
+    std::vector<render::BackdropItem> glass(const GlassPresence &presence) const;
 
     std::function<void()> onSizeChanged;
+    // What glass() gives changed with the layout.
+    std::function<void()> onGlassChanged;
 
 protected:
     void layout() override;
+    void childrenLaidOut() override;
 
 private:
     void slideTo(double target);

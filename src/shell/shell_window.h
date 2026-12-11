@@ -75,6 +75,8 @@ public:
     wm::Window *wmWindow() const;
     wm::WindowRole role() const { return m_metadata.role; }
     bool isPopup() const { return m_parent != nullptr; }
+    // For a popup of a panel: stacked under the panel, which draws over it.
+    void setUnderParent(bool underParent);
 
     void setFocusPolicy(wm::FocusPolicy policy);
     void setPanelBehavior(wm::PanelBehavior behavior);
@@ -129,6 +131,9 @@ public:
     // In window coordinates; separate rounded glass regions sharing one blur.
     void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items,
                                 const render::GlassParams &glass = {});
+
+    // Glass over the window's own content, refracting it.
+    void setContentGlass(const std::vector<render::BackdropItem> &items, const render::GlassParams &glass);
 
     // Its first frame is rendered before the next output frame is composed; a
     // popup whose parent is hidden stays unmapped.
@@ -199,6 +204,7 @@ private:
     // with the frame's own commit.
     bool m_producing = false;
     wm::Window *m_observed = nullptr;
+    bool m_underParent = false;
     base::Subscription m_outputsChanged;
     // False from the top of the destructor, for callbacks the window manager
     // holds.

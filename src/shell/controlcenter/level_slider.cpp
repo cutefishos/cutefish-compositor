@@ -7,9 +7,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include "render/damage.h"
 #include "shell/controlcenter/panel_style.h"
 #include "shell/controlcenter/tiles.h"
 #include "shell/osd/level_track.h"
+#include "shell/shell_style.h"
+#include "ui/animation.h"
 #include "ui/label.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
@@ -18,6 +21,7 @@
 namespace cutefish::shell {
 
 static constexpr std::chrono::milliseconds kSettle {300};
+static constexpr std::chrono::milliseconds kLift {150};
 
 double snapToDevice(double value, double scale)
 {
@@ -63,6 +67,170 @@ LevelSlider::LevelSlider()
     };
 }
 
+LevelSlider::~LevelSlider() = default;
+
+KnobGlassHost *LevelSlider::knobGlassHost() const
+{
+    for (ui::View *view = parent(); view; view = view->parent()) {
+        if (auto *host = dynamic_cast<KnobGlassHost *>(view))
+            return host;
+    }
+    return nullptr;
+}
+
+void LevelSlider::setLifted(bool lifted, bool animated)
+{
+    const double target = lifted ? 1 : 0;
+    if (target == m_liftTarget && animated)
+        return;
+    m_liftTarget = target;
+    if (m_liftAnimation)
+        m_liftAnimation->stop();
+    if (!animated || !window()) {
+        setLift(target);
+        return;
+    }
+    if (!m_liftAnimation) {
+        m_liftAnimation = std::make_unique<ui::Animation>(window());
+        m_liftAnimation->setDuration(kLift);
+        m_liftAnimation->setEasing(ui::Animation::Easing::OutQuad);
+        m_liftAnimation->onUpdate = [this](double t) { setLift(m_liftFrom + (m_liftTarget - m_liftFrom) * t); };
+    }
+    m_liftFrom = m_lift;
+    m_liftAnimation->start();
+}
+
+// The knob fades into the lens its host draws over it.
+void LevelSlider::setLift(double lift)
+{
+    if (lift == m_lift)
+        return;
+    m_lift = lift;
+    updateKnob();
+    if (KnobGlassHost *host = knobGlassHost())
+        host->knobGlassChanged();
+}
+
+void LevelSlider::setKnobOpacity(double opacity)
+{
+    opacity = std::clamp(opacity, 0.0, 1.0);
+    if (opacity == m_knobOpacity)
+        return;
+    m_knobOpacity = opacity;
+    updateKnob();
+}
+
+void LevelSlider::updateKnob()
+{
+    m_track->setKnobOpacity(m_knobOpacity * (1 - m_lift));
+    m_track->setHeld(m_lift);
+}
+
+void LevelSlider::setLine(bool line)
+{
+    m_track->setLine(line);
+    requestLayout();
+}
+
+bool LevelSlider::isLine() const
+{
+    return m_track->isLine();
+}
+
+double LevelSlider::fillEnd(double position) const
+{
+    return m_track->geometry().x + m_track->fillEnd(position);
+}
+
+void LevelSlider::setPressed(bool pressed)
+{
+    if (pressed == m_pressed)
+        return;
+    m_pressed = pressed;
+    if (onPressedChanged)
+        onPressedChanged();
+}
+
+// A clear lens: neither blur nor tint, whatever the glass around it, and it
+// captures only as far as it bends.
+render::GlassParams LevelSlider::knobGlassParams(double side)
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.ignoresOpaqueBackdrop = true;
+    glass.blurSigma = 0;
+    glass.bevel = float(side / 2);
+    glass.depth = float(glass.bevel * 16.0 / 14.0);
+    glass.displacement = 10;
+    glass.chroma = 0.02f;
+    glass.saturation = 1;
+    glass.rim = 1;
+    glass.tintAlpha = 0;
+    glass.sampleReach = float(std::ceil(render::lensBend(glass))) + 2;
+    return glass;
+}
+
+std::optional<render::BackdropItem> LevelSlider::knobGlass() const
+{
+    if (m_lift <= 0 || !window())
+        return std::nullopt;
+    for (const ui::View *view = this; view; view = view->parent()) {
+        if (!view->isVisible())
+            return std::nullopt;
+    }
+    // It grows about its centre, and may overhang the track's ends.
+    const ui::RectF knob = m_track->knobRect();
+    const double lifted = isLine() ? kLineLiftedScale : kLiftedScale;
+    const double grow = 1 + (lifted - 1) * m_lift;
+    const double width = knob.width * grow;
+    const double height = knob.height * grow;
+    const ui::PointF origin = m_track->mapToWindow(
+            {knob.x + (knob.width - width) / 2, knob.y + (knob.height - height) / 2});
+    render::BackdropItem item;
+    item.rect = base::RectF(origin.x, origin.y, width, height);
+    item.radius = height / 2;
+    item.circular = true;
+    item.opacity = float(m_lift * (isLine() ? m_knobOpacity : 1));
+    item.glass = knobGlassParams(knob.height * lifted);
+    return item;
+}
+
+std::vector<render::BackdropItem> LevelSlider::knobGlass(const ui::View *root)
+{
+    std::vector<render::BackdropItem> items;
+    const auto visit = [&](const auto &self, const ui::View *view) -> void {
+        if (const auto *slider = dynamic_cast<const LevelSlider *>(view)) {
+            if (const std::optional<render::BackdropItem> knob = slider->knobGlass())
+                items.push_back(*knob);
+        }
+        for (const auto &child : view->children())
+            self(self, child.get());
+    };
+    if (root)
+        visit(visit, root);
+    return items;
+}
+
+void LevelSlider::cancelPresses(ui::View *root)
+{
+    if (!root)
+        return;
+    if (auto *slider = dynamic_cast<LevelSlider *>(root))
+        slider->cancelPress();
+    for (const auto &child : root->children())
+        cancelPresses(child.get());
+}
+
+void LevelSlider::cancelPress()
+{
+    setLifted(false, false);
+    if (!m_pressed)
+        return;
+    setPressed(false);
+    if (!m_settling)
+        setVisualValue(m_value);
+}
+
 void LevelSlider::setRange(double from, double to, double stepSize)
 {
     m_from = from;
@@ -83,33 +251,6 @@ double LevelSlider::position() const
     return m_to > m_from ? std::clamp((m_visualValue - m_from) / (m_to - m_from), 0.0, 1.0) : 0;
 }
 
-void LevelSlider::setKnobOpacity(double opacity)
-{
-    opacity = std::clamp(opacity, 0.0, 1.0);
-    if (opacity == m_knobOpacity)
-        return;
-    m_knobOpacity = opacity;
-    m_track->setKnobOpacity(m_knobOpacity);
-}
-
-void LevelSlider::setPressed(bool pressed)
-{
-    if (pressed == m_pressed)
-        return;
-    m_pressed = pressed;
-    if (onPressedChanged)
-        onPressedChanged();
-}
-
-void LevelSlider::cancelPress()
-{
-    if (!m_pressed)
-        return;
-    setPressed(false);
-    if (!m_settling)
-        setVisualValue(m_value);
-}
-
 void LevelSlider::setIcon(std::string file)
 {
     m_track->setIcon(std::move(file));
@@ -125,6 +266,10 @@ void LevelSlider::setVisualValue(double value)
     m_visualValue = value;
     m_track->setAnimated((m_gliding || m_glides) && !m_pressed);
     m_track->setPosition(position());
+    if (m_lift > 0) {
+        if (KnobGlassHost *host = knobGlassHost())
+            host->knobGlassChanged();
+    }
 }
 
 void LevelSlider::setFromFraction(double fraction)
@@ -154,6 +299,13 @@ void LevelSlider::wheel(const ui::ScrollEvent &event)
 
 void LevelSlider::dragTo(double x)
 {
+    // A line's fill ends under the pointer; a capsule's knob is centred
+    // under it.
+    if (isLine()) {
+        if (geometry().width > 0)
+            setFromFraction(x / geometry().width);
+        return;
+    }
     const double travel = geometry().width - geometry().height;
     if (travel > 0)
         setFromFraction((x - geometry().height / 2) / travel);
@@ -161,6 +313,10 @@ void LevelSlider::dragTo(double x)
 
 void LevelSlider::layout()
 {
+    m_track->setDark(panel::keptDark(this) ? std::optional<bool>(true) : std::nullopt);
+    m_track->setLineFill(panel::moduleOnColor(this));
+    m_track->setLineColors(
+            {panel::moduleTrackColor(this), panel::moduleKnobColor(this), panel::moduleKnobShadowColor(this)});
     m_track->setGeometry(localRect());
 }
 
@@ -169,6 +325,9 @@ void LevelSlider::pointerPress(const ui::PointerEvent &event)
     if (event.button != ui::MouseButton::Left || !isEnabled())
         return;
     setPressed(true);
+    // Only where the look asks for it and something draws the lens.
+    if (shellStyle().controlCenter.knob == KnobStyle::Lens && knobGlassHost())
+        setLifted(true);
     dragTo(event.position.x);
 }
 
@@ -183,6 +342,7 @@ void LevelSlider::pointerRelease(const ui::PointerEvent &event)
     if (event.button != ui::MouseButton::Left || !m_pressed)
         return;
     setPressed(false);
+    setLifted(false);
     if (!m_settling)
         setVisualValue(m_value);
 }
@@ -200,6 +360,47 @@ TileSlider::TileSlider(std::string title)
     m_chevron = addChild<DetailChevron>();
     m_chevron->setVisible(false);
     m_slider = addChild<LevelSlider>();
+    m_small = addChild<SvgIcon>();
+    m_large = addChild<SvgIcon>();
+    m_small->setVisible(false);
+    m_large->setVisible(false);
+}
+
+TileSlider::~TileSlider() = default;
+
+void TileSlider::setModule(bool module)
+{
+    if (module == m_module)
+        return;
+    m_module = module;
+    m_title->setWeight(module ? panel::kModuleTitleWeight : 400);
+    m_slider->setLine(module);
+    m_small->setVisible(module);
+    m_large->setVisible(module);
+    m_chevron->setSize(module ? DetailChevron::kModuleSize : DetailChevron::kSize);
+    setTracksHover(module || m_hasDetail);
+    if (module) {
+        m_knob = std::make_unique<HoverFade>(this, [this](double value) { m_slider->setKnobOpacity(value); });
+        m_slider->setKnobOpacity(0);
+        m_slider->onPressedChanged = [this] { updateKnob(); };
+    } else {
+        m_knob.reset();
+        m_slider->setKnobOpacity(1);
+        m_slider->onPressedChanged = nullptr;
+    }
+    requestLayout();
+}
+
+void TileSlider::setIcons(std::string small, std::string large)
+{
+    m_small->setFile(std::move(small));
+    m_large->setFile(std::move(large));
+}
+
+void TileSlider::updateKnob()
+{
+    if (m_knob)
+        m_knob->setShown(isHovered() || m_slider->isPressed());
 }
 
 void TileSlider::setTitle(std::string title)
@@ -213,7 +414,7 @@ void TileSlider::setHasDetail(bool detail)
     if (detail == m_hasDetail)
         return;
     m_hasDetail = detail;
-    setTracksHover(detail);
+    setTracksHover(detail || m_module);
     m_chevron->setVisible(detail);
     requestLayout();
 }
@@ -227,6 +428,8 @@ double TileSlider::titledHeight(const ui::Label *title, double scale)
 
 double TileSlider::heightForWidth(double) const
 {
+    if (m_module)
+        return kModuleHeight;
     return titledHeight(m_title, windowScale(this));
 }
 
@@ -246,8 +449,45 @@ ui::SizeF TileSlider::sizeHint() const
     return {0, heightForWidth(0)};
 }
 
+void TileSlider::layoutModule(double width, double scale, double titleEnd, ui::Label *title, SvgIcon *small,
+                              SvgIcon *large, LevelSlider *slider)
+{
+    const double spacing = ui::Theme::current().smallSpacing;
+    const double titleTop = kModulePadding - 2 + alignedLabelTop(title, title->capHeight(), scale);
+    title->setGeometry({kModulePadding, titleTop, std::max(0.0, width - kModulePadding - titleEnd),
+                        title->sizeHint().height});
+    const double rowCentre = snapToDevice(kLineCentre, scale);
+    const double right = width - kModuleTrailing;
+    small->setGeometry({kModulePadding, rowCentre - kSmallIcon / 2, kSmallIcon, kSmallIcon});
+    large->setGeometry({right - kLargeIcon, rowCentre - kLargeIcon / 2, kLargeIcon, kLargeIcon});
+    const double left = kModulePadding + kSmallIcon + spacing * 1.5;
+    const double end = right - kLargeIcon - spacing * 1.5;
+    slider->setGeometry({left, rowCentre - LevelSlider::kHeight / 2, std::max(0.0, end - left), LevelSlider::kHeight});
+}
+
+void TileSlider::layoutAsModule()
+{
+    const double scale = windowScale(this);
+    const double width = geometry().width;
+    const ui::Color ink = panel::moduleTextColor(this);
+    m_title->setColor(ink);
+    m_small->setTint(ink);
+    m_large->setTint(ink);
+    const double chevron = DetailChevron::kModuleSize;
+    layoutModule(width, scale, kModulePadding + chevron, m_title, m_small, m_large, m_slider);
+    // Across from the title's capitals.
+    const double capCentre = m_title->geometry().y + m_title->baselineOffset() - m_title->capHeight() / 2;
+    m_chevron->setColor(panel::moduleChevronColor(this));
+    m_chevron->setGeometry({width - kModuleTrailing - chevron, snapToDevice(capCentre - chevron / 2, scale), chevron,
+                            chevron});
+}
+
 void TileSlider::layout()
 {
+    if (m_module) {
+        layoutAsModule();
+        return;
+    }
     const double padding = ui::Theme::current().largeSpacing;
     const double scale = windowScale(this);
     const double width = geometry().width - 2 * padding;
@@ -256,20 +496,22 @@ void TileSlider::layout()
     if (m_hasDetail) {
         const double size = DetailChevron::kSize;
         const double capCenter = padding + labelTop + m_title->baselineOffset() - m_title->capHeight() / 2;
-        m_chevron->setColor(panel::secondaryTextColor());
+        m_chevron->setColor(panel::secondaryTextColor(this));
         m_chevron->setGeometry({padding + width - size, snapToDevice(capCenter - size / 2, scale), size, size});
         trailing = size + ui::Theme::current().smallSpacing;
     }
+    m_title->setColor(panel::ink(this));
     layoutTitled(m_title, m_slider, geometry().width, scale, trailing);
 }
 
 void TileSlider::paint(ui::Painter &painter)
 {
-    panel::paintTile(painter, localRect());
+    panel::paintTile(painter, localRect(), this);
 }
 
 void TileSlider::hoverChanged()
 {
+    updateKnob();
     m_chevron->setShown(m_hasDetail && isHovered());
 }
 

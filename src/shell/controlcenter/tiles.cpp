@@ -56,6 +56,56 @@ void SvgIcon::paint(ui::Painter &painter)
                     m_tint);
 }
 
+HoverFade::HoverFade(ui::View *owner, std::function<void(double value)> apply)
+    : m_owner(owner)
+    , m_apply(std::move(apply))
+{
+}
+
+HoverFade::~HoverFade() = default;
+
+void HoverFade::setShown(bool shown)
+{
+    const double target = shown ? 1 : 0;
+    if (target == m_target)
+        return;
+    m_target = target;
+    ui::Window *window = m_owner->window();
+    if (!window) {
+        if (m_animation)
+            m_animation->stop();
+        set(target);
+        return;
+    }
+    if (!m_animation || m_animationWindow != window) {
+        m_animation = std::make_unique<ui::Animation>(window);
+        m_animationWindow = window;
+        m_animation->setDuration(panel::kHoverFade);
+        m_animation->setEasing(ui::Animation::Easing::OutQuad);
+        m_animation->onUpdate = [this](double t) { set(m_from + (m_target - m_from) * t); };
+    }
+    m_animation->stop();
+    m_from = m_value;
+    m_animation->start();
+}
+
+void HoverFade::jumpTo(bool shown)
+{
+    m_target = shown ? 1 : 0;
+    if (m_animation)
+        m_animation->stop();
+    set(m_target);
+}
+
+void HoverFade::set(double value)
+{
+    if (value == m_value)
+        return;
+    m_value = value;
+    if (m_apply)
+        m_apply(value);
+}
+
 DetailChevron::DetailChevron()
     : ui::Icon("chevron-right-small", kSize)
 {
@@ -97,6 +147,29 @@ CardItem::CardItem()
 }
 
 CardItem::~CardItem() = default;
+
+void CardItem::setShape(Shape shape)
+{
+    if (shape == m_shape)
+        return;
+    m_shape = shape;
+    const bool module = isModule();
+    m_title->setWeight(module ? panel::kModuleTitleWeight : 400);
+    m_status->setWeight(module ? panel::kModuleDetailWeight : 400);
+    // A long title, or a long network's name, takes a second line.
+    for (ui::Label *label : {m_title, m_status}) {
+        label->setWrap(module);
+        label->setMaximumLineCount(module ? 2 : 0);
+    }
+    m_chevron->setSize(module ? DetailChevron::kModuleSize : DetailChevron::kSize);
+    requestLayout();
+    requestPaint();
+}
+
+double CardItem::iconSize() const
+{
+    return m_shape == Shape::Circle ? kCircleIconSize : isModule() ? kModuleIconSize : kIconSize;
+}
 
 void CardItem::setArtwork(std::string name)
 {
@@ -152,6 +225,10 @@ void CardItem::setHasDetail(bool detail)
 
 ui::RectF CardItem::plateRect() const
 {
+    if (m_shape == Shape::Circle)
+        return localRect();
+    if (m_shape == Shape::Pill)
+        return {kModulePlateGap, (geometry().height - kModulePlateSize) / 2, kModulePlateSize, kModulePlateSize};
     const double padding = ui::Theme::current().largeSpacing;
     return {padding, (geometry().height - kPlateSize) / 2, kPlateSize, kPlateSize};
 }
@@ -166,15 +243,52 @@ bool CardItem::onPlate(const ui::PointF &point) const
 
 void CardItem::hoverChanged()
 {
-    m_chevron->setShown(m_hasDetail && isHovered());
+    m_chevron->setShown(m_hasDetail && isHovered() && m_shape != Shape::Circle);
 }
 
 void CardItem::updateIcon()
 {
-    const bool white = panel::dark() || m_checked;
-    if (!m_artwork.empty())
+    const bool white = panel::dark(this) || m_checked;
+    // Lit, the glyph takes its colour from what lights the module.
+    // A separate module's glyph is in its ink.
+    const ui::Color color = m_checked ? panel::moduleOnGlyphColor(this, m_shape == Shape::Circle)
+            : white ? (isModule() ? panel::moduleTextColor(this) : kWhite) : kLightArtwork;
+    if (!m_artwork.empty()) {
         m_svg->setFile(panel::artwork(m_artwork, white));
-    m_glyph->setColor(white ? kWhite : kLightArtwork);
+        m_svg->setTint(white && color != kWhite ? std::optional<ui::Color>(color) : std::nullopt);
+    }
+    m_glyph->setColor(color);
+}
+
+// A pill's disc, then its title over its status up to the chevron at its
+// end; a circle is its glyph alone.
+void CardItem::layoutModule()
+{
+    const bool circle = m_shape == Shape::Circle;
+    m_title->setVisible(!circle);
+    m_status->setVisible(!circle && !m_status->text().empty());
+    m_chevron->setVisible(m_hasDetail && !circle);
+    if (circle)
+        return;
+    const ui::RectF plate = plateRect();
+    const double height = geometry().height;
+    const double chevron = DetailChevron::kModuleSize;
+    m_chevron->setColor(panel::moduleChevronColor(this));
+    m_chevron->setGeometry({geometry().width - kModuleChevronInset - chevron, (height - chevron) / 2, chevron,
+                            chevron});
+    m_title->setColor(panel::moduleTextColor(this));
+    m_status->setFontSize(ui::Theme::current().smallFontSize());
+    m_status->setColor(panel::secondaryTextColor(this));
+    // The text runs from just past the disc up to the chevron's glyph, which
+    // is narrower than its box.
+    const double right = geometry().width - (m_hasDetail ? kModuleChevronInset + chevron - 3 : kModulePlateGap);
+    const double x = plate.x + plate.width + kModuleTextGap;
+    const double width = std::max(0.0, right - x);
+    const double titleHeight = m_title->heightForWidth(width);
+    const double statusHeight = m_status->isVisible() ? m_status->heightForWidth(width) : 0;
+    const double top = (height - titleHeight - statusHeight) / 2;
+    m_title->setGeometry({x, top, width, titleHeight});
+    m_status->setGeometry({x, top + titleHeight, width, statusHeight});
 }
 
 void CardItem::layout()
@@ -184,18 +298,26 @@ void CardItem::layout()
     const double padding = theme.largeSpacing;
     const double height = geometry().height;
     const ui::RectF slot = plateRect();
-    const ui::RectF icon {slot.x + (kPlateSize - kIconSize) / 2, slot.y + (kPlateSize - kIconSize) / 2, kIconSize,
-                          kIconSize};
+    const double size = iconSize();
+    const ui::RectF icon {slot.x + (slot.width - size) / 2, slot.y + (slot.height - size) / 2, size, size};
+    m_glyph->setSize(size);
     m_svg->setGeometry(icon);
     m_glyph->setGeometry(icon);
+    if (isModule()) {
+        layoutModule();
+        return;
+    }
+    m_title->setVisible(true);
+    m_chevron->setVisible(m_hasDetail);
 
+    m_title->setColor(panel::ink(this));
     m_status->setFontSize(theme.smallFontSize());
-    m_status->setColor(panel::secondaryTextColor());
+    m_status->setColor(panel::secondaryTextColor(this));
     m_status->setVisible(!m_status->text().empty());
     double right = geometry().width - padding;
     if (m_hasDetail) {
         const double size = DetailChevron::kSize;
-        m_chevron->setColor(panel::secondaryTextColor());
+        m_chevron->setColor(panel::secondaryTextColor(this));
         m_chevron->setGeometry({right - size, (height - size) / 2, size, size});
         right -= size + theme.smallSpacing;
     }
@@ -210,17 +332,22 @@ void CardItem::layout()
 
 void CardItem::paint(ui::Painter &painter)
 {
-    panel::paintTile(painter, localRect());
-    const ui::Color surface = panel::tileInkColor();
-    const bool darkSurface = panel::isDark(surface);
-    const ui::Color highlight = ui::Theme::current().highlight;
+    panel::paintTile(painter, localRect(), this);
     const bool pressed = m_pressed && m_platePressed;
     ui::Color plate;
     if (m_checked)
-        plate = pressed ? panel::shade(highlight, 0.2) : highlight;
+        plate = panel::moduleOnColor(this, pressed);
+    else if (isModule())
+        plate = panel::moduleFillColor(this, pressed);
     else
-        plate = panel::on(surface, pressed ? (darkSurface ? 0.25 : 0.2) : (darkSurface ? 0.15 : 0.1));
-    const ui::RectF rect = panel::parityPlate(plateRect(), kIconSize, painter.scale());
+        plate = panel::plateColor(this, pressed);
+    if (m_shape == Shape::Circle) {
+        // Its glass is the plate at rest.
+        if (m_checked || pressed)
+            painter.fillRoundedRect(localRect(), geometry().width / 2, plate);
+        return;
+    }
+    const ui::RectF rect = panel::parityPlate(plateRect(), iconSize(), painter.scale());
     painter.fillRoundedRect(rect, rect.width / 2, plate);
 }
 
@@ -262,6 +389,11 @@ IconButton::IconButton()
 void IconButton::setFile(std::string file)
 {
     m_icon->setFile(std::move(file));
+}
+
+void IconButton::setTint(std::optional<ui::Color> tint)
+{
+    m_icon->setTint(tint);
 }
 
 void IconButton::setSurfaceColor(ui::Color color)
@@ -390,15 +522,22 @@ void MediaTile::setState(const MediaState &state)
 
 void MediaTile::updateArtwork()
 {
-    const bool white = panel::dark();
+    const bool white = panel::dark(this);
+    m_title->setColor(panel::ink(this));
+    m_artist->setColor(panel::ink(this));
     m_cover->setFile(panel::artwork("media-cover", white));
     m_previous->setFile(panel::artwork("media-skip-backward-symbolic", white));
     m_play->setFile(panel::artwork(m_state.playing ? "media-playback-pause-symbolic"
                                                    : "media-playback-start-symbolic",
                                    white));
     m_next->setFile(panel::artwork("media-skip-forward-symbolic", white));
-    for (IconButton *button : {m_previous, m_play, m_next})
-        button->setSurfaceColor(panel::tileInkColor());
+    for (IconButton *button : {m_previous, m_play, m_next}) {
+        button->setSurfaceColor(panel::tileInkColor(this));
+        // A separate module's buttons are in its ink.
+        button->setTint(m_square && white ? std::optional<ui::Color>(panel::moduleTextColor(this)) : std::nullopt);
+    }
+    if (m_square)
+        m_title->setColor(panel::moduleTextColor(this));
 
     std::string path;
     if (m_state.hasPlayer && base::url::isLocalFile(m_state.artUrl))
@@ -413,10 +552,58 @@ void MediaTile::updateArtwork()
     }
 }
 
+void MediaTile::setSquare(bool square)
+{
+    if (square == m_square)
+        return;
+    m_square = square;
+    m_title->setWeight(square ? panel::kModuleTitleWeight : 400);
+    m_artist->setWeight(square ? panel::kModuleDetailWeight : 400);
+    requestLayout();
+}
+
+// One gap inside the module's corner, so the cover's follows it.
+static double squareArtRadius()
+{
+    return std::max(0.0, panel::mediaRadius() - MediaTile::kSquarePadding);
+}
+
+void MediaTile::layoutSquare()
+{
+    const ui::Theme &theme = ui::Theme::current();
+    const double padding = kSquarePadding;
+    const double button = kSquareButtonSize;
+    const double width = geometry().width;
+    const ui::RectF art {padding, padding, kArtSize, kArtSize};
+    m_cover->setGeometry(art);
+    m_art->setGeometry(art);
+    m_art->setSourceSize({kArtSize, kArtSize});
+    m_art->setCornerRadius(squareArtRadius(), ui::Corners::Continuous);
+
+    const double buttonY = geometry().height - padding / 2 - button;
+    const double step = (width - 2 * padding - button) / 2;
+    m_previous->setGeometry({padding, buttonY, button, button});
+    m_play->setGeometry({padding + step, buttonY, button, button});
+    m_next->setGeometry({padding + 2 * step, buttonY, button, button});
+
+    m_artist->setFontSize(theme.smallFontSize());
+    m_artist->setVisible(!m_artist->text().empty());
+    const double textWidth = std::max(0.0, width - 2 * padding);
+    const double titleHeight = m_title->sizeHint().height;
+    const double artistHeight = m_artist->isVisible() ? m_artist->sizeHint().height : 0;
+    const double top = art.y + art.height + theme.smallSpacing;
+    m_title->setGeometry({padding, top, textWidth, titleHeight});
+    m_artist->setGeometry({padding, top + titleHeight, textWidth, artistHeight});
+}
+
 void MediaTile::layout()
 {
     const ui::Theme &theme = ui::Theme::current();
     updateArtwork();
+    if (m_square) {
+        layoutSquare();
+        return;
+    }
     const double padding = theme.largeSpacing;
     const double content = geometry().height - 2 * padding;
     const ui::RectF art {padding, padding, content, content};
@@ -447,10 +634,15 @@ void MediaTile::layout()
 
 void MediaTile::paint(ui::Painter &painter)
 {
-    panel::paintTile(painter, localRect());
+    panel::paintTile(painter, localRect(), this);
     if (m_artReady)
         return;
-    const ui::Color surface = panel::tileInkColor();
+    if (m_square) {
+        painter.fillRoundedRect(m_cover->geometry(), squareArtRadius(), panel::moduleFillColor(this),
+                                ui::Corners::Continuous);
+        return;
+    }
+    const ui::Color surface = panel::tileInkColor(this);
     const ui::RectF art = m_cover->geometry();
     painter.fillRoundedRect(art, ui::Theme::current().smallRadius,
                             panel::on(surface, panel::isDark(surface) ? 0.15 : 0.1), ui::Corners::Continuous);
@@ -478,18 +670,104 @@ std::string deviceUsageText(const DeviceUser &user)
     return format(pattern, {{"name", user.name}});
 }
 
+// A disc in the colour of the most private device in use, its glyph in white.
+class DeviceUsersTile::Badge final : public ui::View
+{
+public:
+    static constexpr double kGlyphInset = 4;
+
+    Badge() { m_glyph = addChild<SvgIcon>(); }
+
+    void set(ui::Color color, std::string glyph)
+    {
+        m_color = color;
+        m_glyph->setFile(std::move(glyph));
+        requestPaint();
+    }
+
+protected:
+    void layout() override
+    {
+        const ui::RectF rect = localRect();
+        m_glyph->setGeometry({kGlyphInset, kGlyphInset, rect.width - 2 * kGlyphInset, rect.height - 2 * kGlyphInset});
+    }
+
+    void paint(ui::Painter &painter) override
+    {
+        const ui::RectF rect = localRect();
+        painter.fillRoundedRect(rect, rect.height / 2, m_color);
+    }
+
+private:
+    SvgIcon *m_glyph;
+    ui::Color m_color = ui::accent::purple;
+};
+
 DeviceUsersTile::DeviceUsersTile() = default;
+
+void DeviceUsersTile::setCapsule(bool capsule)
+{
+    if (capsule == m_capsule)
+        return;
+    m_capsule = capsule;
+    if (capsule && !m_badge) {
+        m_badge = addChild<Badge>();
+        m_names = addChild<ui::Label>();
+        m_names->setWeight(panel::kModuleTitleWeight);
+        m_names->setElide(ui::Label::Elide::Right);
+    }
+    if (m_badge) {
+        m_badge->setVisible(capsule);
+        m_names->setVisible(capsule);
+    }
+    rebuild();
+}
 
 void DeviceUsersTile::setUsers(const std::vector<DeviceUser> &users)
 {
     if (users == m_users)
         return;
     m_users = users;
+    rebuild();
+}
+
+double DeviceUsersTile::widthFor(double limit) const
+{
+    if (m_users.empty() || !m_capsule)
+        return m_users.empty() ? 0 : limit;
+    const double whole = kBadgeInset + kBadgeSize + kCapsuleTextGap + std::ceil(m_names->sizeHint().width)
+            + kCapsuleTrailing;
+    return std::min(whole, limit);
+}
+
+void DeviceUsersTile::rebuild()
+{
     for (Row &row : m_rows) {
         takeChild(row.icon);
         takeChild(row.sentence);
     }
     m_rows.clear();
+    if (m_capsule) {
+        const auto uses = [this](bool DeviceUser::*device) {
+            return std::any_of(m_users.begin(), m_users.end(),
+                               [device](const DeviceUser &user) { return user.*device; });
+        };
+        if (uses(&DeviceUser::camera))
+            m_badge->set(ui::accent::green, panel::artwork("camera", true));
+        else if (uses(&DeviceUser::microphone))
+            m_badge->set(ui::accent::orange, panel::artwork("microphone", true));
+        else
+            m_badge->set(ui::accent::purple, panel::artwork("audio-volume-high-symbolic", true));
+        std::string names;
+        for (const DeviceUser &user : m_users) {
+            if (!names.empty())
+                names += ", ";
+            names += user.name;
+        }
+        m_names->setText(names);
+        requestLayout();
+        return;
+    }
     for (const DeviceUser &user : m_users) {
         Row row;
         row.icon = addChild<ui::ThemeIcon>(user.icon.empty() ? "application-x-executable" : user.icon,
@@ -530,6 +808,8 @@ double DeviceUsersTile::rowHeight(const Row &row, double width) const
 
 double DeviceUsersTile::heightForWidth(double width) const
 {
+    if (m_capsule)
+        return m_users.empty() ? 0 : kCapsuleHeight;
     if (m_rows.empty())
         return 0;
     const double spacing = ui::Theme::current().smallSpacing * 1.5;
@@ -541,6 +821,16 @@ double DeviceUsersTile::heightForWidth(double width) const
 
 void DeviceUsersTile::layout()
 {
+    if (m_capsule) {
+        const ui::RectF rect = localRect();
+        m_badge->setGeometry({kBadgeInset, kBadgeInset, kBadgeSize, kBadgeSize});
+        const double x = kBadgeInset + kBadgeSize + kCapsuleTextGap;
+        const double height = m_names->sizeHint().height;
+        m_names->setColor(panel::moduleTextColor(this));
+        m_names->setGeometry({x, (rect.height - height) / 2, std::max(0.0, rect.width - x - kCapsuleTrailing),
+                              height});
+        return;
+    }
     const ui::Theme &theme = ui::Theme::current();
     const double spacing = theme.smallSpacing * 1.5;
     const double left = theme.largeSpacing;
@@ -550,6 +840,7 @@ void DeviceUsersTile::layout()
         const double height = rowHeight(row, geometry().width);
         row.icon->setGeometry({left + (CardItem::kPlateSize - kIconSize) / 2, y + (height - kIconSize) / 2,
                                kIconSize, kIconSize});
+        row.sentence->setColor(panel::ink(this));
         const double sentenceHeight = row.sentence->heightForWidth(width);
         row.sentence->setGeometry({left + CardItem::kPlateSize + spacing, y + (height - sentenceHeight) / 2,
                                    width, sentenceHeight});
@@ -559,7 +850,9 @@ void DeviceUsersTile::layout()
 
 void DeviceUsersTile::paint(ui::Painter &painter)
 {
-    panel::paintTile(painter, localRect());
+    if (m_capsule)
+        return;
+    panel::paintTile(painter, localRect(), this);
     const double spacing = ui::Theme::current().smallSpacing * 1.5;
     double y = inset();
     for (const Row &row : m_rows) {

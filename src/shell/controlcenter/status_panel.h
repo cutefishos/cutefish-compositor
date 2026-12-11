@@ -123,6 +123,8 @@ public:
     double rowRadius() const { return m_rowRadius; }
 
     ui::View *settingsLink() const;
+    const std::string &settingsText() const;
+    ui::Label *titleLabel() const { return m_title; }
     // In the panel's coordinates.
     double footerLineY() const;
 
@@ -144,6 +146,9 @@ protected:
     double bodyMaximumHeight() const;
 
     double panelWidth() const;
+    // Whether it is laid out as a page of separate modules, as the look had
+    // it when this was made.
+    bool isSeparate() const { return m_separate; }
     ControlCenterServices &services() const { return m_services; }
     ui::View *body() const { return m_body; }
 
@@ -170,6 +175,7 @@ private:
     SettingsLink *m_link;
     std::string m_settingsPage;
     double m_rowRadius = status_panel::kBackgroundRadius;
+    bool m_separate = false;
     double m_maximumHeight = 0;
     double m_shownBottom = 0;
     double m_tweenFrom = 0;
@@ -255,6 +261,7 @@ public:
     void retranslate() override;
 
     const std::vector<PanelRow *> &rows() const { return m_rows; }
+    LevelSlider *slider() const { return m_slider; }
 
 protected:
     double bodyHeight() const override;
@@ -262,8 +269,14 @@ protected:
     double bodyInkInset() const override;
 
 private:
+    void layoutLine(double x, double y, double width);
+
     ui::Label *m_noOutput;
     LevelSlider *m_slider;
+    // A quiet and a loud speaker at the ends of the line a page of separate
+    // modules has for its slider.
+    SvgIcon *m_low = nullptr;
+    SvgIcon *m_high = nullptr;
     ui::Label *m_heading;
     ui::View *m_separator;
     std::vector<PanelRow *> m_rows;

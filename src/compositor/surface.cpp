@@ -701,6 +701,7 @@ void Surface::applyCachedState()
                                   backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
+        m_node->setContentGlass(contentGlassItems(), contentGlass());
     }
     if (m_node)
         m_node->notifyDamage(damageRegion());
@@ -1130,6 +1131,7 @@ void Surface::setPosition(const base::Point &position)
                                   backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
+        m_node->setContentGlass(contentGlassItems(), contentGlass());
     }
 }
 

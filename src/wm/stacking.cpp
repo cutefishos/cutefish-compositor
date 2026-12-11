@@ -49,7 +49,7 @@ StackingLayer layerFor(const Window *window)
             return StackingLayer::DesktopPopup;
         // A panel's menus open over the dock beside it.
         if (parentLayer == StackingLayer::Panel)
-            return StackingLayer::AboveDock;
+            return window->isUnderPanel() ? StackingLayer::UnderPanel : StackingLayer::AboveDock;
         return parentLayer;
     }
     if (window->isAboveDock() && window->role() == WindowRole::Normal)

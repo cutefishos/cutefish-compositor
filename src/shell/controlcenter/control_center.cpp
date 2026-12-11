@@ -10,6 +10,7 @@
 #include "base/event_loop.h"
 #include "core/main_loop.h"
 #include "shell/controlcenter/control_center_view.h"
+#include "shell/controlcenter/level_slider.h"
 #include "shell/controlcenter/panel_style.h"
 #include "shell/controlcenter/power_dialog.h"
 #include "shell/controlcenter/session_services.h"
@@ -30,7 +31,7 @@ namespace cutefish::shell {
 
 static constexpr int kBarHeight = 32;
 
-class ControlCenter::PopupRoot final : public ui::View
+class ControlCenter::PopupRoot final : public ui::View, public KnobGlassHost
 {
 public:
     explicit PopupRoot(std::unique_ptr<ui::View> content)
@@ -41,15 +42,48 @@ public:
 
     ui::View *content() const { return m_content; }
 
+    // Around the content, in the window.
+    void setMargins(const ui::Margins &margins)
+    {
+        if (margins == m_margins)
+            return;
+        m_margins = margins;
+        requestLayout();
+    }
+    const ui::Margins &margins() const { return m_margins; }
+    ui::RectF contentRect() const
+    {
+        const ui::RectF rect = localRect();
+        return {rect.x + m_margins.left, rect.y + m_margins.top, rect.width - m_margins.horizontal(),
+                rect.height - m_margins.vertical()};
+    }
+
     std::function<void()> onLayout;
     std::function<void()> onEscape;
+    // A press in the margins, where the window holds no content.
+    std::function<void()> onPressOutside;
+    std::function<void()> onKnobGlassChanged;
+
+    void knobGlassChanged() override
+    {
+        if (onKnobGlassChanged)
+            onKnobGlassChanged();
+    }
+
+    bool acceptsPointer() const override { return bool(onPressOutside); }
 
 protected:
     void layout() override
     {
-        m_content->setGeometry(localRect());
+        m_content->setGeometry(contentRect());
         if (onLayout)
             onLayout();
+    }
+
+    void pointerPress(const ui::PointerEvent &event) override
+    {
+        if (onPressOutside && !contentRect().contains(event.position))
+            onPressOutside();
     }
 
     bool keyPress(const ui::KeyEvent &event) override
@@ -62,6 +96,7 @@ protected:
 
 private:
     ui::View *m_content;
+    ui::Margins m_margins;
 };
 
 ControlCenter::ControlCenter(Shell *shell, std::unique_ptr<ControlCenterServices> services,
@@ -79,19 +114,28 @@ ControlCenter::ControlCenter(Shell *shell, std::unique_ptr<ControlCenterServices
     }
     m_panelRadius = shellStyle().menubarPanel.radius;
     m_centerRadius = shellStyle().controlCenter.radius;
+    m_modules = shellStyle().controlCenter.modules;
+    m_appearance = shellStyle().controlCenter.appearance;
     m_icons = shellStyle().controlCenter.iconsDirectory;
     m_subscriptions.push_back(m_shell->styleChanged.connect([this] {
-        // New corners reach into the panels' contents, and other artwork
+        // New corners reach into the panels' contents, modules drawn another
+        // way are laid out another way, and another palette or other artwork
         // goes through them all; they open again with them.
         if (shellStyle().menubarPanel.radius != m_panelRadius || shellStyle().controlCenter.radius != m_centerRadius
+            || shellStyle().controlCenter.modules != m_modules
+            || shellStyle().controlCenter.appearance != m_appearance
             || shellStyle().controlCenter.iconsDirectory != m_icons) {
             m_panelRadius = shellStyle().menubarPanel.radius;
             m_centerRadius = shellStyle().controlCenter.radius;
+            m_modules = shellStyle().controlCenter.modules;
+            m_appearance = shellStyle().controlCenter.appearance;
             m_icons = shellStyle().controlCenter.iconsDirectory;
             closePanels();
             finishClosing();
             return;
         }
+        // A frost that reaches another way needs other room.
+        resizeControlCenter();
         for (Panel panel : {Panel::ControlCenter, Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery})
             updateWindow(panel);
         applyPresence(m_open[0]);
@@ -214,15 +258,9 @@ base::Rect ControlCenter::panelGeometry(Panel panel, ShellWindow *bar, const bas
     const int margin = int(panel::kPopupMargin);
 
     if (panel == Panel::ControlCenter) {
-        const int width = m_open[0].pager ? int(m_open[0].pager->windowWidth()) : int(ControlCenterView::kWidth);
-        const double scale = bar ? bar->scale() : 1;
-        const int height = m_open[0].pager ? int(m_open[0].pager->windowHeight(scale)) : 0;
-        int x = position.x();
-        if (x + width >= screen.x() + screen.width())
-            x = screen.x() + screen.width() - width - margin;
-        x = std::max(x, screen.x() + margin);
-        // The bar sits at the top of its own screen, which need not be at y 0.
-        return base::Rect(x, screen.y() + kBarHeight + margin, width, height);
+        const base::Rect frame = controlCenterFrame(bar, anchor);
+        const ui::Margins margins = frostMargins(bar, frame);
+        return frame.adjusted(-int(margins.left), -int(margins.top), int(margins.right), int(margins.bottom));
     }
 
     const base::Rect area = output ? m_shell->workArea(*output) : screen;
@@ -231,6 +269,53 @@ base::Rect ControlCenter::panelGeometry(Panel panel, ShellWindow *bar, const bas
     const int x = std::max(area.x() + margin, std::min(position.x(), area.x() + area.width() - width - margin));
     const int y = std::max(area.y() + margin, std::min(position.y() + margin, area.y() + area.height() - height - margin));
     return base::Rect(x, y, width, height);
+}
+
+base::Rect ControlCenter::controlCenterFrame(ShellWindow *bar, const base::Rect &anchor) const
+{
+    const base::Point barOrigin = bar ? bar->geometry().topLeft() : base::Point();
+    const Shell::Output *output = m_shell->output(bar ? bar->outputName() : std::string());
+    const base::Rect screen = output ? output->bounds : base::Rect(0, 0, 1440, 960);
+    // Separate modules keep further from the screen's edge and the bar.
+    const ControlCenterView *view = m_open[0].controlCenter;
+    const bool separate = view ? view->isSeparate() : panel::separateModules();
+    const int margin = int(separate ? panel::kModulesMargin : panel::kPopupMargin);
+    const ControlCenterPager *pager = m_open[0].pager;
+    const int width = pager ? int(pager->windowWidth())
+            : int(panel::separateModules() ? ControlCenterView::kSeparateWidth : ControlCenterView::kWidth);
+    const int height = pager ? int(pager->windowHeight(bar ? bar->scale() : 1)) : 0;
+    int x = barOrigin.x() + anchor.x() + 3;
+    if (x + width >= screen.x() + screen.width())
+        x = screen.x() + screen.width() - width - margin;
+    x = std::max(x, screen.x() + margin);
+    // The bar sits at the top of its own screen, which need not be at y 0.
+    return base::Rect(x, screen.y() + kBarHeight + margin, width, height);
+}
+
+// The largest whole length up to `length` that is whole device pixels too.
+static double wholeAt(double scale, double length)
+{
+    double whole = std::floor(std::max(0.0, length));
+    for (int i = 0; i < 120 && whole > 0 && std::abs(whole * scale - std::round(whole * scale)) > 0.001; ++i)
+        --whole;
+    return whole;
+}
+
+// The frost fades out in the margins, short of the screen's edges; at the top
+// it reaches behind the bar.
+ui::Margins ControlCenter::frostMargins(ShellWindow *bar, const base::Rect &frame) const
+{
+    const ControlCenterView *view = m_open[0].controlCenter;
+    if (!(view ? view->isSeparate() : panel::separateModules()))
+        return {};
+    const double spread = panel::moduleBackdrop().auraSpread;
+    const Shell::Output *output = m_shell->output(bar ? bar->outputName() : std::string());
+    const base::Rect screen = output ? output->bounds : base::Rect(0, 0, 1440, 960);
+    const double scale = bar ? bar->scale() : 1;
+    const auto room = [&](int toEdge) { return wholeAt(scale, std::min(spread, double(toEdge))); };
+    return {room(frame.x() - screen.x()), room(frame.y() - screen.y()),
+            room(screen.x() + screen.width() - frame.x() - frame.width()),
+            room(screen.y() + screen.height() - frame.y() - frame.height())};
 }
 
 void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &anchor)
@@ -257,6 +342,13 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
         auto pager = std::make_unique<ControlCenterPager>(std::move(view));
         open.pager = pager.get();
         pager->onSizeChanged = [this] { resizeControlCenter(); };
+        // The modules' glass follows them, in whichever window holds them.
+        pager->onGlassChanged = [this, laidOut = pager.get()] {
+            for (Open *shown : {&m_open[0], &m_closing}) {
+                if (shown->pager == laidOut)
+                    applyModulesGlass(*shown);
+            }
+        };
         content = std::move(pager);
         break;
     }
@@ -291,9 +383,26 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
     auto root = std::make_unique<PopupRoot>(std::move(content));
     open.root = root.get();
     open.root->onEscape = [this, panel] { escape(panel); };
+    open.root->onKnobGlassChanged = [this, root = open.root] {
+        for (Open &shown : m_open) {
+            if (shown.root == root)
+                applyKnobGlass(shown);
+        }
+        if (m_closing.root == root)
+            applyKnobGlass(m_closing);
+    };
+    if (open.controlCenter && open.controlCenter->isSeparate()) {
+        open.root->onPressOutside = [this, panel] {
+            const std::shared_ptr<bool> alive = m_alive;
+            core::mainLoop()->post([this, alive, panel] {
+                if (*alive)
+                    close(panel);
+            });
+        };
+    }
     open.root->onLayout = [this, panel] {
         Open &shown = m_open[index(panel)];
-        if (shown.dark != ui::Theme::current().darkMode)
+        if (shown.dark != (shown.pager ? panel::controlCenterDark() : panel::dark()))
             updateWindow(panel);
     };
     open.window->setContentView(std::move(root));
@@ -313,7 +422,8 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
     };
     if (panel == Panel::ControlCenter) {
         open.window->setScale(bar->scale());
-        open.geometry.setHeight(int(open.pager->windowHeight(bar->scale())));
+        open.geometry = panelGeometry(panel, bar, anchor);
+        open.root->setMargins(frostMargins(bar, controlCenterFrame(bar, anchor)));
     }
     open.window->resize({double(open.geometry.width()),
                          open.panel ? std::max(1.0, open.panel->contentHeight()) : double(open.geometry.height())});
@@ -323,6 +433,11 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
         open.panel->setShown(false);
         open.panel->setShown(true);
         open.panel->opened();
+    }
+    if (open.root->margins().top > 0) {
+        // The frost reaches up behind the bar, which draws over it.
+        if (ShellWindow *frosted = popupWindow(panel))
+            frosted->setUnderParent(true);
     }
     const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
     ShellWindow *window = panel == Panel::ControlCenter && presence ? popupWindow(panel) : nullptr;
@@ -350,7 +465,7 @@ void ControlCenter::updateWindow(Panel panel)
     ShellWindow *window = popupWindow(panel);
     if (!window)
         return;
-    open.dark = ui::Theme::current().darkMode;
+    open.dark = open.pager ? panel::controlCenterDark() : panel::dark();
     if (open.panel)
         open.window->resize({double(open.geometry.width()), double(glassHeight(open))});
     applyGlass(open, panel == Panel::ControlCenter ? ShellComponent::ControlCenter : ShellComponent::MenubarPanel);
@@ -366,13 +481,45 @@ void ControlCenter::applyGlass(Open &open, ShellComponent component)
     ShellWindow *window = shellWindow(open);
     if (!window)
         return;
+    if (open.controlCenter && open.controlCenter->isSeparate()) {
+        applyModulesGlass(open);
+        return;
+    }
     const double radius = componentRadius(component, panel::kPanelRadius);
-    render::GlassParams glass = componentGlass(component, panel::panelGlass(), open.dark);
+    render::GlassParams glass = componentGlass(component, panel::panelGlass(open.dark), open.dark);
     const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
     if (open.presence && presence)
         glass = presentSurface(glass, radius, *presence, open.presence->state());
     window->setBackgroundBlur(base::Rect(0, 0, open.geometry.width(), glassHeight(open)), int(std::lround(radius)),
                               glass);
+}
+
+void ControlCenter::applyModulesGlass(Open &open)
+{
+    ShellWindow *window = shellWindow(open);
+    if (!window || !open.pager || !open.controlCenter || !open.controlCenter->isSeparate())
+        return;
+    const bool present = open.presence && shellStyle().controlCenter.presence;
+    const GlassPresence presence = present ? open.presence->state() : GlassPresence {};
+    std::vector<render::BackdropItem> items = open.pager->glass(presence);
+    const render::GlassParams glass = presentBackdrop(panel::moduleBackdrop(), presence);
+    if (items == open.glassItems && glass == open.glass)
+        return;
+    open.glassItems = std::move(items);
+    open.glass = glass;
+    window->setBackgroundBlurItems(open.glassItems, open.glass);
+}
+
+void ControlCenter::applyKnobGlass(Open &open)
+{
+    ShellWindow *window = shellWindow(open);
+    if (!window || !open.root)
+        return;
+    std::vector<render::BackdropItem> items = LevelSlider::knobGlass(open.root);
+    if (items == open.knobItems)
+        return;
+    open.knobItems = std::move(items);
+    window->setContentGlass(open.knobItems, LevelSlider::knobGlassParams());
 }
 
 void ControlCenter::applyPresence(Open &open)
@@ -427,6 +574,7 @@ bool ControlCenter::goOut(Open &open)
         return false;
     finishClosing();
     window->setAcceptsInput(false);
+    LevelSlider::cancelPresses(open.root);
     if (auto *network = dynamic_cast<NetworkPanel *>(open.pager->detailPage()))
         network->setShownForScans(false);
     m_closing = std::move(open);
@@ -469,6 +617,7 @@ void ControlCenter::resizeControlCenter()
     if (!open.window || !open.pager)
         return;
     const base::Rect geometry = panelGeometry(Panel::ControlCenter, open.bar, open.anchor);
+    open.root->setMargins(frostMargins(open.bar, controlCenterFrame(open.bar, open.anchor)));
     if (geometry == open.geometry)
         return;
     const bool moved = geometry.topLeft() != open.geometry.topLeft();
@@ -486,7 +635,8 @@ double ControlCenter::detailMaximumHeight() const
     if (!output)
         return 0;
     const base::Rect area = m_shell->workArea(*output);
-    return std::max(0, area.y() + area.height() - int(panel::kPopupMargin) - open.geometry.y());
+    const int top = open.geometry.y() + (open.root ? int(open.root->margins().top) : 0);
+    return std::max(0, area.y() + area.height() - int(panel::kPopupMargin) - top);
 }
 
 double ControlCenter::rowRadius(bool detail) const
@@ -548,6 +698,7 @@ void ControlCenter::close(Panel panel)
     }
     if (open.pager) {
         open.pager->onSizeChanged = nullptr;
+        open.pager->onGlassChanged = nullptr;
         if (StatusPanelView *detail = open.pager->detailPage()) {
             detail->onCloseRequested = nullptr;
             if (auto *network = dynamic_cast<NetworkPanel *>(detail))

@@ -29,6 +29,17 @@ inline double lensBend(const GlassParams &glass)
     return glass.enabled ? glass.displacement / 0.45 * (1 + std::clamp(glass.chroma, 0.0f, 1.0f)) : 0;
 }
 
+// How far past its lens BackdropFilter captures for `glass`, in logical
+// pixels: three sigmas of a plain blur, kBackdropBlurSupport at its full size.
+inline float backdropSupport(const GlassParams &glass)
+{
+    if (!glass.enabled)
+        return std::min(3 * glass.plainSigma, float(kBackdropBlurSupport));
+    if (glass.sampleReach > 0)
+        return std::min(glass.sampleReach, float(kBackdropBlurSupport));
+    return float(kBackdropBlurSupport);
+}
+
 // Glass samples per output pixel until its sigma passes Skia's kMaxLinearSigma;
 // the plain blur is in logical pixels.
 inline float backdropQuality(const GlassParams &glass, double scale)

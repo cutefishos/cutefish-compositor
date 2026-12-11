@@ -93,7 +93,8 @@ TEST(DamagePixels, AKeptBlurMatchesTheCompleteFrame)
     renderer->releaseTarget(target.get());
 }
 
-// As glass comes and goes over a blur it keeps.
+// As glass comes and goes over a blur it keeps, and as a held knob's
+// lens moves over the surface's own content.
 TEST(DamagePixels, GlassChangingOverAKeptBlurMatchesTheCompleteFrame)
 {
     auto renderer = render::EglRendererTestAccess::create();
@@ -139,6 +140,16 @@ TEST(DamagePixels, GlassChangingOverAKeptBlurMatchesTheCompleteFrame)
             item.glass->displacement = 4.0f * frame;
             item.glass->tintAlpha = 0.05f * frame;
             panel->setBackgroundBlur({10, 10, 100, 60}, 0, glass, {}, {item});
+            render::GlassParams lens;
+            lens.enabled = true;
+            lens.blurSigma = 0;
+            lens.displacement = 6;
+            lens.sampleReach = 20;
+            render::BackdropItem knob;
+            knob.rect = base::RectF(20 + 8 * frame, 90, 24, 16);
+            knob.radius = 8;
+            knob.circular = true;
+            panel->setContentGlass({knob}, lens);
             const auto damage = tracker.update(*scene.root(), context.logicalViewport, scale);
             const base::Rect physical = render::physicalDamage(damage, context, size);
             const base::Rect repaint = render::coverSamples(physical, tracker.samples(kept), context, size);
@@ -149,7 +160,7 @@ TEST(DamagePixels, GlassChangingOverAKeptBlurMatchesTheCompleteFrame)
                 scene.root()->render(*renderer);
             }
             // The panel's blur is kept, so the margin it captures is not
-            // repainted for it.
+            // repainted for it; only the lens samples afresh.
             if (frame > 0) {
                 EXPECT_FALSE(repaint.contains(base::Point(int(60 * scale), int(180 * scale))))
                         << "scale=" << scale << " frame=" << frame;

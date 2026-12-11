@@ -113,6 +113,75 @@ struct PresenceStyle
     bool operator==(const PresenceStyle &) const = default;
 };
 
+// How the Control Center draws its modules.
+enum class ModulesStyle {
+    // Tiles on one panel of glass.
+    Grouped,
+    // Each its own glass, over a frost where the look gives one.
+    Separate,
+};
+
+// A Control Center slider's knob while it is held.
+enum class KnobStyle {
+    Solid,
+    // Lifted into a clear lens over its track.
+    Lens,
+};
+
+// The palette the Control Center wears.
+enum class PanelAppearance {
+    // The appearance's: light or dark with it.
+    Follow,
+    // The dark one whatever the appearance, its ink white.
+    Dark,
+};
+
+// How the Control Center lights what is switched on: a module's disc, a
+// page's chosen row and a level's fill.
+enum class ModuleOnStyle {
+    // In the accent, its glyph white.
+    Accent,
+    // In white, its glyph in the accent; a module that is all disc takes a
+    // dark glyph.
+    White,
+};
+
+// The frost behind separate modules: what lies behind them blurred, fading
+// out around them.
+struct FrostStyle
+{
+    // Its own blur; unset, the modules'.
+    std::optional<double> blur;
+    // Logical pixels it reaches past the modules; unset, there is no frost.
+    std::optional<double> spread;
+    // How much it darkens what lies behind it, from 0 to 1.
+    std::optional<double> shade;
+
+    bool operator==(const FrostStyle &) const = default;
+};
+
+// The Control Center's own colours for one appearance: its separate modules'
+// ink, the flat fill of their discs, the chevron they show under the pointer,
+// their sliders' line and knob, and what `module_on` "white" lights. An unset
+// one is the palette's.
+struct ModuleColors
+{
+    std::optional<GlassColor> ink;
+    std::optional<GlassColor> fill;
+    std::optional<GlassColor> fillPressed;
+    std::optional<GlassColor> chevron;
+    // A slider's line where it is not filled, its knob and the knob's shadow.
+    std::optional<GlassColor> track;
+    std::optional<GlassColor> knob;
+    std::optional<GlassColor> knobShadow;
+    // A white disc while pressed, and the glyph on a module that is all
+    // white disc.
+    std::optional<GlassColor> onPressed;
+    std::optional<GlassColor> onGlyph;
+
+    bool operator==(const ModuleColors &) const = default;
+};
+
 struct DockStyle
 {
     DockMaterial material;
@@ -139,6 +208,25 @@ struct ComponentStyle
 
 struct ControlCenterStyle : ComponentStyle
 {
+    ModulesStyle modules = ModulesStyle::Grouped;
+    // A separate module's glass, over the Control Center's own material.
+    GlassMaterial module;
+    // The media module's glass, over a separate module's: it is the largest,
+    // and a larger piece of glass may take a wider lens.
+    GlassMaterial media;
+    // Logical pixels, for the separate modules that are neither pills nor
+    // circles: unset, the Control Center's own radius.
+    std::optional<double> moduleRadius;
+    // The media module's; unset, the other modules'.
+    std::optional<double> mediaRadius;
+    FrostStyle frost;
+    KnobStyle knob = KnobStyle::Solid;
+    PanelAppearance appearance = PanelAppearance::Follow;
+    ModuleOnStyle moduleOn = ModuleOnStyle::Accent;
+    // Over the palette, under the light and the dark appearance; kept dark,
+    // the Control Center wears the dark ones.
+    ModuleColors colorsLight;
+    ModuleColors colorsDark;
     // The pack's folder of artwork for the modules, where the look brings
     // its own: each icon found there stands in for the built-in one. Empty,
     // all are built in.

@@ -155,7 +155,8 @@ DockMaterial dockMaterial(const Value &role)
     return material;
 }
 
-GlassMaterial componentMaterial(const Value &role)
+// `tintAlpha` is the tint's range: text sits on most components' glass.
+GlassMaterial componentMaterial(const Value &role, Range tintAlpha = kTextTintAlpha)
 {
     GlassMaterial material;
     material.blur = number(role["blur"], kBlur);
@@ -167,8 +168,8 @@ GlassMaterial componentMaterial(const Value &role)
     material.bevel = number(role["bevel"], kBevel);
     material.depth = number(role["depth"], kDepth);
     material.profile = number(role["profile"], kProfile);
-    material.tintLight = color(role["tint_light"], kTextTintAlpha);
-    material.tintDark = color(role["tint_dark"], kTextTintAlpha);
+    material.tintLight = color(role["tint_light"], tintAlpha);
+    material.tintDark = color(role["tint_dark"], tintAlpha);
     return material;
 }
 
@@ -215,9 +216,56 @@ std::optional<PresenceStyle> presence(const Value &value)
     return style;
 }
 
+constexpr Range kFrostSpread {0, 240};
+constexpr Range kFrostShade {0, 0.5};
+
+ModulesStyle modulesStyle(const Value &value)
+{
+    return value.isString() && value.toString() == "separate" ? ModulesStyle::Separate : ModulesStyle::Grouped;
+}
+
+KnobStyle knobStyle(const Value &value)
+{
+    return value.isString() && value.toString() == "lens" ? KnobStyle::Lens : KnobStyle::Solid;
+}
+
+PanelAppearance panelAppearance(const Value &value)
+{
+    return value.isString() && value.toString() == "dark" ? PanelAppearance::Dark : PanelAppearance::Follow;
+}
+
+ModuleOnStyle moduleOnStyle(const Value &value)
+{
+    return value.isString() && value.toString() == "white" ? ModuleOnStyle::White : ModuleOnStyle::Accent;
+}
+
 OsdPosition osdPosition(const Value &value)
 {
     return value.isString() && value.toString() == "bar_item" ? OsdPosition::BarItem : OsdPosition::Top;
+}
+
+FrostStyle frost(const Value &value)
+{
+    FrostStyle style;
+    style.blur = number(value["blur"], kBlur);
+    style.spread = number(value["spread"], kFrostSpread);
+    style.shade = number(value["shade"], kFrostShade);
+    return style;
+}
+
+ModuleColors moduleColors(const Value &value)
+{
+    ModuleColors colors;
+    colors.ink = color(value["ink"], kComponent);
+    colors.fill = color(value["fill"], kComponent);
+    colors.fillPressed = color(value["fill_pressed"], kComponent);
+    colors.chevron = color(value["chevron"], kComponent);
+    colors.track = color(value["track"], kComponent);
+    colors.knob = color(value["knob"], kComponent);
+    colors.knobShadow = color(value["knob_shadow"], kComponent);
+    colors.onPressed = color(value["on_pressed"], kComponent);
+    colors.onGlyph = color(value["on_glyph"], kComponent);
+    return colors;
 }
 
 // `directory` is the pack's own folder.
@@ -240,6 +288,20 @@ ShellStyle shellStyle(const Value &root, const std::string &directory)
     style.menubarPanel = component(root["menubar_panel"], false);
     const Value &controlCenter = root["controlcenter"];
     static_cast<ComponentStyle &>(style.controlCenter) = component(controlCenter, false);
+    style.controlCenter.modules = modulesStyle(controlCenter["modules"]);
+    style.controlCenter.appearance = panelAppearance(controlCenter["appearance"]);
+    // White ink on the modules reads whatever the appearance, so their tint
+    // may be as clear as the look wants.
+    const Range moduleTint = style.controlCenter.appearance == PanelAppearance::Dark ? kComponent : kTextTintAlpha;
+    style.controlCenter.module = componentMaterial(controlCenter["module"], moduleTint);
+    style.controlCenter.media = componentMaterial(controlCenter["media"], moduleTint);
+    style.controlCenter.moduleRadius = number(controlCenter["module_radius"], kRadius);
+    style.controlCenter.mediaRadius = number(controlCenter["media_radius"], kRadius);
+    style.controlCenter.frost = frost(controlCenter["frost"]);
+    style.controlCenter.knob = knobStyle(controlCenter["knob"]);
+    style.controlCenter.moduleOn = moduleOnStyle(controlCenter["module_on"]);
+    style.controlCenter.colorsLight = moduleColors(controlCenter["colors_light"]);
+    style.controlCenter.colorsDark = moduleColors(controlCenter["colors_dark"]);
     if (controlCenter["icons"].isString() && controlCenter["icons"].toString() == "pack")
         style.controlCenter.iconsDirectory = directory + "/icons";
     style.controlCenter.presence = presence(controlCenter["presence"]);

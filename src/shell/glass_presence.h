@@ -55,6 +55,14 @@ struct GlassPresence {
 render::GlassParams presentSurface(render::GlassParams surface, double radius, const PresenceStyle &style,
                                    const GlassPresence &presence);
 
+// One piece of a shared backdrop wearing `material` at `presence`; the blur
+// behind it is its surface's.
+render::BackdropItem presentItem(render::BackdropItem item, render::GlassParams material, const PresenceStyle &style,
+                                 const GlassPresence &presence);
+// The backdrop the pieces share at `presence`: its blur and its frost, which
+// switch at once.
+render::GlassParams presentBackdrop(render::GlassParams backdrop, const GlassPresence &presence);
+
 // Drives a GlassPresence on a window's frames. It never owns the window.
 class GlassPresenceAnimator
 {

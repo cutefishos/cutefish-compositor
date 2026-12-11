@@ -8,11 +8,14 @@
 #include <cmath>
 #include <filesystem>
 #include <unordered_set>
+#include <vector>
 
+#include "render/renderer.h"
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
+#include "ui/view.h"
 
 namespace cutefish::shell::panel {
 
@@ -22,39 +25,270 @@ static ui::Color rgba(double red, double green, double blue, double alpha)
             uint8_t(std::lround(blue * 255)), uint8_t(std::lround(alpha * 255))};
 }
 
+static constexpr ui::Color kWhite = ui::Color::rgb(0xFFFFFF);
+
 bool dark()
 {
     return ui::Theme::current().darkMode;
 }
 
-ui::Color tileColor()
+static std::vector<const ui::View *> &controlCenterRoots()
 {
-    return dark() ? rgba(1, 1, 1, 0.12) : rgba(1, 1, 1, 0.55);
+    static std::vector<const ui::View *> roots;
+    return roots;
 }
 
-ui::Color tileInkColor()
+void setControlCenterRoot(const ui::View *root, bool controlCenter)
 {
-    return ui::Theme::current().secondBackground;
+    std::vector<const ui::View *> &roots = controlCenterRoots();
+    std::erase(roots, root);
+    if (controlCenter)
+        roots.push_back(root);
 }
 
-ui::Color secondaryTextColor()
+bool inControlCenter(const ui::View *view)
 {
-    return dark() ? rgba(1, 1, 1, 0.6) : ui::Theme::current().disabledText;
+    const std::vector<const ui::View *> &roots = controlCenterRoots();
+    for (; view; view = view->parent()) {
+        if (std::find(roots.begin(), roots.end(), view) != roots.end())
+            return true;
+    }
+    return false;
+}
+
+static bool keepsDark()
+{
+    return shellStyle().controlCenter.appearance == PanelAppearance::Dark;
+}
+
+bool controlCenterDark()
+{
+    return keepsDark() || dark();
+}
+
+// The theme with the dark palette's colours, made once per theme.
+static const ui::Theme &darkPalette()
+{
+    static ui::Theme s_theme;
+    static uint64_t s_generation = 0;
+    if (s_generation != ui::Theme::generation() || !s_theme.darkMode) {
+        const ui::Theme palette = ui::Theme::dark();
+        s_theme = ui::Theme::current();
+        s_theme.darkMode = true;
+        s_theme.background = palette.background;
+        s_theme.secondBackground = palette.secondBackground;
+        s_theme.alternateBackground = palette.alternateBackground;
+        s_theme.text = palette.text;
+        s_theme.disabledText = palette.disabledText;
+        s_generation = ui::Theme::generation();
+    }
+    return s_theme;
+}
+
+// Only a look that keeps the Control Center dark has views look for it.
+bool keptDark(const ui::View *view)
+{
+    return keepsDark() && !dark() && inControlCenter(view);
+}
+
+const ui::Theme &palette(const ui::View *view)
+{
+    return keptDark(view) ? darkPalette() : ui::Theme::current();
+}
+
+bool dark(const ui::View *view)
+{
+    return palette(view).darkMode;
+}
+
+std::optional<ui::Color> ink(const ui::View *view)
+{
+    return keptDark(view) ? std::optional<ui::Color>(darkPalette().text) : std::nullopt;
+}
+
+ui::Color tileColor(const ui::View *view)
+{
+    return dark(view) ? rgba(1, 1, 1, 0.12) : rgba(1, 1, 1, 0.55);
+}
+
+ui::Color tileInkColor(const ui::View *view)
+{
+    return palette(view).secondBackground;
+}
+
+ui::Color secondaryTextColor(const ui::View *view)
+{
+    return dark(view) ? rgba(1, 1, 1, 0.6) : palette(view).disabledText;
+}
+
+render::GlassParams panelGlass(bool dark)
+{
+    return dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
 }
 
 render::GlassParams panelGlass()
 {
-    return dark() ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    return panelGlass(dark());
 }
 
-ui::Color statusSurfaceColor()
+render::GlassParams controlCenterGlass()
 {
-    return dark() ? ui::Color::rgb(0x242529) : ui::Color::rgb(0xFAFAFC);
+    const bool dark = controlCenterDark();
+    return componentGlass(ShellComponent::ControlCenter, panelGlass(dark), dark);
 }
 
-ui::Color textColor(double opacity)
+bool separateModules()
 {
-    const ui::Color text = ui::Theme::current().text;
+    return shellStyle().controlCenter.modules == ModulesStyle::Separate;
+}
+
+render::GlassParams moduleGlass()
+{
+    const bool dark = controlCenterDark();
+    return shell::moduleGlass(panelGlass(dark), dark);
+}
+
+render::GlassParams mediaGlass()
+{
+    const bool dark = controlCenterDark();
+    return shell::mediaGlass(panelGlass(dark), dark);
+}
+
+render::GlassParams fittedGlass(render::GlassParams glass, double side)
+{
+    if (side <= 0)
+        return glass;
+    const float bevel = glassFixed(side / 2);
+    if (bevel < glass.bevel) {
+        // The lens keeps its depth in step with its lip.
+        glass.depth = glassFixed(glass.depth * bevel / glass.bevel);
+        glass.bevel = bevel;
+    }
+    glass.displacement = std::min(glass.displacement, glassFixed(0.9 * side));
+    return glass;
+}
+
+double moduleRadius()
+{
+    // Whole pixels, as the Control Center's own.
+    if (const std::optional<double> radius = shellStyle().controlCenter.moduleRadius)
+        return std::round(*radius);
+    return componentRadius(ShellComponent::ControlCenter, kPanelRadius);
+}
+
+double mediaRadius()
+{
+    if (const std::optional<double> radius = shellStyle().controlCenter.mediaRadius)
+        return std::round(*radius);
+    return moduleRadius();
+}
+
+render::GlassParams moduleBackdrop()
+{
+    render::GlassParams glass = moduleGlass();
+    const FrostStyle &frost = shellStyle().controlCenter.frost;
+    if (!frost.spread || *frost.spread <= 0 || render::opaqueBackdrop())
+        return glass;
+    // One field behind all the modules, which keep to their own blur.
+    glass.auraSpread = float(*frost.spread);
+    glass.auraSigma = frost.blur ? glassFixed(*frost.blur) : 0;
+    glass.auraJoined = true;
+    glass.itemsReadAura = false;
+    glass.auraTint[3] = float(frost.shade.value_or(0));
+    return glass;
+}
+
+// The look's colours for the appearance `view` draws in.
+static const ModuleColors &lookColors(const ui::View *view)
+{
+    const ControlCenterStyle &style = shellStyle().controlCenter;
+    return dark(view) ? style.colorsDark : style.colorsLight;
+}
+
+static std::optional<ui::Color> lookColor(const std::optional<GlassColor> &color)
+{
+    if (!color)
+        return std::nullopt;
+    return rgba(color->red, color->green, color->blue, color->alpha);
+}
+
+ui::Color plateColor(const ui::View *view, bool pressed)
+{
+    const ui::Color surface = tileInkColor(view);
+    const bool darkSurface = isDark(surface);
+    return on(surface, pressed ? (darkSurface ? 0.25 : 0.2) : (darkSurface ? 0.15 : 0.1));
+}
+
+ui::Color moduleTextColor(const ui::View *view)
+{
+    return lookColor(lookColors(view).ink).value_or(palette(view).text);
+}
+
+ui::Color moduleFillColor(const ui::View *view, bool pressed)
+{
+    const ModuleColors &colors = lookColors(view);
+    if (const std::optional<ui::Color> fill = lookColor(pressed ? colors.fillPressed : colors.fill))
+        return *fill;
+    return plateColor(view, pressed);
+}
+
+ui::Color moduleChevronColor(const ui::View *view)
+{
+    if (const std::optional<ui::Color> chevron = lookColor(lookColors(view).chevron))
+        return *chevron;
+    return secondaryTextColor(view);
+}
+
+std::optional<ui::Color> moduleTrackColor(const ui::View *view)
+{
+    return lookColor(lookColors(view).track);
+}
+
+std::optional<ui::Color> moduleKnobColor(const ui::View *view)
+{
+    return lookColor(lookColors(view).knob);
+}
+
+std::optional<ui::Color> moduleKnobShadowColor(const ui::View *view)
+{
+    return lookColor(lookColors(view).knobShadow);
+}
+
+static bool litWhite(const ui::View *view)
+{
+    return shellStyle().controlCenter.moduleOn == ModuleOnStyle::White && inControlCenter(view);
+}
+
+ui::Color moduleOnColor(const ui::View *view, bool pressed)
+{
+    if (litWhite(view)) {
+        if (!pressed)
+            return kWhite;
+        return lookColor(lookColors(view).onPressed).value_or(shade(kWhite, 0.2));
+    }
+    const ui::Color highlight = ui::Theme::current().highlight;
+    return pressed ? shade(highlight, 0.2) : highlight;
+}
+
+ui::Color moduleOnGlyphColor(const ui::View *view, bool allDisc)
+{
+    if (!litWhite(view))
+        return kWhite;
+    if (!allDisc)
+        return ui::Theme::current().highlight;
+    // The light palette's ink reads on white.
+    static const ui::Color lightInk = ui::Theme::light().text;
+    return lookColor(lookColors(view).onGlyph).value_or(lightInk);
+}
+
+ui::Color statusSurfaceColor(const ui::View *view)
+{
+    return dark(view) ? ui::Color::rgb(0x242529) : ui::Color::rgb(0xFAFAFC);
+}
+
+ui::Color textColor(const ui::View *view, double opacity)
+{
+    const ui::Color text = palette(view).text;
     return text.withAlpha(text.a / 255.0 * opacity);
 }
 
@@ -102,14 +336,16 @@ ui::RectF parityPlate(const ui::RectF &slot, double glyph, double scale)
     return {slot.x + (slot.width - size) / 2, slot.y + (slot.height - size) / 2, size, size};
 }
 
-void paintTile(ui::Painter &painter, const ui::RectF &rect)
+void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view)
 {
+    if (separateModules())
+        return;
     // One gap from the Control Center's corner, whatever radius the look gives it.
     const double radius =
             std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
     painter.drawOuterShadow(rect, radius, ui::themeCorners(), kTileShadowSigma,
-                            dark() ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
-    painter.fillRoundedRect(rect, radius, tileColor(), ui::themeCorners());
+                            dark(view) ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
+    painter.fillRoundedRect(rect, radius, tileColor(view), ui::themeCorners());
 }
 
 // The SVG files of the look's icons folder, as paths under it: listed once

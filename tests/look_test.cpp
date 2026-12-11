@@ -214,6 +214,88 @@ TEST_F(LookTest, APresenceNeedsBothSpringsAndDropsItsBadValues)
     EXPECT_EQ(kept, style.controlCenter.presence);
 }
 
+TEST_F(LookTest, TheControlCentersModulesAndFrostAreRead)
+{
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"modules": "separate",
+                          "module": {"blur": 2.3, "refraction": 20, "rim_style": "reflection",
+                                     "tint_dark": "#20202040"},
+                          "frost": {"blur": 1.6, "spread": 160, "shade": 0.06}},
+        "osd": {"modules": "separate", "module": {"blur": 2}, "frost": {"spread": 40}}
+    })")).style;
+    EXPECT_EQ(ModulesStyle::Separate, style.controlCenter.modules);
+    EXPECT_EQ(2.3, style.controlCenter.module.blur);
+    EXPECT_EQ(20, style.controlCenter.module.refraction);
+    EXPECT_EQ(RimStyle::Reflection, style.controlCenter.module.rimStyle);
+    // Text sits on a module too: a tint too faint to hold it is dropped.
+    EXPECT_FALSE(style.controlCenter.module.tintDark);
+    EXPECT_EQ(GlassMaterial {}, style.controlCenter.material);
+    EXPECT_EQ((FrostStyle {1.6, 160.0, 0.06}), style.controlCenter.frost);
+    EXPECT_FALSE(style.controlCenter.moduleRadius);
+    EXPECT_FALSE(style.controlCenter.mediaRadius);
+    const ShellStyle rounder = readLookFile(write(R"({
+        "controlcenter": {"radius": 20, "module_radius": 22, "media_radius": 28},
+        "osd": {"module_radius": 22}
+    })")).style;
+    EXPECT_EQ(20, rounder.controlCenter.radius);
+    EXPECT_EQ(22, rounder.controlCenter.moduleRadius);
+    EXPECT_EQ(28, rounder.controlCenter.mediaRadius);
+    EXPECT_EQ(OsdStyle {}, rounder.osd);
+    EXPECT_FALSE(readLookFile(write(R"({"controlcenter": {"module_radius": 40, "media_radius": 2}})"))
+                         .style.controlCenter.moduleRadius);
+    EXPECT_FALSE(readLookFile(write(R"({"controlcenter": {"module_radius": 40, "media_radius": 2}})"))
+                         .style.controlCenter.mediaRadius);
+    // Only the Control Center has modules.
+    EXPECT_EQ(OsdStyle {}, style.osd);
+}
+
+TEST_F(LookTest, WithoutThemTheModulesAreGroupedWithNoFrostAndKnobsStaySolid)
+{
+    EXPECT_EQ(ControlCenterStyle {}, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter);
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"modules": "apart", "module": [],
+                          "frost": {"blur": 9, "spread": 300, "shade": 0.6}}
+    })")).style;
+    EXPECT_EQ(ControlCenterStyle {}, style.controlCenter);
+    EXPECT_EQ(ModulesStyle::Grouped, readLookFile(write(R"({"controlcenter": {"modules": "grouped"}})"))
+                                             .style.controlCenter.modules);
+    EXPECT_EQ(ModulesStyle::Grouped,
+              readLookFile(write(R"({"controlcenter": {"modules": 1}})")).style.controlCenter.modules);
+    EXPECT_EQ(KnobStyle::Lens, readLookFile(write(R"({"controlcenter": {"knob": "lens"}})")).style.controlCenter.knob);
+    EXPECT_EQ(KnobStyle::Solid,
+              readLookFile(write(R"({"controlcenter": {"knob": "solid"}})")).style.controlCenter.knob);
+    EXPECT_EQ(KnobStyle::Solid,
+              readLookFile(write(R"({"controlcenter": {"knob": true}})")).style.controlCenter.knob);
+    // One bad frost value keeps the rest.
+    EXPECT_EQ((FrostStyle {std::nullopt, 120.0, std::nullopt}),
+              readLookFile(write(R"({"controlcenter": {"frost": {"blur": -1, "spread": 120, "shade": "0.1"}}})"))
+                      .style.controlCenter.frost);
+}
+
+TEST_F(LookTest, TheControlCenterFollowsTheAppearanceUnlessTheLookKeepsItDark)
+{
+    EXPECT_EQ(PanelAppearance::Follow, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter.appearance);
+    EXPECT_EQ(PanelAppearance::Follow,
+              readLookFile(write(R"({"controlcenter": {"appearance": "follow"}})")).style.controlCenter.appearance);
+    EXPECT_EQ(PanelAppearance::Follow,
+              readLookFile(write(R"({"controlcenter": {"appearance": "light"}})")).style.controlCenter.appearance);
+    EXPECT_EQ(PanelAppearance::Follow,
+              readLookFile(write(R"({"osd": {"appearance": "dark"}})")).style.controlCenter.appearance);
+
+    // White ink reads on a clear module: kept dark, a module's tint may go
+    // under the floor that holds text. The Control Center's own may not.
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"appearance": "dark",
+                          "material": {"tint_dark": "#20202040"},
+                          "module": {"tint_dark": "#20202040", "tint_light": [1, 1, 1, 0]}}
+    })")).style;
+    EXPECT_EQ(PanelAppearance::Dark, style.controlCenter.appearance);
+    ASSERT_TRUE(style.controlCenter.module.tintDark);
+    EXPECT_NEAR(0x40 / 255.0, style.controlCenter.module.tintDark->alpha, 1e-9);
+    EXPECT_TRUE(style.controlCenter.module.tintLight);
+    EXPECT_FALSE(style.controlCenter.material.tintDark);
+}
+
 TEST_F(LookTest, TheOsdShowsAtTheTopUnlessTheLookHangsItFromTheBar)
 {
     EXPECT_EQ(OsdPosition::Top, readLookFile(write(R"({"osd": {}})")).style.osd.position);
@@ -225,4 +307,76 @@ TEST_F(LookTest, TheOsdShowsAtTheTopUnlessTheLookHangsItFromTheBar)
     const ShellStyle style = readLookFile(write(R"({"osd": {"position": "bar_item", "radius": 20}})")).style;
     EXPECT_EQ(OsdPosition::BarItem, style.osd.position);
     EXPECT_EQ(20, style.osd.radius);
+}
+
+TEST_F(LookTest, WhatIsSwitchedOnIsLitInTheAccentUnlessTheLookLightsItWhite)
+{
+    EXPECT_EQ(ModuleOnStyle::Accent, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter.moduleOn);
+    EXPECT_EQ(ModuleOnStyle::Accent,
+              readLookFile(write(R"({"controlcenter": {"module_on": "accent"}})")).style.controlCenter.moduleOn);
+    EXPECT_EQ(ModuleOnStyle::White,
+              readLookFile(write(R"({"controlcenter": {"module_on": "white"}})")).style.controlCenter.moduleOn);
+    EXPECT_EQ(ModuleOnStyle::Accent,
+              readLookFile(write(R"({"controlcenter": {"module_on": "black"}})")).style.controlCenter.moduleOn);
+    EXPECT_EQ(ModuleOnStyle::Accent,
+              readLookFile(write(R"({"controlcenter": {"module_on": 1}})")).style.controlCenter.moduleOn);
+}
+
+TEST_F(LookTest, TheControlCentersColoursAreReadForEachAppearance)
+{
+    EXPECT_EQ(ModuleColors {}, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter.colorsLight);
+    EXPECT_EQ(ModuleColors {}, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter.colorsDark);
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"colors_dark": {"ink": "#FFFFFFF2", "fill": "#FFFFFF29", "fill_pressed": [1, 1, 1, 0.26],
+                                          "chevron": "#FFFFFF8C", "track": "#FFFFFF29", "knob": "#EDEDF0",
+                                          "knob_shadow": "#00000028", "on_pressed": "#DBDBE0",
+                                          "on_glyph": "#000000D9"},
+                          "colors_light": {"knob": "#EDEDF0", "track": "#00000014"}},
+        "osd": {"colors_dark": {"knob": "#EDEDF0"}}
+    })")).style;
+    const ModuleColors &dark = style.controlCenter.colorsDark;
+    ASSERT_TRUE(dark.ink && dark.fill && dark.fillPressed && dark.chevron && dark.track && dark.knob
+                && dark.knobShadow && dark.onPressed && dark.onGlyph);
+    EXPECT_NEAR(0xF2 / 255.0, dark.ink->alpha, 1e-9);
+    EXPECT_NEAR(0x29 / 255.0, dark.fill->alpha, 1e-9);
+    EXPECT_EQ((GlassColor {1, 1, 1, 0.26}), *dark.fillPressed);
+    EXPECT_NEAR(0xED / 255.0, dark.knob->red, 1e-9);
+    EXPECT_EQ(1, dark.knob->alpha);
+    EXPECT_NEAR(0x28 / 255.0, dark.knobShadow->alpha, 1e-9);
+    const ModuleColors &light = style.controlCenter.colorsLight;
+    EXPECT_TRUE(light.knob);
+    EXPECT_TRUE(light.track);
+    EXPECT_FALSE(light.ink);
+    EXPECT_FALSE(light.fill);
+    // Only the Control Center has them.
+    EXPECT_EQ(OsdStyle {}, style.osd);
+
+    // One bad colour keeps the rest.
+    const ModuleColors kept = readLookFile(write(R"({
+        "controlcenter": {"colors_dark": {"ink": "white", "knob": "#EDEDF", "track": [0, 0, 0, 2],
+                                          "chevron": "#00FF00"}}
+    })")).style.controlCenter.colorsDark;
+    EXPECT_FALSE(kept.ink);
+    EXPECT_FALSE(kept.knob);
+    EXPECT_FALSE(kept.track);
+    EXPECT_EQ((GlassColor {0, 1, 0, 1}), *kept.chevron);
+    EXPECT_EQ(ModuleColors {},
+              readLookFile(write(R"({"controlcenter": {"colors_dark": "#FFFFFF"}})")).style.controlCenter.colorsDark);
+}
+
+TEST_F(LookTest, TheMediaModuleTakesAMaterialOfItsOwn)
+{
+    EXPECT_EQ(GlassMaterial {}, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter.media);
+    const ShellStyle style = readLookFile(write(R"({
+        "controlcenter": {"module": {"refraction": 57.6, "bevel": 14.35},
+                          "media": {"refraction": 75.6, "bevel": 18.8, "chroma": 0.023}}
+    })")).style;
+    EXPECT_EQ(57.6, style.controlCenter.module.refraction);
+    EXPECT_EQ(75.6, style.controlCenter.media.refraction);
+    EXPECT_EQ(18.8, style.controlCenter.media.bevel);
+    EXPECT_EQ(0.023, style.controlCenter.media.chroma);
+    EXPECT_FALSE(style.controlCenter.media.blur);
+    // Out of range, a value is left unset as any material's.
+    EXPECT_FALSE(readLookFile(write(R"({"controlcenter": {"media": {"refraction": -4}}})"))
+                         .style.controlCenter.media.refraction);
 }

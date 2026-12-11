@@ -30,7 +30,7 @@ static constexpr std::chrono::milliseconds kScanInterval {15000};
 class Separator final : public ui::View
 {
 protected:
-    void paint(ui::Painter &painter) override { painter.fillRect(localRect(), panel::textColor(0.08)); }
+    void paint(ui::Painter &painter) override { painter.fillRect(localRect(), panel::textColor(this, 0.08)); }
 };
 
 class PanelRowList final : public ui::View
@@ -210,6 +210,12 @@ VolumePanel::VolumePanel(ControlCenterServices &services)
         this->services().setVolume(value);
         this->services().setMuted(value == 0);
     };
+    if (isSeparate()) {
+        // The modules' line, its knob always shown.
+        m_slider->setLine(true);
+        m_low = body()->addChild<SvgIcon>();
+        m_high = body()->addChild<SvgIcon>();
+    }
     // TRANSLATORS: the heading above the list of sound output devices.
     m_heading = body()->addChild<ui::Label>(tr("Output"));
     m_heading->setWeight(kDemiBold);
@@ -236,6 +242,10 @@ void VolumePanel::refresh()
     m_slider->setVisible(sink);
     m_slider->setValue(sink ? services.volume() : 0);
     m_slider->setIcon(panel::artwork(volumeIconName(sink, services.volume()), false));
+    if (m_low) {
+        m_low->setVisible(sink);
+        m_high->setVisible(sink);
+    }
 
     std::vector<AudioOutput> outputs = services.outputs();
     if (outputs != m_outputs) {
@@ -295,19 +305,42 @@ double VolumePanel::bodyHeight() const
     return heights.empty() ? 0 : height + (heights.size() - 1) * kSectionSpacing;
 }
 
+static constexpr double kLowIcon = 14;
+static constexpr double kHighIcon = 18;
+
+void VolumePanel::layoutLine(double x, double y, double width)
+{
+    const bool white = panel::dark(this);
+    const ui::Color tint = panel::textColor(this);
+    m_low->setFile(panel::artwork("audio-volume-low-symbolic", white));
+    m_high->setFile(panel::artwork("audio-volume-high-symbolic", white));
+    m_low->setTint(tint);
+    m_high->setTint(tint);
+    const double centre = y + LevelSlider::kHeight / 2;
+    const double spacing = ui::Theme::current().smallSpacing * 1.5;
+    m_low->setGeometry({x, centre - kLowIcon / 2, kLowIcon, kLowIcon});
+    m_high->setGeometry({x + width - kHighIcon, centre - kHighIcon / 2, kHighIcon, kHighIcon});
+    const double left = x + kLowIcon + spacing;
+    const double right = x + width - kHighIcon - spacing;
+    m_slider->setGeometry({left, y, std::max(0.0, right - left), LevelSlider::kHeight});
+}
+
 void VolumePanel::layoutBody(double top)
 {
     const double x = kHorizontalPadding;
     const double width = panelWidth() - 2 * kHorizontalPadding;
     double y = top;
-    m_noOutput->setColor(panel::secondaryTextColor());
-    m_heading->setColor(panel::secondaryTextColor());
+    m_noOutput->setColor(panel::secondaryTextColor(this));
+    m_heading->setColor(panel::secondaryTextColor(this));
     if (m_noOutput->isVisible()) {
         m_noOutput->setGeometry({x, y, width, m_noOutput->sizeHint().height});
         y += m_noOutput->sizeHint().height + kSectionSpacing;
     }
     if (m_slider->isVisible()) {
-        m_slider->setGeometry({x, y, width, LevelSlider::kHeight});
+        if (m_low)
+            layoutLine(x, y, width);
+        else
+            m_slider->setGeometry({x, y, width, LevelSlider::kHeight});
         y += LevelSlider::kHeight + kSectionSpacing;
     }
     m_separator->setVisible(!m_outputs.empty());
@@ -543,9 +576,9 @@ void BatteryPanel::layoutBody(double top)
 {
     const double x = kHorizontalPadding;
     const double width = kWidth - 2 * kHorizontalPadding;
-    m_source->setColor(panel::secondaryTextColor());
-    m_state->setColor(panel::secondaryTextColor());
-    m_heading->setColor(panel::secondaryTextColor());
+    m_source->setColor(panel::secondaryTextColor(this));
+    m_state->setColor(panel::secondaryTextColor(this));
+    m_heading->setColor(panel::secondaryTextColor(this));
     double y = top;
     const double sourceHeight = m_source->heightForWidth(width);
     m_source->setGeometry({x, y, width, sourceHeight});
