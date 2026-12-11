@@ -84,3 +84,73 @@ TEST(Edid, RejectsBadChecksumShortBlockAndMissingHeader)
     noHeader[0] = 1;
     EXPECT_TRUE(parseEdid(noHeader).model.empty());
 }
+
+namespace {
+
+std::string edidWithChromaticity(uint16_t rx, uint16_t ry, uint16_t gx, uint16_t gy,
+                                 uint16_t bx, uint16_t by, uint16_t wx, uint16_t wy,
+                                 unsigned char gammaByte = 120)
+{
+    std::string block = edid("WIDE PANEL");
+    block[23] = static_cast<char>(gammaByte);
+    block[25] = static_cast<char>(((rx & 3u) << 6) | ((ry & 3u) << 4) | ((gx & 3u) << 2)
+                                  | (gy & 3u));
+    block[26] = static_cast<char>(((bx & 3u) << 6) | ((by & 3u) << 4) | ((wx & 3u) << 2)
+                                  | (wy & 3u));
+    block[27] = static_cast<char>(rx >> 2);
+    block[28] = static_cast<char>(ry >> 2);
+    block[29] = static_cast<char>(gx >> 2);
+    block[30] = static_cast<char>(gy >> 2);
+    block[31] = static_cast<char>(bx >> 2);
+    block[32] = static_cast<char>(by >> 2);
+    block[33] = static_cast<char>(wx >> 2);
+    block[34] = static_cast<char>(wy >> 2);
+    unsigned sum = 0;
+    for (size_t i = 0; i < 127; ++i)
+        sum += static_cast<unsigned char>(block[i]);
+    block[127] = static_cast<char>((256 - sum % 256) % 256);
+    return block;
+}
+
+} // namespace
+
+TEST(Edid, ParsesDisplayP3ChromaticityAndSnapsToDisplayP3)
+{
+    // 10-bit fixed-point coordinates for an Apple Display P3 panel.
+    const auto info = parseEdid(edidWithChromaticity(696, 328, 271, 707, 154, 61, 320, 337, 120));
+    ASSERT_TRUE(info.primaries.has_value());
+    EXPECT_NEAR(info.primaries->red.x, 0.6797f, 0.001f);
+    EXPECT_NEAR(info.primaries->red.y, 0.3203f, 0.001f);
+    EXPECT_NEAR(info.primaries->green.x, 0.2646f, 0.001f);
+    EXPECT_NEAR(info.primaries->green.y, 0.6904f, 0.001f);
+    ASSERT_TRUE(info.gamma.has_value());
+    EXPECT_NEAR(*info.gamma, 2.20f, 0.001f);
+
+    const auto desc = colorDescriptionFromEdid(info);
+    EXPECT_EQ(desc, cutefish::core::ColorDescription::displayP3());
+}
+
+TEST(Edid, SnapsNearSrgbChromaticityToSrgb)
+{
+    // Slightly rounded sRGB primaries (within 0.01 tolerance).
+    const auto info = parseEdid(edidWithChromaticity(652, 340, 309, 612, 156, 63, 320, 337));
+    ASSERT_TRUE(info.primaries.has_value());
+    EXPECT_EQ(colorDescriptionFromEdid(info), cutefish::core::ColorDescription::srgb());
+}
+
+TEST(Edid, PreservesCustomWideGamutPrimaries)
+{
+    // AdobeRGB-like primaries (green x=0.21, y=0.71).
+    const auto info = parseEdid(edidWithChromaticity(655, 338, 215, 727, 154, 61, 320, 337));
+    ASSERT_TRUE(info.primaries.has_value());
+    const auto desc = colorDescriptionFromEdid(info);
+    EXPECT_EQ(desc.namedPrimaries, cutefish::core::NamedPrimaries::Custom);
+    EXPECT_NEAR(desc.primaries.green.x, 215.0f / 1024.0f, 1e-4f);
+}
+
+TEST(Edid, ZeroedChromaticityFallsBackToSrgb)
+{
+    const auto info = parseEdid(edid("DELL U2720Q"));
+    EXPECT_FALSE(info.primaries.has_value());
+    EXPECT_EQ(colorDescriptionFromEdid(info), cutefish::core::ColorDescription::srgb());
+}
