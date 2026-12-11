@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <cmath>
-
 #include <gtest/gtest.h>
 
 #include "decoration/decoration.h"
@@ -37,33 +35,20 @@ TEST(WindowVisualPolicy, ContinuousCornersExtendBeyondCircularTangency)
     EXPECT_FALSE(square.contains({-1, 0}));
 }
 
-TEST(WindowVisualPolicy, ContinuousCornersEaseIntoTrueCapsules)
+TEST(WindowVisualPolicy, ShortContinuousCornersMatchWhatClientsDraw)
 {
-    // A capsule, at its own radius or past it: semicircular ends, not
-    // squared-off superellipses.
-    for (const double radius : {15.0, 40.0}) {
-        const render::RoundedShape capsule {{0, 0, 100, 30}, radius};
-        const render::CornerShape corner = capsule.corners();
-        EXPECT_DOUBLE_EQ(15, corner.rx) << radius;
-        EXPECT_DOUBLE_EQ(15, corner.ry) << radius;
-        EXPECT_DOUBLE_EQ(2, corner.exponent) << radius;
-        for (int degrees = 5; degrees < 90; degrees += 5) {
-            const double angle = degrees * M_PI / 180;
-            const base::PointF centre(15, 15);
-            const base::PointF out(std::cos(angle), std::sin(angle));
-            EXPECT_NEAR(0, capsule.distance(centre - out * 15), 0.01) << radius << " " << degrees;
-        }
-    }
+    // Clients reach one and a half radii, clamped to the half size, with a
+    // cubic superellipse at every size.
+    EXPECT_DOUBLE_EQ(15, render::continuousCornerExtent(10, 40));
+    EXPECT_DOUBLE_EQ(12, render::continuousCornerExtent(10, 12));
 
-    // With room to spare, the full squircle; between, an ease from one to
-    // the other.
-    const render::CornerShape roomy = render::cornerShape(10, 10, 50, 50);
-    EXPECT_DOUBLE_EQ(15, roomy.rx);
-    EXPECT_DOUBLE_EQ(3, roomy.exponent);
-    const render::CornerShape tight = render::cornerShape(12, 12, 50, 15);
-    EXPECT_GT(tight.exponent, 2);
-    EXPECT_LT(tight.exponent, 3);
-    EXPECT_DOUBLE_EQ(15, tight.ry);
+    const render::RoundedShape tooltip {{0, 0, 80, 24}, 10};
+    EXPECT_FALSE(tooltip.contains({13, 0}));
+    EXPECT_TRUE(tooltip.contains({15, 0}));
+
+    const render::RoundedShape square {{0, 0, 20, 20}, 10};
+    EXPECT_TRUE(square.contains({2.5, 2.5}));
+    EXPECT_FALSE(square.contains({1.5, 1.5}));
 }
 
 TEST(WindowVisualPolicy, CircularCornersFollowTheSessionStyle)

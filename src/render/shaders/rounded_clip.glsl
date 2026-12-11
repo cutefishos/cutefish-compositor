@@ -6,56 +6,47 @@ uniform int uOutputTransform;
 uniform vec4 uOutlineBounds;
 uniform vec2 uOutlineRadius;
 uniform float uOutlineWidth;
-// 1 for continuous corners, 0 for circular arcs; see render::continuousCorners().
+// 1 for cubic superellipse corners, 0 for circular arcs; see render::continuousCorners().
 uniform float uContinuousCorners;
 
-// Keep in step with render::cornerShape().
-vec3 cornerShape(vec2 radius, vec2 halfSize) {
-    // A radius past the shorter half shrinks as a whole, into a capsule.
-    if (min(radius.x, radius.y) > 0.0)
-        radius *= min(1.0, min(halfSize.x / radius.x, halfSize.y / radius.y));
-    float smoothing = 0.0;
-    if (uContinuousCorners >= 0.5 && min(radius.x, radius.y) > 0.0) {
-        vec2 room = (halfSize - radius) / (0.5 * radius);
-        smoothing = clamp(min(room.x, room.y), 0.0, 1.0);
-    }
-    return vec3(clamp(radius * (1.0 + 0.5 * smoothing), vec2(0.0), halfSize), 2.0 + smoothing);
-}
-
 vec2 cornerExtent(vec2 radius, vec2 halfSize) {
-    return cornerShape(radius, halfSize).xy;
+    if (uContinuousCorners < 0.5)
+        return clamp(radius, vec2(0.0), halfSize);
+    return clamp(radius * 1.5, vec2(0.0), halfSize);
 }
 
 // Outward gradient of the corner's distance field at q = corner / r.
-vec2 cornerNormal(vec2 q, vec2 r, float n) {
-    return normalize(pow(q, vec2(n - 1.0)) / r);
+vec2 cornerNormal(vec2 q, vec2 r) {
+    if (uContinuousCorners < 0.5)
+        return normalize(q / r);
+    return normalize(q * q / r);
 }
 
 float roundedDistance(vec2 p, vec4 bounds, vec2 radius) {
     vec2 halfSize = bounds.zw * 0.5;
-    vec3 shape = cornerShape(radius, halfSize);
-    vec2 r = shape.xy;
-    float n = shape.z;
+    vec2 r = cornerExtent(radius, halfSize);
     vec2 edge = abs(p - bounds.xy - halfSize) - halfSize;
     vec2 d = edge + r;
     if (min(r.x, r.y) <= 0.0 || min(d.x, d.y) <= 0.0)
         return max(edge.x, edge.y);
     vec2 q = d / r;
-    // The first-order distance to |q|^n = 1, exact for a circle.
-    vec2 qn1 = pow(q, vec2(n - 1.0));
-    float l = pow(dot(qn1, q), 1.0 / n);
-    return (l - 1.0) * pow(l, n - 1.0) / length(qn1 / r);
+    if (uContinuousCorners < 0.5) {
+        // Exact for a circle; the first-order ellipse distance under scaling.
+        float l = length(q);
+        return (l - 1.0) * l / length(q / r);
+    }
+    float l = pow(dot(q * q, q), 1.0 / 3.0);
+    return (l - 1.0) * l * l / length(q * q / r);
 }
 
 float tangentCoverage(vec2 p, vec4 bounds, vec2 radius, float inset, float pixelSize) {
     vec2 halfSize = bounds.zw * 0.5;
-    vec3 shape = cornerShape(radius, halfSize);
-    vec2 r = shape.xy;
+    vec2 r = cornerExtent(radius, halfSize);
     vec2 edge = abs(p - bounds.xy - halfSize) - halfSize;
     vec2 corner = edge + r;
     vec2 normal = edge.x > edge.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     if (min(r.x, r.y) > 0.0 && min(corner.x, corner.y) > 0.0)
-        normal = cornerNormal(corner / r, r, shape.z);
+        normal = cornerNormal(corner / r, r);
     float t = -roundedDistance(p, bounds, radius) - inset;
     vec2 extent = abs(normal) * (0.5 * pixelSize);
     float a = max(extent.x, extent.y);

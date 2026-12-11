@@ -106,19 +106,9 @@ TEST(DecorationThemeTest, ReduceTransparencySetsTheModesOpaqueBackdrop)
 
 TEST(DecorationRasterTest, WindowSilhouetteCornersAreContinuous)
 {
-    // With room, the corner reaches past where a circle's would meet the
-    // edge, easing away from it.
-    decoration::Image window({60, 60});
-    decoration::fillContinuousRoundedRect(window, {0, 0, 60, 60}, 10, {1, 1, 1, 1});
-    EXPECT_LT(window.bits()[(0 * 60 + 10) * 4 + 3], 240);
-    EXPECT_GT(window.bits()[(0 * 60 + 10) * 4 + 3], 0);
-    EXPECT_GT(window.bits()[(0 * 60 + 20) * 4 + 3], 240);
-
-    // A radius of half the side is a circle, not a squircle.
-    decoration::Image circle({20, 20});
-    decoration::fillContinuousRoundedRect(circle, {0, 0, 20, 20}, 10, {1, 1, 1, 1});
-    EXPECT_LT(circle.bits()[(2 * 20 + 2) * 4 + 3], 128);
-    EXPECT_GT(circle.bits()[(4 * 20 + 4) * 4 + 3], 240);
+    decoration::Image window({20, 20});
+    decoration::fillContinuousRoundedRect(window, {0, 0, 20, 20}, 10, {1, 1, 1, 1});
+    EXPECT_GT(window.bits()[(2 * 20 + 2) * 4 + 3], 240);
 }
 
 input::Timestamp at(int ms)
@@ -604,7 +594,7 @@ TEST_F(DecorationTest, TheResizeBorderFollowsTheRoundedCorner)
 
     const int corner = std::max(
             metrics.resizeCorner,
-            int(std::ceil(shape.corners().rx))
+            int(std::ceil(render::cornerExtent(shape.radius, shape.bounds.width() / 2)))
                     + metrics.resizeMargin);
     ASSERT_GT(corner, metrics.resizeCorner);
     press(onFrame(window, base::Point(corner - 1, 0)));
