@@ -233,6 +233,8 @@ add_library(cutefish-display STATIC
     src/display/edid.cpp
     src/display/edid.h
     src/display/native_display_delegate.h
+    src/display/color_pipeline.cpp
+    src/display/color_pipeline.h
     src/display/night_light.cpp
     src/display/night_light.h
     src/display/recommended_scale.cpp
