@@ -13,6 +13,7 @@
 #include "shell/controlcenter/panel_style.h"
 #include "shell/controlcenter/power_dialog.h"
 #include "shell/controlcenter/session_services.h"
+#include "shell/controlcenter/media_panel.h"
 #include "shell/controlcenter/status_panel.h"
 #include "shell/glass_presence.h"
 #include "shell/shell_host.h"
@@ -254,6 +255,7 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
         view->onWirelessDetail = [this] { showDetail(Panel::Network); };
         view->onBluetoothDetail = [this] { showDetail(Panel::Bluetooth); };
         view->onSoundDetail = [this] { showDetail(Panel::Volume); };
+        view->onMediaDetail = [this] { showMediaDetail(); };
         auto pager = std::make_unique<ControlCenterPager>(std::move(view));
         open.pager = pager.get();
         pager->onSizeChanged = [this] { resizeControlCenter(); };
@@ -510,9 +512,24 @@ void ControlCenter::showDetail(Panel panel)
         page = std::make_unique<BluetoothPanel>(*m_services);
     page->setRowRadius(rowRadius(true));
     page->onCloseRequested = [this] { close(Panel::ControlCenter); };
+    page->setBackHandler([this] { escape(Panel::ControlCenter); });
     page->setMaximumHeight(detailMaximumHeight());
     StatusPanelView *shown = page.get();
     open.pager->showDetail(std::move(page));
+    shown->opened();
+}
+
+void ControlCenter::showMediaDetail()
+{
+    Open &open = m_open[0];
+    if (!open.pager)
+        return;
+    auto page = std::make_unique<MediaPanel>(*m_services);
+    page->onCloseRequested = [this] { close(Panel::ControlCenter); };
+    page->setBackHandler([this] { escape(Panel::ControlCenter); });
+    page->setMaximumHeight(detailMaximumHeight());
+    StatusPanelView *shown = page.get();
+    open.pager->showDetail(std::move(page), true);
     shown->opened();
 }
 
@@ -545,6 +562,7 @@ void ControlCenter::close(Panel panel)
         open.controlCenter->onWirelessDetail = nullptr;
         open.controlCenter->onBluetoothDetail = nullptr;
         open.controlCenter->onSoundDetail = nullptr;
+        open.controlCenter->onMediaDetail = nullptr;
     }
     if (open.pager) {
         open.pager->onSizeChanged = nullptr;

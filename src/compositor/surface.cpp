@@ -697,6 +697,7 @@ void Surface::applyCachedState()
         // The opaque region can change without the buffer, so it is applied
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());
+        m_node->setOpaqueCore(opaqueCore());
         m_node->setBackgroundBlur(backgroundBlurRect(), backgroundBlurRadius(), glass(),
                                   backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
@@ -1126,6 +1127,7 @@ void Surface::setPosition(const base::Point &position)
         // The opaque region can change without the buffer, so it is applied
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());
+        m_node->setOpaqueCore(opaqueCore());
         m_node->setBackgroundBlur(backgroundBlurRect(), backgroundBlurRadius(), glass(),
                                   backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
@@ -1206,7 +1208,24 @@ bool Surface::updateTexture(render::Renderer &renderer)
     return uploaded;
 }
 
-// Lets a display controller put it on a plane without blending.
+// The content covers its whole geometry with no transparency, which is what
+// lets a display controller put it on a plane without blending.
+base::Rect Surface::opaqueCore() const
+{
+    const base::Rect content(base::Point(0, 0), contentSize());
+    if (content.isEmpty())
+        return {};
+    if (isFullyOpaque())
+        return content;
+    base::Rect best;
+    for (const base::Rect &rect : m_state.basicState.opaqueRegion.rects()) {
+        const base::Rect clipped = rect.intersected(content);
+        if (int64_t(clipped.width()) * clipped.height() > int64_t(best.width()) * best.height())
+            best = clipped;
+    }
+    return best;
+}
+
 bool Surface::isFullyOpaque() const
 {
     const base::Size size = contentSize();

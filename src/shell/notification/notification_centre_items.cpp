@@ -11,6 +11,7 @@
 #include "core/main_loop.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
+#include "shell/shell_data.h"
 #include "toolkit/compositor_colors.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
@@ -54,7 +55,7 @@ public:
     {
     }
 
-    ui::RectF visualRect() const override { return floatingGlassVisualRect(localRect(), 1.0); }
+    ui::RectF visualRect() const override { return cardShadowReach(localRect(), 1.0); }
 
 protected:
     void paint(ui::Painter &painter) override
@@ -65,7 +66,14 @@ protected:
             return;
         const bool dark = ui::Theme::current().darkMode;
 
-        // Stacked peek cards behind the lead card, back to front.
+        // The lead card's shadow first: the cards behind it are solid and
+        // paint over what it casts below, so no dark line stays under its edge.
+        const ui::RectF cardRect {0, 0, width, frame};
+        paintCardShadow(painter, cardRect, kRadius, ui::themeCorners(), 1.0);
+
+        // Stacked cards behind the lead card, back to front: solid, and cut by
+        // the lead card's own rounded shape, so they show in its corners too
+        // and never lay a second plate under the glass in front of them.
         for (int index = 1; index >= 0; --index) {
             const double opacity = m_row->peekOpacity(index);
             if (opacity <= 0.001)
@@ -76,19 +84,13 @@ protected:
             const double peekHeight = std::min(frame, 48.0);
             const double peekRadius = std::max(8.0, kRadius - level * 2.0);
             const ui::RectF peekRect {inset, peekBottom - peekHeight, std::max(0.0, width - inset * 2), peekHeight};
-            const ui::RectF stripClip {-24.0, frame - 1.0, width + 48.0, peekBottom - frame + 32.0};
             painter.save();
             painter.multiplyOpacity(opacity);
-            painter.clip(stripClip);
-            paintFloatingGlassChrome(painter, peekRect, peekRadius, ui::themeCorners(), 0.75);
-            painter.fillRoundedRect(peekRect, peekRadius,
-                                    dark ? rgba(0, 0, 0, 0.14 * level) : rgba(0, 0, 0, 0.035 * level),
-                                    ui::themeCorners());
+            painter.clipOutRoundedRect(cardRect, kRadius, ui::themeCorners());
+            paintCardShadow(painter, peekRect, peekRadius, ui::themeCorners(), 0.5);
+            painter.fillRoundedRect(peekRect, peekRadius, stackedCardColor(dark, level), ui::themeCorners());
             painter.restore();
         }
-
-        const ui::RectF cardRect {0, 0, width, frame};
-        paintFloatingGlassChrome(painter, cardRect, kRadius, ui::themeCorners(), 1.0);
         if (m_row->card()->isHovered() && !m_row->dismissing) {
             painter.fillRoundedRect(cardRect, kRadius,
                                     dark ? rgba(1, 1, 1, 0.04) : rgba(1, 1, 1, 0.14),
@@ -125,10 +127,7 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
     m_card->setSurfaceColor(cardInkColor());
     for (auto &peek : m_peeks) {
         peek = std::make_unique<Tween>(window);
-        peek->onChanged = [this] {
-            m_content->requestPaint();
-            m_centre->invalidateBackdrop();
-        };
+        peek->onChanged = [this] { m_content->requestPaint(); };
         peek->snap(0);
     }
     m_opacity.snap(1);
@@ -286,29 +285,8 @@ void NotificationCentre::Row::appendBackdrop(std::vector<render::BackdropItem> &
     if (leadRect.isEmpty())
         return;
 
-    for (int index = 1; index >= 0; --index) {
-        const double peekAlpha = opacity * peekOpacity(index);
-        if (peekAlpha <= 0.001)
-            continue;
-        const int level = index + 1;
-        const double inset = level * 10.0;
-        const double peekBottom = frame + level * kPeekStep;
-        const double peekHeight = std::min(frame, 48.0);
-        const ui::RectF localPeek {inset, peekBottom - peekHeight, std::max(0.0, width - inset * 2), peekHeight};
-        const base::RectF peekRect = mappedRect(localPeek);
-        if (peekRect.isEmpty())
-            continue;
-        base::RectF clip = scrollClip;
-        if (opacity < 0.999) {
-            clip = clip.intersected(
-                    base::RectF(scrollClip.x(), leadRect.bottom(), scrollClip.width(),
-                                std::max(0.0, scrollClip.bottom() - leadRect.bottom())));
-        }
-        if (clip.isEmpty() || !peekRect.intersects(clip))
-            continue;
-        items.push_back({peekRect, std::max(8.0, kRadius - level * 2.0) * scale, float(peekAlpha), false, clip});
-    }
-
+    // Only the lead card is glass: the cards stacked behind it are solid and the
+    // row paints them itself.
     if (leadRect.intersects(scrollClip))
         items.push_back({leadRect, kRadius * scale, float(opacity), false, scrollClip});
 }

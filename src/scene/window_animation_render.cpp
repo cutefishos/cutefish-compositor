@@ -375,6 +375,15 @@ void WindowAnimation::drawPresentedBlurs(render::Renderer &renderer, const Sampl
                         }
                         if (!item.clip.isEmpty())
                             item.clip = transform.mapRect(item.clip.translated(origin));
+                        if (item.fadeLength > 0) {
+                            item.fadeTop = transform.mapRect(base::RectF(0, item.fadeTop + origin.y(), 1, 0)).y();
+                            item.fadeBottom =
+                                    transform.mapRect(base::RectF(0, item.fadeBottom + origin.y(), 1, 0)).y();
+                            item.fadeLeft = transform.mapRect(base::RectF(item.fadeLeft + origin.x(), 0, 0, 1)).x();
+                            item.fadeRight = transform.mapRect(base::RectF(item.fadeRight + origin.x(), 0, 0, 1)).x();
+                            item.fadeLength *= scale;
+                            item.fadeCorner *= scale;
+                        }
                         mapped.push_back(item);
                     }
                     renderer.drawBackgroundBlurItems(
@@ -433,7 +442,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
     if (m_running && m_started < 0) {
         m_firstStepAt = now();
         const bool leadIn =
-                (m_style == Style::Window && (m_type == Type::Open || m_type == Type::Close))
+                ((m_style == Style::Window || m_style == Style::Alert) && (m_type == Type::Open || m_type == Type::Close))
                 || (m_style == Style::Launchpad && m_type == Type::Close);
         m_started = leadIn ? m_firstStepAt - renderer.framePeriod : m_firstStepAt;
         m_firstStep = true;

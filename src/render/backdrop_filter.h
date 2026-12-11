@@ -10,6 +10,7 @@
 
 #include "render/gl_program.h"
 #include "render/gl_render_pass.h"
+#include "render/gpu_profile.h"
 #include "render/renderer.h"
 #include "render/shape_mask.h"
 #include "base/geometry.h"
@@ -21,6 +22,7 @@ class BackdropFilter
 public:
     explicit BackdropFilter(std::shared_ptr<EglContext> context)
         : m_context(std::move(context))
+        , m_profile(*m_context)
     {
     }
 
@@ -145,6 +147,8 @@ private:
     static constexpr uint64_t kUnusedFrames = 60;
     static constexpr int kOpaqueSide = 8;
     std::shared_ptr<EglContext> m_context;
+    // Where the draws spend the GPU, when asked (CUTEFISH_GPU_PROFILE).
+    GpuProfile m_profile;
     GlProgram m_blurProgram;
     GlProgram m_blurMaskProgram;
     GlProgram m_glassProgram;
@@ -153,8 +157,10 @@ private:
     std::list<Mask> m_masks;
     std::list<Kept> m_kept;
     bool m_mayHoldUnshown = false;
-    std::unique_ptr<Texture> m_opaque;
-    Color m_opaqueColor;
+    // The solid colours laid over an opaque backdrop, one texture each: surfaces
+    // of different tints draw in one frame, and one texture would be remade
+    // for every one of them.
+    std::vector<std::pair<Color, std::unique_ptr<Texture>>> m_opaque;
 };
 
 } // namespace cutefish::render

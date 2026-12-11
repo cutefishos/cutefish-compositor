@@ -134,6 +134,13 @@ public:
     void setReduceTransparency(bool reduce);
     bool reduceTransparency() const { return m_reduceTransparency; }
 
+    // The glass material drawn as a frosted plain blur (render::setGlassDisabled).
+    void setDisableGlass(bool disabled);
+    bool disableGlass() const { return m_disableGlass; }
+    // How much of the desktop effects the user wants (render::EffectLevel's numbers).
+    void setEffectLevel(int level);
+    int effectLevel() const { return m_effectLevel; }
+
     void setColoredWindowControls(bool colored);
     bool coloredWindowControls() const { return m_coloredWindowControls; }
 
@@ -166,6 +173,8 @@ private:
     bool m_darkMode = false;
     int m_accentColor = 0;
     bool m_reduceTransparency = false;
+    bool m_disableGlass = false;
+    int m_effectLevel = 0;
     bool m_coloredWindowControls = false;
     Look m_look;
     std::vector<ThemeObserver *> m_observers;

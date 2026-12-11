@@ -29,7 +29,8 @@ bool dark()
 
 ui::Color tileColor()
 {
-    return dark() ? rgba(1, 1, 1, 0.12) : rgba(1, 1, 1, 0.55);
+    // A tile is the panel a step lighter, in either theme.
+    return panelStepColor(dark());
 }
 
 ui::Color tileInkColor()
@@ -44,12 +45,12 @@ ui::Color secondaryTextColor()
 
 render::GlassParams panelGlass()
 {
-    return dark() ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    return menubarGlass(dark());
 }
 
 ui::Color statusSurfaceColor()
 {
-    return dark() ? ui::Color::rgb(0x242529) : ui::Color::rgb(0xFAFAFC);
+    return dark() ? ui::Color::rgb(0x25262B) : ui::Color::rgb(0xF4F5F8);
 }
 
 ui::Color textColor(double opacity)
@@ -107,8 +108,7 @@ void paintTile(ui::Painter &painter, const ui::RectF &rect)
     // One gap from the Control Center's corner, whatever radius the look gives it.
     const double radius =
             std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
-    painter.drawOuterShadow(rect, radius, ui::themeCorners(), kTileShadowSigma,
-                            dark() ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
+    paintCardShadow(painter, rect, radius, ui::themeCorners(), kTileShadowScale);
     painter.fillRoundedRect(rect, radius, tileColor(), ui::themeCorners());
 }
 

@@ -44,7 +44,17 @@ void setGaussianKernel(const GlProgram &program, float sigma, float stepX, float
     if (tapCount > 0)
         glUniform2fv(program.uniform("uTaps"), tapCount, taps);
     glUniform2f(program.uniform("uStep"), stepX, stepY);
+    // The clamp the plain blur of a whole texture wants; a caller that clips
+    // to a sub-rectangle writes its own over this, as backdrop_filter does
+    // through setGaussianClamp.
     glUniform4f(program.uniform("uClamp"), 0, 0, 1, 1);
+}
+
+void setGaussianKernelClamped(const GlProgram &program, float sigma, float stepX, float stepY,
+                               const base::Rect &texels, const base::Size &size)
+{
+    setGaussianKernel(program, sigma, stepX, stepY);
+    setGaussianClamp(program, texels, size);
 }
 
 void setGaussianClamp(const GlProgram &program, const base::Rect &texels, const base::Size &size)

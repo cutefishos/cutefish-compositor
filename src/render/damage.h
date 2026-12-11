@@ -5,6 +5,7 @@
 #pragma once
 
 #include "render/glass.h"
+#include "render/quality_governor.h"
 #include "render/output_render_context.h"
 #include <algorithm>
 #include <cmath>
@@ -23,23 +24,42 @@ inline constexpr int kGaussianMaxReach = 30;
 inline constexpr float kMaxGlassSigma = 4;
 inline constexpr float kPlainBlurQuality = 0.33f;
 
+// The farthest a reflecting rim reads across its glass, in logical pixels:
+// glass_fragment_shader's cap on `across`.
+inline constexpr int kRimReflectionReach = 160;
+
+// The farthest the lens moves where it samples, in units of the displacement.
+// glass_fragment_shader bends a ray by ray.xy / max(-ray.z, 0.45); the steepest the
+// surface can turn it is a grazing one, which leaves it acos(eta) off straight down
+// (eta, 1 / ior, is under one), so no ray bends more than sin / max(cos, 0.45) of
+// that: 1.37 for glass of 1.7, not the 1 / 0.45 a ray of any direction could.
+inline float maxLensBend(float ior)
+{
+    const float eta = 1.0f / std::max(ior, 1.001f);
+    return std::sqrt(1.0f - eta * eta) / std::max(eta, 0.45f);
+}
+
 // How far the glass's lens may bend what it shows, in logical pixels.
 inline double lensBend(const GlassParams &glass)
 {
-    return glass.enabled ? glass.displacement / 0.45 * (1 + std::clamp(glass.chroma, 0.0f, 1.0f)) : 0;
+    return glass.enabled
+            ? glass.displacement * maxLensBend(glass.ior) * (1 + std::clamp(glass.chroma, 0.0f, 1.0f))
+            : 0;
 }
 
 // Glass samples per output pixel until its sigma passes Skia's kMaxLinearSigma;
 // the plain blur is in logical pixels.
 inline float backdropQuality(const GlassParams &glass, double scale)
 {
+    // Capped while frames run long (render/quality_governor.h).
+    const float cap = effectiveQualityCap();
     if (!glass.enabled)
-        return kPlainBlurQuality / float(scale);
+        return std::min(kPlainBlurQuality / float(scale), cap);
     const float sigma = std::max(glass.blurSigma, 0.05f) * scale;
     float quality = 1.0f;
     while (sigma * quality > kMaxGlassSigma)
         quality /= 2;
-    return quality;
+    return std::min(quality, cap);
 }
 
 inline int backdropKernelReach(const GlassParams &glass, double scale)
@@ -50,10 +70,6 @@ inline int backdropKernelReach(const GlassParams &glass, double scale)
     const float scaledSigma = sigma * backdropQuality(glass, scale);
     return std::clamp(int(std::ceil(3.5f * scaledSigma)), 0, kGaussianMaxReach);
 }
-
-// The farthest a reflecting rim reads across its glass, in logical pixels:
-// glass_fragment_shader's cap on `across`.
-inline constexpr int kRimReflectionReach = 160;
 
 // In logical pixels.
 struct BackdropReach {
@@ -192,6 +208,19 @@ public:
         base::Rect result = damage;
         for (int i = 0; i < age - 1; ++i)
             result = result.united(m_history[i]);
+        return result.intersected(full);
+    }
+
+    // repair() as a region: the swap damage the driver is told about stays the
+    // union of every frame the presented buffer's age skips, so multiple
+    // rectangles survive instead of collapsing into their bounding box.
+    base::Region repairRegion(const base::Region &damage, int age, const base::Rect &full) const
+    {
+        if (age <= 0 || size_t(age - 1) > m_history.size())
+            return base::Region(full);
+        base::Region result = damage;
+        for (int i = 0; i < age - 1; ++i)
+            result += m_history[i];
         return result.intersected(full);
     }
 

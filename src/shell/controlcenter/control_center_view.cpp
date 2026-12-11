@@ -77,6 +77,10 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_media->onPlay = [this] { m_services.mediaPlay(); };
     m_media->onPause = [this] { m_services.mediaPause(); };
     m_media->onNext = [this] { m_services.mediaNext(); };
+    m_media->onExpand = [this] {
+        if (onMediaDetail)
+            onMediaDetail();
+    };
 
     // TRANSLATORS: the title of the screen brightness slider.
     m_brightness = addChild<TileSlider>(tr("Display"));
@@ -256,8 +260,9 @@ bool ControlCenterPager::isSliding() const
     return m_tween && m_tween->isRunning();
 }
 
-void ControlCenterPager::showDetail(std::unique_ptr<StatusPanelView> page)
+void ControlCenterPager::showDetail(std::unique_ptr<StatusPanelView> page, bool vertical)
 {
+    m_vertical = vertical;
     if (m_detail)
         takeChild(m_detail);
     m_detail = page.get();
@@ -362,11 +367,14 @@ void ControlCenterPager::layout()
     const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
     m_main->setGeometry({0, 0, ControlCenterView::kWidth, m_main->windowHeight(scale)});
     m_main->setOpacity(1 - m_progress);
-    m_main->setTransform({{snapped(-kSlide * m_progress), 0}, 1});
+    const double slideX = m_vertical ? 0 : -kSlide * m_progress;
+    const double slideY = m_vertical ? -kSlide * m_progress : 0;
+    m_main->setTransform({{snapped(slideX), snapped(slideY)}, 1});
     if (m_detail) {
         m_detail->setGeometry({0, 0, status_panel::kWidth, std::max(1.0, std::ceil(m_detail->shownBottom()))});
         m_detail->setOpacity(m_progress);
-        m_detail->setTransform({{snapped(kSlide * (1 - m_progress)), 0}, 1});
+        const double enter = kSlide * (1 - m_progress);
+        m_detail->setTransform({{snapped(m_vertical ? 0 : enter), snapped(m_vertical ? enter : 0)}, 1});
     }
 }
 

@@ -15,6 +15,7 @@
 #include "ui/icon.h"
 #include "ui/label.h"
 #include "ui/painter.h"
+#include "ui/path.h"
 #include "ui/progress_bar.h"
 #include "ui/scroll_view.h"
 #include "ui/switch.h"
@@ -264,6 +265,59 @@ void PanelRow::pointerRelease(const ui::PointerEvent &event)
         onClicked();
 }
 
+// The chevron that takes a detail page back to the tiles.
+class BackButton final : public ui::View
+{
+public:
+    BackButton() { setTracksHover(true); }
+
+    std::function<void()> onClicked;
+
+    bool acceptsPointer() const override { return true; }
+    ui::SizeF sizeHint() const override { return {26, 26}; }
+
+protected:
+    void paint(ui::Painter &painter) override
+    {
+        const ui::RectF bounds = localRect();
+        const ui::Color background = rowColor(m_pressed, isHovered());
+        if (background.a > 0)
+            painter.fillRoundedRect(bounds, kBackgroundRadius, background);
+        const double cx = bounds.x + bounds.width / 2;
+        const double cy = bounds.y + bounds.height / 2;
+        ui::Path chevron;
+        chevron.moveTo(cx + 3, cy - 6);
+        chevron.lineTo(cx - 3, cy);
+        chevron.lineTo(cx + 3, cy + 6);
+        painter.strokePath(chevron, panel::secondaryTextColor(), 2);
+    }
+
+    void hoverChanged() override { requestPaint(); }
+
+    void pointerPress(const ui::PointerEvent &event) override
+    {
+        if (event.button != ui::MouseButton::Left)
+            return;
+        m_pressed = true;
+        requestPaint();
+    }
+
+    void pointerRelease(const ui::PointerEvent &event) override
+    {
+        if (event.button != ui::MouseButton::Left || !m_pressed)
+            return;
+        m_pressed = false;
+        requestPaint();
+        if (insideRect(localRect(), event.position) && onClicked)
+            onClicked();
+    }
+
+private:
+    bool m_pressed = false;
+};
+
+// The settings link: its text where the rows' text is, its background
+// centred on the capitals and out to kBackgroundMargin from the sides.
 class StatusPanelView::SettingsLink final : public ui::View
 {
 public:
@@ -363,6 +417,22 @@ ui::View *StatusPanelView::settingsLink() const
     return m_link;
 }
 
+void StatusPanelView::setBackHandler(std::function<void()> handler)
+{
+    m_onBack = std::move(handler);
+    if (m_onBack && !m_back) {
+        auto *button = addChild<BackButton>();
+        button->onClicked = [this] {
+            if (m_onBack)
+                m_onBack();
+        };
+        m_back = button;
+    }
+    if (m_back)
+        m_back->setVisible(bool(m_onBack));
+    requestLayout();
+}
+
 void StatusPanelView::setTitles(std::string title, std::string settingsText)
 {
     m_title->setText(std::move(title));
@@ -423,8 +493,18 @@ double StatusPanelView::inkInset() const
     return m_bodyVisible ? bodyInkInset() : headerHeight() - (kHorizontalPadding - kContentPadding + m_title->capHeight());
 }
 
+void StatusPanelView::setFooterless(bool footerless)
+{
+    m_footerless = footerless;
+    m_link->setVisible(!footerless);
+    contentChanged();
+    requestPaint();
+}
+
 double StatusPanelView::footerHeight() const
 {
+    if (m_footerless)
+        return 0;
     return kFooterGap - inkInset() + 1 + kFooterGap + m_link->capHeight() + kFooterGap - kBottomPadding;
 }
 
@@ -528,7 +608,13 @@ void StatusPanelView::layout()
     const double footer = footerTop();
     m_clip->setGeometry({0, kContentPadding, panelWidth(), std::max(0.0, footer - kContentPadding)});
 
-    const double headerX = kHorizontalPadding;
+    double headerX = kHorizontalPadding;
+    if (m_back && m_back->isVisible()) {
+        const ui::SizeF size = m_back->sizeHint();
+        const double capCenter = snapToDevice(snapToDevice(textBaseline, scale) - m_title->capHeight() / 2, scale);
+        m_back->setGeometry({headerX - 6, kContentPadding + capCenter - size.height / 2, size.width, size.height});
+        headerX += size.width - 2;
+    }
     double headerRight = panelWidth() - kHorizontalPadding;
     if (m_accessory) {
         const ui::SizeF size = m_accessory->sizeHint();
@@ -563,7 +649,8 @@ void StatusPanelView::layout()
 
 void StatusPanelView::paint(ui::Painter &painter)
 {
-    painter.fillRect({kHorizontalPadding, footerLineY(), panelWidth() - 2 * kHorizontalPadding, 1},
+    if (!m_footerless)
+        painter.fillRect({kHorizontalPadding, footerLineY(), panelWidth() - 2 * kHorizontalPadding, 1},
                      panel::textColor(0.08));
 }
 

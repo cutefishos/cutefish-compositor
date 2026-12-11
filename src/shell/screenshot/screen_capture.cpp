@@ -855,6 +855,8 @@ void ScreenCapture::startRecording(const Target &target)
     recording.window = target.window;
     recording.cursor = m_settings->recordPointer();
     recording.microphone = m_settings->microphone();
+    recording.systemAudio = m_settings->systemAudio();
+    recording.framerate = m_settings->framerate();
     const std::string folder = m_settings->videoFolder();
     const std::string stem = "Screen Recording " + timestamp();
     m_recordingStarting = true;

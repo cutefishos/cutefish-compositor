@@ -109,20 +109,17 @@ msgid "Camera"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr ""
 
 #. TRANSLATORS: the title of the screen brightness slider.
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/osd/osd.cpp
 msgid "Display"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
 #: src/shell/controlcenter/status_panel.cpp
-#: src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr ""
 
@@ -449,10 +446,6 @@ msgstr ""
 msgid "Wait"
 msgstr ""
 
-#: src/shell/osd/osd.cpp
-msgid "Keyboard Brightness"
-msgstr ""
-
 #: src/shell/screenshot/capture_notifier.cpp
 msgid "Screen Recording"
 msgstr ""
@@ -768,4 +761,69 @@ msgstr ""
 
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr ""
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr ""
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgctxt "framerate"
+msgid "Automatic"
+msgstr ""
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Framerate"
+msgstr ""
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Record System Audio"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "Device name:"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "Device model"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "Processor"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "Memory"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "System disk"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "Unknown"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "About This Computer"
+msgstr ""
+
+#: src/shell/menubar/about_dialog.cpp
+msgid "More Info..."
 msgstr ""

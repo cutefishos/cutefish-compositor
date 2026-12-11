@@ -345,7 +345,7 @@ void Osd::applyGlass()
     const bool dark = ui::Theme::current().darkMode;
     const render::GlassParams builtIn =
             m_hung ? componentGlass(ShellComponent::ControlCenter, panel::panelGlass(), dark)
-                   : dark ? popupGlass(0.10, 0.10, 0.11, 0.75) : popupGlass(0.90, 0.90, 0.92, 0.72);
+                   : menubarGlass(dark, dark ? 0.75 : 0.72);
     render::GlassParams glass = componentGlass(ShellComponent::Osd, builtIn, dark);
     const double controlCenterRadius = componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius);
     const double radius = m_hung ? std::min(componentRadius(ShellComponent::Osd, controlCenterRadius),

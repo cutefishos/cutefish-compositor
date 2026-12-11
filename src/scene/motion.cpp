@@ -44,12 +44,26 @@ double bezierParameter(double x1, double x2, double x)
 namespace {
 
 double s_durationScale = 1;
+bool s_reduceMotion = [] {
+    const char *value = std::getenv("CUTEFISH_REDUCE_MOTION");
+    return value && *value && *value != '0';
+}();
 
 } // namespace
 
 double durationScale()
 {
     return s_durationScale;
+}
+
+bool reduceMotion()
+{
+    return s_reduceMotion;
+}
+
+void setReduceMotion(bool reduce)
+{
+    s_reduceMotion = reduce;
 }
 
 void setDurationScale(double scale)

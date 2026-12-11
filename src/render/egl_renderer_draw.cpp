@@ -186,14 +186,16 @@ void EglRenderer::fillColorRects(std::initializer_list<base::RectF> rects, const
     glVertexAttribPointer(GlProgram::kPositionAttribute, 2, GL_FLOAT, GL_FALSE, 0, vertices);
     glEnableVertexAttribArray(GlProgram::kPositionAttribute);
 
-    if (color.a < 1.0f || !m_roundedClips.empty() || m_outlineWidth > 0) {
+    const bool blending = color.a < 1.0f || !m_roundedClips.empty() || m_outlineWidth > 0;
+    if (blending) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
     glDrawArrays(GL_TRIANGLES, 0, count / 2);
 
-    glDisable(GL_BLEND);
+    if (blending)
+        glDisable(GL_BLEND);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
 }
 
@@ -358,6 +360,31 @@ void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<Map
         drawTextureQuads(glTexture, quads, count, alpha);
 }
 
+void EglRenderer::drawTexturePieces(Texture *texture, const base::RectF &target,
+                                    const std::vector<base::Rect> &pieces, float alpha)
+{
+    if (target.isEmpty())
+        return;
+    // Where the image's own pixels lie in the texture, as drawTextureTransformed().
+    base::AffineTransform content;
+    if (auto *gl = dynamic_cast<GlTexture *>(texture); gl && !gl->contentPixels.isEmpty()) {
+        content.translate(gl->contentPixels.x() / gl->size().width(), gl->contentPixels.y() / gl->size().height());
+        content.scale(gl->contentPixels.width() / gl->size().width(), gl->contentPixels.height() / gl->size().height());
+    }
+    std::vector<MappedRect> rects;
+    rects.reserve(pieces.size());
+    for (const base::Rect &piece : pieces) {
+        const base::RectF part = base::RectF(piece).intersected(target);
+        if (part.isEmpty())
+            continue;
+        base::AffineTransform mapping = content;
+        mapping.translate((part.x() - target.x()) / target.width(), (part.y() - target.y()) / target.height());
+        mapping.scale(part.width() / target.width(), part.height() / target.height());
+        rects.push_back({part, mapping});
+    }
+    drawTextureMappedRects(texture, rects, alpha);
+}
+
 void EglRenderer::alignTextureDraw(const Texture *texture, const base::RectF &target,
                                    const base::AffineTransform &mapping, base::RectF &aligned,
                                    base::AffineTransform &texelMapping) const
@@ -499,23 +526,28 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
     glVertexAttribPointer(coordAttr, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
     glEnableVertexAttribArray(coordAttr);
 
+    bool blended = false;
     if (darkened) {
         glEnable(GL_BLEND);
         glBlendColor(alpha, alpha, alpha, 1);
         glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ZERO, GL_ONE, GL_ZERO);
+        blended = true;
     } else if (m_pass.blendMode() == GlRenderPass::BlendMode::Copy || opaque) {
         glDisable(GL_BLEND);
     } else {
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        blended = true;
     }
 
     glDrawArrays(GL_TRIANGLES, 0, filled / 2);
 
-    glDisable(GL_BLEND);
+    if (blended)
+        glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);
     glDisableVertexAttribArray(coordAttr);
-    glBindTexture(glTexture->target(), 0);
+    // The texture stays bound to unit 0: the next draw binds its own anyway,
+    // and deleting a bound texture unbinds it.
 }
 
 bool EglRenderer::keepsBackdrop(uint64_t scope, uint64_t owner) const
@@ -534,12 +566,66 @@ void EglRenderer::beginBackdropPass(uint64_t scope, const std::vector<KeptBackdr
         m_backdrop->beginPass(scope, kept);
 }
 
+namespace {
+
+// Reduce Transparency / Disable Glass: what a surface's glass becomes when the
+// backdrop is solid or the lens is off. Shared by every backdrop draw.
+GlassParams adjustedGlass(const GlassParams &requested)
+{
+    GlassParams glass = requested;
+    // Reduce Transparency keeps a surface as light or dark as its own tint: the
+    // solid takes that colour, not one grey for all of them.
+    if (opaqueBackdrop() && !glass.ignoresOpaqueBackdrop && !glass.opaqueOverride) {
+        const bool filled = glass.fillTint[3] >= 0.3f;
+        if (filled || glass.tintAlpha >= 0.3f) {
+            glass.opaqueOverride = true;
+            glass.opaqueColor[0] = filled ? glass.fillTint[0] / glass.fillTint[3] : glass.tintRed;
+            glass.opaqueColor[1] = filled ? glass.fillTint[1] / glass.fillTint[3] : glass.tintGreen;
+            glass.opaqueColor[2] = filled ? glass.fillTint[2] / glass.fillTint[3] : glass.tintBlue;
+        }
+    }
+    // Over a solid the lens, the lighting and the rim have nothing to bend or
+    // light: the shader is not run at all, the solid and its fill are drawn.
+    if (opaqueBackdrop() && !glass.ignoresOpaqueBackdrop) {
+        glass.enabled = false;
+        glass.rim = 0;
+        glass.displacement = 0;
+    }
+    if (glassDisabled() && glass.enabled) {
+        // Frosted: the plain blur under a tint that keeps text readable. A
+        // material with a tint of its own (a popup's) keeps its colour, the
+        // clear glass of the dock and the panels takes the theme's surface colour.
+        glass.enabled = false;
+        glass.rim = 0;
+        glass.displacement = 0;
+        // A wide sigma costs more than the glass it stands in for.
+        glass.plainSigma = std::min(glass.plainSigma, 16.0f);
+        bool hasFill = glass.fillMode != 0;
+        for (float component : glass.fillTint)
+            hasFill = hasFill || component != 0;
+        if (!hasFill) {
+            constexpr float kFrostAlpha = 0.72f;
+            const bool ownTint = glass.tintAlpha >= 0.3f;
+            const Color frost = glassFrost();
+            const float alpha = ownTint ? std::max(glass.tintAlpha, kFrostAlpha) : kFrostAlpha;
+            glass.fillTint[0] = (ownTint ? glass.tintRed : frost.r) * alpha;
+            glass.fillTint[1] = (ownTint ? glass.tintGreen : frost.g) * alpha;
+            glass.fillTint[2] = (ownTint ? glass.tintBlue : frost.b) * alpha;
+            glass.fillTint[3] = alpha;
+        }
+    }
+    return glass;
+}
+
+} // namespace
+
 void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,
-                                     const GlassParams &glass, const ui::Path &shape,
+                                     const GlassParams &requested, const ui::Path &shape,
                                      uint64_t owner)
 {
     if (!m_current || !m_backdrop)
         return;
+    const GlassParams glass = adjustedGlass(requested);
     const double scale = rasterScale();
     const auto coverage = [scale](const base::Rect &rect) {
         return base::RectF(base::PointF(rect.topLeft()) * scale, base::SizeF(rect.size()) * scale).toEnclosingRect();
@@ -583,10 +669,11 @@ void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const
 }
 
 void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
-                                          const base::Rect &clip, const GlassParams &glass, uint64_t owner)
+                                          const base::Rect &clip, const GlassParams &requested, uint64_t owner)
 {
     if (!m_current || !m_backdrop || items.empty() || bounds.isEmpty())
         return;
+    const GlassParams glass = adjustedGlass(requested);
     const double scale = rasterScale();
     const auto coverage = [scale](const base::Rect &rect) {
         return base::RectF(base::PointF(rect.topLeft()) * scale, base::SizeF(rect.size()) * scale).toEnclosingRect();

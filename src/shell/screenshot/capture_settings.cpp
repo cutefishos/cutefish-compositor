@@ -48,6 +48,8 @@ CaptureSettings::CaptureSettings(std::string path)
         m_customVideoFolder = values.customVideoFolder;
         m_timer = values.timer;
         m_microphone = values.microphone;
+        m_systemAudio = values.systemAudio;
+        m_framerate = values.framerate;
         m_showPointer = values.showPointer;
         m_recordPointer = values.recordPointer;
         m_rememberSelection = values.rememberSelection;
@@ -70,6 +72,8 @@ CaptureSettings::Values CaptureSettings::load(const std::string &path)
     values.customVideoFolder = settings.stringValue(key("CustomVideoFolder"));
     values.timer = std::max(0, int(settings.intValue(key("Timer"), 0)));
     values.microphone = settings.stringValue(key("Microphone"));
+    values.systemAudio = settings.boolValue(key("SystemAudio"), false);
+    values.framerate = std::clamp(int(settings.intValue(key("Framerate"), 0)), 0, 60);
     values.showPointer = settings.boolValue(key("ShowPointer"), false);
     values.recordPointer = settings.boolValue(key("RecordPointer"), true);
     values.rememberSelection = settings.boolValue(key("RememberSelection"), true);
@@ -173,6 +177,25 @@ void CaptureSettings::setMicrophone(const std::string &node)
         return;
     m_microphone = node;
     write("Microphone", node);
+    changed();
+}
+
+void CaptureSettings::setSystemAudio(bool record)
+{
+    if (record == m_systemAudio)
+        return;
+    m_systemAudio = record;
+    write("SystemAudio", record);
+    changed();
+}
+
+void CaptureSettings::setFramerate(int fps)
+{
+    fps = std::clamp(fps, 0, 60);
+    if (fps == m_framerate)
+        return;
+    m_framerate = fps;
+    write("Framerate", int64_t(fps));
     changed();
 }
 

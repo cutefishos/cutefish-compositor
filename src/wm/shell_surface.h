@@ -255,6 +255,7 @@ private:
     void applyCommittedState(const CommittedState &state);
     void mapToplevel();
     void unmapToplevel();
+    bool shouldFocusOnMap() const;
     void mapPopup();
     void unmapPopup();
     void unmapChildPopups();

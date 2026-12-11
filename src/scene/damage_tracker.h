@@ -9,6 +9,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "render/damage.h"
@@ -59,6 +61,12 @@ public:
     bool hasDamage(const Node &root, const base::Rect &viewport, double scale = 1,
                    uint32_t transform = 0) const
     {
+        // Every window animation's texture tracker asks this once per frame;
+        // collecting each time walks the whole scene once per tracker. When
+        // nothing has mutated since the last answer, the kept frame still
+        // answers, and update() reuses it as it always could.
+        if (m_cached && m_cached->matches(root, viewport, scale, transform))
+            return !m_cached->frame.damage.isEmpty();
         m_cached.emplace(Cached {Node::mutations(), &root, viewport, scale, transform,
                                  render::opaqueBackdrop().has_value(),
                                  collect(root, viewport, scale, transform, {})});
@@ -169,6 +177,9 @@ private:
                                   .translated(node.absolutePosition() - origin);
             }
             frame.history.emplace(node.damageId(), current);
+
+            // Filter inputs and transformed subtrees need complete source pixels,
+            // but only on the outputs they draw on.
             filtered |= !hidden && node.requiresFullRepaint() && absolute.intersects(viewport);
             const bool redrawsChildren =
                     redrawn || (&node != &root && node.redrawsSubtree(viewport, scale));

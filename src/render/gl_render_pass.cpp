@@ -59,20 +59,24 @@ private:
     bool scissored = false;
 };
 
-class Framebuffer
+class ScopedFramebuffer
 {
 public:
-    explicit Framebuffer(GLuint texture)
+    // Takes a framebuffer from the pass's scratch pool, or creates the pool's
+    // next one, and attaches `texture`. Callers run inside a ScopedGlState,
+    // which restores the binding.
+    ScopedFramebuffer(GlRenderPass &pass, GLuint texture)
+        : m_pass(pass)
     {
-        glGenFramebuffers(1, &m_name);
+        m_name = pass.acquireFramebuffer();
         glBindFramebuffer(GL_FRAMEBUFFER, m_name);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
     }
 
-    ~Framebuffer() { glDeleteFramebuffers(1, &m_name); }
+    ~ScopedFramebuffer() { m_pass.releaseFramebuffer(m_name); }
 
-    Framebuffer(const Framebuffer &) = delete;
-    Framebuffer &operator=(const Framebuffer &) = delete;
+    ScopedFramebuffer(const ScopedFramebuffer &) = delete;
+    ScopedFramebuffer &operator=(const ScopedFramebuffer &) = delete;
 
     bool complete() const
     {
@@ -80,6 +84,7 @@ public:
     }
 
 private:
+    GlRenderPass &m_pass;
     GLuint m_name = 0;
 };
 
@@ -240,7 +245,7 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
     if (size.width() > limit || size.height() > limit)
         return nullptr;
     auto texture = allocate(m_context, size, GL_NEAREST);
-    Framebuffer framebuffer(texture->name());
+    ScopedFramebuffer framebuffer(*this, texture->name());
     if (!framebuffer.complete())
         return nullptr;
     ScopedValue viewport(m_viewport);
@@ -275,7 +280,7 @@ ui::Bitmap GlRenderPass::captureImage(Renderer &renderer, const OutputRenderCont
     auto texture = captureTexture(renderer, context, size, paint);
     if (!texture)
         return {};
-    Framebuffer framebuffer(texture->name());
+    ScopedFramebuffer framebuffer(*this, texture->name());
     if (!framebuffer.complete())
         return {};
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
@@ -297,7 +302,7 @@ std::shared_ptr<PendingImage> GlRenderPass::readBack(Renderer &renderer,
     auto texture = captureTexture(renderer, context, size, paint);
     if (!texture)
         return nullptr;
-    Framebuffer framebuffer(texture->name());
+    ScopedFramebuffer framebuffer(*this, texture->name());
     if (!framebuffer.complete())
         return nullptr;
     GLuint buffer = 0;
@@ -340,7 +345,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
     glBindTexture(GL_TEXTURE_2D, 0);
     bool complete = glGetError() == GL_NO_ERROR;
     if (complete) {
-        Framebuffer framebuffer(name);
+        ScopedFramebuffer framebuffer(*this, name);
         complete = framebuffer.complete();
         if (complete) {
             // Sampling the bottom-up capture as top-down lands it top-down in
@@ -385,7 +390,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     auto texture = allocate(m_context, size, GL_NEAREST);
     GLint previous = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
-    Framebuffer framebuffer(texture->name());
+    ScopedFramebuffer framebuffer(*this, texture->name());
     if (!framebuffer.complete())
         return {};
     ScopedValue sources(m_sources);
@@ -502,11 +507,32 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     return true;
 }
 
+unsigned int GlRenderPass::acquireFramebuffer()
+{
+    if (!m_scratchFramebuffers.empty()) {
+        const GLuint name = m_scratchFramebuffers.back();
+        m_scratchFramebuffers.pop_back();
+        return name;
+    }
+    GLuint name = 0;
+    glGenFramebuffers(1, &name);
+    return name;
+}
+
+void GlRenderPass::releaseFramebuffer(unsigned int name)
+{
+    if (name)
+        m_scratchFramebuffers.push_back(name);
+}
+
 void GlRenderPass::releaseResources()
 {
     if (!m_framebuffers.empty())
         glDeleteFramebuffers(GLsizei(m_framebuffers.size()), m_framebuffers.data());
     m_framebuffers.clear();
+    if (!m_scratchFramebuffers.empty())
+        glDeleteFramebuffers(GLsizei(m_scratchFramebuffers.size()), m_scratchFramebuffers.data());
+    m_scratchFramebuffers.clear();
 }
 
 int GlRenderPass::maxTextureSize()

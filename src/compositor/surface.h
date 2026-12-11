@@ -331,6 +331,8 @@ public:
     Transform bufferTransform() const { return m_state.basicState.bufferTransform; }
 
     base::Region opaqueRegion() const { return m_state.basicState.opaqueRegion; }
+    // The largest rectangle of the content that is opaque, or empty.
+    base::Rect opaqueCore() const;
 
     std::optional<base::Region> inputRegion() const { return m_state.basicState.inputRegion; }
 

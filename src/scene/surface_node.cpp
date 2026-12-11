@@ -131,6 +131,7 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
             item.rect.translate(origin);
             if (!item.clip.isEmpty())
                 item.clip.translate(origin);
+            item.shiftFade(origin.x(), origin.y());
         }
         renderer.drawBackgroundBlurItems(m_blurRect.translated(absoluteGeometry.topLeft()), items,
                                          absoluteGeometry, m_glass, damageId());
