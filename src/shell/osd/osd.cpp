@@ -410,6 +410,8 @@ void Osd::holdOpen()
 
 void Osd::cut()
 {
+    if (m_items && m_hung)
+        m_items->showLevel(std::nullopt);
     // Hidden first, so letting go of the slider does not hold it open again.
     m_window->hide();
     m_slider->cancelPress();

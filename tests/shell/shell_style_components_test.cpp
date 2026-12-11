@@ -717,6 +717,26 @@ TEST_F(ShellStyleComponentsTest, AHungOsdGoesAtOnceWithItsBarWithoutCallingIt)
     EXPECT_EQ((1440 - shell::Osd::kModuleWidth) / 2, osd->window()->wmWindow()->bounds().x());
 }
 
+TEST_F(ShellStyleComponentsTest, ALookChangeWhileTheOsdHangsLeavesItsItemDark)
+{
+    restyle(hung());
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<SteppedLevels>()));
+    FakeLevelItems items;
+    osd->setBarItems(&items);
+    osd->volumeUp();
+    ASSERT_EQ(shell::MenuBarLevelItems::Item::Sound, items.lit);
+
+    restyle({});
+    EXPECT_FALSE(osd->isShown());
+    EXPECT_EQ(std::nullopt, items.lit);
+
+    // Back at the top a key lights nothing.
+    osd->volumeUp();
+    EXPECT_TRUE(osd->isShown());
+    EXPECT_EQ(std::nullopt, items.lit);
+    osd->setBarItems(nullptr);
+}
+
 TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsTheLevel)
 {
     restyle(hung());
