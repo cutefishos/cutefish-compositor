@@ -35,10 +35,30 @@ WmGestureHandler::WmGestureHandler(DesksController *desks, std::function<bool()>
 {
 }
 
+bool WmGestureHandler::acceptsFingers(uint32_t fingers) const
+{
+    if (m_swipeFingers == kDeskSwitchFingers || m_swipeFingers == kAltDeskSwitchFingers)
+        return fingers == m_swipeFingers;
+    return fingers == kDeskSwitchFingers || fingers == kAltDeskSwitchFingers;
+}
+
+bool WmGestureHandler::naturalScrollEnabled() const
+{
+    return m_naturalScroll ? m_naturalScroll() : true;
+}
+
+double WmGestureHandler::scrollSpeedScale() const
+{
+    if (!m_scrollSpeed)
+        return 1.0;
+    const double speed = std::clamp(m_scrollSpeed(), 0.1, 2.0);
+    return speed / kDefaultScrollSpeed;
+}
+
 bool WmGestureHandler::claimGesture(input::Timestamp timestamp, input::GestureType type,
                                     uint32_t fingers)
 {
-    if (type != input::GestureType::Swipe || fingers != kDeskSwitchFingers)
+    if (type != input::GestureType::Swipe || !acceptsFingers(fingers))
         return false;
     m_scroll = {};
     m_scroll.timeMs = milliseconds(timestamp);
@@ -55,7 +75,10 @@ void WmGestureHandler::onGestureUpdate(input::Timestamp timestamp,
     if (m_scroll.ignored)
         return;
     const double previousTimeMs = std::exchange(m_scroll.timeMs, milliseconds(timestamp));
-    const base::PointF delta = update.unacceleratedDelta * kMmPerUnacceleratedUnit;
+    const double speedScale = scrollSpeedScale();
+    const double direction = naturalScrollEnabled() ? 1.0 : -1.0;
+    const base::PointF delta =
+            update.unacceleratedDelta * (kMmPerUnacceleratedUnit * speedScale * direction);
     m_scroll.scrollX += delta.x();
     m_scroll.scrollY += delta.y();
 
