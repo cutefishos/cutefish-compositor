@@ -1822,6 +1822,184 @@ TEST_F(ControlCenterTest, ADetailPageSlidesOverSeparateModulesOnThePanelsGlass)
     EXPECT_EQ(292, window->drawnBounds().width());
 }
 
+TEST_F(ControlCenterTest, ADetailPageGrowsOutOfItsTileOnTheOnePanel)
+{
+    ShellStyle style;
+    style.controlCenter.details = DetailsStyle::FromModule;
+    restyle(style);
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    shell::ControlCenterView *view = center->controlCenterView();
+    shell::ControlCenterPager *pager = center->controlCenterPager();
+    ASSERT_TRUE(pager->growsFromModule());
+    shell::ShellWindow *window = center->popupWindow(Panel::ControlCenter);
+    const int mainHeight = window->drawnBounds().height();
+    const ui::RectF tile = view->wirelessCard()->geometry();
+
+    clickView(Panel::ControlCenter, view->wirelessCard());
+    test::runFor(std::chrono::milliseconds(5));
+    shell::StatusPanelView *page = pager->detailPage();
+    ASSERT_NE(nullptr, page);
+    frames(std::chrono::milliseconds(100));
+    ASSERT_GT(pager->progress(), 0);
+    ASSERT_LT(pager->progress(), 1);
+    // From the tile's place and corner towards the page's own, clipping the
+    // page, whose contents fade in later than it grows.
+    // The window holds the modules and the page at once, each at its own
+    // place on the screen: the narrower page ends 40 in from the modules'
+    // left.
+    const ui::RectF growing = pager->sheetRect();
+    EXPECT_GT(growing.x, tile.x);
+    EXPECT_LT(growing.x, 40);
+    EXPECT_LT(growing.y, tile.y);
+    EXPECT_GT(growing.width, tile.width);
+    EXPECT_LT(growing.width, 320);
+    EXPECT_GT(growing.height, tile.height);
+    EXPECT_GT(pager->sheetRadius(), 12);
+    EXPECT_LT(pager->sheetRadius(), 16);
+    const ui::View *sheet = page->parent();
+    ASSERT_NE(pager, sheet);
+    EXPECT_NEAR(growing.width, sheet->geometry().width, 0.5);
+    EXPECT_TRUE(sheet->clipsChildren());
+    EXPECT_DOUBLE_EQ(std::clamp((pager->progress() - 0.25) / 0.6, 0.0, 1.0), page->opacity());
+    // The modules fade out where they are, sooner than the page arrives.
+    EXPECT_TRUE(view->transform().isIdentity());
+    EXPECT_TRUE(page->transform().isIdentity());
+    EXPECT_DOUBLE_EQ(1 - std::clamp(pager->progress() / 0.35, 0.0, 1.0), view->opacity());
+    // The one panel's glass goes from the modules' size to the page's as a
+    // piece of the window's room, which stays as it is meanwhile: neither
+    // the window nor the blur behind it is made again each frame.
+    const base::Rect room = window->drawnBounds();
+    const base::Rect blurred = window->surface()->backgroundBlurRect();
+    EXPECT_EQ(360, room.width());
+    EXPECT_EQ(std::max(mainHeight, int(std::lround(page->shownBottom()))), room.height());
+    EXPECT_EQ(base::Rect(0, 0, room.width(), room.height()), blurred);
+    ASSERT_EQ(1u, window->surface()->backgroundBlurItems().size());
+    const render::BackdropItem first = window->surface()->backgroundBlurItems()[0];
+    EXPECT_GT(first.rect.x(), 0);
+    EXPECT_LT(first.rect.width(), 360);
+    EXPECT_GT(first.rect.width(), 320);
+    EXPECT_EQ(16, first.radius);
+    frames(std::chrono::milliseconds(48));
+    ASSERT_LT(pager->progress(), 1);
+    EXPECT_EQ(room, window->drawnBounds());
+    EXPECT_EQ(blurred, window->surface()->backgroundBlurRect());
+    ASSERT_EQ(1u, window->surface()->backgroundBlurItems().size());
+    EXPECT_GT(window->surface()->backgroundBlurItems()[0].rect.x(), first.rect.x());
+    EXPECT_LT(window->surface()->backgroundBlurItems()[0].rect.width(), first.rect.width());
+
+    frames(std::chrono::milliseconds(400));
+    EXPECT_TRUE(window->surface()->backgroundBlurItems().empty());
+    EXPECT_EQ(base::Rect(0, 0, 320, window->drawnBounds().height()), window->surface()->backgroundBlurRect());
+    EXPECT_EQ(1, pager->progress());
+    EXPECT_EQ(ui::RectF(0, 0, 320, window->drawnBounds().height()), pager->sheetRect());
+    EXPECT_EQ(16, pager->sheetRadius());
+    EXPECT_EQ(1, page->opacity());
+    EXPECT_FALSE(view->isVisible());
+    EXPECT_EQ(320, window->drawnBounds().width());
+
+    // Back into its tile.
+    key(KEY_ESC);
+    frames(std::chrono::milliseconds(100));
+    ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
+    EXPECT_GT(pager->sheetRect().x, tile.x);
+    EXPECT_LT(pager->sheetRect().x, 40);
+    EXPECT_EQ(room, window->drawnBounds());
+    frames(std::chrono::milliseconds(400));
+    EXPECT_EQ(nullptr, pager->detailPage());
+    EXPECT_EQ(1, view->opacity());
+    EXPECT_EQ(base::Size(360, mainHeight), window->drawnBounds().size());
+
+    // A page no module asked for fades in at its own place.
+    view->onSoundDetail();
+    frames(std::chrono::milliseconds(100));
+    ASSERT_LT(pager->progress(), 1);
+    EXPECT_EQ(40, pager->sheetRect().x);
+    EXPECT_EQ(320, pager->sheetRect().width);
+    EXPECT_EQ(16, pager->sheetRadius());
+}
+
+TEST_F(ControlCenterTest, ADetailPageGrowsOutOfItsSeparateModulesGlass)
+{
+    ShellStyle style;
+    style.controlCenter.modules = ModulesStyle::Separate;
+    style.controlCenter.details = DetailsStyle::FromModule;
+    style.controlCenter.radius = 20;
+    style.controlCenter.module.refraction = 40;
+    style.controlCenter.module.rim = 0.4;
+    restyle(style);
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    shell::ControlCenterView *view = center->controlCenterView();
+    shell::ControlCenterPager *pager = center->controlCenterPager();
+    shell::ShellWindow *window = center->popupWindow(Panel::ControlCenter);
+    const compositor::Surface *surface = window->surface();
+    const render::BackdropItem bluetooth = surface->backgroundBlurItems()[1];
+    const render::GlassParams module = *bluetooth.glass;
+    const render::GlassParams panelGlass =
+            shell::componentGlass(shell::ShellComponent::ControlCenter, shell::panel::panelGlass(), false);
+
+    const base::PointF text = centre(Panel::ControlCenter, view->bluetoothCard());
+    click(text.x() + 20, text.y());
+    test::runFor(std::chrono::milliseconds(5));
+    ASSERT_TRUE(pager->isShowingDetail());
+    frames(std::chrono::milliseconds(16));
+    ASSERT_GT(pager->progress(), 0);
+    ASSERT_LT(pager->progress(), shell::ControlCenterPager::kFadeOut);
+    // The pill's own glass has become the page's, growing from its place with a
+    // corner and a material on their way to the panel's; the other modules'
+    // fades out.
+    const std::vector<render::BackdropItem> growing = surface->backgroundBlurItems();
+    ASSERT_EQ(9u, growing.size());
+    for (size_t i = 0; i < 8; ++i) {
+        EXPECT_NE(bluetooth.rect, growing[i].rect) << i;
+        EXPECT_LT(growing[i].opacity, 1) << i;
+        EXPECT_GT(growing[i].opacity, 0) << i;
+    }
+    const render::BackdropItem &sheet = growing[8];
+    EXPECT_EQ(1, sheet.opacity);
+    EXPECT_FALSE(sheet.circular);
+    EXPECT_NEAR(pager->sheetRect().y, sheet.rect.y(), 0.5);
+    EXPECT_LT(sheet.rect.y(), bluetooth.rect.y());
+    EXPECT_GT(sheet.rect.width(), 140);
+    EXPECT_GT(sheet.rect.height(), 64);
+    EXPECT_NEAR(pager->sheetRadius(), sheet.radius, 1e-6);
+    EXPECT_LT(sheet.radius, 32);
+    EXPECT_GT(sheet.radius, 20);
+    EXPECT_LT(sheet.glass->displacement, std::max(module.displacement, panelGlass.displacement));
+    EXPECT_GT(sheet.glass->displacement, std::min(module.displacement, panelGlass.displacement));
+    EXPECT_LT(sheet.glass->rim, module.rim);
+    EXPECT_GT(sheet.glass->rim, panelGlass.rim);
+
+    // The window has the room for the whole way at once: the page is as
+    // wide as the modules' grid, so it grows where they are.
+    const base::Rect room = window->drawnBounds();
+    const base::Rect blurred = surface->backgroundBlurRect();
+    EXPECT_EQ(292, room.width());
+    EXPECT_EQ(base::Rect(0, 0, room.width(), room.height()), blurred);
+    EXPECT_EQ(0, growing[0].rect.x());
+
+    // The modules gone, the page's glass is alone, in the same room behind
+    // the same blur.
+    frames(std::chrono::milliseconds(120));
+    ASSERT_LT(pager->progress(), 1);
+    EXPECT_EQ(1u, surface->backgroundBlurItems().size());
+    EXPECT_EQ(room, window->drawnBounds());
+    EXPECT_EQ(blurred, surface->backgroundBlurRect());
+    frames(std::chrono::milliseconds(400));
+    const std::vector<render::BackdropItem> page = surface->backgroundBlurItems();
+    ASSERT_EQ(1u, page.size());
+    EXPECT_EQ(base::RectF(0, 0, 292, window->drawnBounds().height()), page[0].rect);
+    EXPECT_EQ(20, page[0].radius);
+    EXPECT_EQ(panelGlass, *page[0].glass);
+
+    // And back into the pill, the modules there again.
+    key(KEY_ESC);
+    frames(std::chrono::milliseconds(500));
+    ASSERT_EQ(9u, surface->backgroundBlurItems().size());
+    EXPECT_EQ(bluetooth, surface->backgroundBlurItems()[1]);
+}
+
 TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
 {
     center->openPanel(Panel::ControlCenter, bar.get(), item(178));

@@ -224,6 +224,11 @@ ModulesStyle modulesStyle(const Value &value)
     return value.isString() && value.toString() == "separate" ? ModulesStyle::Separate : ModulesStyle::Grouped;
 }
 
+DetailsStyle detailsStyle(const Value &value)
+{
+    return value.isString() && value.toString() == "from_module" ? DetailsStyle::FromModule : DetailsStyle::Slide;
+}
+
 KnobStyle knobStyle(const Value &value)
 {
     return value.isString() && value.toString() == "lens" ? KnobStyle::Lens : KnobStyle::Solid;
@@ -298,6 +303,7 @@ ShellStyle shellStyle(const Value &root, const std::string &directory)
     style.controlCenter.moduleRadius = number(controlCenter["module_radius"], kRadius);
     style.controlCenter.mediaRadius = number(controlCenter["media_radius"], kRadius);
     style.controlCenter.frost = frost(controlCenter["frost"]);
+    style.controlCenter.details = detailsStyle(controlCenter["details"]);
     style.controlCenter.knob = knobStyle(controlCenter["knob"]);
     style.controlCenter.moduleOn = moduleOnStyle(controlCenter["module_on"]);
     style.controlCenter.colorsLight = moduleColors(controlCenter["colors_light"]);

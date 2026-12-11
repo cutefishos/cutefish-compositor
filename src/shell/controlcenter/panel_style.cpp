@@ -336,13 +336,17 @@ ui::RectF parityPlate(const ui::RectF &slot, double glyph, double scale)
     return {slot.x + (slot.width - size) / 2, slot.y + (slot.height - size) / 2, size, size};
 }
 
+double tileRadius()
+{
+    // One gap from the Control Center's corner, whatever radius the look gives it.
+    return std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
+}
+
 void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view)
 {
     if (separateModules())
         return;
-    // One gap from the Control Center's corner, whatever radius the look gives it.
-    const double radius =
-            std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
+    const double radius = tileRadius();
     painter.drawOuterShadow(rect, radius, ui::themeCorners(), kTileShadowSigma,
                             dark(view) ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
     painter.fillRoundedRect(rect, radius, tileColor(view), ui::themeCorners());

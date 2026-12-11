@@ -249,7 +249,7 @@ TEST_F(LookTest, TheControlCentersModulesAndFrostAreRead)
     EXPECT_EQ(OsdStyle {}, style.osd);
 }
 
-TEST_F(LookTest, WithoutThemTheModulesAreGroupedWithNoFrostAndKnobsStaySolid)
+TEST_F(LookTest, WithoutThemTheModulesAreGroupedWithNoFrostTheirPagesSlideAndKnobsStaySolid)
 {
     EXPECT_EQ(ControlCenterStyle {}, readLookFile(write(R"({"controlcenter": {}})")).style.controlCenter);
     const ShellStyle style = readLookFile(write(R"({
@@ -261,6 +261,14 @@ TEST_F(LookTest, WithoutThemTheModulesAreGroupedWithNoFrostAndKnobsStaySolid)
                                              .style.controlCenter.modules);
     EXPECT_EQ(ModulesStyle::Grouped,
               readLookFile(write(R"({"controlcenter": {"modules": 1}})")).style.controlCenter.modules);
+    EXPECT_EQ(DetailsStyle::FromModule,
+              readLookFile(write(R"({"controlcenter": {"details": "from_module"}})")).style.controlCenter.details);
+    EXPECT_EQ(DetailsStyle::Slide,
+              readLookFile(write(R"({"controlcenter": {"details": "slide"}})")).style.controlCenter.details);
+    EXPECT_EQ(DetailsStyle::Slide,
+              readLookFile(write(R"({"controlcenter": {"details": "grow"}})")).style.controlCenter.details);
+    EXPECT_EQ(DetailsStyle::Slide,
+              readLookFile(write(R"({"osd": {"details": "from_module"}})")).style.controlCenter.details);
     EXPECT_EQ(KnobStyle::Lens, readLookFile(write(R"({"controlcenter": {"knob": "lens"}})")).style.controlCenter.knob);
     EXPECT_EQ(KnobStyle::Solid,
               readLookFile(write(R"({"controlcenter": {"knob": "solid"}})")).style.controlCenter.knob);

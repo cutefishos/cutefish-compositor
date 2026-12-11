@@ -41,6 +41,7 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_wireless->onClicked = [this] { m_services.enableWireless(!m_wireless->isChecked()); };
     m_wireless->setHasDetail(true);
     m_wireless->onDetail = [this] {
+        m_detailSource = m_wireless;
         if (onWirelessDetail)
             onWirelessDetail();
     };
@@ -51,6 +52,7 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_bluetooth->onClicked = [this] { m_services.setBluetoothEnabled(!m_services.bluetoothEnabled()); };
     m_bluetooth->setHasDetail(true);
     m_bluetooth->onDetail = [this] {
+        m_detailSource = m_bluetooth;
         if (onBluetoothDetail)
             onBluetoothDetail();
     };
@@ -95,6 +97,7 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
                       panel::artwork("audio-volume-high-symbolic", true));
     m_sound->setHasDetail(true);
     m_sound->onDetail = [this] {
+        m_detailSource = m_sound;
         if (onSoundDetail)
             onSoundDetail();
     };
@@ -252,6 +255,8 @@ void ControlCenterView::layoutSeparate()
 
 double ControlCenterView::radiusOf(const ui::View *module) const
 {
+    if (!m_separate)
+        return panel::tileRadius();
     if (module == m_users)
         return module->geometry().height / 2;
     if (module != m_media && module != m_brightness && module != m_sound)
@@ -275,12 +280,14 @@ static base::RectF windowRect(const ui::View *view)
 }
 
 void ControlCenterView::appendGlass(std::vector<render::BackdropItem> &items, float opacity,
-                                    const GlassPresence &presence) const
+                                    const GlassPresence &presence, const ui::View *skip) const
 {
+    if (opacity <= 0)
+        return;
     const std::optional<PresenceStyle> &style = shellStyle().controlCenter.presence;
     const auto add = [&](const ui::View *module, bool circular) {
         const base::RectF rect = windowRect(module);
-        if (!module->isVisible() || rect.isEmpty())
+        if (!module->isVisible() || module == skip || rect.isEmpty())
             return;
         render::BackdropItem item;
         item.rect = rect;
@@ -387,12 +394,27 @@ static double windowScale(const ui::View *view)
     return window && window->scale() > 0 ? window->scale() : 1;
 }
 
+static double lerp(double from, double to, double t)
+{
+    return from + (to - from) * t;
+}
+
+static double ramp(double from, double to, double t)
+{
+    return std::clamp((t - from) / (to - from), 0.0, 1.0);
+}
+
 ControlCenterPager::ControlCenterPager(std::unique_ptr<ControlCenterView> main)
 {
     m_main = main.get();
     addChild(std::move(main));
     m_main->onHeightChanged = [this] { sizeChanged(); };
     panel::setControlCenterRoot(this, true);
+    if (shellStyle().controlCenter.details == DetailsStyle::FromModule) {
+        m_sheet = addChild<ui::View>();
+        m_sheet->setClipsChildren(true);
+        m_sheet->setVisible(false);
+    }
 }
 
 ControlCenterPager::~ControlCenterPager()
@@ -407,10 +429,14 @@ bool ControlCenterPager::isSliding() const
 
 void ControlCenterPager::showDetail(std::unique_ptr<StatusPanelView> page)
 {
+    ui::View *holder = m_sheet ? m_sheet : this;
     if (m_detail)
-        takeChild(m_detail);
+        holder->takeChild(m_detail);
     m_detail = page.get();
-    addChild(std::move(page));
+    holder->addChild(std::move(page));
+    m_source = m_main->takeDetailSource();
+    if (m_sheet)
+        m_sheet->setVisible(true);
     m_detail->onShownBottomChanged = [this] {
         requestLayout();
         sizeChanged();
@@ -449,8 +475,10 @@ void ControlCenterPager::slideTo(double target)
     m_main->setVisible(true);
     m_main->setLayered(true);
     m_detail->setLayered(true);
-    setClipsChildren(true);
-    setChildClipRadius(componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius));
+    if (!m_sheet) {
+        setClipsChildren(true);
+        setChildClipRadius(componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius));
+    }
     m_tween->start();
 }
 
@@ -466,8 +494,11 @@ void ControlCenterPager::setProgress(double progress)
 void ControlCenterPager::settle()
 {
     if (m_target == 0 && m_detail) {
-        takeChild(m_detail);
+        (m_sheet ? m_sheet : this)->takeChild(m_detail);
         m_detail = nullptr;
+        m_source = nullptr;
+        if (m_sheet)
+            m_sheet->setVisible(false);
     }
     m_main->setVisible(m_target == 0);
     m_main->setLayered(false);
@@ -484,8 +515,8 @@ void ControlCenterPager::sizeChanged()
         onSizeChanged();
 }
 
-// A page of separate modules is as wide as their grid, so the window keeps
-// its width.
+// A page of separate modules is as wide as their grid, so it grows in
+// place.
 double ControlCenterPager::pageWidth() const
 {
     return m_main->isSeparate() ? ControlCenterView::kSeparateWidth : status_panel::kWidth;
@@ -504,7 +535,7 @@ double ControlCenterPager::windowHeight(double scale) const
     const double main = m_main->windowHeight(scale);
     if (!m_detail)
         return main;
-    const double detail = std::max(1.0, std::round(m_detail->shownBottom()));
+    const double detail = detailHeight();
     if (m_progress <= 0)
         return main;
     if (m_progress >= 1)
@@ -512,11 +543,115 @@ double ControlCenterPager::windowHeight(double scale) const
     return std::round(main + (detail - main) * m_progress);
 }
 
+double ControlCenterPager::detailHeight() const
+{
+    return m_detail ? std::max(1.0, std::round(m_detail->shownBottom())) : 0;
+}
+
+bool ControlCenterPager::holdsMorphRoom() const
+{
+    return m_sheet && m_detail && m_progress > 0 && m_progress < 1;
+}
+
+ui::SizeF ControlCenterPager::modulesSize(double scale) const
+{
+    return {m_main->width(), m_main->windowHeight(scale)};
+}
+
+ui::SizeF ControlCenterPager::pageSize() const
+{
+    return {pageWidth(), detailHeight()};
+}
+
+void ControlCenterPager::setMorphOrigins(double modulesX, double pageX)
+{
+    if (modulesX == m_modulesX && pageX == m_pageX)
+        return;
+    m_modulesX = modulesX;
+    m_pageX = pageX;
+    requestLayout();
+}
+
+double ControlCenterPager::modulesX() const
+{
+    return holdsMorphRoom() ? m_modulesX : 0;
+}
+
+double ControlCenterPager::pageX() const
+{
+    return holdsMorphRoom() ? m_pageX : 0;
+}
+
+ui::RectF ControlCenterPager::sourceRect() const
+{
+    if (m_source && m_source->isVisible()) {
+        const ui::RectF module = m_source->geometry();
+        return {modulesX() + module.x, module.y, module.width, module.height};
+    }
+    return {pageX(), 0, pageWidth(), detailHeight()};
+}
+
+ui::RectF ControlCenterPager::morphPanelRect() const
+{
+    const ui::SizeF modules = modulesSize(windowScale(this));
+    const double t = m_progress;
+    return {lerp(modulesX(), pageX(), t), 0, lerp(modules.width, pageWidth(), t),
+            lerp(modules.height, detailHeight(), t)};
+}
+
+base::RectF ControlCenterPager::glassRoom() const
+{
+    return holdsMorphRoom() ? windowRect(this) : base::RectF();
+}
+
+double ControlCenterPager::sourceRadius() const
+{
+    const double page = componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius);
+    return m_source && m_source->isVisible() ? m_main->radiusOf(m_source) : page;
+}
+
+ui::RectF ControlCenterPager::sheetRect() const
+{
+    const ui::RectF from = sourceRect();
+    const double t = m_progress;
+    return {lerp(from.x, pageX(), t), lerp(from.y, 0, t), lerp(from.width, pageWidth(), t),
+            lerp(from.height, detailHeight(), t)};
+}
+
+double ControlCenterPager::sheetRadius() const
+{
+    const ui::RectF sheet = sheetRect();
+    const double page = componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius);
+    return std::min(lerp(sourceRadius(), page, m_progress), std::min(sheet.width, sheet.height) / 2);
+}
+
+// The page grows out of its module, its contents fading in as the other
+// modules fade out where they are.
+void ControlCenterPager::layoutGrowing()
+{
+    const double scale = windowScale(this);
+    const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
+    m_main->setOpacity(m_detail ? 1 - ramp(0, kFadeOut, m_progress) : 1);
+    m_main->setTransform({});
+    if (!m_detail)
+        return;
+    const ui::RectF sheet = sheetRect();
+    m_sheet->setGeometry({snapped(sheet.x), snapped(sheet.y), snapped(sheet.width), snapped(sheet.height)});
+    m_sheet->setChildClipRadius(sheetRadius());
+    m_detail->setGeometry({0, 0, pageWidth(), std::max(1.0, std::ceil(m_detail->shownBottom()))});
+    m_detail->setOpacity(ramp(kContentFrom, kContentTo, m_progress));
+    m_detail->setTransform({});
+}
+
 void ControlCenterPager::layout()
 {
     const double scale = windowScale(this);
     const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
-    m_main->setGeometry({0, 0, m_main->width(), m_main->windowHeight(scale)});
+    m_main->setGeometry({modulesX(), 0, m_main->width(), m_main->windowHeight(scale)});
+    if (m_sheet) {
+        layoutGrowing();
+        return;
+    }
     m_main->setOpacity(1 - m_progress);
     m_main->setTransform({{snapped(-kSlide * m_progress), 0}, 1});
     if (m_detail) {
@@ -532,11 +667,80 @@ void ControlCenterPager::childrenLaidOut()
         onGlassChanged();
 }
 
+// The glass a growing page wears on its way from its module's to the
+// panel's.
+static render::GlassParams between(const render::GlassParams &module, const render::GlassParams &page, double t)
+{
+    render::GlassParams glass = page;
+    const auto mix = [t](float from, float to) { return float(lerp(from, to, t)); };
+    glass.bevel = mix(module.bevel, page.bevel);
+    glass.depth = mix(module.depth, page.depth);
+    glass.profile = mix(module.profile, page.profile);
+    glass.displacement = mix(module.displacement, page.displacement);
+    glass.chroma = mix(module.chroma, page.chroma);
+    glass.saturation = mix(module.saturation, page.saturation);
+    glass.rim = mix(module.rim, page.rim);
+    glass.tintRed = mix(module.tintRed, page.tintRed);
+    glass.tintGreen = mix(module.tintGreen, page.tintGreen);
+    glass.tintBlue = mix(module.tintBlue, page.tintBlue);
+    glass.tintAlpha = mix(module.tintAlpha, page.tintAlpha);
+    return glass;
+}
+
+void ControlCenterPager::appendGrowingGlass(std::vector<render::BackdropItem> &items,
+                                            const GlassPresence &presence) const
+{
+    const bool grows = m_detail && m_source && m_source->isVisible();
+    if (m_main->isVisible() && m_progress < 1) {
+        m_main->appendGlass(items, float(m_detail ? 1 - ramp(0, kFadeOut, m_progress) : 1), presence,
+                            grows ? m_source : nullptr);
+    }
+    if (!m_detail)
+        return;
+    const double scale = windowScale(this);
+    const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
+    const ui::RectF sheet = sheetRect();
+    const ui::PointF start = mapToWindow({sheet.x, sheet.y});
+    const ui::PointF end = mapToWindow({sheet.x + sheet.width, sheet.y + sheet.height});
+    render::BackdropItem page;
+    page.rect = base::RectF(snapped(start.x), snapped(start.y), snapped(end.x - start.x), snapped(end.y - start.y));
+    page.radius = sheetRadius();
+    page.opacity = float(grows ? 1.0 : m_progress);
+    const std::optional<PresenceStyle> &style = shellStyle().controlCenter.presence;
+    items.push_back(presentItem(page, between(grows ? m_main->glassOf(m_source) : panel::moduleGlass(),
+                                              panel::controlCenterGlass(), m_progress),
+                                style.value_or(PresenceStyle {}), presence));
+}
+
+// The one panel as a piece of glass in the morph's room, which the window's
+// own glass would fill.
+void ControlCenterPager::appendPanelGlass(std::vector<render::BackdropItem> &items,
+                                          const GlassPresence &presence) const
+{
+    const double scale = windowScale(this);
+    const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
+    const ui::RectF rect = morphPanelRect();
+    const ui::PointF start = mapToWindow({rect.x, rect.y});
+    const ui::PointF end = mapToWindow({rect.x + rect.width, rect.y + rect.height});
+    render::BackdropItem panel;
+    panel.rect = base::RectF(snapped(start.x), snapped(start.y), snapped(end.x - start.x), snapped(end.y - start.y));
+    panel.radius = componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius);
+    const std::optional<PresenceStyle> &style = shellStyle().controlCenter.presence;
+    items.push_back(presentItem(panel, panel::controlCenterGlass(), style.value_or(PresenceStyle {}), presence));
+}
+
 std::vector<render::BackdropItem> ControlCenterPager::glass(const GlassPresence &presence) const
 {
     std::vector<render::BackdropItem> items;
-    if (!m_main->isSeparate())
+    if (!m_main->isSeparate()) {
+        if (holdsMorphRoom())
+            appendPanelGlass(items, presence);
         return items;
+    }
+    if (m_sheet) {
+        appendGrowingGlass(items, presence);
+        return items;
+    }
     // A page slides in over the modules, which slide out behind the frame's
     // edge.
     const base::RectF frame = windowRect(this);

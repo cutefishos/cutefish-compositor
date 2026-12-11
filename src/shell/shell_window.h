@@ -129,8 +129,10 @@ public:
                            const render::GlassParams &glass = {}, const ui::Path &shape = {});
 
     // In window coordinates; separate rounded glass regions sharing one blur.
+    // `room`: where the items stay as they change, if the blur is to be made
+    // once for all of it.
     void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items,
-                                const render::GlassParams &glass = {});
+                                const render::GlassParams &glass = {}, const base::RectF &room = {});
 
     // Glass over the window's own content, refracting it.
     void setContentGlass(const std::vector<render::BackdropItem> &items, const render::GlassParams &glass);

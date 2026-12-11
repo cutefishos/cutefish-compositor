@@ -371,10 +371,10 @@ void ShellWindow::setBackgroundBlur(const base::Rect &rect, int radius,
 }
 
 void ShellWindow::setBackgroundBlurItems(const std::vector<render::BackdropItem> &items,
-                                         const render::GlassParams &glass)
+                                         const render::GlassParams &glass, const base::RectF &room)
 {
     m_surface->setGlass(glass);
-    m_surface->setBackgroundBlurItems(items);
+    m_surface->setBackgroundBlurItems(items, room);
     if (m_shown)
         commit();
 }

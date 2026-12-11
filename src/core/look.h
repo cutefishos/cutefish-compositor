@@ -121,6 +121,14 @@ enum class ModulesStyle {
     Separate,
 };
 
+// How a Control Center module's detail page comes in.
+enum class DetailsStyle {
+    // It slides in from the side as the modules slide out.
+    Slide,
+    // It grows out of its module's place as the other modules fade out.
+    FromModule,
+};
+
 // A Control Center slider's knob while it is held.
 enum class KnobStyle {
     Solid,
@@ -220,6 +228,7 @@ struct ControlCenterStyle : ComponentStyle
     // The media module's; unset, the other modules'.
     std::optional<double> mediaRadius;
     FrostStyle frost;
+    DetailsStyle details = DetailsStyle::Slide;
     KnobStyle knob = KnobStyle::Solid;
     PanelAppearance appearance = PanelAppearance::Follow;
     ModuleOnStyle moduleOn = ModuleOnStyle::Accent;

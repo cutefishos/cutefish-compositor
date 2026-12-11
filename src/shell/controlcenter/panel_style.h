@@ -110,6 +110,8 @@ ui::Color on(ui::Color background, double alpha);
 ui::Color shade(ui::Color base, double amount);
 
 ui::RectF parityPlate(const ui::RectF &slot, double glyph, double scale);
+// A tile's corner, one gap inside the Control Center's.
+double tileRadius();
 // A module's own surface; a separate module's is its glass, which the window
 // draws.
 void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view);

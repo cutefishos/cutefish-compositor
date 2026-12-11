@@ -307,12 +307,12 @@ void Surface::setBackgroundBlur(const base::Rect &rect, int radius)
     m_pending.basicState.blurItems.clear();
 }
 
-void Surface::setBackgroundBlurItems(const std::vector<render::BackdropItem> &items)
+void Surface::setBackgroundBlurItems(const std::vector<render::BackdropItem> &items, const base::RectF &room)
 {
     m_pending.basicState.blurItems = items;
     m_pending.basicState.blurRadius = 0;
     m_pending.basicState.blurShape = {};
-    base::RectF bounds;
+    base::RectF bounds = room;
     for (const render::BackdropItem &item : items) {
         if (item.opacity <= 0.001f || item.rect.isEmpty())
             continue;

@@ -273,6 +273,20 @@ base::Rect ControlCenter::panelGeometry(Panel panel, ShellWindow *bar, const bas
 
 base::Rect ControlCenter::controlCenterFrame(ShellWindow *bar, const base::Rect &anchor) const
 {
+    const ControlCenterPager *pager = m_open[0].pager;
+    if (!pager) {
+        return frameOf(bar, anchor,
+                       {panel::separateModules() ? ControlCenterView::kSeparateWidth : ControlCenterView::kWidth, 0});
+    }
+    const double scale = bar ? bar->scale() : 1;
+    // Room for a page's whole way out of its module at once.
+    if (pager->holdsMorphRoom())
+        return frameOf(bar, anchor, pager->modulesSize(scale)).united(frameOf(bar, anchor, pager->pageSize()));
+    return frameOf(bar, anchor, {pager->windowWidth(), pager->windowHeight(scale)});
+}
+
+base::Rect ControlCenter::frameOf(ShellWindow *bar, const base::Rect &anchor, const ui::SizeF &size) const
+{
     const base::Point barOrigin = bar ? bar->geometry().topLeft() : base::Point();
     const Shell::Output *output = m_shell->output(bar ? bar->outputName() : std::string());
     const base::Rect screen = output ? output->bounds : base::Rect(0, 0, 1440, 960);
@@ -280,10 +294,8 @@ base::Rect ControlCenter::controlCenterFrame(ShellWindow *bar, const base::Rect 
     const ControlCenterView *view = m_open[0].controlCenter;
     const bool separate = view ? view->isSeparate() : panel::separateModules();
     const int margin = int(separate ? panel::kModulesMargin : panel::kPopupMargin);
-    const ControlCenterPager *pager = m_open[0].pager;
-    const int width = pager ? int(pager->windowWidth())
-            : int(panel::separateModules() ? ControlCenterView::kSeparateWidth : ControlCenterView::kWidth);
-    const int height = pager ? int(pager->windowHeight(bar ? bar->scale() : 1)) : 0;
+    const int width = int(size.width);
+    const int height = int(size.height);
     int x = barOrigin.x() + anchor.x() + 3;
     if (x + width >= screen.x() + screen.width())
         x = screen.x() + screen.width() - width - margin;
@@ -481,11 +493,12 @@ void ControlCenter::applyGlass(Open &open, ShellComponent component)
     ShellWindow *window = shellWindow(open);
     if (!window)
         return;
-    if (open.controlCenter && open.controlCenter->isSeparate()) {
+    if (open.pager && (open.controlCenter->isSeparate() || open.pager->holdsMorphRoom())) {
         applyModulesGlass(open);
         return;
     }
     const double radius = componentRadius(component, panel::kPanelRadius);
+    open.glassItems.clear();
     render::GlassParams glass = componentGlass(component, panel::panelGlass(open.dark), open.dark);
     const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
     if (open.presence && presence)
@@ -497,17 +510,27 @@ void ControlCenter::applyGlass(Open &open, ShellComponent component)
 void ControlCenter::applyModulesGlass(Open &open)
 {
     ShellWindow *window = shellWindow(open);
-    if (!window || !open.pager || !open.controlCenter || !open.controlCenter->isSeparate())
+    if (!window || !open.pager || !open.controlCenter)
         return;
+    const bool separate = open.controlCenter->isSeparate();
+    if (!separate && !open.pager->holdsMorphRoom()) {
+        // The one panel at rest wears the window's own glass.
+        if (!open.glassItems.empty())
+            applyGlass(open, ShellComponent::ControlCenter);
+        return;
+    }
     const bool present = open.presence && shellStyle().controlCenter.presence;
     const GlassPresence presence = present ? open.presence->state() : GlassPresence {};
     std::vector<render::BackdropItem> items = open.pager->glass(presence);
-    const render::GlassParams glass = presentBackdrop(panel::moduleBackdrop(), presence);
-    if (items == open.glassItems && glass == open.glass)
+    const render::GlassParams glass =
+            presentBackdrop(separate ? panel::moduleBackdrop() : panel::controlCenterGlass(), presence);
+    const base::RectF room = open.pager->glassRoom();
+    if (items == open.glassItems && glass == open.glass && room == open.glassRoom)
         return;
     open.glassItems = std::move(items);
     open.glass = glass;
-    window->setBackgroundBlurItems(open.glassItems, open.glass);
+    open.glassRoom = room;
+    window->setBackgroundBlurItems(open.glassItems, open.glass, room);
 }
 
 void ControlCenter::applyKnobGlass(Open &open)
@@ -617,7 +640,13 @@ void ControlCenter::resizeControlCenter()
     if (!open.window || !open.pager)
         return;
     const base::Rect geometry = panelGeometry(Panel::ControlCenter, open.bar, open.anchor);
-    open.root->setMargins(frostMargins(open.bar, controlCenterFrame(open.bar, open.anchor)));
+    const base::Rect frame = controlCenterFrame(open.bar, open.anchor);
+    open.root->setMargins(frostMargins(open.bar, frame));
+    if (open.pager->holdsMorphRoom()) {
+        const double scale = open.bar ? open.bar->scale() : 1;
+        open.pager->setMorphOrigins(frameOf(open.bar, open.anchor, open.pager->modulesSize(scale)).x() - frame.x(),
+                                    frameOf(open.bar, open.anchor, open.pager->pageSize()).x() - frame.x());
+    }
     if (geometry == open.geometry)
         return;
     const bool moved = geometry.topLeft() != open.geometry.topLeft();

@@ -185,8 +185,10 @@ public:
     // Empty when there is none, no rectangle, or glass.
     ui::Path backgroundBlurShape() const;
 
-    // Surface-local rounded glass regions sharing one backdrop blur.
-    void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items);
+    // Surface-local rounded glass regions sharing one backdrop blur. The blur
+    // is made for the items' bounds, or for all of `room` where the items
+    // stay within it as they change, so it is made once for them all.
+    void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items, const base::RectF &room = {});
 
     const std::vector<render::BackdropItem> &backgroundBlurItems() const
     {
