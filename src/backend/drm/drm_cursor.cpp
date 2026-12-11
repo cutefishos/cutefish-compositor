@@ -128,14 +128,22 @@ bool DrmCursor::upload()
                     static_cast<size_t>(rowBytes));
         if (m_tint.isIdentity())
             continue;
+        const auto rowGain = [&](int r) {
+            return std::clamp(m_tint.matrix[r * 3 + 0] + m_tint.matrix[r * 3 + 1]
+                                      + m_tint.matrix[r * 3 + 2],
+                              0.0f, 1.0f);
+        };
+        const float redGain = rowGain(0);
+        const float greenGain = rowGain(1);
+        const float blueGain = rowGain(2);
         const auto scaled = [](uint8_t value, float gain) {
-            return uint8_t(std::min(255.0f, value * gain + 0.5f));
+            return uint8_t(std::clamp(value * gain + 0.5f, 0.0f, 255.0f));
         };
         // The plane reads ARGB8888: blue, green, red and alpha in memory.
         for (int x = 0; x < rowBytes; x += 4) {
-            row[x] = scaled(row[x], m_tint.blue);
-            row[x + 1] = scaled(row[x + 1], m_tint.green);
-            row[x + 2] = scaled(row[x + 2], m_tint.red);
+            row[x] = scaled(row[x], blueGain);
+            row[x + 1] = scaled(row[x + 1], greenGain);
+            row[x + 2] = scaled(row[x + 2], redGain);
         }
     }
 

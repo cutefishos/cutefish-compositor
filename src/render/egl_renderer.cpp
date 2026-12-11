@@ -562,7 +562,13 @@ void EglRenderer::tintFrame(const ColorTransform &transform)
     static constexpr float vertices[] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glUseProgram(m_colorProgram);
     applyRoundedClip(m_colorProgram);
-    glUniform4f(m_colorUniform, transform.red, transform.green, transform.blue, 1);
+    const float red = std::clamp(
+            transform.matrix[0] + transform.matrix[1] + transform.matrix[2], 0.0f, 1.0f);
+    const float green = std::clamp(
+            transform.matrix[3] + transform.matrix[4] + transform.matrix[5], 0.0f, 1.0f);
+    const float blue = std::clamp(
+            transform.matrix[6] + transform.matrix[7] + transform.matrix[8], 0.0f, 1.0f);
+    glUniform4f(m_colorUniform, red, green, blue, 1.0f);
     glVertexAttribPointer(GlProgram::kPositionAttribute, 2, GL_FLOAT, GL_FALSE, 0, vertices);
     glEnableVertexAttribArray(GlProgram::kPositionAttribute);
     glEnable(GL_BLEND);

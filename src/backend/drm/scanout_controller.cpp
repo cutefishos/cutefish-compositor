@@ -36,11 +36,21 @@ uint64_t fixed16(int value)
     return static_cast<uint64_t>(value) << 16;
 }
 
-// A CTM entry is S31.32 sign-magnitude; gains are never negative.
-uint64_t ctmValue(float gain)
+// A DRM CTM entry is sign-magnitude S31.32: bit 63 is the sign bit and
+// bits 0..62 hold round(|value| * 2^32).
+uint64_t ctmValue(float value)
 {
-    return static_cast<uint64_t>(std::max(gain, 0.0f) * static_cast<float>(1ull << 32))
+    if (!std::isfinite(value) || value == 0.0f)
+        return 0;
+    const bool negative = value < 0.0f;
+    // Clamp magnitude to stay safely within the 31-bit integer range.
+    const double magnitude = std::min(std::fabs(static_cast<double>(value)), 2147483647.0);
+    const uint64_t fixed =
+            static_cast<uint64_t>(std::llround(magnitude * static_cast<double>(1ull << 32)))
             & ~(1ull << 63);
+    if (fixed == 0)
+        return 0;
+    return negative ? (fixed | (1ull << 63)) : fixed;
 }
 
 uint16_t lutValue(double value)
@@ -91,20 +101,28 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
         bool created = false;
         if (properties.id("CTM")) {
             drm_color_ctm ctm = {};
-            ctm.matrix[0] = ctmValue(transform.red);
-            ctm.matrix[4] = ctmValue(transform.green);
-            ctm.matrix[8] = ctmValue(transform.blue);
+            for (size_t i = 0; i < 9; ++i)
+                ctm.matrix[i] = ctmValue(transform.matrix[i]);
             created = m_device->createPropertyBlob(&ctm, sizeof(ctm), &color.ctmBlob);
         } else {
             // The gains apply to encoded values, so each channel's curve is a
-            // straight line.
+            // straight line using the CTM row sums (white-point gain).
             const size_t size = properties.value("GAMMA_LUT_SIZE");
             std::vector<drm_color_lut> lut(size);
+            const double red = std::clamp(static_cast<double>(transform.matrix[0])
+                                                  + transform.matrix[1] + transform.matrix[2],
+                                          0.0, 1.0);
+            const double green = std::clamp(static_cast<double>(transform.matrix[3])
+                                                    + transform.matrix[4] + transform.matrix[5],
+                                            0.0, 1.0);
+            const double blue = std::clamp(static_cast<double>(transform.matrix[6])
+                                                   + transform.matrix[7] + transform.matrix[8],
+                                           0.0, 1.0);
             for (size_t i = 0; i < size; ++i) {
                 const double x = double(i) / double(size - 1);
-                lut[i].red = lutValue(x * transform.red);
-                lut[i].green = lutValue(x * transform.green);
-                lut[i].blue = lutValue(x * transform.blue);
+                lut[i].red = lutValue(x * red);
+                lut[i].green = lutValue(x * green);
+                lut[i].blue = lutValue(x * blue);
             }
             created = m_device->createPropertyBlob(lut.data(), sizeof(drm_color_lut) * size,
                                                    &color.gammaBlob);
