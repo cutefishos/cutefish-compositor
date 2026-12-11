@@ -313,6 +313,66 @@ TEST(AcceleratorConfiguration, MalformedOverridesAreDropped)
               R"("[{\"action\":\"add\",\"key\":\"Home\",\"modifiers\":[\"Meta\"],\"state\":\"pressed\"}]")");
 }
 
+TEST(AcceleratorConfiguration, CustomCommandsPersistSurviveRestoreAllAndAreRemoved)
+{
+    input_test::TemporaryDirectory directory;
+    const std::string file = directory.filePath("compositor.conf");
+    const Accelerator metaSpace(XKB_KEY_space, MetaDown);
+    AcceleratorActionId slot = 0;
+    {
+        AcceleratorConfiguration configuration(file);
+        configuration.initialize();
+        EXPECT_TRUE(configuration.customCommands().empty());
+        const auto created =
+                configuration.setCustomCommand(std::nullopt, "Launcher", "launcher --toggle");
+        ASSERT_TRUE(created);
+        slot = *created;
+        EXPECT_TRUE(isCustomCommand(slot));
+        EXPECT_EQ("custom-0", acceleratorActionName(static_cast<AcceleratorAction>(slot)));
+        EXPECT_EQ(static_cast<AcceleratorAction>(slot), *acceleratorActionFromName("custom-0"));
+        EXPECT_TRUE(configuration.isValid(slot));
+        EXPECT_TRUE(configuration.defaultAcceleratorsForId(slot).empty());
+
+        ASSERT_EQ(AcceleratorConfigResult::Success, configuration.addUserAccelerator(slot, metaSpace));
+        EXPECT_EQ(static_cast<AcceleratorAction>(slot), *configuration.findAcceleratorAction(metaSpace));
+        // A custom command shortcut is not a change to the defaults.
+        EXPECT_FALSE(configuration.hasCustomAccelerators());
+
+        // Restoring every default keeps the user's own shortcuts.
+        configuration.restoreAllDefaults();
+        ASSERT_TRUE(configuration.findAcceleratorAction(metaSpace));
+        EXPECT_EQ(static_cast<AcceleratorAction>(slot), *configuration.findAcceleratorAction(metaSpace));
+    }
+    {
+        AcceleratorConfiguration configuration(file);
+        configuration.initialize();
+        const auto command = configuration.customCommand(slot);
+        ASSERT_TRUE(command);
+        EXPECT_EQ("Launcher", command->name);
+        EXPECT_EQ("launcher --toggle", command->command);
+        ASSERT_TRUE(configuration.findAcceleratorAction(metaSpace));
+
+        // Renaming keeps the slot and its keys.
+        EXPECT_EQ(slot, configuration.setCustomCommand(slot, "Search", "launcher --search"));
+        EXPECT_EQ("Search", configuration.customCommand(slot)->name);
+        EXPECT_TRUE(configuration.findAcceleratorAction(metaSpace));
+        // Only custom slots can be given a command.
+        EXPECT_FALSE(configuration.setCustomCommand(toActionId(AcceleratorAction::LockScreen), "x", "y"));
+
+        EXPECT_TRUE(configuration.removeCustomCommand(slot));
+        EXPECT_FALSE(configuration.customCommand(slot));
+        EXPECT_FALSE(configuration.findAcceleratorAction(metaSpace));
+    }
+    AcceleratorConfiguration configuration(file);
+    configuration.initialize();
+    EXPECT_TRUE(configuration.customCommands().empty());
+    EXPECT_FALSE(configuration.findAcceleratorAction(metaSpace));
+    // The freed slot is the first one handed out again.
+    EXPECT_EQ(slot, configuration.setCustomCommand(std::nullopt, "Again", "true"));
+    EXPECT_FALSE(acceleratorActionFromName("custom-32"));
+    EXPECT_FALSE(acceleratorActionFromName("custom-x"));
+}
+
 TEST(AcceleratorHistory, TracksCurrentAndPreviousWithoutDoubleCountingHeldKeys)
 {
     AcceleratorHistory history;
@@ -424,6 +484,15 @@ TEST_F(AcceleratorTest, ServiceValidatesConfirmsAndReportsConflicts)
               answer["result"].toString());
     answer = parse(service.addAccelerator(launchpad, KEY_K, 0, ControlDown | MetaDown));
     EXPECT_EQ("success", answer["result"].toString());
+
+    // A custom command shortcut takes the keys the user picked at once, with
+    // no second press to confirm a combination applications might also use.
+    answer = parse(service.setCustomCommand("", "Launcher", "true"));
+    ASSERT_EQ("success", answer["result"].toString());
+    const std::string custom = answer["action"].toString();
+    answer = parse(service.addAccelerator(custom, KEY_SPACE, 0, AltDown));
+    EXPECT_EQ("success", answer["result"].toString());
+    EXPECT_EQ("success", parse(service.removeCustomCommand(custom))["result"].toString());
     seat.setShortcutConvention(input::ShortcutConvention::Pc);
     configuration->setConvention(input::ShortcutConvention::Pc);
 
