@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "base/event_loop.h"
+#include "compositor/surface.h"
 #include "core/main_loop.h"
 #include "shell/controlcenter/control_center_view.h"
 #include "shell/controlcenter/level_slider.h"
@@ -501,8 +502,10 @@ void ControlCenter::applyGlass(Open &open, ShellComponent component)
     open.glassItems.clear();
     render::GlassParams glass = componentGlass(component, panel::panelGlass(open.dark), open.dark);
     const std::optional<PresenceStyle> &presence = shellStyle().controlCenter.presence;
+    const GlassPresence state = open.presence && presence ? open.presence->state() : GlassPresence {};
     if (open.presence && presence)
-        glass = presentSurface(glass, radius, *presence, open.presence->state());
+        glass = presentSurface(glass, radius, *presence, state);
+    window->surface()->setShadowOpacity(float(state.shadowOpacity()));
     window->setBackgroundBlur(base::Rect(0, 0, open.geometry.width(), glassHeight(open)), int(std::lround(radius)),
                               glass);
 }

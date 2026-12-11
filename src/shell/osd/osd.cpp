@@ -428,8 +428,11 @@ void Osd::applyGlass()
     const double radius = m_hung ? std::min(componentRadius(ShellComponent::Osd, panel::moduleRadius()),
                                             size.height() / 2.0)
                                  : componentRadius(ShellComponent::Osd, kRadius);
-    if (const std::optional<PresenceStyle> &presence = shellStyle().osd.presence)
-        glass = presentSurface(glass, radius, *presence, m_presence->state());
+    const std::optional<PresenceStyle> &presence = shellStyle().osd.presence;
+    const GlassPresence state = presence ? m_presence->state() : GlassPresence {};
+    if (presence)
+        glass = presentSurface(glass, radius, *presence, state);
+    m_window->surface()->setShadowOpacity(float(state.shadowOpacity()));
     m_window->setBackgroundBlur(base::Rect(base::Point(), size), int(std::lround(radius)), glass);
 }
 

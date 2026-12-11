@@ -88,6 +88,7 @@ void ShadowController::handlePossibleShadowVisibilityChange(Window* window)
         return;
     shadow->setContentBounds(window->bounds());
     shadow->setElevation(elevationForWindow(window));
+    shadow->setOpacity(window->shadowOpacity());
 }
 
 void ShadowController::onWindowBoundsChanged(Window* window, const base::Rect&)
@@ -123,6 +124,13 @@ void ShadowController::onWindowDragStateChanged(Window* window, bool)
 void ShadowController::onWindowClientDecorationChanged(Window* window)
 {
     handlePossibleShadowVisibilityChange(window);
+}
+
+// Only the opacity: a step of a fade works nothing else out again.
+void ShadowController::onWindowShadowOpacityChanged(Window* window)
+{
+    if (WindowShadow* shadow = shadowForWindow(window))
+        shadow->setOpacity(window->shadowOpacity());
 }
 
 void ShadowController::onWindowFrameChanged(Window* window)

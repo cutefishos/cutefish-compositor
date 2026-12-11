@@ -208,6 +208,9 @@ public:
     // Multiplied by the client's own set_opacity.
     void setOpacity(float opacity);
 
+    // How much of its shadow the client has there, 0 to 1.
+    float shadowOpacity() const { return m_shadowOpacity; }
+
     // `anchor` is in bounds() coordinates.
     void setPresentationScale(double scale, const base::PointF &anchor, bool animate);
 
@@ -338,6 +341,7 @@ private:
     std::unique_ptr<WindowVisualController> m_visual;
     ui::Path m_bodyShape;
     bool m_castsShadow = true;
+    float m_shadowOpacity = 1;
     std::unique_ptr<WindowFrame> m_frame;
     bool m_decorated = false;
 

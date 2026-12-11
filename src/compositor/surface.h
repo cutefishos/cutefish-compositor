@@ -128,6 +128,9 @@ public:
     void setBodyShape(const ui::Path &shape);
     bool castsShadow() const { return m_castsShadow; }
     void setCastsShadow(bool castsShadow);
+    // How much of its shadow is there, 0 to 1.
+    float shadowOpacity() const { return m_shadowOpacity; }
+    void setShadowOpacity(float opacity);
     // 0 to 1.
     float opacity() const { return m_opacity; }
     void setOpacity(float opacity);
@@ -536,6 +539,7 @@ private:
     bool m_skipTaskbar = false;
     WindowLevel m_level = WindowLevel::Normal;
     bool m_castsShadow = true;
+    float m_shadowOpacity = 1;
     float m_opacity = 1;
     bool m_hasFullscreenBars = false;
     int m_fullscreenBarsHeight = 0;

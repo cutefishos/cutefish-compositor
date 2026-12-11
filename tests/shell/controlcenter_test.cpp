@@ -956,6 +956,7 @@ TEST_F(ControlCenterTest, WithoutAPresenceTheControlCenterOpensWholeAndClosesAtO
     EXPECT_TRUE(content->transform().isIdentity());
     EXPECT_FALSE(content->isLayered());
     EXPECT_FALSE(window->onDismissed);
+    EXPECT_EQ(1, window->surface()->shadowOpacity());
     frames(std::chrono::milliseconds(64));
     EXPECT_EQ(whole, window->surface()->glass());
     EXPECT_EQ(1, content->opacity());
@@ -990,6 +991,7 @@ TEST_F(ControlCenterTest, WithAPresenceTheControlCentersGlassComesAndGoesAndItsW
     EXPECT_EQ(0, surface->glass().blurSigma);
     EXPECT_EQ(0, surface->glass().opacity);
     EXPECT_EQ(0, content->opacity());
+    EXPECT_EQ(0, surface->shadowOpacity());
     EXPECT_DOUBLE_EQ(1.01, content->transform().scale);
     EXPECT_DOUBLE_EQ(-2, content->transform().translation.y);
 
@@ -1002,10 +1004,13 @@ TEST_F(ControlCenterTest, WithAPresenceTheControlCentersGlassComesAndGoesAndItsW
     EXPECT_GT(content->opacity(), 0);
     EXPECT_LT(content->opacity(), 1);
     EXPECT_TRUE(content->isLayered());
+    // Its shadow comes with the content.
+    EXPECT_FLOAT_EQ(float(content->opacity()), surface->shadowOpacity());
     EXPECT_EQ(base::Rect(base::Point(), window->size()), surface->backgroundBlurRect());
     frames(std::chrono::milliseconds(320));
     EXPECT_EQ(whole, surface->glass());
     EXPECT_EQ(1, content->opacity());
+    EXPECT_EQ(1, surface->shadowOpacity());
     EXPECT_TRUE(content->transform().isIdentity());
     EXPECT_FALSE(content->isLayered());
     EXPECT_FALSE(surface->inputRegion());
@@ -1032,6 +1037,8 @@ TEST_F(ControlCenterTest, WithAPresenceTheControlCentersGlassComesAndGoesAndItsW
     const double left = content->opacity();
     EXPECT_GT(left, 0);
     EXPECT_LT(left, 1);
+    // And goes with it.
+    EXPECT_FLOAT_EQ(float(left), surface->shadowOpacity());
 
     // Asked for again, it turns back from where it is.
     center->openPanel(Panel::ControlCenter, bar.get(), item(178));
@@ -1075,10 +1082,13 @@ TEST_F(ControlCenterTest, ALookChangeMidwayLeavesTheControlCenterWholeAndItStill
     const ui::View *content = center->controlCenterPager();
     ASSERT_LT(content->opacity(), 1);
 
+    ASSERT_LT(surface->shadowOpacity(), 1);
+
     // Without its presence it is whole, and closes at once.
     restyle({});
     ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
     EXPECT_EQ(1, content->opacity());
+    EXPECT_EQ(1, surface->shadowOpacity());
     EXPECT_TRUE(content->transform().isIdentity());
     EXPECT_EQ(1, surface->glass().opacity);
     EXPECT_GT(surface->glass().blurSigma, 0);

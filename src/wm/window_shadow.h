@@ -23,6 +23,10 @@ public:
     virtual void setElevation(ShadowElevation elevation) = 0;
     virtual ShadowElevation elevation() const = 0;
 
+    // 0 to 1, over what its elevation gives it.
+    virtual void setOpacity(float opacity) = 0;
+    virtual float opacity() const = 0;
+
     // In output coordinates.
     virtual void setContentBounds(const base::Rect& bounds) = 0;
     virtual base::Rect contentBounds() const = 0;

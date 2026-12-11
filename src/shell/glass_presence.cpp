@@ -64,6 +64,11 @@ double GlassPresence::contentOpacity() const
     return value;
 }
 
+double GlassPresence::shadowOpacity() const
+{
+    return value;
+}
+
 ui::Transform GlassPresence::contentTransform(const PresenceStyle &style) const
 {
     return {{0, -style.rise * (1 - value)}, 1 + style.swell * (1 - value)};
