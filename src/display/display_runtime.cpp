@@ -47,7 +47,8 @@ cutefish::render::OutputRenderContext renderContext(const cutefish::compositor::
                                                     uint64_t frame)
 {
     return {model.name, logicalBounds(model), model.pixelSize, model.renderScale,
-            static_cast<uint32_t>(model.transform), frame, model.nativeContentRect};
+            static_cast<uint32_t>(model.transform), frame, model.nativeContentRect,
+            model.colorDescription};
 }
 
 // How long the outgoing frame may wait for the shell to redraw.
@@ -637,7 +638,7 @@ void DisplayRuntime::bindFrames()
                 || !base::fuzzyCompare(model->renderScale, model->scale.value()))
                 return scene::OverlayPlan();
             return scene::proposeOverlays(*scene.root(), size, maxOverlays,
-                                          model->scale.value());
+                                          model->scale.value(), model->colorDescription);
         });
         output->setBeginFrameCallback([this, model](double frameTime) {
             compositor.frameStarted(frameTime);

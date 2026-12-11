@@ -681,6 +681,7 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
             continue;
 
         render::OutputRenderContext context = outputContext;
+        context.colorDescription = core::ColorDescription::srgb();
         base::Rect viewport = outputContext.logicalViewport;
         base::Rect content = outputContext.nativeContentRect.isEmpty()
                 ? base::Rect(base::Point(), size)

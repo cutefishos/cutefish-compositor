@@ -11,6 +11,7 @@
 
 #include <string>
 #include "base/geometry.h"
+#include "core/color_description.h"
 
 namespace cutefish::render {
 
@@ -22,6 +23,7 @@ struct OutputRenderContext {
     uint32_t transform = 0;
     uint64_t frame = 0;
     base::Rect nativeContentRect;
+    core::ColorDescription colorDescription = core::ColorDescription::srgb();
 };
 
 } // namespace cutefish::render

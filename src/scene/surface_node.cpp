@@ -127,6 +127,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
     }
     // The wait is queued on the GPU, so composition does not block.
     renderer.waitFence(m_acquireFence);
+    const auto previousColor = renderer.sourceColorDescription;
+    renderer.sourceColorDescription = m_colorDescription;
     const float alpha = m_alpha * renderer.opacityScale;
     if (m_contentShape) {
         const auto region = *m_contentShape & base::Region(base::Rect(base::Point(), absoluteGeometry.size()));
@@ -138,6 +140,7 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
     } else {
         renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
     }
+    renderer.sourceColorDescription = previousColor;
     paintContentGlass(renderer, absoluteGeometry);
     if (m_alpha > 0)
         renderer.recordPresentation(m_presentationContent, absoluteGeometry);

@@ -181,9 +181,22 @@ void EglRenderer::fillColorRects(std::initializer_list<base::RectF> rects, const
     if (!count)
         return;
 
+    Color outputColor = color;
+    const core::ColorDescription &srcColor =
+            sourceColorDescription ? *sourceColorDescription : core::ColorDescription::srgb();
+    const core::ColorConversion conv =
+            core::ColorConversion::between(srcColor, outputContext().colorDescription);
+    if (!conv.isNoop) {
+        const auto rgb = conv.apply(color.r, color.g, color.b);
+        outputColor.r = rgb[0];
+        outputColor.g = rgb[1];
+        outputColor.b = rgb[2];
+    }
+
     glUseProgram(m_colorProgram);
     applyRoundedClip(m_colorProgram);
-    glUniform4f(m_colorUniform, color.r * color.a, color.g * color.a, color.b * color.a, color.a);
+    glUniform4f(m_colorUniform, outputColor.r * outputColor.a, outputColor.g * outputColor.a,
+                outputColor.b * outputColor.a, outputColor.a);
     glVertexAttribPointer(GlProgram::kPositionAttribute, 2, GL_FLOAT, GL_FALSE, 0, vertices);
     glEnableVertexAttribArray(GlProgram::kPositionAttribute);
 
@@ -553,6 +566,29 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
     if (float(hasAlpha) != uniforms.lastHasAlpha) {
         glUniform1f(uniforms.hasAlpha, hasAlpha ? 1.0f : 0.0f);
         uniforms.lastHasAlpha = float(hasAlpha);
+    }
+    const core::ColorDescription &srcColor =
+            sourceColorDescription ? *sourceColorDescription : glTexture->colorDescription;
+    const core::ColorConversion conv =
+            core::ColorConversion::between(srcColor, outputContext().colorDescription);
+    const bool colorChanged = !uniforms.lastColor
+            || uniforms.lastColor->isNoop != conv.isNoop
+            || (!conv.isNoop
+                && (uniforms.lastColor->matrix != conv.matrix
+                    || uniforms.lastColor->sourceTf != conv.sourceTf
+                    || uniforms.lastColor->sourcePower != conv.sourcePower
+                    || uniforms.lastColor->targetTf != conv.targetTf
+                    || uniforms.lastColor->targetPower != conv.targetPower));
+    if (colorChanged && uniforms.colorConvert >= 0) {
+        glUniform1f(uniforms.colorConvert, conv.isNoop ? 0.0f : 1.0f);
+        if (!conv.isNoop) {
+            glUniformMatrix3fv(uniforms.colorMatrix, 1, GL_FALSE, conv.matrix.m.data());
+            glUniform1i(uniforms.srcTf, static_cast<int>(conv.sourceTf));
+            glUniform1f(uniforms.srcPower, conv.sourcePower);
+            glUniform1i(uniforms.dstTf, static_cast<int>(conv.targetTf));
+            glUniform1f(uniforms.dstPower, conv.targetPower);
+        }
+        uniforms.lastColor = conv;
     }
 
     const GLuint positionAttr = GlProgram::kPositionAttribute;
