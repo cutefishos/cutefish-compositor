@@ -38,6 +38,8 @@ constexpr double kLuminanceScale = 10000.0;
 constexpr double kPowerScale = 10000.0;
 
 struct ManagerState {
+    static constexpr size_t kMaxCachedIdentities = 256;
+
     Compositor *compositor = nullptr;
     uint32_t nextIdentity = 1;
     std::vector<std::pair<ColorDescription, uint32_t>> identities;
@@ -51,6 +53,8 @@ struct ManagerState {
         uint32_t id = nextIdentity++;
         if (id == 0)
             id = nextIdentity++;
+        if (identities.size() >= kMaxCachedIdentities)
+            identities.erase(identities.begin());
         identities.emplace_back(desc, id);
         return id;
     }
@@ -320,7 +324,12 @@ void surfaceSetImageDescription(wl_client *, wl_resource *resource,
                                "unsupported rendering intent");
         return;
     }
-    auto *desc = getUserDataAs<ImageDescription>(imageDescriptionResource);
+    auto *desc = (imageDescriptionResource
+                  && wl_resource_instance_of(imageDescriptionResource,
+                                             &wp_image_description_v1_interface,
+                                             &imageDescriptionImplementation))
+            ? getUserDataAs<ImageDescription>(imageDescriptionResource)
+            : nullptr;
     if (!desc || !desc->ready) {
         wl_resource_post_error(resource, WP_COLOR_MANAGEMENT_SURFACE_V1_ERROR_IMAGE_DESCRIPTION,
                                "image description is not ready");
@@ -455,6 +464,10 @@ void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
         createFailedImageDescription(client, version, id,
                                      WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED,
                                      "invalid color primaries");
+    } else if (creator->description.referenceLuminance > creator->description.maxLuminance) {
+        createFailedImageDescription(client, version, id,
+                                     WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED,
+                                     "extended target volume is not supported");
     } else {
         const uint32_t identity = creator->manager->identityFor(creator->description);
         createReadyImageDescription(client, version, id, creator->description, identity, false);
@@ -567,8 +580,7 @@ void paramsSetLuminances(wl_client *, wl_resource *resource, uint32_t minLum, ui
         return;
     }
     const double minCd = minLum / kLuminanceScale;
-    if (maxLum == 0 || refLum == 0 || static_cast<double>(maxLum) <= minCd
-        || static_cast<double>(refLum) <= minCd || refLum > maxLum) {
+    if (static_cast<double>(maxLum) <= minCd || static_cast<double>(refLum) <= minCd) {
         wl_resource_post_error(resource,
                                WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
                                "invalid luminance range");
@@ -708,6 +720,7 @@ void managerCreateParametricCreator(wl_client *client, wl_resource *resource, ui
     }
 }
 
+// Omit trailing fields added in protocol v2+ so this builds against wayland-protocols >= 1.41.
 const struct wp_color_manager_v1_interface managerImplementation = {
         destroyResource,
         managerGetOutput,
@@ -716,8 +729,6 @@ const struct wp_color_manager_v1_interface managerImplementation = {
         managerCreateUnsupportedFeature,
         managerCreateParametricCreator,
         managerCreateUnsupportedFeature,
-        nullptr,
-        nullptr,
 };
 
 void bind(wl_client *client, void *data, uint32_t version, uint32_t id)

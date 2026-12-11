@@ -226,9 +226,12 @@ void EglRenderer::drawCrossFade(Texture *from, const base::RectF &fromTarget, Te
 {
     auto *fromGl = dynamic_cast<GlTexture *>(from);
     auto *toGl = dynamic_cast<GlTexture *>(to);
+    const core::ColorDescription &dstColor = outputContext().colorDescription;
     if (!m_current || !m_crossFadeProgram || !fromGl || !toGl || fromTarget.isEmpty()
         || toTarget.isEmpty() || fromGl->target() != GL_TEXTURE_2D
-        || toGl->target() != GL_TEXTURE_2D) {
+        || toGl->target() != GL_TEXTURE_2D
+        || !fromGl->colorDescription.effectivelyEquals(dstColor)
+        || !toGl->colorDescription.effectivelyEquals(dstColor)) {
         Renderer::drawCrossFade(from, fromTarget, to, toTarget, blend, alpha);
         return;
     }

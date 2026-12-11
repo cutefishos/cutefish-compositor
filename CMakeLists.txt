@@ -41,7 +41,7 @@ pkg_check_modules(GlesV2 REQUIRED IMPORTED_TARGET glesv2)
 pkg_check_modules(Xkbcommon REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(Libinput REQUIRED IMPORTED_TARGET libinput)
 pkg_check_modules(Libudev REQUIRED IMPORTED_TARGET libudev)
-pkg_check_modules(WaylandProtocols REQUIRED wayland-protocols>=1.39)
+pkg_check_modules(WaylandProtocols REQUIRED wayland-protocols>=1.41)
 pkg_get_variable(WAYLAND_PROTOCOLS_DATADIR wayland-protocols pkgdatadir)
 pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
 

@@ -1240,7 +1240,7 @@ bool CompositorShell::initDrm()
                 return output->primaryPlaneFormats();
             return {};
         });
-        m_scanoutPolicy = std::make_unique<wayland::DmaBufScanoutPolicy>(feedback, &m_windowManager);
+        m_scanoutPolicy = std::make_unique<wayland::DmaBufScanoutPolicy>(feedback, &m_windowManager, &m_compositor);
         m_scanoutTranchesUpdate = m_displayManager.displaysChanged.connect(
                 [feedback](uint64_t, uint64_t) { feedback->refreshScanoutTranches(); });
     }
