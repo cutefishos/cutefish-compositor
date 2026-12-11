@@ -505,6 +505,7 @@ void Surface::applyCommit(CommitRequest &request)
             || m_cached.basicState.bufferScale != incoming.basicState.bufferScale
             || m_cached.basicState.clientScale != incoming.basicState.clientScale
             || m_cached.basicState.bufferTransform != incoming.basicState.bufferTransform
+            || m_cached.basicState.colorDescription != incoming.basicState.colorDescription
             || (m_cached.buffer && incoming.buffer
                 && m_cached.buffer->size != incoming.buffer->size);
     // Synchronized commits accumulate offsets before the parent applies them.
@@ -649,7 +650,8 @@ void Surface::applyCachedState()
             || m_state.basicState.viewport != m_cached.basicState.viewport
             || m_state.basicState.bufferScale != m_cached.basicState.bufferScale
             || m_state.basicState.clientScale != m_cached.basicState.clientScale
-            || m_state.basicState.bufferTransform != m_cached.basicState.bufferTransform;
+            || m_state.basicState.bufferTransform != m_cached.basicState.bufferTransform
+            || m_state.basicState.colorDescription != m_cached.basicState.colorDescription;
     const base::Point offset = m_state.basicState.offset + m_cached.basicState.offset;
     m_state.basicState = m_cached.basicState;
     m_state.basicState.offset = offset;
@@ -703,8 +705,10 @@ void Surface::applyCachedState()
     m_cached.fullDamage = false;
     m_state.damage = damageRegion();
     m_state.bufferDamage = {};
-    if (m_node)
+    if (m_node) {
         m_node->setTextureMapping(textureMapping());
+        m_node->setColorDescription(m_state.basicState.colorDescription);
+    }
     for (const SubSurfaceEntry &entry : m_cachedSubSurfaces) {
         if (entry.surface == this || entry.surface->isSynchronized())
             continue;
