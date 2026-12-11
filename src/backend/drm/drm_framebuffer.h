@@ -10,6 +10,8 @@
 
 #include "base/geometry.h"
 
+#include <drm_fourcc.h>
+
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -47,7 +49,8 @@ public:
                                                       const render::DmaBufAttributes &attributes);
 
     static std::unique_ptr<DrmFramebuffer> fromPixels(DrmDeviceApi *device, const base::Size &size,
-                                                      const uint8_t *pixels, uint32_t stride);
+                                                      const uint8_t *pixels, uint32_t stride,
+                                                      uint32_t format = DRM_FORMAT_XRGB8888);
 
     uint32_t id() const { return m_id; }
 

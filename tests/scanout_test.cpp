@@ -1177,6 +1177,65 @@ TEST(CrossGpuScanout, CpuTransferRejectsOversizeAndCleansFailedFramebufferAlloca
     EXPECT_EQ(device.liveMappings, 0);
 }
 
+TEST(CrossGpuScanout, CpuTransferPreservesArgb8888AndRejectsUnsupportedFormats)
+{
+    cutefish::testing::FakeDrmDevice device;
+    const uint8_t pixels[] = {10, 20, 30, 255, 40, 50, 60, 128,
+                              70, 80, 90, 64,  100, 110, 120, 255};
+    std::vector<uint8_t> copied;
+    device.beforeUnmap = [&](const void *data) {
+        const auto *bytes = static_cast<const uint8_t *>(data);
+        copied.assign(bytes, bytes + sizeof(pixels));
+    };
+
+    auto framebuffer = cutefish::backend::DrmFramebuffer::fromPixels(
+            &device, {2, 2}, pixels, 8, DRM_FORMAT_ARGB8888);
+    ASSERT_TRUE(framebuffer);
+    EXPECT_EQ(framebuffer->format(), uint32_t(DRM_FORMAT_ARGB8888));
+    ASSERT_EQ(device.addFramebufferCalls.size(), 1u);
+    EXPECT_EQ(device.addFramebufferCalls.back().format, uint32_t(DRM_FORMAT_ARGB8888));
+    EXPECT_EQ(copied, std::vector<uint8_t>(pixels, pixels + sizeof(pixels)));
+    framebuffer.reset();
+
+    EXPECT_FALSE(cutefish::backend::DrmFramebuffer::fromPixels(
+            &device, {2, 2}, pixels, 8, DRM_FORMAT_RGB565));
+    EXPECT_EQ(device.liveDumbBuffers, 0);
+    EXPECT_EQ(device.addFramebufferCalls.size(), 1u);
+}
+
+TEST(CrossGpuScanout, CopyForBufferPreservesArgb8888Format)
+{
+    const int fd = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        GTEST_SKIP() << "No render node to allocate buffers on";
+    gbm_device *gbm = gbm_create_device(fd);
+    if (!gbm) {
+        ::close(fd);
+        GTEST_SKIP() << "No GBM on the render node";
+    }
+    gbm_bo *bo = gbm_bo_create(gbm, 4, 4, GBM_FORMAT_ARGB8888,
+                               GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+    cutefish::testing::FakeDrmDevice device;
+    if (bo) {
+        const std::vector<uint8_t> pixels(4 * 4 * 4, 0xff);
+        auto *copy = cutefish::backend::DrmFramebuffer::copyForBuffer(&device, bo, pixels.data(),
+                                                                      16);
+        ASSERT_NE(copy, nullptr);
+        EXPECT_EQ(copy->format(), uint32_t(DRM_FORMAT_ARGB8888));
+        ASSERT_EQ(device.addFramebufferCalls.size(), 1u);
+        EXPECT_EQ(device.addFramebufferCalls.back().format, uint32_t(DRM_FORMAT_ARGB8888));
+        EXPECT_EQ(cutefish::backend::DrmFramebuffer::copyForBuffer(&device, bo, pixels.data(), 16),
+                  copy);
+        EXPECT_EQ(device.addFramebufferCalls.size(), 1u);
+        gbm_bo_destroy(bo);
+        EXPECT_TRUE(device.liveFramebuffers.empty());
+        EXPECT_EQ(device.liveDumbBuffers, 0);
+    }
+    gbm_device_destroy(gbm);
+    ::close(fd);
+    ASSERT_NE(bo, nullptr);
+}
+
 namespace cutefish {
 TEST_F(ScanoutTest, ExplicitAcquireWithoutPlaneFencePropertyFallsBack)
 {

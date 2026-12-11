@@ -167,11 +167,12 @@ DrmFramebuffer *DrmFramebuffer::copyForBuffer(DrmDeviceApi *device, gbm_bo *bo,
     if (!device || !bo)
         return nullptr;
     const base::Size size(gbm_bo_get_width(bo), gbm_bo_get_height(bo));
+    const uint32_t format = gbm_bo_get_format(bo);
     auto *existing = static_cast<DrmFramebuffer *>(gbm_bo_get_user_data(bo));
     if (existing && existing->m_device == device && existing->m_dumbHandle
-        && existing->m_size == size)
+        && existing->m_size == size && existing->m_format == format)
         return existing->fill(pixels, stride) ? existing : nullptr;
-    std::unique_ptr<DrmFramebuffer> copy = fromPixels(device, size, pixels, stride);
+    std::unique_ptr<DrmFramebuffer> copy = fromPixels(device, size, pixels, stride, format);
     return copy ? keep(bo, std::move(copy)) : nullptr;
 }
 
@@ -191,9 +192,11 @@ bool DrmFramebuffer::fill(const uint8_t *pixels, uint32_t stride)
 
 std::unique_ptr<DrmFramebuffer> DrmFramebuffer::fromPixels(DrmDeviceApi *device,
                                                            const base::Size &size,
-                                                           const uint8_t *pixels, uint32_t stride)
+                                                           const uint8_t *pixels, uint32_t stride,
+                                                           uint32_t format)
 {
     if (!device || !pixels || size.isEmpty()
+        || (format != DRM_FORMAT_XRGB8888 && format != DRM_FORMAT_ARGB8888)
         || int64_t(size.width()) * size.height() > kMaximumCpuCopyPixels
         || stride < uint64_t(size.width()) * 4)
         return nullptr;
@@ -208,7 +211,7 @@ std::unique_ptr<DrmFramebuffer> DrmFramebuffer::fromPixels(DrmDeviceApi *device,
     FramebufferParams params;
     params.width = size.width();
     params.height = size.height();
-    params.format = DRM_FORMAT_XRGB8888;
+    params.format = format;
     params.modifier = DRM_FORMAT_MOD_LINEAR;
     params.planeCount = 1;
     params.handles[0] = dumb.handle;
