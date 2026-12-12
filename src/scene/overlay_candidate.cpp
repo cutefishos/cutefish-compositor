@@ -140,11 +140,9 @@ std::optional<base::Rect> overlayDisplayRect(const base::Rect &logicalBounds,
     if (outputScale != 1.0) {
         const int left = int(std::lround(logicalBounds.left() * outputScale));
         const int top = int(std::lround(logicalBounds.top() * outputScale));
-        const int right =
-                int(std::lround((logicalBounds.left() + logicalBounds.width()) * outputScale));
-        const int bottom =
-                int(std::lround((logicalBounds.top() + logicalBounds.height()) * outputScale));
-        displayRect = base::Rect(base::Point(left, top), base::Size(right - left, bottom - top));
+        const int width = int(std::lround(logicalBounds.width() * outputScale));
+        const int height = int(std::lround(logicalBounds.height() * outputScale));
+        displayRect = base::Rect(base::Point(left, top), base::Size(width, height));
     }
     if (displayRect.isEmpty() || !base::Rect(base::Point(), outputPixels).contains(displayRect))
         return std::nullopt;
