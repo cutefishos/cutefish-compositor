@@ -37,6 +37,7 @@
 #include "compositor/compositor.h"
 #include "compositor/output.h"
 #include "compositor/surface.h"
+#include "cursor/theme.h"
 #include "decoration/decoration.h"
 #include "decoration/decoration_theme.h"
 #include "egl_test_util.h"
@@ -1623,6 +1624,53 @@ TEST_F(XwaylandTest, X11CursorImagesShowAtTheCompositorCursorSize)
     EXPECT_EQ(image->contentSize(),
               base::Size(base::roundToInt(buffer.width() / cursorScale),
                          base::roundToInt(buffer.height() / cursorScale)));
+}
+
+TEST_F(XwaylandTest, AWindowWithoutACursorShowsTheCompositorsArrow)
+{
+    xwayland->setCursorTheme("Adwaita", 24);
+    auto *cursors = scene.root()->addChild(std::make_unique<scene::Node>("cursors"));
+    seat->setCursorContainer(cursors);
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const auto id = xcb_generate_id(c);
+    const uint32_t values[] = {screen->white_pixel};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, id, screen->root, 0, 0, 600, 400, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL,
+                      values);
+    xcb_map_window(c, id);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1 && manager->windows()[0]->rootSurface()->isMapped();
+    }));
+    auto *window = manager->windows()[0];
+    window->activate();
+    input::InputManager input(seat.get());
+    input.setBounds(base::Size(800, 600));
+    compositor::Surface *image = nullptr;
+    ASSERT_TRUE(until([&] {
+        input.onPointerMotionAbsolute({}, base::PointF(window->contentBounds().center()));
+        image = nullptr;
+        for (compositor::Surface *surface : compositor->surfaces()) {
+            if (surface->node()->parent() == cursors)
+                image = surface;
+        }
+        return image && !image->bufferSize().isEmpty();
+    }));
+    std::string theme = "Adwaita";
+    const int size = xwayland::x11CursorSize(24, 1, theme);
+    const auto arrow = cursor::load(input::CursorShape::Default, size, theme);
+    ASSERT_FALSE(arrow.empty());
+    // The root window's, which the window inherits.
+    EXPECT_EQ(image->bufferSize(), arrow.front().image.size());
 }
 
 TEST_F(XwaylandTest, X11PointerGrabsWarpsAndKeyboardGrabsUseTheWaylandProtocols)

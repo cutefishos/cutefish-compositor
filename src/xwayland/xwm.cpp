@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <variant>
 #include <xcb/composite.h>
+#include <xcb/render.h>
 #include <xcb/shape.h>
 #include <xcb/sync.h>
 #include <xcb/xcbext.h>
@@ -287,6 +288,27 @@ int64_t clientPidFromReply(const void *reply)
     return clients.empty() ? 0 : clients.begin()->second;
 }
 
+// The depth-32 picture format, alpha in the top byte, of cursor images.
+uint32_t argbFormat(xcb_connection_t *connection)
+{
+    auto *reply = xcb_render_query_pict_formats_reply(
+            connection, xcb_render_query_pict_formats(connection), nullptr);
+    if (!reply)
+        return 0;
+    uint32_t format = 0;
+    for (auto it = xcb_render_query_pict_formats_formats_iterator(reply); it.rem && !format;
+         xcb_render_pictforminfo_next(&it)) {
+        const xcb_render_directformat_t &d = it.data->direct;
+        if (it.data->type == XCB_RENDER_PICT_TYPE_DIRECT && it.data->depth == 32
+            && d.alpha_mask == 0xff && d.alpha_shift == 24 && d.red_mask == 0xff
+            && d.red_shift == 16 && d.green_mask == 0xff && d.green_shift == 8
+            && d.blue_mask == 0xff && d.blue_shift == 0)
+            format = it.data->id;
+    }
+    free(reply);
+    return format;
+}
+
 } // namespace
 
 int x11CursorSize(int size, double scale, std::string &theme)
@@ -495,6 +517,12 @@ void Xwm::start(int fd)
                         m_connection, xcb_sync_initialize(m_connection, 3, 1), nullptr));
                 m_syncEvent = sync->first_event;
             }
+            const auto *render = xcb_get_extension_data(m_connection, &xcb_render_id);
+            if (render && render->present) {
+                free(xcb_render_query_version_reply(
+                        m_connection, xcb_render_query_version(m_connection, 0, 11), nullptr));
+                m_argbFormat = argbFormat(m_connection);
+            }
             // QueryClientIds, which reports a client's pid, needs X-Resource 1.2.
             const auto *res = xcb_get_extension_data(m_connection, &resExtension);
             if (res && res->present) {
@@ -606,6 +634,40 @@ base::Region Xwm::regionFromX(const base::Region &region) const
     return result;
 }
 
+// A window without a cursor of its own shows the root's, else the server's small X.
+void Xwm::defineRootCursor(const std::string &theme, int size)
+{
+    if (!m_argbFormat)
+        return;
+    const std::vector<cursor::Frame> frames =
+            cursor::load(input::CursorShape::Default, size, theme);
+    if (frames.empty() || frames.front().image.isNull())
+        return;
+    const ui::Bitmap &image = frames.front().image;
+    const int width = image.width(), height = image.height();
+    std::vector<uint8_t> pixels(size_t(width) * height * 4);
+    for (int y = 0; y < height; ++y)
+        memcpy(pixels.data() + size_t(y) * width * 4, image.constScanLine(y), size_t(width) * 4);
+    const xcb_pixmap_t pixmap = xcb_generate_id(m_connection);
+    xcb_create_pixmap(m_connection, 32, pixmap, m_root, width, height);
+    const xcb_gcontext_t gc = xcb_generate_id(m_connection);
+    xcb_create_gc(m_connection, gc, pixmap, 0, nullptr);
+    xcb_put_image(m_connection, XCB_IMAGE_FORMAT_Z_PIXMAP, pixmap, gc, width, height, 0, 0, 0, 32,
+                  pixels.size(), pixels.data());
+    xcb_free_gc(m_connection, gc);
+    const xcb_render_picture_t picture = xcb_generate_id(m_connection);
+    xcb_render_create_picture(m_connection, picture, pixmap, m_argbFormat, 0, nullptr);
+    xcb_free_pixmap(m_connection, pixmap);
+    const xcb_cursor_t cursor = xcb_generate_id(m_connection);
+    const base::Point hotspot = frames.front().hotspot;
+    xcb_render_create_cursor(m_connection, cursor, picture, std::clamp(hotspot.x(), 0, width - 1),
+                             std::clamp(hotspot.y(), 0, height - 1));
+    xcb_render_free_picture(m_connection, picture);
+    xcb_change_window_attributes(m_connection, m_root, XCB_CW_CURSOR, &cursor);
+    xcb_free_cursor(m_connection, cursor);
+    xcb_flush(m_connection);
+}
+
 // X11 clients scale themselves from Xft.dpi or XSETTINGS; GTK takes an integer window scale and
 // keeps any fraction as a larger font DPI.
 void Xwm::publishResources()
@@ -647,6 +709,7 @@ void Xwm::publishResources()
         // Before WM_S0 has an owner no other client is connected to merge with.
         write({});
     }
+    defineRootCursor(cursorTheme, cursorSize);
     if (!m_xsettings)
         return;
     const int windowScale = std::max(1, int(std::floor(m_scale)));
