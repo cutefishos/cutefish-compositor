@@ -1912,3 +1912,236 @@ TEST(WindowAnimation, ALaunchpadKeepsWhatLiesUnderItWhileItAnimates)
     scene.render(renderer);
     EXPECT_EQ(fills(), 2);
 }
+
+TEST(WindowAnimationTest, GenieMeshMatchesEndpointsAndPinchesFunnel)
+{
+    const base::RectF windowRect(200, 100, 800, 500);
+    const base::RectF dockBottom(560, 840, 64, 48);
+    const base::Rect coverage(136, 36, 928, 628);
+    const base::Rect textureBounds(200, 100, 800, 500);
+
+    const auto boundsOf = [](const std::vector<render::Renderer::MeshVertex> &verts) {
+        double minX = verts[0].position.x(), maxX = minX;
+        double minY = verts[0].position.y(), maxY = minY;
+        for (const auto &v : verts) {
+            minX = std::min(minX, v.position.x());
+            maxX = std::max(maxX, v.position.x());
+            minY = std::min(minY, v.position.y());
+            maxY = std::max(maxY, v.position.y());
+        }
+        return base::RectF::fromEdges(minX, minY, maxX, maxY);
+    };
+
+    const auto startVerts = Animation::buildGenieMesh(windowRect, dockBottom, coverage,
+                                                      textureBounds, 0.0,
+                                                      Animation::MinimizeEdge::Bottom);
+    ASSERT_FALSE(startVerts.empty());
+    const auto &indices = Animation::genieMeshIndices();
+    ASSERT_FALSE(indices.empty());
+    EXPECT_EQ(indices.size() % 3, 0u);
+    for (uint16_t index : indices)
+        ASSERT_LT(index, startVerts.size());
+    const base::RectF startBounds = boundsOf(startVerts);
+    EXPECT_NEAR(startBounds.left(), windowRect.left(), 0.5);
+    EXPECT_NEAR(startBounds.right(), windowRect.right(), 0.5);
+    EXPECT_NEAR(startBounds.top(), windowRect.top(), 0.5);
+    EXPECT_NEAR(startBounds.bottom(), windowRect.bottom(), 0.5);
+
+    const auto endVerts = Animation::buildGenieMesh(windowRect, dockBottom, coverage,
+                                                    textureBounds, 1.0,
+                                                    Animation::MinimizeEdge::Bottom);
+    ASSERT_FALSE(endVerts.empty());
+    const base::RectF endBounds = boundsOf(endVerts);
+    EXPECT_NEAR(endBounds.left(), dockBottom.left(), 0.5);
+    EXPECT_NEAR(endBounds.right(), dockBottom.right(), 0.5);
+    EXPECT_NEAR(endBounds.top(), dockBottom.top(), 0.5);
+    EXPECT_NEAR(endBounds.bottom(), dockBottom.bottom(), 0.5);
+
+    const auto widthAtY = [](const std::vector<render::Renderer::MeshVertex> &verts, double y) {
+        double minX = 1e9, maxX = -1e9;
+        for (const auto &v : verts) {
+            if (std::abs(v.position.y() - y) < 1.0) {
+                minX = std::min(minX, v.position.x());
+                maxX = std::max(maxX, v.position.x());
+            }
+        }
+        return maxX - minX;
+    };
+
+    // Phase 1 (p = 0.22): side walls bend into the funnel and the window glides toward the Dock
+    // without actively stretching taller than its true height.
+    const auto phase1Verts = Animation::buildGenieMesh(windowRect, dockBottom, coverage,
+                                                       textureBounds, 0.22,
+                                                       Animation::MinimizeEdge::Bottom);
+    ASSERT_FALSE(phase1Verts.empty());
+    const base::RectF phase1Bounds = boundsOf(phase1Verts);
+    EXPECT_LE(phase1Bounds.height(), windowRect.height() + 0.5);
+    EXPECT_GT(phase1Bounds.bottom(), windowRect.bottom());
+    EXPECT_GT(widthAtY(phase1Verts, phase1Bounds.top()),
+              widthAtY(phase1Verts, phase1Bounds.bottom()) + 80.0);
+
+    // Phase 2 (p = 0.62): near edge is anchored cleanly at the Dock bottom while the upper body
+    // continues pouring in.
+    const auto midVerts = Animation::buildGenieMesh(windowRect, dockBottom, coverage,
+                                                    textureBounds, 0.62,
+                                                    Animation::MinimizeEdge::Bottom);
+    ASSERT_FALSE(midVerts.empty());
+    const base::RectF midBounds = boundsOf(midVerts);
+    EXPECT_GT(midBounds.top(), windowRect.top() + 100.0);
+    EXPECT_NEAR(midBounds.bottom(), dockBottom.bottom(), 0.5);
+    EXPECT_GT(widthAtY(midVerts, midBounds.top()),
+              widthAtY(midVerts, midBounds.bottom()) * 1.5);
+    EXPECT_NEAR(widthAtY(midVerts, midBounds.bottom()), dockBottom.width(), 1.0);
+
+    // Minimize edges advance monotonically into the Dock (zero bounce or elongation); Restore
+    // height grows strictly monotonically without over-stretch and unfolds calmly at the tail.
+    double prevMinTop = windowRect.top() - 1.0;
+    double prevMinBottom = windowRect.bottom() - 1.0;
+    double prevRestoreHeight = 0.0;
+    for (int i = 0; i <= 20; ++i) {
+        const double t = double(i) / 20.0;
+        const base::RectF minB = boundsOf(Animation::buildGenieMesh(
+                windowRect, dockBottom, coverage, textureBounds, t,
+                Animation::MinimizeEdge::Bottom, false));
+        EXPECT_GE(minB.top() + 1e-4, prevMinTop);
+        EXPECT_GE(minB.bottom() + 1e-4, prevMinBottom);
+        EXPECT_LE(minB.height(), windowRect.height() + 0.5);
+        prevMinTop = minB.top();
+        prevMinBottom = minB.bottom();
+
+        const base::RectF resB = boundsOf(Animation::buildGenieMesh(
+                windowRect, dockBottom, coverage, textureBounds, 1.0 - t,
+                Animation::MinimizeEdge::Bottom, true));
+        EXPECT_GE(resB.height() + 1e-4, prevRestoreHeight);
+        EXPECT_LE(resB.height(), windowRect.height() + 0.5);
+        prevRestoreHeight = resB.height();
+    }
+
+    // Magnified Dock slot widens the Genie funnel neck correspondingly.
+    const base::RectF magnifiedDock(530, 796, 124, 92);
+    const auto magVerts = Animation::buildGenieMesh(windowRect, magnifiedDock, coverage,
+                                                    textureBounds, 0.65,
+                                                    Animation::MinimizeEdge::Bottom, false);
+    const base::RectF magBounds = boundsOf(magVerts);
+    EXPECT_NEAR(widthAtY(magVerts, magBounds.bottom()), magnifiedDock.width(), 1.0);
+
+    // Early restore (r = 0.16, genieProgress = 0.84): top edge pulls out of the Dock while the
+    // bottom edge stays anchored cleanly at dockBottom.bottom() with zero downward dip.
+    const auto earlyRestore = Animation::buildGenieMesh(windowRect, dockBottom, coverage,
+                                                        textureBounds, 0.84,
+                                                        Animation::MinimizeEdge::Bottom, true);
+    const base::RectF earlyBounds = boundsOf(earlyRestore);
+    EXPECT_LT(earlyBounds.top(), dockBottom.top() - 40.0);
+    EXPECT_NEAR(earlyBounds.bottom(), dockBottom.bottom(), 0.5);
+
+    // Late restore (r = 0.75, genieProgress = 0.25): already settled vertically while still
+    // smoothly unfolding the curved bottom side walls.
+    const auto lateRestore = Animation::buildGenieMesh(windowRect, dockBottom, coverage,
+                                                       textureBounds, 0.25,
+                                                       Animation::MinimizeEdge::Bottom, true);
+    const base::RectF lateBounds = boundsOf(lateRestore);
+    EXPECT_NEAR(lateBounds.top(), windowRect.top(), 0.5);
+    EXPECT_NEAR(lateBounds.bottom(), windowRect.bottom(), 0.5);
+    EXPECT_LT(widthAtY(lateRestore, lateBounds.bottom()), windowRect.width() - 50.0);
+
+    // Wide / maximized window entering a narrow Dock icon pinches strictly to icon width
+    // by the time the near edge crosses into the Dock, with zero bottom overshoot.
+    const base::RectF wideWindow(0, 32, 1920, 980);
+    const base::RectF narrowIcon(934, 1030, 52, 27);
+    const base::Rect wideBounds(0, 32, 1920, 980);
+    for (int i = 1; i <= 20; ++i) {
+        const double t = double(i) / 20.0;
+        const auto verts = Animation::buildGenieMesh(wideWindow, narrowIcon, wideBounds, wideBounds,
+                                                     t, Animation::MinimizeEdge::Bottom, false);
+        const base::RectF b = boundsOf(verts);
+        EXPECT_LE(b.bottom(), narrowIcon.bottom() + 0.5);
+        if (b.bottom() >= narrowIcon.top())
+            EXPECT_NEAR(widthAtY(verts, b.bottom()), narrowIcon.width(), 1.0);
+    }
+
+    // Left and right dock edges also land cleanly on their target slots.
+    const base::RectF dockLeft(12, 400, 48, 64);
+    const auto leftEnd = boundsOf(Animation::buildGenieMesh(windowRect, dockLeft, coverage,
+                                                            textureBounds, 1.0,
+                                                            Animation::MinimizeEdge::Left));
+    EXPECT_NEAR(leftEnd.left(), dockLeft.left(), 0.5);
+    EXPECT_NEAR(leftEnd.right(), dockLeft.right(), 0.5);
+    EXPECT_NEAR(leftEnd.top(), dockLeft.top(), 0.5);
+    EXPECT_NEAR(leftEnd.bottom(), dockLeft.bottom(), 0.5);
+
+    const base::RectF dockRight(1380, 400, 48, 64);
+    const auto rightEnd = boundsOf(Animation::buildGenieMesh(windowRect, dockRight, coverage,
+                                                             textureBounds, 1.0,
+                                                             Animation::MinimizeEdge::Right));
+    EXPECT_NEAR(rightEnd.left(), dockRight.left(), 0.5);
+    EXPECT_NEAR(rightEnd.right(), dockRight.right(), 0.5);
+    EXPECT_NEAR(rightEnd.top(), dockRight.top(), 0.5);
+    EXPECT_NEAR(rightEnd.bottom(), dockRight.bottom(), 0.5);
+
+    // Windows overlapping or dragged past the Dock's outer edge preserve exact p = 0 and p = 1
+    // endpoints and never invert row ordering during minimize or restore.
+    const auto expectNoJumpOrInversion = [&](const base::RectF &win, const base::RectF &dock,
+                                             Animation::MinimizeEdge edge) {
+        const base::Rect winBounds(int(win.x()), int(win.y()), int(win.width()), int(win.height()));
+        for (bool restoring : {false, true}) {
+            const auto startVerts =
+                    Animation::buildGenieMesh(win, dock, winBounds, winBounds, 0.0, edge, restoring);
+            const base::RectF startB = boundsOf(startVerts);
+            EXPECT_NEAR(startB.left(), win.left(), 0.5);
+            EXPECT_NEAR(startB.right(), win.right(), 0.5);
+            EXPECT_NEAR(startB.top(), win.top(), 0.5);
+            EXPECT_NEAR(startB.bottom(), win.bottom(), 0.5);
+
+            const auto endVerts =
+                    Animation::buildGenieMesh(win, dock, winBounds, winBounds, 1.0, edge, restoring);
+            const base::RectF endB = boundsOf(endVerts);
+            EXPECT_NEAR(endB.left(), dock.left(), 0.5);
+            EXPECT_NEAR(endB.right(), dock.right(), 0.5);
+            EXPECT_NEAR(endB.top(), dock.top(), 0.5);
+            EXPECT_NEAR(endB.bottom(), dock.bottom(), 0.5);
+
+            for (int i = 0; i <= 20; ++i) {
+                const double t = double(i) / 20.0;
+                const auto verts =
+                        Animation::buildGenieMesh(win, dock, winBounds, winBounds, t, edge, restoring);
+                ASSERT_FALSE(verts.empty());
+                if (edge == Animation::MinimizeEdge::Bottom)
+                    EXPECT_GE(verts.back().position.y() + 1e-4, verts.front().position.y());
+                else
+                    EXPECT_GE(verts.back().position.x() + 1e-4, verts.front().position.x());
+            }
+        }
+    };
+    expectNoJumpOrInversion(base::RectF(100, 200, 600, 760), dockBottom,
+                            Animation::MinimizeEdge::Bottom);
+    expectNoJumpOrInversion(base::RectF(100, 920, 300, 120), dockBottom,
+                            Animation::MinimizeEdge::Bottom);
+    expectNoJumpOrInversion(base::RectF(-20, 200, 600, 500), dockLeft,
+                            Animation::MinimizeEdge::Left);
+    expectNoJumpOrInversion(base::RectF(900, 200, 600, 500), dockRight,
+                            Animation::MinimizeEdge::Right);
+}
+
+TEST(WindowAnimation, GenieUsesPartialRepaintBoundsCoveringCorridor)
+{
+    int64_t now = 0;
+    Animation node([&] { return now; });
+    const base::Rect windowRect(120, 140, 600, 420);
+    const base::Rect dockSlot(520, 900, 56, 42);
+    node.setGeometry(windowRect);
+    node.finish();
+    node.setMinimizeEffect(Animation::MinimizeEffect::Genie);
+    node.setMinimizeEdge(Animation::MinimizeEdge::Bottom);
+
+    node.start(Type::Minimize, windowRect, dockSlot);
+    EXPECT_FALSE(node.requiresFullRepaint());
+    const base::Rect minBounds = node.absolutePaintBounds();
+    EXPECT_EQ(minBounds.united(windowRect), minBounds) << minBounds;
+    EXPECT_EQ(minBounds.united(dockSlot), minBounds) << minBounds;
+
+    node.start(Type::Restore, dockSlot, windowRect);
+    EXPECT_FALSE(node.requiresFullRepaint());
+    const base::Rect restoreBounds = node.absolutePaintBounds();
+    EXPECT_EQ(restoreBounds.united(windowRect), restoreBounds) << restoreBounds;
+    EXPECT_EQ(restoreBounds.united(dockSlot), restoreBounds) << restoreBounds;
+}
