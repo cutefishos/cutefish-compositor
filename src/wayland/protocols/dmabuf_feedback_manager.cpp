@@ -287,6 +287,9 @@ DmaBufFeedbackManager::DmaBufFeedbackManager(compositor::Compositor* compositor,
     auto tranche = std::make_unique<DmaBufFeedbackTranche>(mainDevice, TrancheFlags::kNone,
                                                            m_formatsAndModifiers);
     m_defaultFeedback = std::make_unique<DmaBufFeedback>(mainDevice, std::move(tranche));
+    m_scanoutDevice = device->dmaBufScanoutDevice();
+    if (!m_scanoutDevice)
+        m_scanoutDevice = mainDevice;
 
     m_version = ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION;
 }
@@ -469,8 +472,8 @@ std::unique_ptr<DmaBufFeedbackTranche> DmaBufFeedbackManager::makeScanoutTranche
     if (scanout.empty())
         return nullptr;
 
-    return std::make_unique<DmaBufFeedbackTranche>(m_defaultFeedback->mainDeviceId(),
-                                                   TrancheFlags::kScanout, std::move(scanout));
+    return std::make_unique<DmaBufFeedbackTranche>(m_scanoutDevice, TrancheFlags::kScanout,
+                                                   std::move(scanout));
 }
 
 void DmaBufFeedbackManager::sendFeedback(const DmaBufFeedback* feedback,
