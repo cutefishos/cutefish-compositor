@@ -136,6 +136,8 @@ public:
 
     void setColoredWindowControls(bool colored);
     bool coloredWindowControls() const { return m_coloredWindowControls; }
+    bool windowControlsOnRight() const { return m_windowControlsOnRight; }
+    void setWindowControlsOnRight(bool right);
 
     // The Appearance service's AccentColor index; only notifies observers.
     void setAccentColor(int index);
@@ -167,6 +169,7 @@ private:
     int m_accentColor = 0;
     bool m_reduceTransparency = false;
     bool m_coloredWindowControls = false;
+    bool m_windowControlsOnRight = false;
     Look m_look;
     std::vector<ThemeObserver *> m_observers;
 
