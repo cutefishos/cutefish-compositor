@@ -18,12 +18,18 @@ uniform vec3 uLight;
 uniform vec3 uSpecular;
 uniform vec2 uAmbient;
 uniform float uSaturation;
+// 1 while the governor has cut the quality: one ray, no colour fringe.
+uniform float uLite;
 // Intensity, and one logical pixel in device pixels.
 uniform vec2 uRim;
 // Above a half the lit edge reflects what lies across the glass.
 uniform float uRimReflects;
 uniform vec4 uTint;
 uniform float uOpacity;
+// A list's edge fade, in the quad's pixels: the top line, the bottom line, the length,
+// the bottom corner radius; then the left and right lines of the bottom's shape.
+uniform vec4 uFade;
+uniform vec2 uFadeSides;
 // In device pixels; a client shape masks the quad.
 uniform vec4 uLens;
 uniform sampler2D uShape;
@@ -51,12 +57,15 @@ vec2 outwardAt(vec2 p, vec2 halfSize, float r) {
 
 // One forward sample cannot straddle the corner rounding; the slope is capped
 // since a superellipse edge is unboundedly steep.
-vec3 normalAt(vec2 p, vec2 halfSize, float r, float band) {
-    vec2 outward = outwardAt(p, halfSize, r);
+vec3 normalFrom(vec2 p, vec2 outward, vec2 halfSize, float r, float band) {
     float slope = height(roundRect(p + outward, halfSize, r), band)
                 - height(roundRect(p, halfSize, r), band);
     float limit = uDepth / max(band * 0.7, 1.0);
     return normalize(vec3(-outward * clamp(slope, -limit, limit), 1.0));
+}
+
+vec3 normalAt(vec2 p, vec2 halfSize, float r, float band) {
+    return normalFrom(p, outwardAt(p, halfSize, r), halfSize, r, band);
 }
 
 // A shape reaching past the lens continues its nearest edge.
@@ -89,7 +98,7 @@ vec3 refractedAt(vec2 p, vec2 offset, vec2 halfSize, float r, float band,
     vec2 duv = bend / uCoverage;
     vec2 sampleUv = uv + offset * texel;
     vec3 color;
-    if (uChroma <= 0.0) {
+    if (uChroma <= 0.0 || uLite > 0.5) {
         color = backdrop(clamp(sampleUv + duv, margin, uSampleLimit - margin));
     } else {
         color.r = backdrop(clamp(sampleUv + duv * (1.0 + uChroma), margin, uSampleLimit - margin)).r;
@@ -97,6 +106,54 @@ vec3 refractedAt(vec2 p, vec2 offset, vec2 halfSize, float r, float band,
         color.b = backdrop(clamp(sampleUv + duv * (1.0 - uChroma), margin, uSampleLimit - margin)).b;
     }
     return color;
+}
+
+// The backdrop as four rays that bend nowhere read it, over a footprint of `texel`.
+vec3 plainBackdrop(vec2 uv, vec2 texel, vec2 margin) {
+    return 0.25 * (
+        backdrop(clamp(uv + vec2(0.375, -0.125) * texel, margin, uSampleLimit - margin)) +
+        backdrop(clamp(uv + vec2(0.125, 0.375) * texel, margin, uSampleLimit - margin)) +
+        backdrop(clamp(uv + vec2(-0.375, 0.125) * texel, margin, uSampleLimit - margin)) +
+        backdrop(clamp(uv + vec2(-0.125, -0.375) * texel, margin, uSampleLimit - margin)));
+}
+
+// A list's edge fade at p, as the toolkit's EdgeFade. `fade` is the top line, the bottom
+// line, the length and the bottom corner radius; `sides` the left and right lines of the
+// shape the bottom follows: 0 on the top line and on the boundary of that shape (the
+// bottom line between its rounded corners, and the two quarter arcs), rising over the
+// length. The rise is the square of a straight ramp, which reads straight when the
+// layers it is drawn over fade together. No length, no fade.
+float fadeRamp(float t) {
+    t = clamp(t, 0.0, 1.0);
+    return t * t;
+}
+
+float edgeFade(vec2 p, vec4 fade, vec2 sides) {
+    if (fade.z <= 0.0)
+        return 1.0;
+    float top = fadeRamp((p.y - fade.x) / fade.z);
+    float inside = 0.0;
+    if (p.y < fade.y) {
+        float r = fade.w;
+        if (r <= 0.0) {
+            inside = fade.y - p.y;
+        } else {
+            float dx = max(max(sides.x + r - p.x, p.x - (sides.y - r)), 0.0);
+            inside = length(vec2(dx, fade.y - p.y));
+            vec2 cl = vec2(sides.x + r, fade.y - r);
+            vec2 cr = vec2(sides.y - r, fade.y - r);
+            if (p.x < cl.x) {
+                vec2 v = p - cl;
+                float da = v.y < 0.0 ? length(p - vec2(sides.x, cl.y)) : max(r - length(v), 0.0);
+                inside = min(inside, da);
+            } else if (p.x > cr.x) {
+                vec2 v = p - cr;
+                float da = v.y < 0.0 ? length(p - vec2(sides.y, cr.y)) : max(r - length(v), 0.0);
+                inside = min(inside, da);
+            }
+        }
+    }
+    return top * fadeRamp(inside / fade.z);
 }
 
 void shade() {
@@ -111,27 +168,67 @@ void shade() {
     vec2 uv = uSampleRect.xy + vTexCoord * uSampleRect.zw;
     // Bilinear filtering must not reach past what was captured.
     vec2 margin = 1.2 / uBackdropSize;
+    // Over the lip the offset changes so fast that neighbouring pixels read far
+    // apart in the backdrop, so widen the sampling footprint there.
+    vec2 texel = mix(0.75, 2.5, clamp(1.0 + sd / band, 0.0, 1.0)) / uCoverage;
+
+    // Past the bevel, the width of the rim and of the ambient shade, the surface is
+    // flat: its normal is straight up, the rays bend nowhere and the rim and the
+    // shade are gone, so the work that finds them out is left undone.
+    // Three quarters and half a logical pixel, never thinner than a device pixel.
+    float shadeWidth = max(0.5 * uRim.y, 1.0);
+    float litWidth = max(0.75 * uRim.y, 1.0);
+
+    // The surface's outward direction, found once for the light and the rim.
+    vec2 outward = vec2(0.0);
+    bool hasOutward = false;
+    // Above a half the lit edge reflects what lies across the glass. Such an edge
+    // is lit along the top and bottom alike, falling off fast towards the sides,
+    // and its line moves onto the edge where it is lit most; where the line
+    // starts is known before the flat is told apart, since it sets the rim's reach.
+    bool reflects = uRimReflects > 0.5;
+    float lit = 0.0;
+    float litStart = shadeWidth;
+    if (uRim.x > 0.0 && reflects) {
+        outward = outwardAt(insideLens(p, halfSize, r), halfSize, r);
+        hasOutward = true;
+        float facing = outward.y * outward.y;
+        lit = facing * facing;
+        litStart = shadeWidth * (1.0 - lit);
+    }
+    // The rim's glow is cut where it is under a hundredth of a level.
+    float rimReach = uRim.x > 0.0 ? litStart + litWidth + 14.0 * uRim.y + 1.0 : 0.0;
+    float shadeReach = uAmbient.x > 0.0 ? max(uAmbient.y, 0.001) : 0.0;
+    bool flatSurface = -sd > max(band + 1.5, max(shadeReach, rimReach));
+
     vec3 refracted;
     if (abs(uDisplacement) < 0.0001) {
         if (uBackdropSize.x < uCoverage.x * 0.99 || uBackdropSize.y < uCoverage.y * 0.99) {
             refracted = backdrop(clamp(uv, margin, uSampleLimit - margin));
         } else {
-            vec2 texel = mix(0.75, 2.5, clamp(1.0 + sd / band, 0.0, 1.0)) / uCoverage;
-            refracted = 0.25 * (
-                backdrop(clamp(uv + vec2(0.375, -0.125) * texel, margin, uSampleLimit - margin)) +
-                backdrop(clamp(uv + vec2(0.125, 0.375) * texel, margin, uSampleLimit - margin)) +
-                backdrop(clamp(uv + vec2(-0.375, 0.125) * texel, margin, uSampleLimit - margin)) +
-                backdrop(clamp(uv + vec2(-0.125, -0.375) * texel, margin, uSampleLimit - margin)));
+            refracted = plainBackdrop(uv, texel, margin);
         }
+    } else if (flatSurface) {
+        refracted = plainBackdrop(uv, texel, margin);
+    } else if (uLite > 0.5) {
+        refracted = refractedAt(p, vec2(0.0), halfSize, r, band, uv, texel, margin);
     } else {
-        // Over the lip the offset changes so fast that neighbouring pixels read far
-        // apart in the backdrop, so widen the sampling footprint there.
-        vec2 texel = mix(0.75, 2.5, clamp(1.0 + sd / band, 0.0, 1.0)) / uCoverage;
         refracted = 0.25 * (
             refractedAt(p, vec2(0.375, -0.125), halfSize, r, band, uv, texel, margin) +
             refractedAt(p, vec2(0.125, 0.375), halfSize, r, band, uv, texel, margin) +
             refractedAt(p, vec2(-0.375, 0.125), halfSize, r, band, uv, texel, margin) +
             refractedAt(p, vec2(-0.125, -0.375), halfSize, r, band, uv, texel, margin));
+    }
+
+    // The surface's normal; straight up on the flat.
+    vec3 normal = vec3(0.0, 0.0, 1.0);
+    if (!flatSurface && (uSpecular.x > 0.0 || uSpecular.z > 0.0 || uRim.x > 0.0)) {
+        vec2 onLens = insideLens(p, halfSize, r);
+        if (!hasOutward) {
+            outward = outwardAt(onLens, halfSize, r);
+            hasOutward = true;
+        }
+        normal = normalFrom(onLens, outward, halfSize, r, band);
     }
 
     float luma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
@@ -143,7 +240,6 @@ void shade() {
     }
 
     if (uSpecular.x > 0.0 || uSpecular.z > 0.0) {
-        vec3 normal = normalAt(insideLens(p, halfSize, r), halfSize, r, band);
         vec3 reflected = reflect(-uLight, normal);
         float specular = pow(max(reflected.z, 0.0), max(uSpecular.y, 1.0)) * uSpecular.x;
         float sheen = pow(max(dot(normal, uLight), 0.0), 1.65) * uSpecular.z;
@@ -157,20 +253,12 @@ void shade() {
             color /= peak;
     }
 
-    if (uRim.x > 0.0) {
-        vec2 outward = outwardAt(insideLens(p, halfSize, r), halfSize, r);
-        bool reflects = uRimReflects > 0.5;
-        // Surface-local y grows downwards, so the top faces -y. A reflecting
-        // edge is lit along the top and bottom alike, falling off fast towards
-        // the sides.
-        float facing = outward.y * outward.y;
-        float lit = reflects ? facing * facing : abs(outward.y) * mix(1.0, 0.35, 0.5 + 0.5 * outward.y);
+    if (uRim.x > 0.0 && !flatSurface) {
+        // Surface-local y grows downwards, so the top faces -y; a reflecting edge
+        // was lit above, before the flat was told apart.
+        if (!reflects)
+            lit = abs(outward.y) * mix(1.0, 0.35, 0.5 + 0.5 * outward.y);
         float inset = -sd;
-        // Three quarters and half a logical pixel, never thinner than a device
-        // pixel; a reflecting line moves onto the edge where it is lit most.
-        float litWidth = max(0.75 * uRim.y, 1.0);
-        float shadeWidth = max(0.5 * uRim.y, 1.0);
-        float litStart = reflects ? shadeWidth * (1.0 - lit) : shadeWidth;
         float hairline = clamp(min(inset + 0.5, litStart + litWidth) - max(inset - 0.5, litStart), 0.0, 1.0);
         float glow = exp(-max(inset - litStart - litWidth, 0.0) / (1.7 * uRim.y))
                    * clamp(inset + 0.5 - litStart, 0.0, 1.0);
@@ -201,11 +289,14 @@ void shade() {
         }
         float shade = (0.3 + 0.7 * outward.x * outward.x) * (1.0 - smoothstep(shadeWidth - 0.5, shadeWidth + 0.5, inset));
         color = mix(color, color * (1.0 - 0.1 * uRim.x) - 0.05 * uRim.x, shade);
-        color = clamp(color, 0.0, 1.0);
     }
+    // The rim's last step, which the flat surface keeps.
+    if (uRim.x > 0.0)
+        color = clamp(color, 0.0, 1.0);
 
     // The clip's coverage masks the result, so the lens does not antialias its
     // own curved silhouette.
     float mask = uHasShape > 0.5 ? texture2D(uShape, vTexCoord).a : 1.0;
+    mask *= edgeFade(vTexCoord * uSize, uFade, uFadeSides);
     gl_FragColor = vec4(max(color, vec3(0.0)), 1.0) * (mask * uOpacity);
 }

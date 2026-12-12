@@ -254,7 +254,8 @@ TEST_F(NotificationViewTest, ABannerShowsTopRightOnGlassAndTimesOut)
     EXPECT_TRUE(surface->glass().enabled);
     EXPECT_EQ(20, surface->backgroundBlurRadius());
     EXPECT_EQ(base::Rect(0, 0, 360, window->bounds().height()), surface->backgroundBlurRect());
-    EXPECT_NEAR(0.6, surface->glass().tintAlpha, 1.0 / 256);
+    // The notification area is more opaque than the other panels (light .74).
+    EXPECT_NEAR(0.74, surface->glass().tintAlpha, 1.0 / 256);
 
     EXPECT_EQ(std::chrono::milliseconds(7000), banner->timeout());
     EXPECT_TRUE(banner->isTimerRunning());
@@ -410,7 +411,8 @@ TEST_F(NotificationViewTest, TheCentreOpensUnderTheBarAndTakesTheBanners)
     centre().open(menuBar.get(), base::Point(1440 - 120, kMenuBar));
     frames();
     ASSERT_TRUE(centre().isOpen());
-    EXPECT_EQ(base::Rect(1440 - 8 - 360 - 36, kMenuBar, 404, 960 - kMenuBar - kDock), centre().geometry());
+    // The cards keep 22 from the edge: 6 to the panel's, 16 inside it.
+    EXPECT_EQ(base::Rect(1440 - 22 - 360 - 36, kMenuBar, 418, 960 - kMenuBar - kDock), centre().geometry());
     shell::ShellWindow *window = centre().shellWindow();
     ASSERT_NE(nullptr, window);
     ASSERT_NE(nullptr, window->wmWindow());
@@ -485,6 +487,20 @@ TEST_F(NotificationViewTest, TheCentreStacksEachApplicationAndFansItOut)
     EXPECT_EQ(4, centre().liveCount());
     EXPECT_TRUE(centre().clearButton()->isVisible());
 
+    // The cards stacked behind a lead card are solid and painted by its row,
+    // not glass under it, which would show as a dark band through the card;
+    // and the list's glass fades out with its cards at both edges.
+    int faded = 0;
+    for (const render::BackdropItem &item : centre().shellWindow()->surface()->backgroundBlurItems()) {
+        EXPECT_NE(48, int(item.rect.height()));
+        if (item.fadeLength <= 0)
+            continue;
+        ++faded;
+        EXPECT_DOUBLE_EQ(NotificationCentre::kEdgeFade, item.fadeLength);
+        EXPECT_LT(item.fadeTop, item.fadeBottom);
+    }
+    EXPECT_GT(faded, 0);
+
     const base::Point origin = centre().geometry().topLeft();
     // A press on the peek strips under the stack keeps the centre open.
     const ui::PointF strip = rows[0]->card()->mapToWindow({180, card + 4});
@@ -500,10 +516,10 @@ TEST_F(NotificationViewTest, TheCentreStacksEachApplicationAndFansItOut)
     EXPECT_TRUE(header->isShown());
     EXPECT_FALSE(rows[0]->isStacked());
     EXPECT_TRUE(rows[1]->isShown());
-    // List top pad (12) + group header (28 + 8).
-    EXPECT_DOUBLE_EQ(48, rows[0]->targetY());
+    // List top pad (the edge fade, 16) + group header (28 + 8).
+    EXPECT_DOUBLE_EQ(52, rows[0]->targetY());
     frames(450);
-    EXPECT_DOUBLE_EQ(48, rows[0]->geometry().y);
+    EXPECT_DOUBLE_EQ(52, rows[0]->geometry().y);
     EXPECT_DOUBLE_EQ(1, rows[1]->contentOpacity());
 
     click(centreOf(header->showLessButton(), origin).x(), centreOf(header->showLessButton(), origin).y());

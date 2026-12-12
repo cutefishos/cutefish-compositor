@@ -12,6 +12,7 @@
 #include "base/dbus.h"
 #include "base/i18n.h"
 #include "core/main_loop.h"
+#include "decoration/window_visual_style.h"
 #include "input/drag.h"
 #include "input/seat.h"
 #include "render/renderer.h"
@@ -46,9 +47,6 @@ constexpr double kPace[] = {0.000, 0.048, 0.116, 0.174, 0.249, 0.314, 0.361,
                             0.398, 0.435, 0.469, 0.500, 0.587, 0.630, 0.666,
                             0.701, 0.739, 0.781, 0.827, 0.879, 0.931, 1.000};
 
-constexpr double kOpaqueLightShade = 1.06;
-constexpr double kOpaqueBlurSigma = 30;
-constexpr double kOpaqueTintAlpha = 0.7;
 
 double glassAmount(double tint)
 {
@@ -159,6 +157,10 @@ protected:
         if (m_dock->m_glassDark != ui::Theme::current().darkMode
             || m_dock->m_glassOpaque != render::opaqueBackdrop().has_value())
             m_dock->updateGlass();
+        if (m_edgeDrawn != (render::glassDisabled() || render::opaqueBackdrop().has_value())) {
+            m_edgeDrawn = !m_edgeDrawn;
+            requestPaint();
+        }
     }
 
     void paint(ui::Painter &painter) override
@@ -176,6 +178,78 @@ protected:
         };
         draw(m_dock->divider(), 0.8);
         draw(m_dock->trailingDivider(), m_dock->m_trailingOpacity);
+        // Without the glass rim the dock's edge is drawn here, beneath the
+        // icons, which a window outline above them would cross as they grow.
+        // It is the window outline: the visual style's dock rings around the
+        // panel the icons draw (drawnPanelRect, which magnification
+        // stretches), square at the screen edge the dock is docked to, whose
+        // rings run past the screen and are clipped away.
+        if (render::glassDisabled() || render::opaqueBackdrop()) {
+            const base::Rect edge = m_dock->drawnPanelRect();
+            if (!edge.isEmpty()) {
+                const DockSettings &settings = m_dock->dock().settings();
+                const decoration::WindowVisualStyle style(ui::Theme::current().darkMode);
+                const double radius = m_dock->cornerRadius();
+                const double stroke = style.outlineWidthPx;
+                ui::CornerRadii radii{radius, radius, radius, radius};
+                // The docked side's rings leave the screen, so its edge stays
+                // square and bare.
+                double clearEdge = 0;
+                if (settings.style() == DockSettings::Docked) {
+                    switch (settings.direction()) {
+                    case DockSettings::Left:
+                        radii.topLeft = radii.bottomLeft = 0;
+                        clearEdge = stroke;
+                        break;
+                    case DockSettings::Right:
+                        radii.topRight = radii.bottomRight = 0;
+                        clearEdge = stroke;
+                        break;
+                    case DockSettings::Bottom:
+                        radii.bottomLeft = radii.bottomRight = 0;
+                        clearEdge = stroke;
+                        break;
+                    }
+                }
+                const auto uiColor = [](const render::Color &color) {
+                    return ui::Color{uint8_t(std::lround(color.r * 255)),
+                                     uint8_t(std::lround(color.g * 255)),
+                                     uint8_t(std::lround(color.b * 255)),
+                                     uint8_t(std::lround(color.a * 255))};
+                };
+                const auto grown = [stroke](const ui::CornerRadii &corners) {
+                    return ui::CornerRadii{corners.topLeft > 0 ? corners.topLeft + stroke : 0,
+                                           corners.topRight > 0 ? corners.topRight + stroke : 0,
+                                           corners.bottomRight > 0 ? corners.bottomRight + stroke : 0,
+                                           corners.bottomLeft > 0 ? corners.bottomLeft + stroke : 0};
+                };
+                // The outline ring hugs the panel from outside, the highlight
+                // from inside, the way a window's border is drawn.
+                const ui::RectF panelRect{double(edge.x()), double(edge.y()), double(edge.width()),
+                                          double(edge.height())};
+                ui::RectF outerRect{panelRect.x - stroke, panelRect.y - stroke, panelRect.width + 2 * stroke,
+                                    panelRect.height + 2 * stroke};
+                ui::RectF innerRect = panelRect;
+                switch (settings.direction()) {
+                case DockSettings::Left:
+                    outerRect.x -= clearEdge;
+                    outerRect.width += clearEdge;
+                    innerRect.x -= clearEdge;
+                    innerRect.width += clearEdge;
+                    break;
+                case DockSettings::Right:
+                    outerRect.width += clearEdge;
+                    innerRect.width += clearEdge;
+                    break;
+                case DockSettings::Bottom:
+                    outerRect.height += clearEdge;
+                    innerRect.height += clearEdge;
+                    break;
+                }
+                painter.strokeCornerRadiiRect(outerRect, grown(radii), uiColor(style.dockOutline), stroke);
+                painter.strokeCornerRadiiRect(innerRect, radii, uiColor(style.dockHighlight), stroke);
+            }
+        }
     }
 
     bool canDrop(const ui::DropOffer &) const override { return true; }
@@ -196,6 +270,7 @@ protected:
 
 private:
     DockWindow *m_dock;
+    bool m_edgeDrawn = false;
 };
 
 void DockWindow::callLaunchpad(base::dbus::Connection *bus, const char *method)
@@ -510,20 +585,21 @@ render::GlassParams DockWindow::glass() const
     const auto component = [](double v) {
         return glassFixed(std::round(std::clamp(v, 0.0, 1.0) * 65535.0) / 65535.0);
     };
+    // Under Reduce Transparency the dock is a solid of the window background,
+    // a shade below it in a light theme, which alone reads too bright on the
+    // desktop. The glass rim stays, drawn beneath the icons.
     if (render::opaqueBackdrop()) {
         const ui::Color background = ui::Theme::current().background;
-        const double shade = dark ? 1.0 : kOpaqueLightShade;
+        const double shade = dark ? 1.0 : 1.06;
         render::GlassParams glass = fishuiGlass();
-        glass.ignoresOpaqueBackdrop = true;
-        glass.blurSigma = glassFixed(kOpaqueBlurSigma);
         glass.displacement = 0;
         glass.chroma = 0;
         glass.saturation = 1;
-        glass.rim = glassFixed(1.0);
+        glass.rim = 0;
         glass.tintRed = component(background.r / 255.0 / shade);
         glass.tintGreen = component(background.g / 255.0 / shade);
         glass.tintBlue = component(background.b / 255.0 / shade);
-        glass.tintAlpha = component(kOpaqueTintAlpha);
+        glass.tintAlpha = component(1.0);
         return glass;
     }
     const double amount = glassAmount(m_dock->settings().glassTint());

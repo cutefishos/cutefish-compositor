@@ -339,6 +339,10 @@ public:
     base::Signal<> popupGrabsChanged;
     // The reach into the window, then the slide duration in milliseconds.
     base::Signal<Window *, int, int> fullscreenRevealChanged;
+    // A fullscreen window is on the top bar's output, active or not: the bar
+    // is solid over it however it came to be on show (revealed over it, or
+    // left in place by an alt-tab to a window in front of it).
+    base::Signal<bool> menuBarSolidChanged;
 
 private:
     bool hasApplicationWindow(int64_t process) const;

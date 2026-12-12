@@ -4,6 +4,7 @@
 
 #include "decoration/decoration_theme.h"
 
+#include "render/effect_level.h"
 #include "render/renderer.h"
 #include "render/rounded_shape.h"
 
@@ -86,7 +87,30 @@ void Theme::setLook(const Look &look)
 
 void Theme::applyOpaqueBackdrop()
 {
-    render::setOpaqueBackdrop(m_reduceTransparency ? std::optional(palette().opaqueBackdrop) : std::nullopt);
+    render::setOpaqueBackdrop(m_reduceTransparency
+                                      ? std::optional(palette().opaqueBackdrop)
+                                      : std::nullopt);
+    // The frost follows the light or dark palette, so a change of either
+    // re-applies it.
+    render::setGlassDisabled(m_disableGlass, palette().opaqueBackdrop);
+}
+
+void Theme::setDisableGlass(bool disabled)
+{
+    if (disabled == m_disableGlass)
+        return;
+    m_disableGlass = disabled;
+    applyOpaqueBackdrop();
+    notifyObservers();
+}
+
+void Theme::setEffectLevel(int level)
+{
+    if (level == m_effectLevel)
+        return;
+    m_effectLevel = level;
+    render::effectLevel() = render::effectLevelFromNumber(level);
+    notifyObservers();
 }
 
 void Theme::setCaptionPointSize(double points)

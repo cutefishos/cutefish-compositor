@@ -546,6 +546,13 @@ void CaptureToolbar::buildMenu()
 
     if (video) {
         menu.addSeparator();
+        header(tr("Framerate"));
+        for (const int fps : {0, 15, 30, 60}) {
+            choice(fps == 0 ? std::string(trc("framerate", "Automatic")) : std::to_string(fps) + " fps",
+                   settings.framerate() == fps, [&settings, fps] { settings.setFramerate(fps); });
+        }
+
+        menu.addSeparator();
         header(tr("Microphone"));
         choice(trc("microphone", "None"), settings.microphone().empty(), [&settings] { settings.setMicrophone({}); });
         if (!m_sources)
@@ -563,6 +570,10 @@ void CaptureToolbar::buildMenu()
 
     menu.addSeparator();
     header(tr("Options"));
+    if (video)
+        choice(tr("Record System Audio"), settings.systemAudio(), [&settings] {
+            settings.setSystemAudio(!settings.systemAudio());
+        });
     choice(tr("Show Mouse Pointer"), video ? settings.recordPointer() : settings.showPointer(), [&settings, video] {
         if (video)
             settings.setRecordPointer(!settings.recordPointer());
@@ -753,8 +764,7 @@ void CaptureTooltip::apply()
         return;
     // Transparent for input: drags on the overlay go on under it.
     popup->setInputRegion(base::Region());
-    const render::GlassParams glass = theme.darkMode ? popupGlass(0.17, 0.17, 0.19, 0.6)
-                                                     : popupGlass(1, 1, 1, 0.6);
+    const render::GlassParams glass = menubarGlass(theme.darkMode);
     const base::Rect region(int(std::floor(body.x)), int(std::floor(body.y)), int(std::ceil(body.width)),
                             int(std::ceil(body.height)));
     const double radius = std::min(bubble.radius, std::min(body.width, body.height) / 2);

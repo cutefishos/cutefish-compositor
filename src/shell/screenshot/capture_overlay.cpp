@@ -806,7 +806,7 @@ void CaptureOverlay::updateGlass()
     const base::Rect region(left, top, int(std::lround(rect.x + rect.width)) - left,
                             int(std::lround(rect.y + rect.height)) - top);
     m_window->setBackgroundBlur(region, int(std::lround(m_view->toolbar()->radius())),
-                                dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6));
+                                menubarGlass(dark));
 }
 
 void CaptureOverlay::updateCursor()

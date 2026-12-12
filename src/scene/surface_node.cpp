@@ -176,9 +176,16 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
     if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
         return;
     if (!m_blurItems.empty()) {
-        renderer.drawBackgroundBlurItems(m_blurRect.translated(absoluteGeometry.topLeft()),
-                                         translated(m_blurItems, absoluteGeometry.topLeft()), absoluteGeometry,
-                                         m_glass, damageId());
+        std::vector<render::BackdropItem> items = m_blurItems;
+        const base::PointF origin(absoluteGeometry.topLeft());
+        for (render::BackdropItem &item : items) {
+            item.rect.translate(origin);
+            if (!item.clip.isEmpty())
+                item.clip.translate(origin);
+            item.shiftFade(origin.x(), origin.y());
+        }
+        renderer.drawBackgroundBlurItems(m_blurRect.translated(absoluteGeometry.topLeft()), items,
+                                         absoluteGeometry, m_glass, damageId());
         return;
     }
     renderer.drawBackgroundBlur(m_blurRect.translated(absoluteGeometry.topLeft()), m_blurRadius, absoluteGeometry,

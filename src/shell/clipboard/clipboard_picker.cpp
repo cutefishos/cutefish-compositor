@@ -85,8 +85,7 @@ void ClipboardPicker::applyGlass()
     if (int(dark) == m_glassDark)
         return;
     m_glassDark = dark;
-    const render::GlassParams glass = dark ? popupGlass(0.10, 0.10, 0.11, 0.75)
-                                           : popupGlass(0.90, 0.90, 0.92, 0.72);
+    const render::GlassParams glass = menubarGlass(dark, dark ? 0.75 : 0.72);
     m_window->setBackgroundBlur(base::Rect(0, 0, ClipboardPickerView::kWidth, ClipboardPickerView::kHeight),
                                 int(ClipboardPickerView::kCardRadius), glass);
 }

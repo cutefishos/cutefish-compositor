@@ -130,7 +130,7 @@ void ShellHost::blurChanged(ui::EmbeddedWindow *window)
     shellWindow->setBackgroundBlur(base::Rect(left, top, int(std::lround(rect.x + rect.width)) - left,
                                               int(std::lround(rect.y + rect.height)) - top),
                                    int(std::lround(window->blurRadius())),
-                                   dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6),
+                                   menubarGlass(dark),
                                    window->blurShape());
 }
 

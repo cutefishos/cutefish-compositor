@@ -126,6 +126,8 @@ private:
     // its own, or the Control Center's for a detail page.
     double rowRadius(bool detail) const;
     void showDetail(Panel panel);
+    void showMediaDetail();
+    // Escape: back from a detail page, else closed.
     void escape(Panel panel);
     double detailMaximumHeight() const;
     void fitToWorkArea(Panel panel);

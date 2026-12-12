@@ -25,6 +25,8 @@ class Menu;
 namespace cutefish::shell {
 
 class ClockItem;
+class ControlsHint;
+class WindowControlsStrip;
 class DeviceUsage;
 class VpnNotifier;
 class ShellWindow;
@@ -144,6 +146,12 @@ private:
     int m_clockWatch = 0;
     bool m_lightContents = false;
     ui::Color m_fill {0, 0, 0, 0};
+    // The bar is over a fullscreen window: solid.
+    bool m_overFullscreen = false;
+    // The three buttons of a fullscreen window behind the bar's left corner,
+    // and the reminder of them, given once.
+    WindowControlsStrip *m_controls = nullptr;
+    std::unique_ptr<ControlsHint> m_controlsHint;
     // In window coordinates; empty for none.
     ui::RectF m_blurPlate;
     std::vector<base::Subscription> m_subscriptions;

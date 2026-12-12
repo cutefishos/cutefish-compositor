@@ -51,6 +51,10 @@ public:
 
 private:
     base::Rect m_frameDamage;
+    // Rects, flipped and in EGL's order, for swapBuffersWithDamage: every
+    // region this buffer shows that the screen does not, not just this
+    // frame's. Empty when damage is unknown, then a plain swap presents.
+    std::vector<EGLint> m_swapDamage;
     bool m_damagePrepared = false;
     BufferDamageHistory m_damageHistory;
     OutputRenderContext m_damageContext;

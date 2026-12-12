@@ -761,3 +761,16 @@ msgstr "Ekranın, bir pencerenin veya seçili bir bölümün görüntüsünü al
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "ekran görüntüsü;ekran kaydı;yakala;kaydet;screenshot;"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgctxt "framerate"
+msgid "Automatic"
+msgstr "Otomatik"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Framerate"
+msgstr "Kare hızı"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Record System Audio"
+msgstr "Sistem sesini kaydet"

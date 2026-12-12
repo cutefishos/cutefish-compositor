@@ -411,7 +411,7 @@ void Osd::applyModuleGlass()
                                      presentBackdrop(backdrop, presence));
 }
 
-void Osd::applyGlass()
+void Osd::applyGlass(
 {
     if (m_separate) {
         applyModuleGlass();
@@ -423,7 +423,7 @@ void Osd::applyGlass()
     const bool dark = m_hung ? panel::controlCenterDark() : ui::Theme::current().darkMode;
     const render::GlassParams builtIn =
             m_hung ? panel::moduleGlass()
-                   : dark ? popupGlass(0.10, 0.10, 0.11, 0.75) : popupGlass(0.90, 0.90, 0.92, 0.72);
+                   : menubarGlass(dark, dark ? 0.75 : 0.72);
     render::GlassParams glass = componentGlass(ShellComponent::Osd, builtIn, dark);
     const double radius = m_hung ? std::min(componentRadius(ShellComponent::Osd, panel::moduleRadius()),
                                             size.height() / 2.0)

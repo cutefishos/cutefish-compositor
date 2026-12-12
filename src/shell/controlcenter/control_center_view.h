@@ -71,6 +71,9 @@ public:
     std::function<void()> onWirelessDetail;
     std::function<void()> onBluetoothDetail;
     std::function<void()> onSoundDetail;
+    // The media card: its expanded page.
+    std::function<void()> onMediaDetail;
+    // The layout's height may have changed.
     std::function<void()> onHeightChanged;
 
 protected:
@@ -123,7 +126,10 @@ public:
     // 0 at the tiles, 1 at the detail page.
     double progress() const { return m_progress; }
 
-    void showDetail(std::unique_ptr<StatusPanelView> page);
+    // `page` is shown at once at its height; its maximum height set.
+    // `vertical`: the page comes up from below and goes back down, rather than
+    // sliding in from the side.
+    void showDetail(std::unique_ptr<StatusPanelView> page, bool vertical = false);
     void showMain();
 
     double windowWidth() const;
@@ -187,6 +193,7 @@ private:
     double m_progress = 0;
     double m_from = 0;
     double m_target = 0;
+    bool m_vertical = false;
     double m_modulesX = 0;
     double m_pageX = 0;
 };

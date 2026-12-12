@@ -78,6 +78,10 @@ public:
     std::vector<BackdropSource> backdropSources(double scale, uint32_t transform) const;
     // The context must be current.
     void releaseResources();
+    // Scratch framebuffers for captures and offscreen images: one creation per
+    // pool slot, an attach per use.
+    unsigned int acquireFramebuffer();
+    void releaseFramebuffer(unsigned int name);
     ui::Bitmap capture(Renderer &renderer, const base::Size &size, const std::function<void()> &paint);
     ui::Bitmap renderToImage(Renderer &renderer, const base::Size &size, const std::function<void()> &paint);
     bool render(Renderer &renderer, std::unique_ptr<Texture> &texture, const base::Rect &bounds,
@@ -113,6 +117,7 @@ private:
     Texture *m_targetTexture = nullptr;
     std::vector<BackdropSource> m_sources;
     std::vector<unsigned int> m_framebuffers;
+    std::vector<unsigned int> m_scratchFramebuffers;
 };
 
 } // namespace cutefish::render

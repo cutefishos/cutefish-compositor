@@ -48,6 +48,8 @@ struct DockItem {
     bool running = false;
     size_t currentActive = 0;
     bool isActive = false;
+    // A window of it asks for the user while another has the focus.
+    bool attention = false;
     bool isPinned = false;
     bool fixed = false;
     bool uninstalled = false;
@@ -154,6 +156,7 @@ private:
     Applications &m_applications;
     ApplicationLauncher &m_launcher;
     RunningApplications *m_running;
+    bool wantsAttention(const DockItem &item) const;
     std::string m_pinsPath;
     std::vector<std::unique_ptr<DockItem>> m_items;
     bool m_loaded = false;

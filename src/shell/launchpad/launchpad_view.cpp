@@ -17,6 +17,7 @@
 #include "shell/launchpad/launchpad_folder_view.h"
 #include "shell/launchpad/launchpad_page_indicator.h"
 #include "shell/launchpad/launchpad_search_field.h"
+#include "render/renderer.h"
 #include "shell/launchpad/launchpad_wallpaper.h"
 #include "ui/application.h"
 #include "ui/drag.h"
@@ -362,6 +363,11 @@ void LaunchpadView::updateBackdrop()
     const ui::Color backdrop = m_wallpaper.backdropColor();
     for (const auto &[id, cell] : m_cells)
         cell->setBackdrop(backdrop);
+    m_search->setBackdrop(backdrop, LaunchpadWallpaper::flat() || render::glassDisabled());
+    // The same ink the search field takes: white on dark, black on light.
+    const ui::Color ink = m_search->ink();
+    m_indicator->setInk(ink);
+    m_notFound->setColor(ink);
 }
 
 void LaunchpadView::retranslate()

@@ -25,12 +25,6 @@ class Tween;
 bool inkIsDark(ui::Color surface);
 ui::Color inkOn(ui::Color surface, double alpha);
 ui::Color rgba(double red, double green, double blue, double alpha);
-// Soft drop shadow for floating glass surfaces.
-void paintFloatingGlassChrome(ui::Painter &painter, const ui::RectF &rect, double radius,
-                              ui::Corners corners, double shadowScale = 1.0);
-// Shadow padding needed around a floating glass surface for visualRect().
-ui::RectF floatingGlassVisualRect(const ui::RectF &rect, double shadowScale = 1.0);
-
 class ClearButton : public ui::View
 {
 public:

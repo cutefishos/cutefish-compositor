@@ -64,6 +64,7 @@ void DockWindow::rebuild()
             icon->setIcon(item.iconName.empty() ? "application-x-desktop" : item.iconName);
         icon->setToolTip(item.visibleName);
         icon->setRunning(item.running);
+        icon->setAttention(item.attention);
         icon->setCount(m_shell->badges().count(item.id));
         icons[item.id] = icon;
     }

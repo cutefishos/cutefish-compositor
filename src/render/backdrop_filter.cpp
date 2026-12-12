@@ -40,12 +40,20 @@ bool BackdropFilter::initialize(const char *fragmentOverride)
     m_blurProgram = std::move(blur);
     m_blurMaskProgram = std::move(mask);
     m_glassProgram = std::move(glass);
+    // The samplers all read unit 0 (uShape, where used, is bound to unit 1
+    // explicitly); written once here so a draw need not.
+    glUseProgram(m_blurProgram);
+    glUniform1i(m_blurProgram.uniform("uTexture"), 0);
+    glUseProgram(m_blurMaskProgram);
+    glUniform1i(m_blurMaskProgram.uniform("uTexture"), 0);
+    glUseProgram(m_glassProgram);
+    glUniform1i(m_glassProgram.uniform("uTexture"), 0);
     return true;
 }
 
 void BackdropFilter::resetTextures()
 {
-    m_opaque.reset();
+    m_opaque.clear();
     m_scratch.clear();
     m_masks.clear();
     m_kept.clear();
@@ -54,6 +62,7 @@ void BackdropFilter::resetTextures()
 
 void BackdropFilter::frameEnded()
 {
+    m_profile.frameEnded();
     ++m_frame;
     const auto stale = [this](const auto &entry) {
         return m_frame - entry.used > kUnusedFrames;
@@ -240,6 +249,8 @@ void BackdropFilter::applyGlassMaterial(const GlProgram &program, const GlassPar
     glUniform1f(uniform("uProfile"), std::max(glass.profile, 1.01f));
     glUniform1f(uniform("uDisplacement"), glass.displacement * scale);
     glUniform1f(uniform("uChroma"), std::clamp(glass.chroma, 0.0f, 1.0f));
+    // Frames running long: one ray and no colour fringe, as the halo is dropped.
+    glUniform1f(uniform("uLite"), effectsLite() ? 1.0f : 0.0f);
     // Surface-local y grows downwards; the z term places the light above the
     // glass.
     const float angle = float(glass.lightAngle * M_PI / 180.0);
@@ -417,11 +428,14 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                           const std::vector<BackdropItem> &items)
 {
     assert(!sources.empty());
+    GpuProfile::Run profile(m_profile);
     const BackdropSource &target = sources.back();
     const base::Rect lens = exactLens.toEnclosingRect();
     const bool shaped = !shape.isEmpty();
-    // A shaped glass draws over its whole outline, with the lens inside it.
-    const base::Rect bounds = glass.enabled && shaped
+    // A shaped surface draws over its whole outline, with the lens inside it:
+    // a bubble's arrow lies outside its body whether it is glass, frosted or
+    // flat.
+    const base::Rect bounds = shaped
             ? lens.united(ui::toBase(shape.boundingRect()).scaled(scale).toEnclosingRect())
             : lens;
     if (bounds.isEmpty() || !bounds.intersects(clip))
@@ -446,7 +460,19 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         captured = captured.expandedTo(
                 base::Size(int(std::ceil(exact.width())) + 1, int(std::ceil(exact.height())) + 1));
     }
-    const int halo = base::ceilToInt(backdropSupport(glass) * scale);
+    // What the glass reads beyond itself and no more: for glass the blur's reach and
+    // the lens's bend (backdropReach, as damage tracking has them), never past
+    // kBackdropBlurSupport; the shell's glass blurs at a sigma of a pixel or so and
+    // needs a dozen pixels, where the whole support is ninety on every side, five
+    // times the area to capture, reduce and blur for a menu bar. For the plain
+    // blur, three sigmas.
+    const float support = glass.enabled
+            ? std::min(float(kBackdropBlurSupport), float(backdropReach(glass, scale).shown))
+            : std::min(3 * glass.plainSigma, float(kBackdropBlurSupport));
+    const int halo = base::ceilToInt(support * scale);
+
+//------    const int halo = base::ceilToInt(backdropSupport(glass) * scale);
+  
     // Moved inside the output rather than cut by its edge, so its size and
     // scratch textures stay the same near the edge.
     base::Rect coverage(visibleBounds.topLeft() - base::Point(halo, halo),
@@ -456,7 +482,9 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     coverage.moveTop(std::clamp(coverage.top(), output.top(),
                                 std::max(output.top(), output.bottom() - coverage.height())));
     coverage = coverage.intersected(output);
-    const std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
+    std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
+    if (opaque && glass.opaqueOverride)
+        opaque = Color {glass.opaqueColor[0], glass.opaqueColor[1], glass.opaqueColor[2], 1};
     // Wide enough that the glass's sampling margin stays inside it.
     const base::Size reduced = opaque
             ? base::Size(kOpaqueSide, kOpaqueSide)
@@ -549,19 +577,28 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         ~RestoreClips() { slot = std::move(saved); }
     } restoreClips {clips, std::exchange(clips, {})};
 
-    std::unique_ptr<Texture> &result = opaque ? m_opaque : kept ? kept->result : textures->result;
-    if (opaque && (!m_opaque || m_opaqueColor != *opaque)) {
+    std::unique_ptr<Texture> *opaqueSlot = nullptr;
+    if (opaque) {
+        const auto known = std::find_if(m_opaque.begin(), m_opaque.end(),
+                                        [&](const auto &entry) { return entry.first == *opaque; });
+        if (known != m_opaque.end()) {
+            opaqueSlot = &known->second;
+        } else {
+            if (m_opaque.size() >= 8)
+                m_opaque.erase(m_opaque.begin());
         const uint8_t texel[4] = {uint8_t(std::lround(std::clamp(opaque->r, 0.0f, 1.0f) * 255)),
                                   uint8_t(std::lround(std::clamp(opaque->g, 0.0f, 1.0f) * 255)),
                                   uint8_t(std::lround(std::clamp(opaque->b, 0.0f, 1.0f) * 255)), 255};
         std::vector<uint8_t> pixels(size_t(kOpaqueSide) * kOpaqueSide * 4);
         for (size_t i = 0; i < pixels.size(); i += 4)
             std::copy(texel, texel + 4, pixels.begin() + i);
-        m_opaque = renderer.createTexture(reduced, pixels.data());
-        if (!m_opaque)
-            return;
-        m_opaqueColor = *opaque;
+            std::unique_ptr<Texture> made = renderer.createTexture(reduced, pixels.data());
+            if (!made)
+                return;
+            opaqueSlot = &m_opaque.emplace_back(*opaque, std::move(made)).second;
+        }
     }
+    std::unique_ptr<Texture> &result = opaque ? *opaqueSlot : kept ? kept->result : textures->result;
     // A redo reads the captured texels the kernel reaches past what it writes,
     // across and down, the horizontal pass covering the rows the vertical reads.
     const base::Rect sampledTexels = redoing
@@ -572,6 +609,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         && !captureBackdrop(renderer, *textures, sources, coverage, reduced, allocatedBounds,
                             sampledTexels))
         return;
+    profile.lap("capture");
 
     const auto drawQuad = [&](const GlProgram &program, Texture *input, const base::RectF &target,
                               bool inverted, const base::SizeF &share = {1, 1}) {
@@ -586,7 +624,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         const GLuint coord = GlProgram::kTexCoordAttribute;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture->name());
-        glUniform1i(program.uniform("uTexture"), 0);
+        // The sampler never leaves unit 0; written once at program setup.
         glVertexAttribPointer(position, 2, GL_FLOAT, GL_FALSE, 0, vertices);
         glVertexAttribPointer(coord, 2, GL_FLOAT, GL_FALSE, 0, inverted ? flipped : coordinates);
         glEnableVertexAttribArray(position);
@@ -594,7 +632,6 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(position);
         glDisableVertexAttribArray(coord);
-        glBindTexture(GL_TEXTURE_2D, 0);
     };
     // Outside a `repaint` in texels, a result of the same size keeps what it holds.
     const auto filter = [&](Texture *input, std::unique_ptr<Texture> &result, bool horizontal,
@@ -605,10 +642,10 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             const float scaledSigma = sigma
                     * (horizontal ? float(reduced.width()) / coverage.width()
                                   : float(reduced.height()) / coverage.height());
-            setGaussianKernel(m_blurProgram, scaledSigma,
-                              horizontal ? 1.0f / allocated.width() : 0,
-                              horizontal ? 0 : 1.0f / allocated.height());
-            setGaussianClamp(m_blurProgram, texels, allocated);
+            setGaussianKernelClamped(m_blurProgram, scaledSigma,
+                                     horizontal ? 1.0f / allocated.width() : 0,
+                                     horizontal ? 0 : 1.0f / allocated.height(),
+                                     texels, allocated);
             drawQuad(m_blurProgram, input, reducedBounds, true, used);
         });
     };
@@ -674,6 +711,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     }
     if (kept)
         kept->changed = base::Rect();
+    profile.lap("blur");
 
     Texture *frosted = nullptr;
     base::Size frostSize;
@@ -717,10 +755,16 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     if (!items.empty()) {
         const base::Rect targetRect(target.offset.toPoint(), target.oriented());
         const float auraSpread = float(glass.auraSpread * scale);
-        if (auraSpread > 0.0f && !opaque) {
+        // The halo is the first effect given up when frames run long: the governor's
+        // cap is below 1 only then, and the glass reads the same without it.
+        if (auraSpread > 0.0f && !opaque && !effectsLite()) {
             float auraRects[24 * 4];
             float auraParams[24 * 2];
+            float auraFades[24 * 4];
+            float auraSides[24 * 2];
             int auraCount = 0;
+            // Where any halo can reach: the pass draws no farther than that.
+            base::RectF haloArea;
             for (const BackdropItem &item : items) {
                 if (auraCount >= 24)
                     break;
@@ -731,14 +775,28 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                 const base::RectF visible = item.clip.isEmpty() ? item.rect : item.rect.intersected(item.clip);
                 if (visible.isEmpty())
                     continue;
+                // The halo is the whole item's, its corners rounded as the item's
+                // own are even where a list's edge fades it out, pixel by pixel in
+                // the shader. A clipped item that does not fade keeps what shows.
+                const bool fades = item.fadeTouches(auraSpread);
+                const base::RectF &shape = item.fadeLength > 0 ? item.rect : visible;
                 const double itemRadius =
-                        std::clamp(item.radius, 0.0, std::min(visible.width(), visible.height()) * 0.5);
-                auraRects[auraCount * 4] = float(visible.x() - bounds.x());
-                auraRects[auraCount * 4 + 1] = float(visible.y() - bounds.y());
-                auraRects[auraCount * 4 + 2] = float(visible.width());
-                auraRects[auraCount * 4 + 3] = float(visible.height());
+                        std::clamp(item.radius, 0.0, std::min(shape.width(), shape.height()) * 0.5);
+                auraRects[auraCount * 4] = float(shape.x() - bounds.x());
+                auraRects[auraCount * 4 + 1] = float(shape.y() - bounds.y());
+                auraRects[auraCount * 4 + 2] = float(shape.width());
+                auraRects[auraCount * 4 + 3] = float(shape.height());
                 auraParams[auraCount * 2] = float(itemRadius);
                 auraParams[auraCount * 2 + 1] = opacity;
+                auraFades[auraCount * 4] = fades ? float(item.fadeTop - bounds.y()) : 0.0f;
+                auraFades[auraCount * 4 + 1] = fades ? float(item.fadeBottom - bounds.y()) : 0.0f;
+                auraFades[auraCount * 4 + 2] = fades ? float(item.fadeLength) : 0.0f;
+                auraFades[auraCount * 4 + 3] = fades ? float(item.fadeCorner) : 0.0f;
+                auraSides[auraCount * 2] = fades ? float(item.fadeLeft - bounds.x()) : 0.0f;
+                auraSides[auraCount * 2 + 1] = fades ? float(item.fadeRight - bounds.x()) : 0.0f;
+                const base::RectF reach(shape.x() - auraSpread, shape.y() - auraSpread,
+                                        shape.width() + 2 * auraSpread, shape.height() + 2 * auraSpread);
+                haloArea = auraCount == 0 ? reach : haloArea.united(reach);
                 ++auraCount;
             }
             if (glass.auraJoined && auraCount > 1) {
@@ -759,9 +817,36 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                 auraRects[3] = bottom - top;
                 auraParams[0] = radius;
                 auraParams[1] = opacity;
+                // One aura over them all fades where any of them does: at the
+                // lines of the list's edges, which its items share.
+                bool anyFade = false;
+                for (int i = 0; i < auraCount; ++i) {
+                    if (auraFades[i * 4 + 2] <= 0.0f)
+                        continue;
+                    if (anyFade) {
+                        auraFades[0] = std::min(auraFades[0], auraFades[i * 4]);
+                        auraFades[1] = std::max(auraFades[1], auraFades[i * 4 + 1]);
+                        auraFades[2] = std::max(auraFades[2], auraFades[i * 4 + 2]);
+                        auraFades[3] = std::max(auraFades[3], auraFades[i * 4 + 3]);
+                        auraSides[0] = std::min(auraSides[0], auraSides[i * 2]);
+                        auraSides[1] = std::max(auraSides[1], auraSides[i * 2 + 1]);
+                    } else {
+                        anyFade = true;
+                        auraFades[0] = auraFades[i * 4];
+                        auraFades[1] = auraFades[i * 4 + 1];
+                        auraFades[2] = auraFades[i * 4 + 2];
+                        auraFades[3] = auraFades[i * 4 + 3];
+                        auraSides[0] = auraSides[i * 2];
+                        auraSides[1] = auraSides[i * 2 + 1];
+                    }
+                }
+                if (!anyFade)
+                    auraFades[2] = 0.0f;
                 auraCount = 1;
             }
-            if (auraCount > 0) {
+            base::Rect haloScissor = scissor.intersected(target.framebufferRect(
+                    haloArea.toEnclosingRect().intersected(bounds).intersected(targetRect)));
+            if (auraCount > 0 && !haloScissor.isEmpty()) {
                 Texture *auraSource = frosted ? frosted : result.get();
                 const float auraU = frosted ? 1 : u;
                 const float auraV = frosted ? 1 : v;
@@ -786,15 +871,23 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                             glass.auraTint[1] * ta, glass.auraTint[2] * ta, ta);
                 glUniform1f(m_blurMaskProgram.uniform("uFillMode"), 0);
                 glUniform4f(m_blurMaskProgram.uniform("uFillColor"), 0, 0, 0, 0);
+                glUniform4f(m_blurMaskProgram.uniform("uFade"), 0, 0, 0, 0);
                 glUniform1i(m_blurMaskProgram.uniform("uAuraCount"), auraCount);
                 glUniform1f(m_blurMaskProgram.uniform("uAuraSpread"), auraSpread);
                 glUniform4fv(m_blurMaskProgram.uniform("uAuraRects"), auraCount, auraRects);
                 glUniform2fv(m_blurMaskProgram.uniform("uAuraParams"), auraCount, auraParams);
+                glUniform4fv(m_blurMaskProgram.uniform("uAuraFades"), auraCount, auraFades);
+                glUniform2fv(m_blurMaskProgram.uniform("uAuraSides"), auraCount, auraSides);
+                // The quad spans the whole surface so the texture maps as for the
+                // items; the scissor keeps the pass to where a halo can be.
+                glScissor(haloScissor.x(), haloScissor.y(), haloScissor.width(), haloScissor.height());
                 drawQuad(m_blurMaskProgram, auraSource, bounds, false);
+                glScissor(scissor.x(), scissor.y(), std::max(0, scissor.width()), std::max(0, scissor.height()));
                 glUniform1i(m_blurMaskProgram.uniform("uAuraCount"), 0);
                 glUseProgram(program);
             }
         }
+        profile.lap("aura");
         glUniform1f(program.uniform("uHasShape"), 0);
         // Glass over the frost reads the frost it sits on, unless it is to
         // have only its own blur.
@@ -838,12 +931,19 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             glUniform2f(program.uniform("uSize"), float(item.rect.width()), float(item.rect.height()));
             glUniform1f(program.uniform("uRadius"), float(itemRadius));
             glUniform1f(program.uniform("uOpacity"), opacity);
+            glUniform4f(program.uniform("uFade"), float(item.fadeTop - item.rect.y()),
+                        float(item.fadeBottom - item.rect.y()), item.fadeTouches(0) ? float(item.fadeLength) : 0.0f,
+                        float(item.fadeCorner));
+            glUniform2f(program.uniform("uFadeSides"), float(item.fadeLeft - item.rect.x()),
+                        float(item.fadeRight - item.rect.x()));
             if (glass.enabled)
                 glUniform4f(program.uniform("uLens"), 0, 0, float(item.rect.width()), float(item.rect.height()));
             drawQuad(program, itemSource, item.rect, false);
             if (item.circular)
                 glUniform1f(program.uniform("uContinuousCorners"), continuousCorners() ? 1.0f : 0.0f);
         }
+        // The programs keep their uniforms: whatever draws next fades nothing.
+        glUniform4f(program.uniform("uFade"), 0, 0, 0, 0);
     } else {
         if (glass.enabled && !shaped) {
             clips.push_back(
@@ -860,6 +960,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         glUniform1f(program.uniform("uRadius"),
                     std::clamp(radius, 0, std::min(lens.width(), lens.height()) / 2));
         glUniform1f(program.uniform("uOpacity"), std::clamp(glass.opacity, 0.0f, 1.0f));
+        glUniform4f(program.uniform("uFade"), 0, 0, 0, 0);
         if (glass.enabled) {
             glUniform4f(program.uniform("uLens"), lens.x() - bounds.x(), lens.y() - bounds.y(),
                         lens.width(), lens.height());
@@ -883,6 +984,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         }
     }
     glDisable(GL_BLEND);
+    profile.lap("glass");
     result->label = "glass";
     if (textures) {
         for (Texture *texture : {textures->capture.get(), textures->opaqueCapture.get(), textures->source.get(),

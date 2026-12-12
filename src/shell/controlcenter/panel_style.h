@@ -25,6 +25,8 @@ namespace cutefish::shell::panel {
 inline constexpr double kPopupMargin = 6;
 inline constexpr double kPanelRadius = 16;
 inline constexpr double kTileRadius = 12;
+// A tile's share of the shell's card shadow: about the width it always had.
+inline constexpr double kTileShadowScale = 0.3;
 inline constexpr double kTileShadowSigma = 1.5;
 inline constexpr double kTileShadowOffset = 1;
 // Separate modules sit on a grid of these cells, this far from the screen's

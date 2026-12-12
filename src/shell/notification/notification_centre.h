@@ -42,14 +42,26 @@ class NotificationCentre
 public:
     static constexpr int kCardWidth = 360;
     static constexpr int kShadowPad = 36;
-    static constexpr int kMargin = 8;
+    // As the old centre was laid out: the panel under Reduce Transparency keeps
+    // kPanelMargin from the output's right edge and the work area's top and
+    // bottom, and the cards sit kInset inside it, so the room around them is
+    // the same on every side, and the scroll bar fits in the room beside them.
+    static constexpr int kPanelMargin = 6;
+    static constexpr int kInset = 16;
+    // Between the scroll bar and the panel's edge, and between it and the cards.
+    static constexpr int kBarGap = 4;
+    static constexpr int kMargin = kPanelMargin + kInset;
     static constexpr int kWidth = kShadowPad + kCardWidth + kMargin;
     static constexpr double kCardX = kShadowPad;
     static constexpr double kRadius = 20;
+    static constexpr double kPanelRadius = kRadius + 6;
     static constexpr double kAuraSpread = 32;
     static constexpr double kPillHeight = 28;
     static constexpr double kCardGap = 8;
-    static constexpr double kListTopPad = 12;
+    // The list fades out over this much at both edges of its viewport; it is
+    // also the room above the first card, which is whole at rest.
+    static constexpr double kEdgeFade = 16;
+    static constexpr double kListTopPad = kEdgeFade;
     static constexpr double kPeekStep = 8;
     static constexpr double kEmptyHeight = 72;
     static constexpr std::chrono::milliseconds kDismissFade {200};
@@ -98,6 +110,10 @@ private:
     void destroyWindow();
     void invalidateBackdrop();
     void syncBackdrop();
+    // Under Reduce Transparency, the cards a step lighter over the panel.
+    void paintSolidSteps(ui::Painter &painter);
+    // The solid panel behind the cards, in window coordinates.
+    ui::RectF panelRect() const;
     void onHidden();
     void retranslate();
 
@@ -147,6 +163,9 @@ private:
     bool m_layoutScheduled = false;
     bool m_backdropDirty = false;
     render::GlassParams m_backdropGlass;
+    bool m_backdropOpaque = false;
+    // The regions of the last sync, in window coordinates.
+    std::vector<render::BackdropItem> m_backdropItems;
 
     base::Timer m_motionTimer;
     base::Timer m_removalTimer;
