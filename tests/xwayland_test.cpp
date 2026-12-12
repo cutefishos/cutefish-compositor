@@ -39,6 +39,7 @@
 #include "compositor/surface.h"
 #include "decoration/decoration.h"
 #include "decoration/decoration_theme.h"
+#include "decoration/shadow_node.h"
 #include "egl_test_util.h"
 #include "input/hit_test.h"
 #include "input/input_manager.h"
@@ -65,10 +66,14 @@
 #include "wayland/protocols/zwp_relative_pointer_manager.h"
 #include "wayland/server.h"
 #include "wm/activation.h"
+#include "wm/shadow_controller.h"
 #include "wm/window.h"
 #include "wm/window_state.h"
 #include "wm/window_manager.h"
 #include "wm/window_modality_controller.h"
+#include "wm/window_shadow.h"
+#include "wm/window_visual_controller.h"
+#include "wm/wm_shadow_controller_delegate.h"
 #include "xwayland/surface_association.h"
 #include "xwayland/xwayland_server.h"
 #include "xwayland/xwm.h"
@@ -3945,6 +3950,252 @@ TEST_F(XwaylandProtocolTest, RegistryFilterAndForgedBind)
     wl_registry_destroy(registry);
     wl_display_disconnect(stranger);
     client = saved;
+}
+
+TEST_F(XwaylandTest, TranslucentAndOverrideX11OverlaysAvoidDoubleShadowAndGhosting)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    decoration::ShadowProvider shadowProvider(&theme);
+    wm::WmShadowControllerDelegate shadowDelegate;
+    wm::ShadowController shadowController(manager.get(), &shadowProvider, &shadowDelegate);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+
+    const auto mainId = xcb_generate_id(c);
+    const uint32_t mainValues[] = {screen->white_pixel};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, mainId, screen->root, 20, 30, 400, 300, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL,
+                      mainValues);
+    const auto windowTypeAtom = intern(c, "_NET_WM_WINDOW_TYPE");
+    // Qt frameless main windows (like WeChat) set _KDE_NET_WM_WINDOW_TYPE_OVERRIDE before NORMAL;
+    // they must still become managed, rounded, draggable windows.
+    const xcb_atom_t mainTypes[] = {intern(c, "_KDE_NET_WM_WINDOW_TYPE_OVERRIDE"),
+                                    intern(c, "_NET_WM_WINDOW_TYPE_NORMAL")};
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, mainId, windowTypeAtom, XCB_ATOM_ATOM, 32, 2,
+                        mainTypes);
+    const xcb_atom_t motif = intern(c, "_MOTIF_WM_HINTS");
+    const uint32_t undecorated[] = {2, 0, 0, 0, 0};
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, mainId, motif, motif, 32, 5, undecorated);
+    xcb_map_window(c, mainId);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1;
+    }));
+    auto *mainWindow = manager->windows()[0];
+    EXPECT_FALSE(mainWindow->isDecorated());
+    EXPECT_FALSE(mainWindow->preservesClientExterior());
+    EXPECT_EQ(wm::WindowVisualController::evaluate(*mainWindow, theme.visualStyle()).mode,
+              scene::WindowVisualMode::ServerExterior);
+    ASSERT_NE(shadowController.shadowForWindow(mainWindow), nullptr);
+    EXPECT_NE(shadowController.shadowForWindow(mainWindow)->elevation(), wm::ShadowElevation::None);
+
+    // Find a 32-bit ARGB visual to simulate a Qt WA_TranslucentBackground frameless card.
+    xcb_visualid_t argbVisual = 0;
+    for (auto d = xcb_screen_allowed_depths_iterator(screen); d.rem; xcb_depth_next(&d)) {
+        if (d.data->depth == 32 && xcb_depth_visuals_length(d.data) > 0) {
+            argbVisual = xcb_depth_visuals_iterator(d.data).data->visual_id;
+            break;
+        }
+    }
+    ASSERT_NE(argbVisual, 0u);
+    const auto cmap = xcb_generate_id(c);
+    xcb_create_colormap(c, XCB_COLORMAP_ALLOC_NONE, cmap, screen->root, argbVisual);
+    const auto cardId = xcb_generate_id(c);
+    const uint32_t cardValues[] = {0, 0, cmap};
+    xcb_create_window(c, 32, cardId, screen->root, 80, 90, 160, 120, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, argbVisual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_COLORMAP, cardValues);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, cardId, motif, motif, 32, 5, undecorated);
+    const auto utilityAtom = intern(c, "_NET_WM_WINDOW_TYPE_UTILITY");
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, cardId, windowTypeAtom, XCB_ATOM_ATOM, 32, 1,
+                        &utilityAtom);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, cardId, XCB_ATOM_WM_TRANSIENT_FOR,
+                        XCB_ATOM_WINDOW, 32, 1, &mainId);
+    xcb_map_window(c, cardId);
+    xcb_flush(c);
+
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 2;
+    }));
+    auto *card = manager->windows()[1];
+    EXPECT_FALSE(card->isDecorated());
+    EXPECT_TRUE(card->preservesClientExterior());
+    const auto visual = wm::WindowVisualController::evaluate(*card, theme.visualStyle());
+    EXPECT_EQ(visual.mode, scene::WindowVisualMode::PreserveClient);
+    EXPECT_FALSE(visual.drawOutline);
+    EXPECT_FALSE(visual.clipContent);
+    ASSERT_NE(shadowController.shadowForWindow(card), nullptr);
+    EXPECT_EQ(shadowController.shadowForWindow(card)->elevation(), wm::ShadowElevation::None);
+    auto *animation = dynamic_cast<scene::WindowAnimation *>(card->node());
+    ASSERT_NE(animation, nullptr);
+    EXPECT_EQ(animation->style(), scene::WindowAnimation::Style::None);
+
+    xcb_unmap_window(c, cardId);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1;
+    }));
+    EXPECT_FALSE(animation->isRunning());
+
+    xcb_destroy_window(c, cardId);
+    xcb_free_colormap(c, cmap);
+    xcb_destroy_window(c, mainId);
+    xcb_flush(c);
+}
+
+TEST_F(XwaylandTest, SplashWindowTypeActsAsAuxiliaryPopupSurface)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+
+    const auto mainId = xcb_generate_id(c);
+    const uint32_t mainValues[] = {screen->white_pixel};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, mainId, screen->root, 20, 30, 400, 300, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL,
+                      mainValues);
+    xcb_map_window(c, mainId);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1;
+    }));
+    auto *mainWindow = manager->windows()[0];
+
+    const auto splashId = xcb_generate_id(c);
+    const uint32_t splashValues[] = {screen->white_pixel};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, splashId, screen->root, 60, 70, 120, 80, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL,
+                      splashValues);
+    const auto windowTypeAtom = intern(c, "_NET_WM_WINDOW_TYPE");
+    const auto splashAtom = intern(c, "_NET_WM_WINDOW_TYPE_SPLASH");
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, splashId, windowTypeAtom, XCB_ATOM_ATOM, 32, 1,
+                        &splashAtom);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, splashId, XCB_ATOM_WM_TRANSIENT_FOR,
+                        XCB_ATOM_WINDOW, 32, 1, &mainId);
+    xcb_map_window(c, splashId);
+    xcb_flush(c);
+    compositor::Surface *splashSurface = nullptr;
+    ASSERT_TRUE(until([&] {
+        base::PointF local;
+        auto *hit = input::findTargetSurface(compositor.get(), base::PointF(100, 100), &local);
+        if (hit && hit != mainWindow->rootSurface())
+            splashSurface = hit;
+        return splashSurface != nullptr;
+    }));
+    EXPECT_EQ(manager->windows().size(), 1u);
+    EXPECT_EQ(manager->windowForSurface(splashSurface), mainWindow);
+
+    xcb_destroy_window(c, splashId);
+    xcb_destroy_window(c, mainId);
+    xcb_flush(c);
+}
+
+TEST_F(XwaylandTest, SwitchingBetweenX11WindowsDoesNotDropFocusToNone)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const uint32_t rootMask[] = {XCB_EVENT_MASK_PROPERTY_CHANGE};
+    xcb_change_window_attributes(c, screen->root, XCB_CW_EVENT_MASK, rootMask);
+    const auto netActiveWindow = intern(c, "_NET_ACTIVE_WINDOW");
+    const uint32_t values[] = {screen->white_pixel, XCB_EVENT_MASK_FOCUS_CHANGE};
+    const auto first = xcb_generate_id(c);
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, first, screen->root, 20, 30, 300, 200, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_map_window(c, first);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        if (manager->windows().size() != 1)
+            return false;
+        auto *reply = xcbReply([&] {
+            return xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+        });
+        const bool focused = reply && reply->focus == first;
+        free(reply);
+        return focused;
+    }));
+    while (auto *e = xcb_poll_for_event(c))
+        free(e);
+
+    const auto second = xcb_generate_id(c);
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, second, screen->root, 60, 80, 180, 120, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, second, XCB_ATOM_WM_TRANSIENT_FOR,
+                        XCB_ATOM_WINDOW, 32, 1, &first);
+    xcb_map_window(c, second);
+    xcb_flush(c);
+
+    bool sawFocusInSecond = false;
+    bool sawNoneFocus = false;
+    bool sawNoneActiveProperty = false;
+    ASSERT_TRUE(until([&] {
+        while (auto *e = xcb_poll_for_event(c)) {
+            const uint8_t type = e->response_type & 0x7f;
+            if (type == XCB_FOCUS_IN) {
+                auto *fe = reinterpret_cast<xcb_focus_in_event_t *>(e);
+                if (fe->event == second)
+                    sawFocusInSecond = true;
+            } else if (type == XCB_FOCUS_OUT) {
+                auto *fe = reinterpret_cast<xcb_focus_out_event_t *>(e);
+                if (fe->event == first) {
+                    auto *reply = xcbReply([&] {
+                        return xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+                    });
+                    if (!reply || reply->focus == XCB_NONE)
+                        sawNoneFocus = true;
+                    free(reply);
+                }
+            } else if (type == XCB_PROPERTY_NOTIFY) {
+                auto *pe = reinterpret_cast<xcb_property_notify_event_t *>(e);
+                if (pe->window == screen->root && pe->atom == netActiveWindow) {
+                    auto *r = xcbReply([&] {
+                        return xcb_get_property_reply(
+                                c,
+                                xcb_get_property(c, 0, screen->root, netActiveWindow,
+                                                 XCB_ATOM_WINDOW, 0, 1),
+                                nullptr);
+                    });
+                    if (r && r->type == XCB_ATOM_WINDOW && r->value_len == 1) {
+                        const auto active = *static_cast<uint32_t *>(xcb_get_property_value(r));
+                        if (active == XCB_NONE)
+                            sawNoneActiveProperty = true;
+                    }
+                    free(r);
+                }
+            }
+            free(e);
+        }
+        return sawFocusInSecond;
+    }));
+    EXPECT_FALSE(sawNoneFocus);
+    EXPECT_FALSE(sawNoneActiveProperty);
+
+    xcb_destroy_window(c, second);
+    xcb_destroy_window(c, first);
+    xcb_flush(c);
 }
 
 } // namespace

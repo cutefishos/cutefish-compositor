@@ -135,6 +135,9 @@ private:
     static std::string displayTitle(const X11Window &window);
     // WM_CLASS's class, else the client leader's, lower-cased.
     static std::string applicationId(const X11Window &window);
+    // Client-drawn translucent/shaped overlays must keep their own exterior and drop animations.
+    static bool preserveClientExterior(const X11Window &window);
+    static bool disableAnimation(const X11Window &window);
     void applyHints(X11Window &window);
     // One _NET_WM_STATE client message applied to the state read from the
     // property, for a window that has no managed window yet.
