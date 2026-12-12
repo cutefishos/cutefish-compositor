@@ -435,6 +435,7 @@ void CompositorShell::initAccelerators()
     context.session = &m_sessionController;
     context.screenSaver = &m_screenSaver;
     context.delegate = m_acceleratorDelegate.get();
+    context.switchKeyboardLayout = [this] { m_keyboardSettings.cycleLayout(); };
     m_acceleratorController = std::make_unique<accelerators::AcceleratorController>(
             m_acceleratorConfiguration.get(), context, [this] {
                 return !m_seat.pressedKeys().empty();
