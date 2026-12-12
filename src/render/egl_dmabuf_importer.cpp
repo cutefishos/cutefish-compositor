@@ -4,6 +4,7 @@
 
 #include "render/egl_dmabuf_importer.h"
 
+#include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 // Extension declarations require the core GL types first.
 #include <GLES2/gl2ext.h>
@@ -88,11 +89,30 @@ EglDmaBufImporter::EglDmaBufImporter(std::shared_ptr<EglContext> context, gbm_de
         return;
     }
 
-    // Without it the protocol falls back to the pre-feedback version.
+    // Scanout tranches name the KMS device the gbm device was opened on.
     struct stat deviceStat = {};
     const int gbmFd = device ? gbm_device_get_fd(device) : -1;
     if (gbmFd >= 0 && fstat(gbmFd, &deviceStat) == 0)
-        m_dmaBufMainDevice = deviceStat.st_rdev;
+        m_dmaBufScanoutDevice = deviceStat.st_rdev;
+
+    // Without it the protocol falls back to the pre-feedback version. Display-only
+    // KMS devices have no render node, so prefer the one EGL renders on.
+    auto queryDisplayAttrib = reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(
+            eglGetProcAddress("eglQueryDisplayAttribEXT"));
+    auto queryDeviceString = reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC>(
+            eglGetProcAddress("eglQueryDeviceStringEXT"));
+    EGLAttrib eglDevice = 0;
+    if (queryDisplayAttrib && queryDeviceString
+        && queryDisplayAttrib(m_context->display(), EGL_DEVICE_EXT, &eglDevice) && eglDevice) {
+        const char *renderNode = queryDeviceString(reinterpret_cast<EGLDeviceEXT>(eglDevice),
+                                                   EGL_DRM_RENDER_NODE_FILE_EXT);
+        if (renderNode && stat(renderNode, &deviceStat) == 0) {
+            m_dmaBufMainDevice = deviceStat.st_rdev;
+            CF_INFO(cfRender) << "linux-dmabuf main device (EGL render node):" << renderNode;
+        }
+    }
+    if (!m_dmaBufMainDevice)
+        m_dmaBufMainDevice = m_dmaBufScanoutDevice;
 
     auto queryFormats = reinterpret_cast<PFNEGLQUERYDMABUFFORMATSEXTPROC>(
             eglGetProcAddress("eglQueryDmaBufFormatsEXT"));
