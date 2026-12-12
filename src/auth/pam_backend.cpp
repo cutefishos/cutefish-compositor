@@ -69,7 +69,7 @@ PamBackend::PamBackend()
     };
     m_fingerprintRetry.setSingleShot(true);
     m_fingerprintRetry.onTimeout = [this] {
-        if (std::chrono::steady_clock::now() < m_fingerprintWantedUntil)
+        if (!m_sleeping && std::chrono::steady_clock::now() < m_fingerprintWantedUntil)
             launchFingerprint();
     };
     m_prepareForSleep =
@@ -77,6 +77,7 @@ PamBackend::PamBackend()
                 bool sleeping = false;
                 if (!message.read(sleeping))
                     return;
+                m_sleeping = sleeping;
                 stopFingerprint();
                 if (!sleeping)
                     systemWoke();
@@ -197,7 +198,7 @@ void PamBackend::setFingerprintEnrolled(bool enrolled)
 
 void PamBackend::startFingerprint(const std::string &userName)
 {
-    if (!fingerprintAvailable(userName))
+    if (m_sleeping || !fingerprintAvailable(userName))
         return;
     const auto now = std::chrono::steady_clock::now();
     m_fingerprintWantedUntil = now + kFingerprintKeepAlive;

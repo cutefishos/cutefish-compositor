@@ -444,3 +444,37 @@ TEST(AuthControllerTest, AMisreadFingerAsksForThePasswordAndFiveEndTheReader)
     backend.succeed();
     EXPECT_EQ(controller.state(), AuthController::Succeeded);
 }
+
+TEST(AuthControllerTest, SleepingStopsTheReaderAndBlocksStartingUntilWake)
+{
+    // A lock that opens while the machine is already entering sleep must not
+    // claim the fingerprint reader until wake.
+    FakeBackend sleepLockBackend;
+    sleepLockBackend.hasReader = true;
+    sleepLockBackend.enrolled = true;
+    AuthController sleepLock(AuthController::Lock, &sleepLockBackend);
+    sleepLock.setSleeping(true);
+    sleepLock.start();
+    EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 0);
+    EXPECT_FALSE(sleepLockBackend.readerRunning);
+
+    sleepLock.userActive();
+    EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 0);
+
+    sleepLock.setSleeping(false);
+    EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 1);
+    EXPECT_TRUE(sleepLockBackend.readerRunning);
+
+    // Entering sleep while already locked stops the running reader and keeps it
+    // stopped until wake.
+    sleepLock.setSleeping(true);
+    EXPECT_FALSE(sleepLockBackend.readerRunning);
+    EXPECT_EQ(sleepLockBackend.fingerprintStopCount, 2);
+
+    sleepLock.userActive();
+    EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 1);
+
+    sleepLock.setSleeping(false);
+    EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 2);
+    EXPECT_TRUE(sleepLockBackend.readerRunning);
+}
