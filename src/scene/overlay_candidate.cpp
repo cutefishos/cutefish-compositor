@@ -149,6 +149,23 @@ std::optional<base::Rect> overlayDisplayRect(const base::Rect &logicalBounds,
     return displayRect;
 }
 
+// Composition draws content either over every device pixel its edges touch
+// (Renderer::pixelsAround) or at native density from a rounded origin and a
+// rounded size (EglRenderer::alignTextureDraw), so content above an overlay
+// can reach into its edge pixels either way.
+base::Rect devicePixelsAround(const base::Rect &logicalBounds, double outputScale)
+{
+    constexpr double kEpsilon = 0.01;
+    const auto farEdge = [&](int start, int extent) {
+        return std::max(int(std::ceil((start + extent) * outputScale - kEpsilon)),
+                        int(std::lround(start * outputScale) + std::lround(extent * outputScale)));
+    };
+    return base::Rect::fromEdges(int(std::floor(logicalBounds.left() * outputScale + kEpsilon)),
+                                 int(std::floor(logicalBounds.top() * outputScale + kEpsilon)),
+                                 farEdge(logicalBounds.left(), logicalBounds.width()),
+                                 farEdge(logicalBounds.top(), logicalBounds.height()));
+}
+
 OverlayCandidate makeCandidate(SurfaceNode &surface, const base::Rect &bounds, bool opaque, int zOrder)
 {
     OverlayCandidate candidate;
@@ -203,7 +220,7 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
 
         bool occluded = false;
         for (size_t above = i + 1; above < items.size() && !occluded; ++above)
-            occluded = items[above].bounds.intersects(item.bounds);
+            occluded = devicePixelsAround(items[above].bounds, outputScale).intersects(*displayRect);
         for (const base::Rect &sample : blurSamples)
             occluded = occluded || sample.intersects(item.bounds);
         if (occluded)

@@ -499,4 +499,42 @@ TEST_F(OverlayCandidateTest, AnOverlayIsPlacedInDevicePixelsAtIntegerAndFraction
         EXPECT_EQ(plan.overlays.front().sourceRect, base::Rect(0, 0, 1602, 900));
     }
 }
+
+TEST_F(OverlayCandidateTest, ContentSharingAnEdgePixelAtAFractionalScaleKeepsTheSurfaceComposited)
+{
+    const double fractionalScale = 200.0 / 120.0;
+    const base::Size pixelsFractional(2560, 1664);
+    m_scene.setSize(base::Size(1536, 999));
+    scene::SurfaceNode *video = addSurface(m_scene.root(), base::Rect(100, 50, 960, 540));
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1600, 900)));
+    auto *strip = static_cast<scene::ColorNode *>(m_scene.root()->addChild(
+            std::make_unique<scene::ColorNode>(render::Color {1.0f, 1.0f, 1.0f, 0.5f})));
+    strip->setGeometry(base::Rect(100, 0, 960, 50));
+
+    // The strip ends at device row 83.33, so composition draws it over row 83,
+    // where the overlay would start.
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale)
+                        .overlays.empty());
+
+    // At 2x the strip ends exactly at row 100, where the overlay starts.
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1920, 1080)));
+    const scene::OverlayPlan plan2x =
+            scene::proposeOverlays(*m_scene.root(), base::Size(3072, 1998), 1, 2.0);
+    ASSERT_EQ(plan2x.overlays.size(), 1u);
+    EXPECT_EQ(plan2x.overlays.front().displayRect, base::Rect(200, 100, 1920, 1080));
+}
+
+TEST_F(OverlayCandidateTest, ANativeDensitySurfaceReachingAnEdgePixelKeepsTheSurfaceComposited)
+{
+    // At 1.5, a surface at x 101 and 99 wide is drawn from round(151.5) = 152
+    // for round(148.5) = 149 pixels, so it covers column 300, where an overlay
+    // at x 200 starts.
+    const base::Size pixels(2400, 1500);
+    m_scene.setSize(base::Size(1600, 1000));
+    scene::SurfaceNode *video = addSurface(m_scene.root(), base::Rect(200, 100, 400, 300));
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(600, 450)));
+    addSurface(m_scene.root(), base::Rect(101, 100, 99, 300), false);
+
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixels, 1, 1.5).overlays.empty());
+}
 } // namespace cutefish
