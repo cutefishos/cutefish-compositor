@@ -7,13 +7,11 @@
 
 #include "accelerators/accelerator_controller.h"
 
-#include <cstdlib>
-
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "accelerators/accelerator_configuration.h"
+#include "accelerators/accelerator_delegate.h"
 #include "accelerators/accelerator_table.h"
-#include "base/process.h"
 #include "core/logging.h"
 #include "session/session_controller.h"
 #include "wm/mru_window_tracker.h"
@@ -372,9 +370,8 @@ void AcceleratorController::runCustomCommand(AcceleratorActionId id)
     const auto command = m_configuration->customCommand(id);
     if (!command || command->command.empty())
         return;
-    const char *home = std::getenv("HOME");
-    if (base::Process::startDetached("/bin/sh", {"-c", command->command}, home ? home : "") <= 0)
-        CF_WARNING(cfInput) << "Cannot run custom shortcut" << command->name;
+    if (m_context.delegate)
+        m_context.delegate->runCommand(command->command);
 }
 
 AcceleratorController::Restriction

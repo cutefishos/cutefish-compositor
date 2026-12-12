@@ -129,4 +129,10 @@ void DBusAcceleratorDelegate::keyboardBrightnessUp()
     callOsd("keyboardBrightnessUp");
 }
 
+void DBusAcceleratorDelegate::runCommand(const std::string &command)
+{
+    if (launchCommand)
+        launchCommand({"/bin/sh", "-c", command});
+}
+
 } // namespace cutefish::accelerators
