@@ -135,6 +135,7 @@ LaunchpadCell::LaunchpadCell(LaunchpadView *view, std::string id)
     , m_id(std::move(id))
 {
     setName("launchpad-cell:" + m_id);
+    setTracksHover(true);
     m_icon = addChild<Icon>(this);
     m_label = addChild<ui::Label>();
     m_label->setColor(ui::Color {255, 255, 255, 255});
@@ -225,6 +226,7 @@ void LaunchpadCell::setDragging(bool dragging)
         m_preview->setVisible(!dragging);
     updateMask();
     updateCountBadge();
+    animateHover();
     requestPaint();
 }
 
@@ -253,6 +255,49 @@ void LaunchpadCell::setBackdrop(ui::Color color)
         requestPaint();
 }
 
+void LaunchpadCell::hoverChanged()
+{
+    animateHover();
+}
+
+void LaunchpadCell::resetHover()
+{
+    m_hoverTween.stop();
+    m_hoverScale = 1;
+    applyIconTransforms();
+}
+
+void LaunchpadCell::animateHover()
+{
+    const bool hovered = isHovered() && !m_dragging;
+    const double target = hovered ? kHoverScale : 1.0;
+    if (!m_hoverTween.isRunning() && m_hoverScale == target)
+        return;
+    m_hoverTween.start(window(), m_hoverScale, target, hovered ? kHoverInDuration : kHoverOutDuration,
+                       easing::outCubic, [this](double scale) {
+                           m_hoverScale = scale;
+                           applyIconTransforms();
+                       });
+}
+
+// Scales the icon, and what sits on it, about their own centres. The label
+// stays put so the name does not move under the pointer.
+void LaunchpadCell::applyIconTransforms()
+{
+    ui::Transform transform;
+    transform.scale = m_hoverScale;
+    m_icon->setTransform(transform);
+    if (m_mask)
+        m_mask->setTransform(transform);
+    if (m_countBadge)
+        m_countBadge->setTransform(transform);
+    if (m_preview) {
+        ui::Transform preview = transform;
+        preview.scale *= m_folderScale;
+        m_preview->setTransform(preview);
+    }
+}
+
 void LaunchpadCell::updateMask()
 {
     if (m_preview) {
@@ -268,6 +313,7 @@ void LaunchpadCell::updateMask()
     }
     if (m_mask)
         m_mask->setVisible(isPressDimmed());
+    applyIconTransforms();
 }
 
 void LaunchpadCell::moveTo(const ui::PointF &position, bool animate)
@@ -306,13 +352,16 @@ void LaunchpadCell::playFolderAnimation(bool created)
         return;
     if (created) {
         m_folderTween.start(window(), 0.6, 1, kFolderCreatedDuration, easing::outBack,
-                            [this](double scale) { m_preview->setTransform({{}, scale}); });
+                            [this](double scale) {
+                                m_folderScale = scale;
+                                applyIconTransforms();
+                            });
         return;
     }
     const size_t added = m_childCount - 1;
     m_folderTween.start(window(), 0, 1, kFolderAddedDuration, easing::linear, [this, added](double t) {
-        const double scale = t < 1 ? 1 + 0.12 * std::sin(std::numbers::pi * t) : 1;
-        m_preview->setTransform({{}, scale});
+        m_folderScale = t < 1 ? 1 + 0.12 * std::sin(std::numbers::pi * t) : 1;
+        applyIconTransforms();
         if (ui::ThemeIcon *icon = m_preview->icon(added))
             icon->setOpacity(t);
     });
@@ -391,6 +440,7 @@ void LaunchpadCell::layout()
     const double line = m_label->ascent() + m_label->descent();
     m_label->setMaximumLineCount(std::clamp(int(std::floor(label.height / std::max(1.0, line))), 1, 2));
     m_label->setGeometry(label);
+    applyIconTransforms();
 }
 
 void LaunchpadCell::paint(ui::Painter &painter)

@@ -246,8 +246,10 @@ void LaunchpadView::setShown(bool shown)
     m_flicking = false;
     endDrag();
     m_folder->close();
-    for (const auto &[id, cell] : m_cells)
+    for (const auto &[id, cell] : m_cells) {
         cell->finishMove();
+        cell->resetHover();
+    }
     setFocus();
 }
 

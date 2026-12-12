@@ -57,6 +57,13 @@ public:
     bool isMoving() const { return m_moveX.isRunning() || m_moveY.isRunning(); }
     void finishMove();
 
+    static constexpr double kHoverScale = 1.08;
+    static constexpr std::chrono::milliseconds kHoverInDuration {150};
+    static constexpr std::chrono::milliseconds kHoverOutDuration {120};
+    double hoverScale() const { return m_hoverScale; }
+    // Stops a hover in progress, as when the launcher hides.
+    void resetHover();
+
     static constexpr std::chrono::milliseconds kFolderCreatedDuration {360};
     static constexpr std::chrono::milliseconds kFolderAddedDuration {300};
     void playFolderAnimation(bool created);
@@ -78,6 +85,7 @@ public:
     void iconReleased(const ui::PointerEvent &event);
 
 protected:
+    void hoverChanged() override;
     void layout() override;
     void paint(ui::Painter &painter) override;
 
@@ -85,6 +93,8 @@ private:
     class Icon;
     class FolderPreview;
 
+    void animateHover();
+    void applyIconTransforms();
     void updateMask();
     void updateCountBadge();
 
@@ -110,7 +120,10 @@ private:
     ui::PointF m_pressPoint;
     LaunchpadSpring m_moveX;
     LaunchpadSpring m_moveY;
+    LaunchpadTween m_hoverTween;
     LaunchpadTween m_folderTween;
+    double m_hoverScale = 1;
+    double m_folderScale = 1;
     size_t m_childCount = 0;
 };
 
