@@ -15,6 +15,7 @@
 #include <set>
 #include <string>
 
+#include "base/geometry.h"
 #include "client_tracker.h"
 #include "scoped_wl.h"
 #include "serial_tracker.h"
@@ -98,6 +99,18 @@ public:
         const auto it = m_cursorScales.find(client);
         return it == m_cursorScales.end() ? clientScale(client) : it->second;
     }
+    void setClientOutputOrigin(wl_client* client, const base::Point& origin)
+    {
+        if (origin.isOrigin())
+            m_clientOutputOrigins.erase(client);
+        else
+            m_clientOutputOrigins[client] = origin;
+    }
+    base::Point clientOutputOrigin(wl_client* client) const
+    {
+        const auto it = m_clientOutputOrigins.find(client);
+        return it == m_clientOutputOrigins.end() ? base::Point() : it->second;
+    }
 
     SerialTracker* serialTracker() { return m_serialTracker.get(); }
     int trackedClientCount() const { return m_clientTracker->trackedClientCount(); }
@@ -118,6 +131,7 @@ private:
     std::set<wl_client*> m_hiddenSurfaceClients;
     std::map<wl_client*, double> m_clientScales;
     std::map<wl_client*, double> m_cursorScales;
+    std::map<wl_client*, base::Point> m_clientOutputOrigins;
     std::unique_ptr<LoopHook> m_loopHook;
     std::string m_socketName;
 };

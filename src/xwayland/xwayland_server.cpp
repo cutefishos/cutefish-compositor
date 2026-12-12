@@ -288,8 +288,10 @@ bool XwaylandServer::launch()
         return false;
     }
     // Before Xwayland binds anything: its outputs are sized in its own units.
-    if (auto* server = wayland::Server::serverForDisplay(m_display))
+    if (auto* server = wayland::Server::serverForDisplay(m_display)) {
         server->setClientScale(m_client, m_scale);
+        server->setClientOutputOrigin(m_client, m_manager->outputBounds().topLeft());
+    }
     applyCursorScale();
     m_destroy.owner = this;
     m_destroy.listener.notify = [](wl_listener* listener, void*) {
@@ -297,6 +299,7 @@ bool XwaylandServer::launch()
         wl_list_remove(&self->m_destroy.listener.link);
         if (auto* server = wayland::Server::serverForDisplay(self->m_display)) {
             server->setClientScale(self->m_client, 1);
+            server->setClientOutputOrigin(self->m_client, {});
             server->setCursorScale(self->m_client, 0);
         }
         self->m_client = nullptr;
@@ -622,6 +625,14 @@ void XwaylandServer::setScale(double scale)
         return;
     m_scale = scale;
     applyScale();
+}
+
+void XwaylandServer::setOutputOrigin(const base::Point& origin)
+{
+    if (!m_client)
+        return;
+    if (auto* server = wayland::Server::serverForDisplay(m_display))
+        server->setClientOutputOrigin(m_client, origin);
 }
 
 void XwaylandServer::setCursorTheme(const std::string& theme, int size)

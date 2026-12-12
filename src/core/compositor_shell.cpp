@@ -1256,6 +1256,10 @@ bool CompositorShell::initDisplay()
         if (m_xwayland)
             m_xwayland->setScale(scale);
     };
+    m_displayRuntime->outputOriginChanged = [this](const base::Point &origin) {
+        if (m_xwayland)
+            m_xwayland->setOutputOrigin(origin);
+    };
 #endif
     m_displayRuntime->backgroundReady = [this] { return !m_wallpaper || m_wallpaper->isReady(); };
     m_displayRuntime->lockRequested = [this] {
