@@ -45,6 +45,10 @@ private:
 EglFence::EglFence(EglContext &context)
     : m_context(context)
 {
+    // EglFence is constructed before the first surface is current, so the GLES
+    // extension string is not available yet. A missing entry point is harmless.
+    m_getGraphicsResetStatus = reinterpret_cast<void *>(eglGetProcAddress(
+            "glGetGraphicsResetStatusEXT"));
     if (!m_context.supports("EGL_KHR_fence_sync")
         || !m_context.supports("EGL_ANDROID_native_fence_sync")) {
         CF_INFO(cfRender) << "EGL has no native fence sync; explicit sync falls back to CPU waits";
@@ -90,26 +94,55 @@ void EglFence::wait(const SyncFence &fence, bool inFrame, int timeoutMs)
     fence.wait(timeoutMs);
 }
 
+bool EglFence::contextLost() const
+{
+    if (!m_getGraphicsResetStatus || !m_context.supportsGl("GL_EXT_robustness"))
+        return false;
+    using GetGraphicsResetStatus = GLenum (*)();
+    return reinterpret_cast<GetGraphicsResetStatus>(m_getGraphicsResetStatus)() != GL_NO_ERROR;
+}
+
 SyncFence EglFence::release(bool inFrame)
 {
-    if (!m_createSync || !m_dupNativeFence || !inFrame)
+    if (!m_createSync || !m_dupNativeFence || !inFrame || m_nativeFenceBroken)
         return SyncFence();
+
+    // Mesa can abort in dri_create_fence_fd after amdgpu has reported a lost
+    // context. Do not enter the native-fence path once the GPU has reset.
+    if (m_getGraphicsResetStatus && m_context.supportsGl("GL_EXT_robustness")) {
+        using GetGraphicsResetStatus = GLenum (*)();
+        const auto getGraphicsResetStatus = reinterpret_cast<GetGraphicsResetStatus>(
+                m_getGraphicsResetStatus);
+        if (getGraphicsResetStatus() != GL_NO_ERROR) {
+            CF_WARNING(cfRender) << "GPU reset detected while exporting a release fence";
+            m_nativeFenceBroken = true;
+            return SyncFence();
+        }
+    }
 
     static const EGLint attribs[] = {EGL_NONE};
     auto createSync = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(m_createSync);
     ScopedEglSync sync(m_context.display(),
                        createSync(m_context.display(), EGL_SYNC_NATIVE_FENCE_ANDROID, attribs),
                        m_destroySync);
-    if (sync.get() == EGL_NO_SYNC_KHR)
+    if (sync.get() == EGL_NO_SYNC_KHR) {
+        m_nativeFenceBroken = true;
+        CF_WARNING(cfRender) << "EGL native fence creation failed; disabling native fences";
+        glFinish();
         return SyncFence();
+    }
 
     // The fence fd only becomes available once the commands are in the driver.
     glFlush();
     auto dupFence = reinterpret_cast<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(m_dupNativeFence);
     const int fd = dupFence(m_context.display(), sync.get());
 
-    if (fd == EGL_NO_NATIVE_FENCE_FD_ANDROID)
+    if (fd == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
+        m_nativeFenceBroken = true;
+        CF_WARNING(cfRender) << "EGL native fence export failed; disabling native fences";
+        glFinish();
         return SyncFence();
+    }
     return SyncFence(ScopedFd(fd));
 }
 
