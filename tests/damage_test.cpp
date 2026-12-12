@@ -865,3 +865,53 @@ TEST(Damage, AGlassChangeOverABlurRepaintsItAndKeepsTheBlur)
     EXPECT_EQ(tracker.samples(kept).size(), 1u);
     EXPECT_EQ(tracker.keptBackdrops(kept), (std::vector<render::KeptBackdrop> {{node->damageId(), {}, true}}));
 }
+
+TEST(Damage, AMovingLensRepaintsWhereItWasAndIsAndKeepsTheBlurBehind)
+{
+    scene::Node root;
+    auto *node = static_cast<scene::SurfaceNode *>(root.addChild(std::make_unique<scene::SurfaceNode>()));
+    node->setGeometry({100, 100, 300, 200});
+    render::GlassParams glass;
+    glass.enabled = true;
+    render::BackdropItem item;
+    item.rect = base::RectF(0, 0, 300, 200);
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    render::GlassParams lens;
+    lens.enabled = true;
+    lens.sampleReach = 20;
+    render::BackdropItem knob;
+    knob.rect = base::RectF(10, 10, 30, 20);
+    node->setContentGlass({knob}, lens);
+    const auto kept = [](uint64_t) {
+        return true;
+    };
+    scene::DamageTracker tracker;
+    const base::Rect viewport(0, 0, 800, 600);
+    tracker.update(root, viewport);
+
+    // Moved, the lens samples afresh within its reach; the blur stays.
+    knob.rect = base::RectF(50, 10, 30, 20);
+    node->setContentGlass({knob}, lens);
+    const base::Region moved = tracker.update(root, viewport);
+    EXPECT_TRUE(moved.contains(base::Point(115, 115)));
+    EXPECT_TRUE(moved.contains(base::Point(165, 115)));
+    EXPECT_FALSE(moved.contains(base::Point(350, 250)));
+    const int halo = 20 + 2;
+    EXPECT_EQ(tracker.samples(kept),
+              (std::vector<base::Rect> {base::Rect(150, 110, 30, 20).adjusted(-halo, -halo, halo, halo)}));
+    const std::vector<render::KeptBackdrop> backdrops = tracker.keptBackdrops(kept);
+    ASSERT_EQ(2u, backdrops.size());
+    EXPECT_FALSE(backdrops[0].stale);
+    EXPECT_TRUE(backdrops[1].stale);
+
+    // A glass change over the blur repaints it and keeps it too.
+    item.opacity = 0.5f;
+    node->setBackgroundBlur({0, 0, 300, 200}, 0, glass, {}, {item});
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(100, 100, 300, 200)));
+    for (const base::Rect &sample : tracker.samples(kept))
+        EXPECT_TRUE(base::Rect(150, 110, 30, 20).adjusted(-halo, -halo, halo, halo).contains(sample));
+
+    // Gone, only where it was repaints.
+    node->setContentGlass({}, lens);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(base::Rect(150, 110, 30, 20)));
+}

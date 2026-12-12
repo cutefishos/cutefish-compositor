@@ -283,7 +283,8 @@ bool WindowAnimation::readsBackgroundBlurs() const
     const std::function<bool(const Node &)> visit = [&](const Node &node) {
         for (const Node *child : node.children()) {
             const auto *surface = dynamic_cast<const SurfaceNode *>(child);
-            if ((surface && (surface->readsBackgroundBlur() || surface->readsSubsurfaceBlur()))
+            if ((surface && (surface->readsBackgroundBlur() || surface->readsSubsurfaceBlur()
+                             || surface->readsContentGlass()))
                 || visit(*child))
                 return true;
         }

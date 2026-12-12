@@ -85,6 +85,20 @@ public:
     // Several areas in the rect, or empty for its rounded rect alone.
     const ui::Path &subsurfaceBlurShape() const { return m_subsurfaceBlurShape; }
 
+    // Surface-local glass drawn over this surface's own content, refracting
+    // it: a slider's knob lifted into a lens over its track.
+    void setContentGlass(const std::vector<render::BackdropItem> &items, const render::GlassParams &glass = {});
+    bool readsContentGlass() const
+    {
+        return !m_contentGlassRect.isEmpty() && !render::usesOpaqueBackdrop(m_contentGlass);
+    }
+    base::Rect contentGlassRect() const { return m_contentGlassRect; }
+    uint64_t contentGlassId() const { return m_contentGlassId; }
+    // Changes whenever the content glass does, so it samples afresh.
+    uint64_t contentGlassRevision() const { return m_contentGlassRevision; }
+    const render::GlassParams &contentGlass() const { return m_contentGlass; }
+    const std::vector<render::BackdropItem> &contentGlassItems() const { return m_contentGlassItems; }
+
     void setHiddenWithWindow(bool hidden) { m_hiddenWithWindow = hidden; }
     bool isHiddenWithWindow() const { return m_hiddenWithWindow; }
 
@@ -144,6 +158,7 @@ protected:
     void paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
     void paintBackdrop(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
     void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
+    void paintContentGlass(render::Renderer &renderer, const base::Rect &absoluteGeometry) const;
 
 private:
     base::Rect m_subsurfaceBlurRect;
@@ -151,6 +166,11 @@ private:
     ui::Path m_subsurfaceBlurShape;
     render::GlassParams m_subsurfaceBlurFill;
     const uint64_t m_subsurfaceBlurId = nextDamageId();
+    std::vector<render::BackdropItem> m_contentGlassItems;
+    render::GlassParams m_contentGlass;
+    base::Rect m_contentGlassRect;
+    const uint64_t m_contentGlassId = nextDamageId();
+    uint64_t m_contentGlassRevision = 0;
     std::shared_ptr<render::PresentationContent> m_presentationContent;
     base::AffineTransform m_textureMapping;
     std::shared_ptr<render::Texture> m_texture;

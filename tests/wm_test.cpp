@@ -2137,6 +2137,29 @@ TEST_F(WmTest, APanelsMenusOpenOverTheDock)
     EXPECT_EQ(expected, manager.windows());
 }
 
+TEST_F(WmTest, APanelsPopupCanStackUnderIt)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    Window *dock = makeWindow(base::Rect(0, 30, 80, 700));
+    dock->setRole(WindowRole::Dock);
+    Window *popup = manager.createWindow(makeSurface(base::Size(200, 300)),
+                                         {.type = WindowType::Popup, .transientParent = panel});
+    Window *submenu = manager.createWindow(makeSurface(base::Size(200, 300)),
+                                           {.type = WindowType::Popup, .transientParent = popup});
+
+    popup->setUnderPanel(true);
+    EXPECT_EQ(layerFor(popup), StackingLayer::UnderPanel);
+    EXPECT_EQ(layerFor(submenu), StackingLayer::UnderPanel);
+    const std::vector<Window *> under {popup, submenu, panel, dock};
+    EXPECT_EQ(under, manager.windows());
+
+    popup->setUnderPanel(false);
+    EXPECT_EQ(layerFor(popup), StackingLayer::AboveDock);
+    const std::vector<Window *> over {panel, dock, popup, submenu};
+    EXPECT_EQ(over, manager.windows());
+}
+
 TEST_F(WmTest, ADyingSurfaceIsNoLongerListedByTheCompositor)
 {
     Window *window = makeWindow(base::Rect(0, 0, 200, 200));

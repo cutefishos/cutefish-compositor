@@ -136,8 +136,10 @@ std::unique_ptr<DrmOutput::CompositedBuffer> DrmOutput::acquireComposited(gbm_su
     } else {
         framebuffer = DrmFramebuffer::importForBuffer(m_device, bo);
         if (!framebuffer) {
+            const uint32_t boFormat = gbm_bo_get_format(bo);
             route = chooseCrossGpuTransfer({false, false, false,
-                                            gbm_bo_get_format(bo) == DRM_FORMAT_XRGB8888,
+                                            boFormat == DRM_FORMAT_XRGB8888
+                                                    || boFormat == DRM_FORMAT_ARGB8888,
                                             int64_t(size.width()) * size.height()});
             if (route == CrossGpuTransfer::CpuCopy) {
                 glFinish();

@@ -12,9 +12,12 @@
 
 #include "base/geometry.h"
 #include "base/signal.h"
+#include "core/look.h"
+#include "render/glass.h"
 #include "shell/controlcenter/control_center_services.h"
 #include "shell/shell.h"
 #include "shell/menubar/menu_bar_panels.h"
+#include "ui/geometry.h"
 
 namespace cutefish::ui {
 class Window;
@@ -84,6 +87,13 @@ private:
         // The Control Center's glass coming and going, where the look gives
         // it a presence.
         std::unique_ptr<GlassPresenceAnimator> presence;
+        // The separate modules' glass as the window has it.
+        std::vector<render::BackdropItem> glassItems;
+        render::GlassParams glass;
+        // Where those stay while a page grows out of its module.
+        base::RectF glassRoom;
+        // Held sliders' knobs, lifted into lenses over the window's content.
+        std::vector<render::BackdropItem> knobItems;
     };
 
     static size_t index(Panel panel);
@@ -94,6 +104,17 @@ private:
     ShellWindow *shellWindow(const Open &open) const;
     static int glassHeight(const Open &open);
     void applyGlass(Open &open, ShellComponent component);
+    // Each module's glass and the frost around them, where the look has the
+    // modules separate.
+    void applyModulesGlass(Open &open);
+    // The lenses over a panel's held slider knobs, where the look lifts them.
+    void applyKnobGlass(Open &open);
+    // The Control Center's modules or page on the screen, and the room its
+    // window has around them for the frost to fade out in.
+    base::Rect controlCenterFrame(ShellWindow *bar, const base::Rect &anchor) const;
+    // Where a Control Center of `size` hangs from the bar's item.
+    base::Rect frameOf(ShellWindow *bar, const base::Rect &anchor, const ui::SizeF &size) const;
+    ui::Margins frostMargins(ShellWindow *bar, const base::Rect &frame) const;
     // The Control Center's glass and content as its presence has them.
     void applyPresence(Open &open);
     std::unique_ptr<GlassPresenceAnimator> makePresence();
@@ -122,6 +143,8 @@ private:
     // The look's radii the open panels were made with.
     std::optional<double> m_panelRadius;
     std::optional<double> m_centerRadius;
+    ModulesStyle m_modules = ModulesStyle::Grouped;
+    PanelAppearance m_appearance = PanelAppearance::Follow;
     std::string m_icons;
     Audio m_audio;
     Network m_network;

@@ -5,7 +5,9 @@
 #ifndef CUTEFISH_SHELL_CONTROLCENTER_PANEL_STYLE_H_
 #define CUTEFISH_SHELL_CONTROLCENTER_PANEL_STYLE_H_
 
+#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -14,6 +16,8 @@
 
 namespace cutefish::ui {
 class Painter;
+struct Theme;
+class View;
 }
 
 namespace cutefish::shell::panel {
@@ -23,14 +27,82 @@ inline constexpr double kPanelRadius = 16;
 inline constexpr double kTileRadius = 12;
 // A tile's share of the shell's card shadow: about the width it always had.
 inline constexpr double kTileShadowScale = 0.3;
+inline constexpr double kTileShadowSigma = 1.5;
+inline constexpr double kTileShadowOffset = 1;
+// Separate modules sit on a grid of these cells, this far from the screen's
+// edge and below the bar.
+inline constexpr double kModuleCell = 64;
+inline constexpr double kModuleGap = 12;
+inline constexpr double kModulesMargin = 16;
+// Heavier than the toolkit's, so a separate module's ink holds over bright
+// glass.
+inline constexpr int kModuleTitleWeight = 700;
+inline constexpr int kModuleDetailWeight = 500;
+// How long a module's hover affordances (the chevron, a slider's knob) take
+// to fade in or out.
+inline constexpr std::chrono::milliseconds kHoverFade {150};
 
 bool dark();
-ui::Color tileColor();
-ui::Color tileInkColor();
-ui::Color secondaryTextColor();
+// Views under `root` are the Control Center's: where the look keeps it dark
+// they take the dark palette whatever the appearance. The bar's own panels
+// follow the appearance.
+void setControlCenterRoot(const ui::View *root, bool controlCenter);
+bool inControlCenter(const ui::View *view);
+// Whether the Control Center's own surfaces are dark.
+bool controlCenterDark();
+// The colours `view` draws with: the theme, with the dark palette's where the
+// Control Center keeps it; the accent stays.
+const ui::Theme &palette(const ui::View *view);
+bool dark(const ui::View *view);
+// Whether `view` is in a Control Center the look keeps dark over a light
+// appearance.
+bool keptDark(const ui::View *view);
+// A label's colour under `view` where the Control Center keeps a palette of
+// its own; unset elsewhere, where a label follows the appearance by itself.
+std::optional<ui::Color> ink(const ui::View *view);
+ui::Color tileColor(const ui::View *view);
+ui::Color tileInkColor(const ui::View *view);
+ui::Color secondaryTextColor(const ui::View *view);
+render::GlassParams panelGlass(bool dark);
 render::GlassParams panelGlass();
-ui::Color statusSurfaceColor();
-ui::Color textColor(double opacity = 1);
+// The Control Center's own glass, with the look's material.
+render::GlassParams controlCenterGlass();
+// Whether the look draws each Control Center module as its own glass.
+bool separateModules();
+// A separate module's glass, and its corner where it is neither a pill nor a
+// circle; the media module has its own.
+render::GlassParams moduleGlass();
+render::GlassParams mediaGlass();
+// `glass` on a module whose smaller side is `side`: its lens is kept within
+// the module, with a lip of at most half the side that bends no further than
+// nine tenths of it.
+render::GlassParams fittedGlass(render::GlassParams glass, double side);
+double moduleRadius();
+double mediaRadius();
+// What the separate modules share: their blur, and the frost around them
+// where the look gives one.
+render::GlassParams moduleBackdrop();
+// The disc of a module that is off, over the tile's ink.
+ui::Color plateColor(const ui::View *view, bool pressed = false);
+// A separate module's ink, the flat fill of its discs and the chevron it
+// shows under the pointer: the look's colours, or the palette's text, a
+// tile's disc and its secondary text.
+ui::Color moduleTextColor(const ui::View *view);
+ui::Color moduleFillColor(const ui::View *view, bool pressed = false);
+ui::Color moduleChevronColor(const ui::View *view);
+// The look's colours for a slider's line, its knob and the knob's shadow;
+// unset, the level track's own.
+std::optional<ui::Color> moduleTrackColor(const ui::View *view);
+std::optional<ui::Color> moduleKnobColor(const ui::View *view);
+std::optional<ui::Color> moduleKnobShadowColor(const ui::View *view);
+// What is switched on under `view`: the accent, or white where the look
+// lights the Control Center so. The bar's own panels keep the accent.
+ui::Color moduleOnColor(const ui::View *view, bool pressed = false);
+// The glyph on it: white on the accent; on white the accent, or a dark one
+// where the module is `allDisc`.
+ui::Color moduleOnGlyphColor(const ui::View *view, bool allDisc = false);
+ui::Color statusSurfaceColor(const ui::View *view);
+ui::Color textColor(const ui::View *view, double opacity = 1);
 
 // WCAG relative luminance of sRGB 0-255 channels.
 double relativeLuminance(double red, double green, double blue);
@@ -40,7 +112,11 @@ ui::Color on(ui::Color background, double alpha);
 ui::Color shade(ui::Color base, double amount);
 
 ui::RectF parityPlate(const ui::RectF &slot, double glyph, double scale);
-void paintTile(ui::Painter &painter, const ui::RectF &rect);
+// A tile's corner, one gap inside the Control Center's.
+double tileRadius();
+// A module's own surface; a separate module's is its glass, which the window
+// draws.
+void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view);
 
 double cubicBezier(double x1, double y1, double x2, double y2, double t);
 double glide(double t);

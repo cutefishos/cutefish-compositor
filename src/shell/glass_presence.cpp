@@ -64,9 +64,32 @@ double GlassPresence::contentOpacity() const
     return value;
 }
 
+double GlassPresence::shadowOpacity() const
+{
+    return value;
+}
+
 ui::Transform GlassPresence::contentTransform(const PresenceStyle &style) const
 {
     return {{0, -style.rise * (1 - value)}, 1 + style.swell * (1 - value)};
+}
+
+// The lip, the fill and the rim of `glass` at `presence`.
+static void presentMaterial(render::GlassParams &glass, double radius, const PresenceStyle &style,
+                            const GlassPresence &presence)
+{
+    // The lip narrows faster than its bend weakens, so it thins to a line
+    // rather than flattening. No width would mean the corner's again, so it
+    // stops at a pixel.
+    const float lens = float(presence.lens(style));
+    const float bevel = glass.bevel > 0 ? glass.bevel : float(radius);
+    glass.bevel = std::max(1.0f, bevel * lens);
+    glass.depth *= lens;
+    glass.displacement *= std::sqrt(lens);
+    const float tint = float(presence.tint(style));
+    glass.saturation = 1 + (glass.saturation - 1) * tint;
+    glass.tintAlpha *= tint;
+    glass.rim *= float(presence.rim(style));
 }
 
 render::GlassParams presentSurface(render::GlassParams surface, double radius, const PresenceStyle &style,
@@ -75,20 +98,27 @@ render::GlassParams presentSurface(render::GlassParams surface, double radius, c
     if (presence.isWhole())
         return surface;
     surface.blurSigma *= float(presence.blur());
-    // The lip narrows faster than its bend weakens, so it thins to a line
-    // rather than flattening. No width would mean the corner's again, so it
-    // stops at a pixel.
-    const float lens = float(presence.lens(style));
-    const float bevel = surface.bevel > 0 ? surface.bevel : float(radius);
-    surface.bevel = std::max(1.0f, bevel * lens);
-    surface.depth *= lens;
-    surface.displacement *= std::sqrt(lens);
-    const float tint = float(presence.tint(style));
-    surface.saturation = 1 + (surface.saturation - 1) * tint;
-    surface.tintAlpha *= tint;
-    surface.rim *= float(presence.rim(style));
+    presentMaterial(surface, radius, style, presence);
     surface.opacity *= float(presence.glassOpacity());
     return surface;
+}
+
+render::BackdropItem presentItem(render::BackdropItem item, render::GlassParams material, const PresenceStyle &style,
+                                 const GlassPresence &presence)
+{
+    if (!presence.isWhole()) {
+        presentMaterial(material, item.radius, style, presence);
+        item.opacity *= float(presence.glassOpacity());
+    }
+    item.glass = material;
+    return item;
+}
+
+render::GlassParams presentBackdrop(render::GlassParams backdrop, const GlassPresence &presence)
+{
+    backdrop.blurSigma *= float(presence.blur());
+    backdrop.auraOpacity *= float(presence.blur());
+    return backdrop;
 }
 
 GlassPresenceAnimator::GlassPresenceAnimator(std::function<void()> changed)

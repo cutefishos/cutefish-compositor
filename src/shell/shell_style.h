@@ -28,6 +28,11 @@ uint64_t shellStyleGeneration();
 // The look's material over a component's built-in glass, where it sets a
 // value; under Reduce Transparency the built-in glass stays.
 render::GlassParams componentGlass(ShellComponent component, const render::GlassParams &builtIn, bool dark);
+// A separate Control Center module's glass: the look's module material over
+// the Control Center's own.
+render::GlassParams moduleGlass(const render::GlassParams &builtIn, bool dark);
+// The media module's: the look's media material over that.
+render::GlassParams mediaGlass(const render::GlassParams &builtIn, bool dark);
 render::GlassRim glassRim(RimStyle style);
 double componentRadius(ShellComponent component, double builtIn);
 

@@ -316,6 +316,28 @@ TEST_F(ShadowControllerTest, AClientCanDeclineTheShadow)
     EXPECT_EQ(elevationOf(window), ShadowElevation::Active);
 }
 
+TEST_F(ShadowControllerTest, AClientCanFadeTheShadow)
+{
+    Window *window = makeToplevel({200, 160}, false)->window();
+    ASSERT_TRUE(window);
+    decoration::Shadow *shadow = shadowOf(window);
+    ASSERT_TRUE(shadow);
+    EXPECT_EQ(1, shadow->opacity());
+    const base::Rect bounds = shadow->shadowBounds();
+
+    // Only how strongly it is drawn: it stays where it is, at its elevation.
+    window->rootSurface()->setShadowOpacity(0.25f);
+    EXPECT_EQ(0.25f, shadow->opacity());
+    EXPECT_EQ(0.25f, shadow->node()->opacity());
+    EXPECT_EQ(elevationOf(window), ShadowElevation::Active);
+    EXPECT_EQ(bounds, shadow->shadowBounds());
+
+    window->rootSurface()->setShadowOpacity(0);
+    EXPECT_EQ(0, shadow->opacity());
+    window->rootSurface()->setShadowOpacity(1);
+    EXPECT_EQ(1, shadow->opacity());
+}
+
 TEST_F(ShadowControllerTest, ClientWithoutWindowGeometryGetsShadow)
 {
     Window *window = makeToplevel({400, 300}, false)->window();

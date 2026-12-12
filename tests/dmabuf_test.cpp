@@ -95,6 +95,8 @@ public:
 
     dev_t dmaBufMainDevice() const override { return m_mainDevice; }
 
+    dev_t dmaBufScanoutDevice() const override { return m_scanoutDevice; }
+
     std::shared_ptr<render::Texture> importDmaBuf(
         const render::DmaBufAttributes& attributes) override
     {
@@ -124,6 +126,8 @@ public:
 private:
     render::DmaBufFormats m_formats;
     dev_t m_mainDevice = 0x1234;
+    // A separate display device, as on Apple silicon.
+    dev_t m_scanoutDevice = 0x5678;
 };
 
 struct FormatTableEntry {
@@ -171,6 +175,7 @@ struct ClientResult {
     struct Tranche {
         uint32_t flags = 0;
         std::vector<uint16_t> formats;
+        dev_t device = 0;
     };
     std::vector<Tranche> tranches;
 };
@@ -378,7 +383,8 @@ const zwp_linux_dmabuf_feedback_v1_listener& feedbackListener()
         [](void* data, zwp_linux_dmabuf_feedback_v1*) {
             auto* result = static_cast<ClientResult*>(data);
             std::lock_guard<std::mutex> lock(result->mutex);
-            result->tranches.push_back({ result->trancheFlags, result->trancheFormats });
+            result->tranches.push_back(
+                { result->trancheFlags, result->trancheFormats, result->trancheDevice });
             ++result->trancheDone;
         },
         [](void* data, zwp_linux_dmabuf_feedback_v1*, wl_array* device) {
@@ -618,6 +624,11 @@ TEST_F(DmaBufTest, AScanoutCandidateGetsAScanoutTrancheFirstAndLosesItAgain)
     EXPECT_EQ(client.result.tranches[4].flags, ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT);
     EXPECT_EQ(client.result.tranches[5].flags, 0u);
     EXPECT_EQ(client.result.tranches[5].formats.size(), 7u);
+    // The scanout tranche names the display device; the rest the render node.
+    EXPECT_EQ(client.result.tranches[0].device, 0x1234u);
+    EXPECT_EQ(client.result.tranches[1].device, 0x5678u);
+    EXPECT_EQ(client.result.tranches[2].device, 0x1234u);
+    EXPECT_EQ(client.result.mainDevice, 0x1234u);
 
     std::vector<std::pair<uint32_t, uint64_t>> scanout;
     for (uint16_t index : client.result.tranches[1].formats) {

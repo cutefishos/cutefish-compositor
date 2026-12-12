@@ -46,6 +46,8 @@ struct GlassPresence {
     // The whole glass, which drops only as the last of it goes.
     double glassOpacity() const;
     double contentOpacity() const;
+    // The shadow the window casts, which comes and goes with the content.
+    double shadowOpacity() const;
     // The content's swell and rise, about its centre.
     ui::Transform contentTransform(const PresenceStyle &style) const;
 };
@@ -54,6 +56,14 @@ struct GlassPresence {
 // with no width of its own follows.
 render::GlassParams presentSurface(render::GlassParams surface, double radius, const PresenceStyle &style,
                                    const GlassPresence &presence);
+
+// One piece of a shared backdrop wearing `material` at `presence`; the blur
+// behind it is its surface's.
+render::BackdropItem presentItem(render::BackdropItem item, render::GlassParams material, const PresenceStyle &style,
+                                 const GlassPresence &presence);
+// The backdrop the pieces share at `presence`: its blur and its frost, which
+// switch at once.
+render::GlassParams presentBackdrop(render::GlassParams backdrop, const GlassPresence &presence);
 
 // Drives a GlassPresence on a window's frames. It never owns the window.
 class GlassPresenceAnimator

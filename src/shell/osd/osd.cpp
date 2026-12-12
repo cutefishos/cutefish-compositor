@@ -16,6 +16,7 @@
 #include "shell/controlcenter/level_slider.h"
 #include "shell/controlcenter/panel_style.h"
 #include "shell/glass_presence.h"
+#include "shell/controlcenter/tiles.h"
 #include "shell/osd/level_track.h"
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
@@ -63,7 +64,12 @@ public:
 
     bool acceptsPointer() const override { return true; }
 
-    double height() const { return std::ceil(TileSlider::titledHeight(m_osd->m_title, scaleOf(this))); }
+    double height() const
+    {
+        if (m_osd->m_separate)
+            return TileSlider::kModuleHeight;
+        return std::ceil(TileSlider::titledHeight(m_osd->m_title, scaleOf(this)));
+    }
 
     void updateKnob() { showKnob(isHovered() || m_osd->m_slider->isPressed()); }
 
@@ -76,6 +82,16 @@ protected:
 
     void layout() override
     {
+        if (m_osd->m_separate) {
+            const ui::Color ink = panel::moduleTextColor(this);
+            m_osd->m_title->setColor(ink);
+            m_osd->m_low->setTint(ink);
+            m_osd->m_high->setTint(ink);
+            TileSlider::layoutModule(geometry().width, scaleOf(this), TileSlider::kModulePadding, m_osd->m_title,
+                                     m_osd->m_low, m_osd->m_high, m_osd->m_slider);
+            return;
+        }
+        m_osd->m_title->setColor(panel::ink(this));
         TileSlider::layoutTitled(m_osd->m_title, m_osd->m_slider, geometry().width, scaleOf(this));
     }
 
@@ -87,11 +103,17 @@ protected:
         // Under where the knob's centre comes to rest after each press.
         const ui::RectF slider = m_osd->m_slider->geometry();
         const double scale = painter.scale();
-        const double y = snapToDevice(slider.y + slider.height + kDotGap, scale);
-        const double travel = slider.width - slider.height;
-        const ui::Color dot = panel::secondaryTextColor();
+        const ui::Color dot = panel::secondaryTextColor(this);
+        const bool line = m_osd->m_slider->isLine();
+        // A line's dots sit close under it, where its fill ends after each
+        // press, its round end included.
+        const double inset = line ? LevelTrack::kLineThickness / 2 : slider.height / 2;
+        const double y = snapToDevice(line ? slider.y + slider.height / 2 + LevelTrack::kLineThickness / 2 + kDotGap
+                                           : slider.y + slider.height + kDotGap,
+                                      scale);
+        const double travel = slider.width - 2 * inset;
         for (int i = 0; i <= steps; ++i) {
-            const double x = slider.x + slider.height / 2 + travel * m_osd->stepPosition(i);
+            const double x = slider.x + inset + travel * m_osd->stepPosition(i);
             painter.fillRoundedRect({snapToDevice(x - kDot / 2, scale), y, kDot, kDot}, kDot / 2, dot);
         }
     }
@@ -127,6 +149,22 @@ private:
     double m_knobTarget = 0;
 };
 
+// Holds the level's track or its module, and has the window draw a held
+// knob's lens.
+class Osd::Root final : public ui::View, public KnobGlassHost
+{
+public:
+    explicit Root(Osd *osd)
+        : m_osd(osd)
+    {
+    }
+
+    void knobGlassChanged() override { m_osd->applyKnobGlass(); }
+
+private:
+    Osd *m_osd;
+};
+
 Osd::Osd(Shell *shell, std::unique_ptr<OsdLevels> levels)
     : m_shell(shell)
     , m_levels(std::move(levels))
@@ -137,15 +175,19 @@ Osd::Osd(Shell *shell, std::unique_ptr<OsdLevels> levels)
     m_window->setFocusPolicy(wm::FocusPolicy::NoFocus);
     auto track = std::make_unique<LevelTrack>();
     m_track = track.get();
-    auto content = std::make_unique<ui::View>();
+    auto content = std::make_unique<Root>(this);
     m_content = content.get();
     content->addChild(std::move(track));
     m_track->setGeometry({double(kPadding), double(kPadding), double(kWidth - 2 * kPadding),
                           double(kTrackHeight)});
     m_module = content->addChild<Module>(this);
+    // A module of the Control Center's: it wears its palette.
+    panel::setControlCenterRoot(m_module, true);
     m_title = m_module->addChild<ui::Label>();
     m_title->setElide(ui::Label::Elide::Right);
     m_slider = m_module->addChild<LevelSlider>();
+    m_low = m_module->addChild<SvgIcon>();
+    m_high = m_module->addChild<SvgIcon>();
     m_slider->setRange(0, 1, 0);
     m_slider->setKnobOpacity(0);
     m_slider->onMoved = [this](double fraction) { moved(fraction); };
@@ -200,13 +242,19 @@ Osd::~Osd()
         m_shell->bus()->releaseName("org.cutefish.Osd");
     m_service.reset();
     m_presence.reset();
+    panel::setControlCenterRoot(m_module, false);
     m_window.reset();
 }
 
 void Osd::configure()
 {
+    m_separate = m_hung && panel::separateModules();
     m_track->setVisible(!m_hung);
     m_module->setVisible(m_hung);
+    m_slider->setLine(m_separate);
+    m_title->setWeight(m_separate ? panel::kModuleTitleWeight : 400);
+    m_low->setVisible(m_separate);
+    m_high->setVisible(m_separate);
     // The track is for the eye only: clicks go to whatever is underneath.
     // The module's slider sets the level, but not while it goes.
     m_window->setAcceptsInput(m_hung && !m_presence->isHiding());
@@ -250,6 +298,11 @@ bool Osd::registerService()
 bool Osd::isShown() const
 {
     return m_window->isShown();
+}
+
+bool Osd::isClosing() const
+{
+    return m_presence->isHiding();
 }
 
 bool Osd::barCovered() const
@@ -336,23 +389,50 @@ void Osd::place()
     m_window->setGeometry(geometry());
 }
 
-void Osd::applyGlass()
+// Beside separate modules it is one piece of glass on its content's own
+// swell and rise, without the frost the Control Center has behind its own.
+void Osd::applyModuleGlass()
 {
+    const std::optional<PresenceStyle> &style = shellStyle().osd.presence;
+    const GlassPresence presence = style ? m_presence->state() : GlassPresence {};
+    const ui::PointF start = m_module->mapToWindow({0, 0});
+    const ui::PointF end = m_module->mapToWindow({m_module->geometry().width, m_module->geometry().height});
+    render::BackdropItem module;
+    module.rect = base::RectF(start.x, start.y, end.x - start.x, end.y - start.y);
+    const double radius = std::min(componentRadius(ShellComponent::Osd, panel::moduleRadius()),
+                                   m_module->geometry().height / 2);
+    module.radius = m_module->geometry().height > 0 ? radius * module.rect.height() / m_module->geometry().height
+                                                    : radius;
+    const bool dark = panel::controlCenterDark();
+    const render::GlassParams glass = componentGlass(ShellComponent::Osd, panel::moduleGlass(), dark);
+    render::GlassParams backdrop = glass;
+    backdrop.auraSpread = 0;
+    m_window->setBackgroundBlurItems({presentItem(module, glass, style.value_or(PresenceStyle {}), presence)},
+                                     presentBackdrop(backdrop, presence));
+}
+
+void Osd::applyGlass(
+{
+    if (m_separate) {
+        applyModuleGlass();
+        return;
+    }
     const base::Size size = this->size();
     // Hung from the bar it is a module of the Control Center's on its own:
-    // the Control Center's glass and corner, under what the look gives the
-    // OSD.
-    const bool dark = ui::Theme::current().darkMode;
+    // the modules' glass and corner, under what the look gives the OSD.
+    const bool dark = m_hung ? panel::controlCenterDark() : ui::Theme::current().darkMode;
     const render::GlassParams builtIn =
-            m_hung ? componentGlass(ShellComponent::ControlCenter, panel::panelGlass(), dark)
+            m_hung ? panel::moduleGlass()
                    : menubarGlass(dark, dark ? 0.75 : 0.72);
     render::GlassParams glass = componentGlass(ShellComponent::Osd, builtIn, dark);
-    const double controlCenterRadius = componentRadius(ShellComponent::ControlCenter, panel::kPanelRadius);
-    const double radius = m_hung ? std::min(componentRadius(ShellComponent::Osd, controlCenterRadius),
+    const double radius = m_hung ? std::min(componentRadius(ShellComponent::Osd, panel::moduleRadius()),
                                             size.height() / 2.0)
                                  : componentRadius(ShellComponent::Osd, kRadius);
-    if (const std::optional<PresenceStyle> &presence = shellStyle().osd.presence)
-        glass = presentSurface(glass, radius, *presence, m_presence->state());
+    const std::optional<PresenceStyle> &presence = shellStyle().osd.presence;
+    const GlassPresence state = presence ? m_presence->state() : GlassPresence {};
+    if (presence)
+        glass = presentSurface(glass, radius, *presence, state);
+    m_window->surface()->setShadowOpacity(float(state.shadowOpacity()));
     m_window->setBackgroundBlur(base::Rect(base::Point(), size), int(std::lround(radius)), glass);
 }
 
@@ -366,6 +446,15 @@ void Osd::applyPresence()
     m_content->setOpacity(presence.contentOpacity());
     m_content->setTransform(style ? presence.contentTransform(*style) : ui::Transform {});
     applyGlass();
+}
+
+void Osd::applyKnobGlass()
+{
+    std::vector<render::BackdropItem> items = LevelSlider::knobGlass(m_content);
+    if (items == m_knobItems)
+        return;
+    m_knobItems = std::move(items);
+    m_window->setContentGlass(m_knobItems, LevelSlider::knobGlassParams());
 }
 
 void Osd::light()
@@ -404,7 +493,7 @@ void Osd::holdOpen()
         return;
     if (m_module->isHovered() || m_slider->isPressed())
         m_hideTimer.stop();
-    else if (isShown())
+    else if (isShown() && !isClosing())
         m_hideTimer.start();
 }
 
@@ -613,10 +702,13 @@ std::string Osd::moduleTitle() const
     case Kind::Volume:
         break;
     }
-    return tr("Sound");
+    // Beside separate modules the volume is named after its output.
+    const std::string output = m_separate ? m_levels->sinkName() : std::string();
+    return output.empty() ? tr("Sound") : output;
 }
 
-// The Control Center's own artwork where it has the level's.
+// The Control Center's own artwork where it has the level's, which a look's
+// pack may bring.
 std::string Osd::moduleIcon() const
 {
     switch (m_kind) {
@@ -632,11 +724,38 @@ std::string Osd::moduleIcon() const
     return panel::artwork(volumeIconName(m_levels->hasSink() && !muted(), volume() / kNormalVolume), false);
 }
 
+// The level's low and high at the line's ends, in the Control Center's own
+// artwork where it has the level's.
+void Osd::updateLineIcons()
+{
+    const bool white = panel::dark(m_module);
+    switch (m_kind) {
+    case Kind::Volume:
+        m_low->setFile(panel::artwork(muted() ? "audio-volume-muted-symbolic" : "audio-volume-low-symbolic", white));
+        m_high->setFile(panel::artwork("audio-volume-high-symbolic", white));
+        break;
+    case Kind::Microphone:
+        m_low->setFile(microphoneMuted() ? iconFile() : panel::artwork("microphone", white));
+        m_high->setFile(panel::artwork("microphone", white));
+        break;
+    case Kind::Brightness:
+        m_low->setFile(panel::artwork("brightness", white));
+        m_high->setFile(panel::artwork("brightness", white));
+        break;
+    case Kind::KeyboardBrightness:
+        m_low->setFile(iconFile());
+        m_high->setFile(iconFile());
+        break;
+    }
+}
+
 void Osd::update()
 {
     if (m_hung) {
         m_title->setText(moduleTitle());
         m_slider->setIcon(moduleIcon());
+        if (m_separate)
+            updateLineIcons();
         // No key steps the microphone's level, and nothing here sets it.
         m_slider->setEnabled(m_kind != Kind::Microphone);
         m_slider->setGlides(isShown());

@@ -82,6 +82,9 @@ struct GlassParams {
     // its own tint stays so, as a solid.
     bool opaqueOverride = false;
     float opaqueColor[3] = {0, 0, 0};
+    // How far past its lens the glass samples (logical pixels); 0 for
+    // kBackdropBlurSupport. Only for glass whose blur and bend stay within.
+    float sampleReach = 0.0f;
 };
 
 // As the W3C compositing modes do.
@@ -121,7 +124,7 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop
             && a.auraSpread == b.auraSpread && a.auraSigma == b.auraSigma
             && a.auraJoined == b.auraJoined && a.auraOpacity == b.auraOpacity
-            && a.itemsReadAura == b.itemsReadAura
+            && a.itemsReadAura == b.itemsReadAura && a.sampleReach == b.sampleReach
             && std::equal(a.auraTint, a.auraTint + 4, b.auraTint)
             && a.opaqueOverride == b.opaqueOverride
             && std::equal(a.opaqueColor, a.opaqueColor + 3, b.opaqueColor)
@@ -140,7 +143,7 @@ inline bool samplesAlike(const GlassParams &a, const GlassParams &b)
 {
     return a.enabled == b.enabled && a.blurSigma == b.blurSigma && a.plainSigma == b.plainSigma
             && a.ignoresOpaqueBackdrop == b.ignoresOpaqueBackdrop && a.auraSpread == b.auraSpread
-            && a.auraSigma == b.auraSigma;
+            && a.auraSigma == b.auraSigma && a.sampleReach == b.sampleReach;
 }
 
 // One rounded glass region within a surface's multi-region backdrop blur.

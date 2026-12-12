@@ -166,3 +166,48 @@ TEST(GlassPresence, PresentsASurfaceWholeAsItIsAndPartWayThinner)
     EXPECT_FLOAT_EQ(8, shell::presentSurface(cornered, 16, look, {0.5, true}).bevel);
     EXPECT_EQ(0, shell::presentSurface(cornered, 16, look, {1, true}).bevel);
 }
+
+TEST(GlassPresence, PresentsAPieceInItsOwnMaterialOverABackdropThatSwitches)
+{
+    const PresenceStyle look = style();
+    const render::GlassParams glass = material();
+    render::BackdropItem piece;
+    piece.rect = base::RectF(10, 20, 140, 64);
+    piece.radius = 32;
+    piece.opacity = 0.5f;
+
+    // Whole, it only puts the material on.
+    render::BackdropItem whole = piece;
+    whole.glass = glass;
+    EXPECT_EQ(whole, shell::presentItem(piece, glass, look, {1, true}));
+
+    // Part way its glass is the surface's at the same share, but for the
+    // blur, which is the backdrop's.
+    const GlassPresence going {0.6, false};
+    const render::BackdropItem fading = shell::presentItem(piece, glass, look, going);
+    render::GlassParams expected = shell::presentSurface(glass, 32, look, going);
+    expected.blurSigma = glass.blurSigma;
+    EXPECT_EQ(expected, *fading.glass);
+    EXPECT_EQ(piece.rect, fading.rect);
+    EXPECT_EQ(0.5f, fading.opacity);
+    // The last of it fades with the piece, not with its glass.
+    const render::BackdropItem last = shell::presentItem(piece, glass, look, {0.02, false});
+    EXPECT_FLOAT_EQ(0.25f, last.opacity);
+    EXPECT_EQ(1, last.glass->opacity);
+    // A lip with no width of its own narrows from the piece's corner.
+    render::GlassParams cornered = glass;
+    cornered.bevel = 0;
+    EXPECT_FLOAT_EQ(16, shell::presentItem(piece, cornered, look, {0.5, true}).glass->bevel);
+
+    // The backdrop's blur and frost switch together, at once each way.
+    render::GlassParams backdrop = glass;
+    backdrop.auraSpread = 100;
+    backdrop.auraOpacity = 0.8f;
+    EXPECT_EQ(backdrop, shell::presentBackdrop(backdrop, {1, true}));
+    EXPECT_EQ(backdrop, shell::presentBackdrop(backdrop, {0.1, true}));
+    const render::GlassParams gone = shell::presentBackdrop(backdrop, {0.9, false});
+    EXPECT_EQ(0, gone.blurSigma);
+    EXPECT_EQ(0, gone.auraOpacity);
+    EXPECT_EQ(glass.tintAlpha, gone.tintAlpha);
+    EXPECT_EQ(0, shell::presentBackdrop(backdrop, {0, true}).auraOpacity);
+}

@@ -57,6 +57,14 @@ public:
                                    uint32_t oldModifiers, uint32_t keycode, uint32_t keysym,
                                    uint32_t modifiers);
     std::string restoreDefault(const std::string &action);
+
+    // Custom command shortcuts. `action` empty creates one; the answer is
+    // {"result", "action"}, the action being the slot's name ("custom-<n>").
+    // Results besides the usual: "invalid-command" for an empty command,
+    // "no-free-slot" when every slot is taken.
+    std::string setCustomCommand(const std::string &action, const std::string &name,
+                                 const std::string &command);
+    std::string removeCustomCommand(const std::string &action);
     std::string restoreAllDefaults();
 
     // {"keysym", "keyName", "keyText", "modifierKey"} for a key the recorder saw.

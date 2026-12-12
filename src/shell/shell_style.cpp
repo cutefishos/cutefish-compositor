@@ -52,9 +52,8 @@ uint64_t shellStyleGeneration()
     return s_generation;
 }
 
-render::GlassParams componentGlass(ShellComponent component, const render::GlassParams &builtIn, bool dark)
+static render::GlassParams withMaterial(const GlassMaterial &material, const render::GlassParams &builtIn, bool dark)
 {
-    const GlassMaterial &material = componentStyle(component).material;
     if (material == GlassMaterial {} || render::opaqueBackdrop())
         return builtIn;
     render::GlassParams glass = builtIn;
@@ -86,6 +85,22 @@ render::GlassParams componentGlass(ShellComponent component, const render::Glass
         glass.tintAlpha = colorComponent(tint->alpha);
     }
     return glass;
+}
+
+render::GlassParams componentGlass(ShellComponent component, const render::GlassParams &builtIn, bool dark)
+{
+    return withMaterial(componentStyle(component).material, builtIn, dark);
+}
+
+render::GlassParams moduleGlass(const render::GlassParams &builtIn, bool dark)
+{
+    return withMaterial(s_style.controlCenter.module, componentGlass(ShellComponent::ControlCenter, builtIn, dark),
+                        dark);
+}
+
+render::GlassParams mediaGlass(const render::GlassParams &builtIn, bool dark)
+{
+    return withMaterial(s_style.controlCenter.media, moduleGlass(builtIn, dark), dark);
 }
 
 render::GlassRim glassRim(RimStyle style)

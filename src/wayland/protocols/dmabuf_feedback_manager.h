@@ -108,6 +108,8 @@ private:
     ScopedFd m_formatTableFd;
     size_t m_formatTableSize = 0;
     std::unique_ptr<DmaBufFeedback> m_defaultFeedback;
+    // The KMS device; the main device may be a separate render node.
+    dev_t m_scanoutDevice = 0;
     std::function<ScanoutFormats()> m_scanoutFormats;
     std::set<compositor::Surface*> m_scanoutCandidates;
     std::map<compositor::Surface*, std::unique_ptr<DmaBufSurfaceFeedback>> m_surfaceFeedbacks;

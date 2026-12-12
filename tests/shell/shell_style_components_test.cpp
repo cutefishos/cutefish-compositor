@@ -27,6 +27,7 @@
 #include "shell/dock/dock_window.h"
 #include "shell/dock/trash_monitor.h"
 #include "shell/controlcenter/level_slider.h"
+#include "shell/controlcenter/tiles.h"
 #include "shell/controlcenter/panel_style.h"
 #include "shell/menubar/menu_bar_panels.h"
 #include "shell/osd/level_track.h"
@@ -77,6 +78,7 @@ class SteppedLevels final : public shell::OsdLevels
 {
 public:
     bool hasSink() const override { return true; }
+    std::string sinkName() const override { return m_sinkName; }
     double volume() const override { return m_volume; }
     bool muted() const override { return m_muted; }
     void setVolume(double volume) override { m_volume = volume; }
@@ -92,6 +94,7 @@ public:
     int keyboardBrightness() const override { return m_keyboard; }
     void setKeyboardBrightness(int value) override { m_keyboard = value; }
 
+    std::string m_sinkName;
     double m_volume = 0.36;
     bool m_muted = false;
     bool m_microphoneMuted = false;
@@ -392,6 +395,7 @@ TEST_F(ShellStyleComponentsTest, WithoutAPresenceTheOsdShowsAndHidesAtOnce)
     EXPECT_EQ(1, content->opacity());
     EXPECT_TRUE(content->transform().isIdentity());
     EXPECT_FALSE(content->isLayered());
+    EXPECT_EQ(1, surface->shadowOpacity());
     frames(std::chrono::milliseconds(64));
     EXPECT_EQ(builtIn, surface->glass());
     EXPECT_EQ(1, content->opacity());
@@ -426,6 +430,8 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_GT(left, 0);
     EXPECT_LT(left, 1);
     EXPECT_TRUE(content->isLayered());
+    // Its shadow goes with the content.
+    EXPECT_FLOAT_EQ(float(left), surface->shadowOpacity());
 
     // Asked for again, it turns back from where it is.
     osd->volumeUp();
@@ -450,6 +456,7 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_EQ(0, surface->glass().blurSigma);
     EXPECT_EQ(0, surface->glass().opacity);
     EXPECT_EQ(0, content->opacity());
+    EXPECT_EQ(0, surface->shadowOpacity());
     EXPECT_DOUBLE_EQ(0.96, content->transform().scale);
     EXPECT_DOUBLE_EQ(-2, content->transform().translation.y);
 
@@ -461,9 +468,11 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_LT(surface->glass().tintAlpha, whole.tintAlpha);
     EXPECT_GT(content->opacity(), 0);
     EXPECT_LT(content->opacity(), 1);
+    EXPECT_FLOAT_EQ(float(content->opacity()), surface->shadowOpacity());
     frames(std::chrono::milliseconds(320));
     EXPECT_EQ(whole, surface->glass());
     EXPECT_EQ(1, content->opacity());
+    EXPECT_EQ(1, surface->shadowOpacity());
 }
 
 TEST_F(ShellStyleComponentsTest, ALookChangeMidwayLeavesTheOsdWholeAndStillTakesItDown)
@@ -570,8 +579,8 @@ TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)
 {
     using Item = shell::MenuBarLevelItems::Item;
     ShellStyle style = hung();
-    style.controlCenter.material.refraction = 20;
-    style.controlCenter.radius = 22;
+    style.controlCenter.module.refraction = 20;
+    style.controlCenter.moduleRadius = 22;
     restyle(style);
     auto levels = std::make_unique<SteppedLevels>();
     SteppedLevels *values = levels.get();
@@ -604,10 +613,9 @@ TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)
     EXPECT_EQ(shell::LevelSlider::kHeight, osd->slider()->geometry().height);
     EXPECT_LT(osd->title()->geometry().y, osd->slider()->geometry().y);
     EXPECT_LT(osd->slider()->geometry().y + osd->slider()->geometry().height + 6, bounds.height());
-    // A module of the Control Center's on its own: the Control Center's
-    // glass and corner, and no shadow.
-    EXPECT_EQ(shell::componentGlass(shell::ShellComponent::ControlCenter, shell::panel::panelGlass(), false),
-              surface->glass());
+    // A module of the Control Center's on its own: the modules' glass and
+    // corner, and no shadow.
+    EXPECT_EQ(shell::panel::moduleGlass(), surface->glass());
     EXPECT_FLOAT_EQ(shell::glassFixed(20), surface->glass().displacement);
     EXPECT_EQ(base::Rect(0, 0, width, bounds.height()), surface->backgroundBlurRect());
     EXPECT_EQ(22, surface->backgroundBlurRadius());
@@ -669,20 +677,14 @@ TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)
     osd->volumeUp();
     EXPECT_EQ(Item::Sound, items.lit);
 
-    // The look's own OSD material goes over the Control Center's glass, and
-    // its radius over the Control Center's.
+    // The look's own OSD material goes over the modules' glass, and its
+    // radius over theirs.
     style.osd.material.blur = 2;
     style.osd.radius = 12;
     restyle(style);
     EXPECT_FLOAT_EQ(shell::glassFixed(2), surface->glass().blurSigma);
     EXPECT_FLOAT_EQ(shell::glassFixed(20), surface->glass().displacement);
     EXPECT_EQ(12, surface->backgroundBlurRadius());
-
-    // No key steps the microphone's level, and nothing here sets it.
-    osd->toggleMicrophoneMute();
-    EXPECT_EQ("Microphone", osd->title()->text());
-    EXPECT_EQ(0, osd->steps());
-    EXPECT_FALSE(osd->slider()->isEnabled());
 
     // Back at the top it is the track again, in its own glass.
     osd->volumeUp();
@@ -697,6 +699,79 @@ TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)
     EXPECT_TRUE(osd->track()->isVisible());
     osd->setBarCovered(nullptr);
     osd->setBarItems(nullptr);
+}
+
+TEST_F(ShellStyleComponentsTest, BesideSeparateModulesAHungOsdIsLaidOutAsOneOfThem)
+{
+    ShellStyle style = hung();
+    style.controlCenter.modules = ModulesStyle::Separate;
+    style.controlCenter.module.refraction = 20;
+    style.controlCenter.moduleRadius = 22;
+    style.osd.presence = presence();
+    style.osd.presence->swell = -0.04;
+    style.osd.presence->rise = 1.28;
+    restyle(style);
+    auto levels = std::make_unique<SteppedLevels>();
+    SteppedLevels *values = levels.get();
+    values->m_sinkName = "Speakers";
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::move(levels)));
+    FakeLevelItems items;
+    osd->setBarItems(&items);
+    const compositor::Surface *surface = osd->window()->surface();
+
+    // One cell high and as wide as the modules' grid: the output's name over
+    // a thin line with a speaker at each end.
+    osd->volumeUp();
+    ASSERT_TRUE(osd->isShown());
+    frames(std::chrono::milliseconds(600));
+    const base::Rect bounds = osd->window()->wmWindow()->bounds();
+    EXPECT_EQ(base::Size(292, 64), bounds.size());
+    EXPECT_EQ("Speakers", osd->title()->text());
+    EXPECT_TRUE(osd->slider()->isLine());
+    EXPECT_EQ(shell::panel::artwork("audio-volume-low-symbolic", false), osd->lowIcon()->file());
+    EXPECT_EQ(shell::panel::artwork("audio-volume-high-symbolic", false), osd->highIcon()->file());
+    EXPECT_EQ(ui::RectF(16, 42 - 6, 12, 12), osd->lowIcon()->geometry());
+    EXPECT_EQ(ui::RectF(292 - 12 - 18, 42 - 9, 18, 18), osd->highIcon()->geometry());
+    EXPECT_EQ(42, osd->slider()->geometry().y + osd->slider()->geometry().height / 2);
+    EXPECT_EQ(0, osd->slider()->knobOpacity());
+
+    // Whole, it is one piece of the modules' glass with their corner, and no
+    // frost around it.
+    ASSERT_EQ(1u, surface->backgroundBlurItems().size());
+    const render::BackdropItem whole = surface->backgroundBlurItems()[0];
+    EXPECT_EQ(base::RectF(0, 0, 292, 64), whole.rect);
+    EXPECT_EQ(22, whole.radius);
+    ASSERT_TRUE(whole.glass);
+    EXPECT_EQ(shell::panel::moduleGlass(), *whole.glass);
+    EXPECT_EQ(0, surface->glass().auraSpread);
+    EXPECT_FALSE(surface->castsShadow());
+
+    // Going, the glass follows its content: a little smaller about its
+    // centre, hung from the same top, its corner with it.
+    osd->dismiss();
+    frames(std::chrono::milliseconds(100));
+    ASSERT_TRUE(osd->isClosing());
+    ASSERT_EQ(1u, surface->backgroundBlurItems().size());
+    const render::BackdropItem going = surface->backgroundBlurItems()[0];
+    EXPECT_LT(going.rect.width(), 292);
+    EXPECT_LT(going.rect.height(), 64);
+    EXPECT_NEAR(146, going.rect.x() + going.rect.width() / 2, 0.01);
+    EXPECT_NEAR(0, going.rect.y(), 0.01);
+    EXPECT_NEAR(22 * going.rect.height() / 64, going.radius, 0.01);
+    ASSERT_TRUE(going.glass);
+    EXPECT_LT(going.glass->tintAlpha, whole.glass->tintAlpha);
+    frames(std::chrono::milliseconds(400));
+    EXPECT_FALSE(osd->isShown());
+
+    // Grouped modules again: the capsule slider on the window's own glass.
+    style.controlCenter.modules = ModulesStyle::Grouped;
+    restyle(style);
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(600));
+    EXPECT_FALSE(osd->slider()->isLine());
+    EXPECT_EQ("Sound", osd->title()->text());
+    EXPECT_TRUE(surface->backgroundBlurItems().empty());
+    EXPECT_EQ(22, surface->backgroundBlurRadius());
 }
 
 TEST_F(ShellStyleComponentsTest, AHungOsdGoesAtOnceWithItsBarWithoutCallingIt)
@@ -739,7 +814,10 @@ TEST_F(ShellStyleComponentsTest, ALookChangeWhileTheOsdHangsLeavesItsItemDark)
 
 TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsTheLevel)
 {
-    restyle(hung());
+    ShellStyle style = hung();
+    style.osd.presence = presence();
+    style.controlCenter.knob = KnobStyle::Lens;
+    restyle(style);
     auto levels = std::make_unique<SteppedLevels>();
     SteppedLevels *values = levels.get();
     auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::move(levels)));
@@ -755,8 +833,10 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     EXPECT_EQ(1, osd->slider()->knobOpacity());
     frames(gone);
     EXPECT_TRUE(osd->isShown());
+    EXPECT_FALSE(osd->isClosing());
 
-    // Held, the slider sets the level.
+    // Held, the slider sets the level, and its knob lifts into a lens as the
+    // Control Center's does.
     const ui::RectF slider = osd->slider()->geometry();
     const ui::PointF origin = osd->slider()->mapToWindow({0, 0});
     move(2, bounds.x() + origin.x + slider.width * 0.75, bounds.y() + origin.y + slider.height / 2);
@@ -765,12 +845,16 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     ASSERT_TRUE(osd->slider()->isPressed());
     EXPECT_GT(values->m_volume, 0.7);
     EXPECT_LT(values->m_volume, 0.8);
+    EXPECT_EQ(1u, osd->window()->surface()->contentGlassItems().size());
 
     // Gone mid-drag, as the bar opening something makes it, no release ever
     // comes: it lets go by itself.
     osd->dismiss();
+    EXPECT_TRUE(osd->isClosing());
+    frames(std::chrono::milliseconds(500));
     EXPECT_FALSE(osd->isShown());
     EXPECT_FALSE(osd->slider()->isPressed());
+    EXPECT_EQ(0, osd->slider()->lift());
     button(4, false);
 
     // Left alone it goes after its delay.
@@ -780,6 +864,20 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     EXPECT_EQ(0, osd->slider()->knobOpacity());
     frames(gone);
     EXPECT_FALSE(osd->isShown());
+
+    // Asked for again as it goes, it turns back from where it is.
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(500));
+    osd->dismiss();
+    frames(std::chrono::milliseconds(80));
+    ASSERT_TRUE(osd->isClosing());
+    const float going = osd->window()->surface()->glass().displacement;
+    osd->volumeUp();
+    frames(std::chrono::milliseconds(16));
+    EXPECT_FALSE(osd->isClosing());
+    EXPECT_NEAR(going, osd->window()->surface()->glass().displacement, 4);
+    frames(std::chrono::milliseconds(500));
+    EXPECT_EQ(shell::panel::moduleGlass(), osd->window()->surface()->glass());
 }
 
 TEST_F(ShellStyleComponentsTest, AHungOsdTakesNoInputWhileItsPresenceTakesItOut)
@@ -831,4 +929,23 @@ TEST_F(ShellStyleComponentsTest, AHungOsdTakesNoInputWhileItsPresenceTakesItOut)
     osd->volumeUp();
     ASSERT_TRUE(osd->isShown());
     EXPECT_FALSE(surface->inputRegion());
+}
+
+TEST_F(ShellStyleComponentsTest, AHungOsdWearsTheControlCentersPalette)
+{
+    ASSERT_FALSE(ui::Theme::current().darkMode);
+    ShellStyle style = hung();
+    style.controlCenter.appearance = PanelAppearance::Dark;
+    style.controlCenter.module.tintDark = GlassColor {0.2, 0.2, 0.2, 0.25};
+    restyle(style);
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::make_unique<SteppedLevels>()));
+    osd->toggleMicrophoneMute();
+    ASSERT_TRUE(osd->isShown());
+    EXPECT_EQ("Microphone", osd->title()->text());
+    EXPECT_TRUE(shell::panel::dark(osd->title()));
+    EXPECT_EQ(ui::Theme::dark().text, shell::panel::ink(osd->slider()));
+    EXPECT_NEAR(0.25, osd->window()->surface()->glass().tintAlpha, 0.002);
+    // No key steps the microphone's level, and nothing here sets it.
+    EXPECT_EQ(0, osd->steps());
+    EXPECT_FALSE(osd->slider()->isEnabled());
 }

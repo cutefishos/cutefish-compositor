@@ -100,12 +100,14 @@ public:
     void brightnessUp() override { levels.push_back("brightness-up"); }
     void keyboardBrightnessDown() override { levels.push_back("keyboard-brightness-down"); }
     void keyboardBrightnessUp() override { levels.push_back("keyboard-brightness-up"); }
+    void runCommand(const std::string &command) override { commands.push_back(command); }
 
     int appListToggles = 0;
     int clipboardHistoryToggles = 0;
     std::vector<std::string> captures;
     std::vector<std::string> levels;
     std::vector<std::string> media;
+    std::vector<std::string> commands;
 };
 
 class RecordingKeyboardDelegate : public input::KeyboardDelegate

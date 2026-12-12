@@ -50,6 +50,10 @@ public:
     // onto physical pixels.
     void setSurfaceOrigin(const base::Point &origin);
 
+    // 0 to 1, over what its elevation gives it.
+    float opacity() const { return m_opacity; }
+    void setOpacity(float opacity);
+
     // Blended over what is behind the window, so the frame has to be
     // composited.
     Content content() const override
@@ -69,6 +73,7 @@ private:
     int m_radius = 0;
     ui::Path m_silhouette;
     base::Point m_surfaceOrigin;
+    float m_opacity = 1;
     // The drawn elevation is None whenever the window is too small for the
     // style.
     wm::ShadowElevation m_requested = wm::ShadowElevation::None;
@@ -89,6 +94,10 @@ public:
     void setElevation(wm::ShadowElevation elevation) override;
 
     wm::ShadowElevation elevation() const override { return m_elevation; }
+
+    void setOpacity(float opacity) override;
+
+    float opacity() const override { return m_node ? m_node->opacity() : 1; }
 
     void setContentBounds(const base::Rect &bounds) override;
 

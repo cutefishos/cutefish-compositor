@@ -102,6 +102,15 @@ bool AcceleratorService::registerService()
                      [this](const std::string &action) { return restoreDefault(action); },
                      base::dbus::ArgumentNames{{"action"}, {"result"}});
     object.addMethod("restoreAllDefaults", [this] { return restoreAllDefaults(); });
+    object.addMethod("setCustomCommand",
+                     [this](const std::string &action, const std::string &name,
+                            const std::string &command) {
+                         return setCustomCommand(action, name, command);
+                     },
+                     base::dbus::ArgumentNames{{"action", "name", "command"}, {"result"}});
+    object.addMethod("removeCustomCommand",
+                     [this](const std::string &action) { return removeCustomCommand(action); },
+                     base::dbus::ArgumentNames{{"action"}, {"result"}});
     object.addMethod("describeKey", [this](uint32_t keycode, uint32_t keysym) {
         return describeKey(keycode, keysym);
     }, base::dbus::ArgumentNames{{"keycode", "keysym"}, {"result"}});
@@ -149,6 +158,10 @@ std::string AcceleratorService::accelerators()
 {
     base::json::Value::Array actions;
     for (const auto &[id, accelerators] : m_configuration->acceleratorMapping()) {
+        // Free custom slots are not actions yet.
+        const auto custom = m_configuration->customCommand(id);
+        if (isCustomCommand(id) && !custom)
+            continue;
         base::json::Value::Array current;
         for (const Accelerator &accelerator : accelerators)
             current.push_back(acceleratorToJson(accelerator, id));
@@ -159,6 +172,12 @@ std::string AcceleratorService::accelerators()
         entry.insert("accelerators", std::move(current));
         entry.insert("defaults", std::move(defaults));
         entry.insert("name", acceleratorActionName(static_cast<AcceleratorAction>(id)));
+        if (custom) {
+            base::json::Value object = base::json::Value::object();
+            object.insert("command", custom->command);
+            object.insert("name", custom->name);
+            entry.insert("custom", std::move(object));
+        }
         actions.push_back(std::move(entry));
     }
     base::json::Value root = base::json::Value::object();
@@ -260,6 +279,12 @@ AcceleratorService::maybeHandleNonMetaAccelerator(const Accelerator &accelerator
     const std::vector<Accelerator> defaults = m_configuration->defaultAcceleratorsForId(id);
     if (std::find(defaults.begin(), defaults.end(), accelerator) != defaults.end())
         return ConflictErrorState::Standby;
+    // Custom command shortcuts are keys the user picked on purpose: no second
+    // press to confirm them.
+    if (isCustomCommand(id)) {
+        m_pending.reset();
+        return ConflictErrorState::Standby;
+    }
 
     if (m_conflictState != ConflictErrorState::AwaitingNonMetaConfirmation)
         m_pending.reset();
@@ -380,6 +405,42 @@ std::string AcceleratorService::restoreDefault(const std::string &action)
     if (const auto error = validateAction(action, &id))
         return result(*error);
     return result(m_configuration->restoreDefault(id));
+}
+
+std::string AcceleratorService::setCustomCommand(const std::string &action, const std::string &name,
+                                                 const std::string &command)
+{
+    base::json::Value object = base::json::Value::object();
+    std::optional<AcceleratorActionId> id;
+    if (!action.empty()) {
+        const auto found = acceleratorActionFromName(action);
+        if (!found || !isCustomCommand(*found)) {
+            object.insert("result", toString(AcceleratorConfigResult::NotFound));
+            return toJsonString(object);
+        }
+        id = toActionId(*found);
+    }
+    if (command.find_first_not_of(" \t\n") == std::string::npos) {
+        object.insert("result", "invalid-command");
+        return toJsonString(object);
+    }
+    const auto slot = m_configuration->setCustomCommand(id, name.empty() ? command : name, command);
+    if (!slot) {
+        object.insert("result", "no-free-slot");
+        return toJsonString(object);
+    }
+    object.insert("action", acceleratorActionName(static_cast<AcceleratorAction>(*slot)));
+    object.insert("result", toString(AcceleratorConfigResult::Success));
+    return toJsonString(object);
+}
+
+std::string AcceleratorService::removeCustomCommand(const std::string &action)
+{
+    const auto found = acceleratorActionFromName(action);
+    if (!found || !isCustomCommand(*found)
+        || !m_configuration->removeCustomCommand(toActionId(*found)))
+        return result(AcceleratorConfigResult::NotFound);
+    return result(AcceleratorConfigResult::Success);
 }
 
 std::string AcceleratorService::restoreAllDefaults()

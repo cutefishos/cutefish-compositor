@@ -371,10 +371,18 @@ void ShellWindow::setBackgroundBlur(const base::Rect &rect, int radius,
 }
 
 void ShellWindow::setBackgroundBlurItems(const std::vector<render::BackdropItem> &items,
-                                         const render::GlassParams &glass)
+                                         const render::GlassParams &glass, const base::RectF &room)
 {
     m_surface->setGlass(glass);
-    m_surface->setBackgroundBlurItems(items);
+    m_surface->setBackgroundBlurItems(items, room);
+    if (m_shown)
+        commit();
+}
+
+void ShellWindow::setContentGlass(const std::vector<render::BackdropItem> &items,
+                                  const render::GlassParams &glass)
+{
+    m_surface->setContentGlass(items, glass);
     if (m_shown)
         commit();
 }
@@ -592,9 +600,18 @@ void ShellWindow::scheduleRender()
         m_shell->renderer()->scheduleRender(this);
 }
 
+void ShellWindow::setUnderParent(bool underParent)
+{
+    m_underParent = underParent;
+    if (wm::Window *window = wmWindow())
+        window->setUnderPanel(underParent);
+}
+
 void ShellWindow::observeWindow()
 {
     wm::Window *window = wmWindow();
+    if (window)
+        window->setUnderPanel(m_underParent);
     if (window == m_observed)
         return;
     if (m_observed)

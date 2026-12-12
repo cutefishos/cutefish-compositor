@@ -70,6 +70,8 @@ void collectBlurSamples(const Node &node, const base::Rect &outputRect,
         }
         if (surface->readsSubsurfaceBlur())
             add(surface->subsurfaceBlurRect().translated(position));
+        if (surface->readsContentGlass())
+            add(surface->contentGlassRect().translated(position));
     }
     for (const Node *child : node.children())
         collectBlurSamples(*child, outputRect, samples);

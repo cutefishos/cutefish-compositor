@@ -136,6 +136,8 @@ public:
 
     dev_t dmaBufMainDevice() const override { return m_importer.mainDevice(); }
 
+    dev_t dmaBufScanoutDevice() const override { return m_importer.scanoutDevice(); }
+
     std::shared_ptr<Texture> importDmaBuf(const DmaBufAttributes &attributes) override;
 
     base::Size viewportSize() const override { return m_pass.viewport(); }

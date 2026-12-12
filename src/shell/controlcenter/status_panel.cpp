@@ -60,9 +60,9 @@ static bool insideRect(const ui::RectF &rect, const ui::PointF &point)
     return point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height;
 }
 
-static ui::Color rowColor(bool pressed, bool hovered)
+static ui::Color rowColor(const ui::View *row, bool pressed, bool hovered)
 {
-    const ui::Color surface = panel::statusSurfaceColor();
+    const ui::Color surface = panel::statusSurfaceColor(row);
     if (pressed)
         return panel::on(surface, 0.14);
     return hovered ? panel::on(surface, 0.08) : ui::Color {0, 0, 0, 0};
@@ -184,13 +184,15 @@ double PanelRow::heightForWidth(double) const
 
 void PanelRow::layout()
 {
-    const ui::Theme &theme = ui::Theme::current();
+    const ui::Theme &theme = panel::palette(this);
     const bool white = theme.darkMode || m_active;
-    m_glyph->setColor(white ? kWhite : kLightArtwork);
-    m_artwork->setTint(white ? kWhite : kLightArtwork);
-    m_lock->setColor(panel::secondaryTextColor());
-    m_detail->setColor(panel::secondaryTextColor());
-    m_trailing->setColor(panel::secondaryTextColor());
+    m_label->setColor(panel::ink(this));
+    const ui::Color ink = m_active ? panel::moduleOnGlyphColor(this) : white ? kWhite : kLightArtwork;
+    m_glyph->setColor(ink);
+    m_artwork->setTint(ink);
+    m_lock->setColor(panel::secondaryTextColor(this));
+    m_detail->setColor(panel::secondaryTextColor(this));
+    m_trailing->setColor(panel::secondaryTextColor(this));
 
     const double inset = kRowMargin - kBackgroundMargin + kRowInset;
     const double height = geometry().height;
@@ -230,11 +232,11 @@ void PanelRow::layout()
 void PanelRow::paint(ui::Painter &painter)
 {
     const bool enabled = m_rowEnabled && isEnabled();
-    const ui::Color background = rowColor(enabled && m_pressed, enabled && isHovered());
+    const ui::Color background = rowColor(this, enabled && m_pressed, enabled && isHovered());
     if (background.a > 0)
-        painter.fillRoundedRect(localRect(), panelRowRadius(this), background);
-    const ui::Color surface = panel::statusSurfaceColor();
-    const ui::Color badge = m_active ? ui::Theme::current().highlight
+        painter.fillRoundedRect(localRect(), kBackgroundRadius, background);
+    const ui::Color surface = panel::statusSurfaceColor(this);
+    const ui::Color badge = m_active ? panel::moduleOnColor(this)
                                      : panel::on(surface, panel::isDark(surface) ? 0.16 : 0.12);
     const double inset = kRowMargin - kBackgroundMargin + kRowInset;
     const ui::RectF slot {inset, (geometry().height - kBadgeSize) / 2, kBadgeSize, kBadgeSize};
@@ -321,17 +323,22 @@ private:
 class StatusPanelView::SettingsLink final : public ui::View
 {
 public:
+    // Beside separate modules the link ends in an ellipsis: it opens a
+    // window.
     explicit SettingsLink(std::string text)
+        : m_ellipsis(panel::separateModules())
     {
-        m_label = addChild<ui::Label>(std::move(text));
+        m_label = addChild<ui::Label>(shown(std::move(text)));
         setTracksHover(true);
     }
 
     void setText(std::string text)
     {
-        m_label->setText(std::move(text));
+        m_label->setText(shown(std::move(text)));
         requestLayout();
     }
+
+    const std::string &text() const { return m_label->text(); }
 
     double capHeight() const { return m_label->capHeight(); }
     // Both in the link's parent coordinates.
@@ -351,7 +358,7 @@ protected:
 
     void paint(ui::Painter &painter) override
     {
-        const ui::Color background = rowColor(m_pressed, isHovered());
+        const ui::Color background = rowColor(this, m_pressed, isHovered());
         if (background.a > 0)
             painter.fillRoundedRect(localRect(), panelRowRadius(this), background);
     }
@@ -379,11 +386,15 @@ protected:
 private:
     void placeLabel()
     {
+        m_label->setColor(panel::ink(this));
         const double inset = kHorizontalPadding - kBackgroundMargin;
         m_label->setGeometry({inset, m_labelTop, geometry().width - 2 * inset, m_label->sizeHint().height});
     }
 
+    std::string shown(std::string text) const { return m_ellipsis ? std::move(text) + "…" : text; }
+
     ui::Label *m_label;
+    bool m_ellipsis;
     double m_labelTop = 0;
     bool m_pressed = false;
 };
@@ -392,12 +403,16 @@ StatusPanelView::StatusPanelView(std::string title, std::string settingsText, st
                                  ControlCenterServices &services)
     : m_services(services)
     , m_settingsPage(std::move(settingsPage))
+    , m_separate(panel::separateModules())
 {
     m_clip = addChild<ui::View>();
     m_clip->setClipsChildren(true);
     m_body = m_clip->addChild<ui::View>();
     m_title = m_clip->addChild<ui::Label>(std::move(title));
     m_title->setFontSize(kTitleFontSize);
+    // Beside separate modules a page's title is as heavy as theirs are.
+    if (m_separate)
+        m_title->setWeight(kDemiBold);
     m_title->setElide(ui::Label::Elide::Right);
     m_detail = m_clip->addChild<ui::Label>();
     m_detail->setVisible(false);
@@ -415,6 +430,11 @@ StatusPanelView::~StatusPanelView() = default;
 ui::View *StatusPanelView::settingsLink() const
 {
     return m_link;
+}
+
+const std::string &StatusPanelView::settingsText() const
+{
+    return m_link->text();
 }
 
 void StatusPanelView::setBackHandler(std::function<void()> handler)
@@ -626,12 +646,13 @@ void StatusPanelView::layout()
         headerRight -= size.width + kSectionSpacing;
     }
     if (m_detail->isVisible()) {
-        m_detail->setColor(panel::secondaryTextColor());
+        m_detail->setColor(panel::secondaryTextColor(this));
         const double width = m_detail->sizeHint().width;
         m_detail->setGeometry({headerRight - width, alignedLabelTop(m_detail, textBaseline, scale), width,
                                m_detail->sizeHint().height});
         headerRight -= width + kSectionSpacing;
     }
+    m_title->setColor(panel::ink(this));
     m_title->setGeometry({headerX, alignedLabelTop(m_title, textBaseline, scale),
                           std::max(0.0, headerRight - headerX), m_title->sizeHint().height});
 
@@ -651,7 +672,7 @@ void StatusPanelView::paint(ui::Painter &painter)
 {
     if (!m_footerless)
         painter.fillRect({kHorizontalPadding, footerLineY(), panelWidth() - 2 * kHorizontalPadding, 1},
-                     panel::textColor(0.08));
+                     panel::textColor(this, 0.08));
 }
 
 } // namespace cutefish::shell

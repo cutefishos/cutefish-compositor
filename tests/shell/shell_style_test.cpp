@@ -168,3 +168,29 @@ TEST_F(ShellStyleTest, ReduceTransparencyWinsOverThePack)
     // Corners are not transparency.
     EXPECT_EQ(6, shell::componentRadius(ShellComponent::DockTooltip, 10));
 }
+
+TEST_F(ShellStyleTest, AModulesGlassIsTheControlCentersUntilTheLookGivesItsOwn)
+{
+    const render::GlassParams bubble = shell::popupGlass(1, 1, 1, 0.6);
+    EXPECT_EQ(bubble, shell::moduleGlass(bubble, false));
+
+    shell::setShellStyle(read(R"({"controlcenter": {"material": {"saturation": 1.5, "refraction": 30}}})"));
+    EXPECT_EQ(shell::componentGlass(ShellComponent::ControlCenter, bubble, false), shell::moduleGlass(bubble, false));
+
+    shell::setShellStyle(read(R"({"controlcenter": {"material": {"saturation": 1.5, "refraction": 30},
+                                                    "module": {"refraction": 12, "rim": 0.4,
+                                                               "tint_dark": "#10101080"}}})"));
+    const render::GlassParams module = shell::moduleGlass(bubble, true);
+    EXPECT_FLOAT_EQ(shell::glassFixed(12), module.displacement);
+    EXPECT_FLOAT_EQ(shell::glassFixed(0.4), module.rim);
+    EXPECT_FLOAT_EQ(shell::glassFixed(1.5), module.saturation);
+    EXPECT_NEAR(0x10 / 255.0, module.tintRed, 1.0 / 256);
+    // The Control Center's own glass keeps its own.
+    EXPECT_FLOAT_EQ(shell::glassFixed(30),
+                    shell::componentGlass(ShellComponent::ControlCenter, bubble, true).displacement);
+    // In the light the module's tint is the Control Center's still.
+    EXPECT_EQ(bubble.tintAlpha, shell::moduleGlass(bubble, false).tintAlpha);
+
+    render::setOpaqueBackdrop(render::Color {0.96f, 0.96f, 0.98f, 1});
+    EXPECT_EQ(bubble, shell::moduleGlass(bubble, true));
+}

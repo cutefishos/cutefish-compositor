@@ -128,6 +128,9 @@ public:
     void setBodyShape(const ui::Path &shape);
     bool castsShadow() const { return m_castsShadow; }
     void setCastsShadow(bool castsShadow);
+    // How much of its shadow is there, 0 to 1.
+    float shadowOpacity() const { return m_shadowOpacity; }
+    void setShadowOpacity(float opacity);
     // 0 to 1.
     float opacity() const { return m_opacity; }
     void setOpacity(float opacity);
@@ -185,8 +188,10 @@ public:
     // Empty when there is none, no rectangle, or glass.
     ui::Path backgroundBlurShape() const;
 
-    // Surface-local rounded glass regions sharing one backdrop blur.
-    void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items);
+    // Surface-local rounded glass regions sharing one backdrop blur. The blur
+    // is made for the items' bounds, or for all of `room` where the items
+    // stay within it as they change, so it is made once for them all.
+    void setBackgroundBlurItems(const std::vector<render::BackdropItem> &items, const base::RectF &room = {});
 
     const std::vector<render::BackdropItem> &backgroundBlurItems() const
     {
@@ -219,6 +224,18 @@ public:
 
     // Empty when there is none or no rectangle.
     ui::Path subsurfaceBlurShape() const;
+
+    // Surface-local glass over this surface's own content.
+    void setContentGlass(const std::vector<render::BackdropItem> &items, const render::GlassParams &glass)
+    {
+        m_pending.basicState.contentGlassItems = items;
+        m_pending.basicState.contentGlass = glass;
+    }
+    const std::vector<render::BackdropItem> &contentGlassItems() const
+    {
+        return m_state.basicState.contentGlassItems;
+    }
+    const render::GlassParams &contentGlass() const { return m_state.basicState.contentGlass; }
 
     void setOpaqueRegion(const base::Region &region);
     void setInputRegion(const base::Region &region);
@@ -437,6 +454,8 @@ private:
         int subsurfaceBlurRadius = 0;
         ui::Path subsurfaceBlurShape;
         render::GlassParams subsurfaceBlurFill;
+        std::vector<render::BackdropItem> contentGlassItems;
+        render::GlassParams contentGlass;
         base::Region opaqueRegion;
         // Unset means the whole surface accepts input, not an empty region.
         std::optional<base::Region> inputRegion;
@@ -522,6 +541,7 @@ private:
     bool m_skipTaskbar = false;
     WindowLevel m_level = WindowLevel::Normal;
     bool m_castsShadow = true;
+    float m_shadowOpacity = 1;
     float m_opacity = 1;
     bool m_hasFullscreenBars = false;
     int m_fullscreenBarsHeight = 0;

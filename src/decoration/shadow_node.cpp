@@ -75,6 +75,14 @@ void ShadowNode::setSurfaceOrigin(const base::Point &origin)
     notifyChanged();
 }
 
+void ShadowNode::setOpacity(float opacity)
+{
+    if (opacity == m_opacity)
+        return;
+    m_opacity = opacity;
+    notifyChanged();
+}
+
 void ShadowNode::paint(render::Renderer &renderer, const base::Rect &bounds) const
 {
     if (m_elevation == wm::ShadowElevation::None || m_content.isEmpty())
@@ -85,7 +93,7 @@ void ShadowNode::paint(render::Renderer &renderer, const base::Rect &bounds) con
     // paintShadow's target rects are already offset by the margins.
     const base::PointF surface(bounds.origin() + m_surfaceOrigin);
     paintShadow(renderer, geometry,
-                bounds.origin() + base::Point(m_margins.left(), m_margins.top()), 1,
+                bounds.origin() + base::Point(m_margins.left(), m_margins.top()), m_opacity,
                 renderer.pixelAligned(surface) - surface,
                 ShadowWait {m_alive, [this] { notifyChanged(); }});
 }
@@ -116,6 +124,12 @@ void Shadow::setElevation(wm::ShadowElevation elevation)
 {
     m_elevation = elevation;
     updateNode();
+}
+
+void Shadow::setOpacity(float opacity)
+{
+    if (m_node)
+        m_node->setOpacity(opacity);
 }
 
 void Shadow::setContentBounds(const base::Rect &bounds)

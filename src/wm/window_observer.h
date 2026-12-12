@@ -47,6 +47,8 @@ public:
 
     virtual void onWindowClientDecorationChanged(Window* window) { }
 
+    virtual void onWindowShadowOpacityChanged(Window* window) { }
+
     virtual void onWindowFrameChanged(Window* window) { }
 
     // Called at the top of the window's destructor.

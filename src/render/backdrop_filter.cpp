@@ -470,6 +470,9 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             ? std::min(float(kBackdropBlurSupport), float(backdropReach(glass, scale).shown))
             : std::min(3 * glass.plainSigma, float(kBackdropBlurSupport));
     const int halo = base::ceilToInt(support * scale);
+
+//------    const int halo = base::ceilToInt(backdropSupport(glass) * scale);
+  
     // Moved inside the output rather than cut by its edge, so its size and
     // scratch textures stay the same near the edge.
     base::Rect coverage(visibleBounds.topLeft() - base::Point(halo, halo),

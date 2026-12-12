@@ -210,6 +210,9 @@ public:
     // Multiplied by the client's own set_opacity.
     void setOpacity(float opacity);
 
+    // How much of its shadow the client has there, 0 to 1.
+    float shadowOpacity() const { return m_shadowOpacity; }
+
     // `anchor` is in bounds() coordinates.
     void setPresentationScale(double scale, const base::PointF &anchor, bool animate);
 
@@ -288,6 +291,11 @@ public:
 
     bool isAboveDock() const { return m_surfaceAboveDock; }
 
+    // For a panel's popup: stacked under the panel rather than over it and
+    // the dock. The shell's own.
+    bool isUnderPanel() const { return m_underPanel; }
+    void setUnderPanel(bool underPanel);
+
     // Deletes this window.
     void onSurfaceDestroying(compositor::Surface *surface) override;
     void onSurfaceCommit(compositor::Surface *surface) override;
@@ -340,6 +348,7 @@ private:
     std::unique_ptr<WindowVisualController> m_visual;
     ui::Path m_bodyShape;
     bool m_castsShadow = true;
+    float m_shadowOpacity = 1;
     std::unique_ptr<WindowFrame> m_frame;
     bool m_decorated = false;
 
@@ -369,6 +378,7 @@ private:
     bool m_alwaysOnTop = false;
     bool m_surfaceAlwaysOnTop = false;
     bool m_surfaceAboveDock = false;
+    bool m_underPanel = false;
     float m_opacity = 1;
     float m_surfaceOpacity = 1;
 

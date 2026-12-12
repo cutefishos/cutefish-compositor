@@ -58,6 +58,11 @@ public:
     // protocol version.
     virtual dev_t dmaBufMainDevice() const = 0;
 
+    // The KMS device that scans buffers out, named by the scanout tranche. It
+    // differs from the main device where display and render are split (Apple
+    // silicon); on single-GPU hardware it is the same device.
+    virtual dev_t dmaBufScanoutDevice() const { return dmaBufMainDevice(); }
+
     // The plane fds must outlive the returned texture; null when the import
     // fails.
     virtual std::shared_ptr<Texture> importDmaBuf(const DmaBufAttributes& attributes) = 0;
