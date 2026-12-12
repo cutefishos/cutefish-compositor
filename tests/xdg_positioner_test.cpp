@@ -239,4 +239,16 @@ TEST(WaylandPositionerTest, OffsetIsAppliedBeforeTheConstraintsAre)
     EXPECT_EQ(positioner.calculateBounds(Rect(0, 0, 5, 5)).toRect(), Rect(3, 1, 1, 1));
 }
 
+TEST(WaylandPositionerTest, TallTrayMenuSlidesIntoBottomWorkArea)
+{
+    WaylandPositioner positioner;
+    positioner.setAnchorRect({2, 4, 1, 1});
+    positioner.setAnchor(XDG_POSITIONER_ANCHOR_TOP_LEFT);
+    positioner.setGravity(XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+    positioner.setSize({2, 4});
+    positioner.addAdjustment(XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+
+    EXPECT_EQ(positioner.calculateBounds(Rect(0, 0, 10, 5)).toRect(), Rect(2, 1, 2, 4));
+}
+
 } // namespace
