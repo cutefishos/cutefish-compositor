@@ -287,6 +287,8 @@ void AuthUi::refresh()
         if (login) {
             if (!m_greeterLanguage)
                 m_greeterLanguage = currentLanguageEnvironment();
+            if (!m_greeterKeyboardLayout)
+                m_greeterKeyboardLayout = m_xkb ? m_xkb->layoutName() : std::string();
             const auto applyUser = [this, secure](bool crossfade) {
                 if (m_controller->typesUserName() || m_controller->userName().empty())
                     return;
@@ -294,6 +296,15 @@ void AuthUi::refresh()
                 secure->setSettingsFile(loginBackgroundFile(user), crossfade);
                 const auto language = loginLanguageEnvironment(user);
                 toolkit::application().setLanguageEnvironment(language ? *language : *m_greeterLanguage);
+                if (m_keyboardLayoutApplier) {
+                    const auto layout = loginKeyboardLayout(user);
+                    const std::string target = layout ? *layout : *m_greeterKeyboardLayout;
+                    if (!m_xkb || m_xkb->layoutName() != target) {
+                        if (!m_keyboardLayoutApplier(target) && layout
+                            && target != *m_greeterKeyboardLayout)
+                            m_keyboardLayoutApplier(*m_greeterKeyboardLayout);
+                    }
+                }
             };
             applyUser(false);
             m_controllerSubscriptions.push_back(

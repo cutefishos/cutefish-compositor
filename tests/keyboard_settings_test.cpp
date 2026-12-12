@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "base/event_loop.h"
+#include "base/file.h"
 #include "base/settings.h"
 #include "input_test_util.h"
 
@@ -14,11 +15,30 @@ using cutefish::base::EventLoop;
 using cutefish::base::Settings;
 using cutefish::input::KeyboardSettings;
 using cutefish::input::ShortcutConvention;
+using cutefish::input::readSystemKeyboardLayout;
+using cutefish::input::setSystemKeyboardFilesForTesting;
 using input_test::RemoteObject;
 using input_test::TemporaryDirectory;
 
+namespace {
+
+struct SystemKeyboardFilesGuard {
+    explicit SystemKeyboardFilesGuard(std::vector<std::string> files = {})
+    {
+        setSystemKeyboardFilesForTesting(std::move(files));
+    }
+
+    ~SystemKeyboardFilesGuard()
+    {
+        setSystemKeyboardFilesForTesting(std::nullopt);
+    }
+};
+
+} // namespace
+
 TEST(KeyboardSettings, DefaultsAndClampedStoredValues)
 {
+    SystemKeyboardFilesGuard noSystemKeyboard;
     TemporaryDirectory directory;
     ASSERT_TRUE(directory.isValid());
     const std::string file = directory.filePath("compositor.conf");
@@ -69,6 +89,7 @@ TEST(KeyboardSettings, RepeatPersistsAndNotifiesOnlyOnChanges)
 
 TEST(KeyboardSettings, LayoutIsSavedOnlyWhenItApplies)
 {
+    SystemKeyboardFilesGuard noSystemKeyboard;
     TemporaryDirectory directory;
     ASSERT_TRUE(directory.isValid());
     const std::string file = directory.filePath("compositor.conf");
@@ -109,6 +130,7 @@ TEST(KeyboardSettings, LayoutIsSavedOnlyWhenItApplies)
 
 TEST(KeyboardSettings, ASavedLayoutThatNoLongerAppliesFallsBack)
 {
+    SystemKeyboardFilesGuard noSystemKeyboard;
     TemporaryDirectory directory;
     ASSERT_TRUE(directory.isValid());
     const std::string file = directory.filePath("compositor.conf");
@@ -206,4 +228,114 @@ TEST(KeyboardSettings, IntrospectionNamesTheArguments)
                        "  </method>"),
               std::string::npos)
             << xml;
+}
+
+TEST(KeyboardSettings, ReadsSystemKeyboardLayoutFromDefaultKeyboard)
+{
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string defaultKeyboard = directory.filePath("keyboard");
+    const std::string vconsole = directory.filePath("vconsole.conf");
+
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            defaultKeyboard,
+            "# KEYBOARD CONFIGURATION FILE\n"
+            "XKBMODEL=\"pc105\"\n"
+            "XKBLAYOUT=\"fr\"\n"
+            "XKBVARIANT=\"mac\"\n"));
+    {
+        SystemKeyboardFilesGuard guard({defaultKeyboard, vconsole});
+        EXPECT_EQ(readSystemKeyboardLayout(), "fr-mac");
+    }
+
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            defaultKeyboard,
+            "XKBLAYOUT=\"fr,us\"\n"
+            "XKBVARIANT=\"oss,\"\n"));
+    {
+        SystemKeyboardFilesGuard guard({defaultKeyboard, vconsole});
+        EXPECT_EQ(readSystemKeyboardLayout(), "fr-oss");
+    }
+
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            defaultKeyboard,
+            "XKBLAYOUT='fr,us'\n"
+            "XKBVARIANT=',intl'\n"));
+    {
+        SystemKeyboardFilesGuard guard({defaultKeyboard, vconsole});
+        EXPECT_EQ(readSystemKeyboardLayout(), "fr");
+    }
+
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            defaultKeyboard,
+            "XKBLAYOUT=us # comment\n"
+            "XKBVARIANT=\n"));
+    {
+        SystemKeyboardFilesGuard guard({defaultKeyboard, vconsole});
+        EXPECT_TRUE(readSystemKeyboardLayout().empty());
+    }
+
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            vconsole,
+            "KEYMAP=fr\n"
+            "XKBLAYOUT=be\n"));
+    {
+        SystemKeyboardFilesGuard guard({directory.filePath("missing"), vconsole});
+        EXPECT_EQ(readSystemKeyboardLayout(), "be");
+    }
+}
+
+TEST(KeyboardSettings, SystemKeyboardLayoutAppliesWhenNoUserLayoutIsSaved)
+{
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string keyboardFile = directory.filePath("keyboard");
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            keyboardFile,
+            "XKBLAYOUT=\"fr\"\n"
+            "XKBVARIANT=\"mac\"\n"));
+    SystemKeyboardFilesGuard guard({keyboardFile});
+
+    const std::string file = directory.filePath("compositor.conf");
+    std::vector<std::string> applied;
+    const auto applier = [&applied](const std::string &name) {
+        applied.push_back(name);
+        return true;
+    };
+
+    KeyboardSettings settings(file);
+    EXPECT_EQ(settings.layout(), "fr-mac");
+    EXPECT_TRUE(settings.savedLayout().empty());
+    settings.setLayoutApplier(applier);
+    EXPECT_EQ(applied, std::vector<std::string> {"fr-mac"});
+
+    EXPECT_TRUE(settings.setLayout("us"));
+    EXPECT_EQ(settings.layout(), "us");
+    EXPECT_EQ(settings.savedLayout(), "us");
+    EXPECT_EQ(applied.back(), "us");
+
+    EXPECT_TRUE(settings.setLayout({}));
+    EXPECT_EQ(settings.layout(), "fr-mac");
+    EXPECT_TRUE(settings.savedLayout().empty());
+    EXPECT_EQ(applied.back(), "fr-mac");
+
+    Settings stored(file);
+    EXPECT_FALSE(stored.contains("Keyboard/layout"));
+}
+
+TEST(KeyboardSettings, InvalidSystemKeyboardLayoutFallsBackToDefault)
+{
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string keyboardFile = directory.filePath("keyboard");
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(keyboardFile, "XKBLAYOUT=\"broken\"\n"));
+    SystemKeyboardFilesGuard guard({keyboardFile});
+
+    KeyboardSettings settings(directory.filePath("compositor.conf"));
+    EXPECT_EQ(settings.layout(), "broken");
+    int changes = 0;
+    auto changesCounter = settings.layoutChanged.connect([&changes] { ++changes; });
+    settings.setLayoutApplier([](const std::string &name) { return name != "broken"; });
+    EXPECT_EQ(changes, 1);
+    EXPECT_EQ(settings.layout(), "us");
 }
