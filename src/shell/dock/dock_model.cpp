@@ -161,10 +161,8 @@ static void showMissingBundle(DockItem *item)
 void DockModel::updateFromEntry(DockItem *item, const base::DesktopEntry &entry) const
 {
     item->id = entry.id;
-    if (!entry.icon.empty())
+    if (!entry.icon.empty() || entry.bundle)
         item->iconName = entry.icon;
-    else if (entry.bundle)
-        item->iconName = "application-x-executable";
     if (!entry.name.empty())
         item->visibleName = entry.name;
     item->desktopPath = entry.path;
