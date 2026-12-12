@@ -246,7 +246,12 @@ void DockModel::clicked(const std::string &id)
             item->currentActive = 0;
         m_windows.activate(item->windows[item->currentActive]);
     } else {
-        m_windows.activate(item->windows.front());
+        const uint64_t window = item->windows.front();
+        const TaskWindow *client = m_windows.window(window);
+        if (window == m_windows.activeWindow() && client && !client->minimized)
+            m_windows.minimize(window);
+        else
+            m_windows.activate(window);
     }
 }
 

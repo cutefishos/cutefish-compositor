@@ -238,6 +238,22 @@ TEST_F(DockTest, FollowsRunningApplications)
     EXPECT_TRUE(model().at(1).windows.empty());
 }
 
+TEST_F(DockTest, ClickingASingleWindowMinimizesOnlyWhenActiveAndVisible)
+{
+    start();
+    const uint64_t window = open("editor");
+    const std::string id = std::to_string(window);
+
+    windows.setActive(open("files"));
+    model().clicked("editor");
+    windows.setActive(window);
+    model().clicked("editor");
+    windows.change(window, [](shell::TaskWindow &w) { w.minimized = true; }, shell::kStateChange);
+    model().clicked("editor");
+
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + id, "minimize " + id, "activate " + id}));
+}
+
 TEST_F(DockTest, KeepsApplicationsThatRunWithoutWindows)
 {
     start("[Dock]\nPinned=files\n");
