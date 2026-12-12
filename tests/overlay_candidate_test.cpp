@@ -483,5 +483,20 @@ TEST_F(OverlayCandidateTest, AnOverlayIsPlacedInDevicePixelsAtIntegerAndFraction
     video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1600, 900)));
     EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale)
                         .overlays.empty());
+
+    // A width whose scaled extent is not an integer (961 * 5/3 = 1601.67 -> 1602)
+    // must keep the same device-pixel size regardless of logical origin, matching
+    // EglRenderer::alignTextureDraw().
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1602, 900)));
+    for (const auto &[logicalX, expectedDeviceX] :
+         std::initializer_list<std::pair<int, int>>{{100, 167}, {101, 168}}) {
+        video->setGeometry(base::Rect(logicalX, 50, 961, 540));
+        const scene::OverlayPlan plan =
+                scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale);
+        ASSERT_EQ(plan.overlays.size(), 1u);
+        EXPECT_EQ(plan.overlays.front().node, video);
+        EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(expectedDeviceX, 83, 1602, 900));
+        EXPECT_EQ(plan.overlays.front().sourceRect, base::Rect(0, 0, 1602, 900));
+    }
 }
 } // namespace cutefish
