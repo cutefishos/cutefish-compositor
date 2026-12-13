@@ -645,6 +645,16 @@ void Window::setApplicationId(const std::string &id)
     });
 }
 
+void Window::setIconFile(const std::string &path)
+{
+    if (path == m_iconFile)
+        return;
+    m_iconFile = path;
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowIconChanged(this);
+    });
+}
+
 void Window::setRole(WindowRole role)
 {
     if (role == m_role)

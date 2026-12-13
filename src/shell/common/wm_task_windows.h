@@ -56,6 +56,7 @@ private:
     void onWindowTransientParentChanged(wm::Window *window, wm::Window *oldParent) override;
     void onWindowResponsiveChanged(wm::Window *window) override;
     void onWindowApplicationIdChanged(wm::Window *window) override;
+    void onWindowIconChanged(wm::Window *window) override;
     void onWindowTitleChanged(wm::Window *window) override;
     void onWindowHiddenChanged(wm::Window *window) override;
     void onWindowMinimizedSnapshotChanged(wm::Window *window) override;

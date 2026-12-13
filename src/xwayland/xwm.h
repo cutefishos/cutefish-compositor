@@ -61,6 +61,8 @@ public:
     void setCursorTheme(const std::string &theme, int size);
     void setPingTimeout(int milliseconds) { m_pingTimeoutMs = milliseconds; }
     void setWindowLimit(size_t limit) { m_windowLimit = limit; }
+    // Where the windows' own icons are written for the shell to read.
+    void setIconDirectory(std::string directory) { m_iconDirectory = std::move(directory); }
     // Xwayland's own process, never reported as a window's owner nor killed.
     void setServerProcess(int64_t pid) { m_serverPid = pid; }
     // The pids of the connected X11 clients but the window manager, zero
@@ -84,6 +86,8 @@ private:
     void properties(X11Window &window, std::vector<xcb_atom_t> atoms = {});
     std::vector<xcb_atom_t> followedProperties();
     void shape(X11Window &window);
+    // _NET_WM_ICON, read apart from the other properties for its size.
+    void icon(X11Window &window);
     void present(X11Window &window);
     void detach(X11Window &window);
     // Follows a new child of the root, unless its client holds too many windows.
@@ -166,6 +170,7 @@ private:
     uint32_t m_xsettingsSerial = 0;
     int m_pingTimeoutMs = 5000;
     size_t m_windowLimit = SIZE_MAX;
+    std::string m_iconDirectory;
     // The client disconnected for holding too many windows, until the count
     // drops below the limit again.
     uint32_t m_disconnecting = 0;

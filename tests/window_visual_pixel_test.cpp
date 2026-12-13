@@ -716,6 +716,41 @@ TEST_F(WindowVisualPixelTest, CornerCoverageMatchesIndependentAreaSamplingAndHai
     }
 }
 
+TEST_F(WindowVisualPixelTest, ABlurRegionDrawsNoOutlineInAPopup)
+{
+    renderer->setRasterScale(1);
+    WindowScene model;
+    ASSERT_NE(model.window(Mode::ServerExterior, {0.5f, 0.5f, 0.5f, 1}), nullptr);
+    auto *popupSurface = model.surface();
+    wm::ShellSurface popup(&model.manager, popupSurface);
+    ASSERT_TRUE(popup.setPopup(model.shells.front().get(), {20, 20, 100, 50}));
+    popupSurface->setBackgroundBlurRegion(base::Region({10, 10, 20, 30}));
+    model.attach(popupSurface, {100, 50}, {0.5f, 0.5f, 0.5f, 1});
+    auto *window = popup.window();
+    ASSERT_NE(window, nullptr);
+    static_cast<scene::WindowAnimation *>(window->node())->finish();
+    const auto &style = model.manager.visualStyle();
+    paint(model, window);
+    const auto one = pixels();
+
+    popupSurface->setBackgroundBlurRegion(base::Region({{10, 10, 20, 30}, {70, 10, 20, 30}}));
+    popupSurface->commit();
+    ASSERT_FALSE(popupSurface->backgroundBlurShape().isEmpty());
+    const auto state = wm::WindowVisualController::evaluate(*window, style);
+    EXPECT_FALSE(state.drawOutline);
+    EXPECT_TRUE(state.outlinePath.isEmpty());
+    paint(model, window);
+    const auto two = pixels();
+    const base::Point origin = window->node()->absolutePosition();
+    int changed = 0;
+    for (int y = origin.y(); y < origin.y() + 50; ++y) {
+        for (int x = origin.x(); x < origin.x() + 100; ++x)
+            changed += std::abs(pixel(one, x, y) - pixel(two, x, y)) > 1;
+    }
+    EXPECT_EQ(changed, 0);
+    EXPECT_NEAR(pixel(two, origin.x() + 10, origin.y() + 20), 128, 1);
+}
+
 TEST_F(WindowVisualPixelTest, ShapedPopupBlursOutlinesAndShadowsItsOwnOutline)
 {
     for (double scale : {1., 2.}) {
