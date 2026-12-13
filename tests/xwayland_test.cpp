@@ -52,6 +52,7 @@
 #include "process_test_util.h"
 #include "shm_test_util.h"
 #include "temporary_directory.h"
+#include "ui/bitmap.h"
 #include "wayland/privileged_client.h"
 #include "wayland/protocols/primary_selection.h"
 #include "wayland/protocols/wl_compositor.h"
@@ -2541,6 +2542,57 @@ TEST_F(XwaylandTest, ClientLeaderLegacyHintsAndMappingOrder)
     xcb_flush(c);
     ASSERT_TRUE(until([&] {
         return grouped->applicationId() == "updatedclass";
+    }));
+}
+
+TEST_F(XwaylandTest, WindowIconIsWrittenForTheShell)
+{
+    ASSERT_TRUE(start());
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const auto id = xcb_generate_id(c);
+    uint32_t pixel = screen->white_pixel;
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, id, screen->root, 0, 0, 240, 180, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL, &pixel);
+    const auto iconAtom = intern(c, "_NET_WM_ICON");
+    const auto setIcon = [&](uint32_t argb) {
+        std::vector<uint32_t> words {16, 16};
+        words.resize(2 + 16 * 16, argb);
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, id, iconAtom, XCB_ATOM_CARDINAL, 32,
+                            uint32_t(words.size()), words.data());
+        xcb_flush(c);
+    };
+    const auto colorOf = [](const std::string &path) {
+        const ui::Bitmap image = ui::Bitmap::decodeFile(path);
+        return image.size() == base::Size(16, 16) ? image.pixel(8, 8) : 0u;
+    };
+    setIcon(0xffff0000);
+    xcb_map_window(c, id);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1 && !manager->windows().front()->iconFile().empty();
+    }));
+    wm::Window *window = manager->windows().front();
+    const std::string red = window->iconFile();
+    EXPECT_EQ(colorOf(red), 0xffff0000u);
+
+    setIcon(0xff0000ff);
+    ASSERT_TRUE(until([&] {
+        return !window->iconFile().empty() && window->iconFile() != red;
+    }));
+    EXPECT_EQ(colorOf(window->iconFile()), 0xff0000ffu);
+
+    xcb_delete_property(c, id, iconAtom);
+    xcb_flush(c);
+    EXPECT_TRUE(until([&] {
+        return window->iconFile().empty();
     }));
 }
 

@@ -761,7 +761,7 @@ void DockModel::syncApplication(const std::string &application)
         const TaskWindow *client = m_windows.window(windows.front());
         const std::string title = client ? client->title : std::string();
         item->visibleName = title.empty() ? application : title;
-        item->iconName = toLower(application);
+        item->iconName = client && !client->iconFile.empty() ? client->iconFile : toLower(application);
     }
 
     if (!created) {

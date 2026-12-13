@@ -29,6 +29,8 @@ public:
 
     virtual void onWindowApplicationIdChanged(Window* window) { }
 
+    virtual void onWindowIconChanged(Window* window) { }
+
     virtual void onWindowTitleChanged(Window* window) { }
 
     virtual void onWindowContentChanged(Window* window) { }
