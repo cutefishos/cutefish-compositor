@@ -244,6 +244,49 @@ TEST_F(MultiDisplayShellSurfaceTest, ARemovedDisplaysWindowsMoveToThePrimaryInPr
     EXPECT_EQ(base::Rect(600, 200, 400, 300), maximized->window()->bounds());
 }
 
+TEST_F(MultiDisplayShellSurfaceTest, AWindowReturnsWhenItsRemovedDisplayComesBack)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *onSecondary = mapApp("files", base::Size(400, 300));
+    onSecondary->window()->setBounds(base::Rect(1400, 300, 400, 300));
+    ShellSurface *onPrimary = mapApp("terminal", base::Size(200, 100));
+    onPrimary->window()->setBounds(base::Rect(100, 100, 200, 100));
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    EXPECT_EQ(base::Rect(500, 400, 400, 300), onSecondary->window()->bounds());
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance",
+             1,
+             3,
+             {},
+             {logicalDisplay("a", kPrimary, true), logicalDisplay("b", kSecondary, false)},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+    EXPECT_EQ(base::Rect(1400, 300, 400, 300), onSecondary->window()->bounds());
+    EXPECT_EQ(base::Rect(100, 100, 200, 100), onPrimary->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowTheUserMovedStaysPutWhenTheDisplayComesBack)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *window = mapApp("files", base::Size(400, 300));
+    window->window()->setBounds(base::Rect(1400, 300, 400, 300));
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    window->window()->setBounds(base::Rect(50, 60, 400, 300));
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance",
+             1,
+             3,
+             {},
+             {logicalDisplay("a", kPrimary, true), logicalDisplay("b", kSecondary, false)},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+    EXPECT_EQ(base::Rect(50, 60, 400, 300), window->window()->bounds());
+}
+
 TEST_F(MultiDisplayShellSurfaceTest, WindowsStayOnTheirDisplayWhenThePrimaryChanges)
 {
     pointerAt(base::PointF(100, 100));
