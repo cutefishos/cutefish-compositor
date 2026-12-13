@@ -125,7 +125,8 @@ void TaskManager::onWindowChanged(uint64_t id, uint32_t changes)
         return;
     }
 
-    constexpr uint32_t relevant = kTitleChange | kAppIdChange | kPidChange | kStateChange | kSkipTaskbarChange;
+    constexpr uint32_t relevant =
+            kTitleChange | kAppIdChange | kPidChange | kStateChange | kSkipTaskbarChange | kIconChange;
     if (!(changes & relevant))
         return;
 
@@ -149,7 +150,7 @@ void TaskManager::onWindowChanged(uint64_t id, uint32_t changes)
     window.title = client->title;
     window.taskList = client->isTaskListWindow();
 
-    regroup(id, entryChanged || (titleChanged && !window.entry));
+    regroup(id, entryChanged || ((titleChanged || (changes & kIconChange)) && !window.entry));
 }
 
 void TaskManager::onWindowRemoved(uint64_t id)

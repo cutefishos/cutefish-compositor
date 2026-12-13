@@ -24,6 +24,8 @@ struct TaskWindow {
     uint64_t id = 0;
     std::string appId;
     std::string title;
+    // The window's own icon, for an application with no desktop entry.
+    std::string iconFile;
     int64_t pid = 0;
     // The xdg_toplevel parent, or zero.
     uint64_t parent = 0;
@@ -56,6 +58,7 @@ enum TaskWindowChange : uint32_t {
     kApplicationMenuChange = 1 << 6,
     kParentChange = 1 << 7,
     kResponsiveChange = 1 << 8,
+    kIconChange = 1 << 9,
 };
 
 class TaskWindows

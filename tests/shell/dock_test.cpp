@@ -195,6 +195,16 @@ TEST_F(DockTest, KeepsAPinnedBundleWhileItIsGone)
     EXPECT_EQ(launched.size(), 1u);
 }
 
+TEST_F(DockTest, ShowsTheWindowsOwnIconWithoutADesktopEntry)
+{
+    start("[Dock]\nPinned=files\n");
+    const uint64_t window = open("unknown", "Tool");
+    EXPECT_EQ(model().at(2).iconName, "unknown");
+
+    windows.change(window, [](shell::TaskWindow &info) { info.iconFile = "/run/icon.png"; }, shell::kIconChange);
+    EXPECT_EQ(model().at(2).iconName, "/run/icon.png");
+}
+
 TEST_F(DockTest, StartsFromTheDefaultPinsWithoutAList)
 {
     applications.addSimple("cutefish-terminal", "Terminal");

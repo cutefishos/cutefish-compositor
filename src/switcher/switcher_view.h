@@ -104,6 +104,7 @@ private:
     static int iconPixels(double scale);
     void followIconTheme();
     void warmNext();
+    ApplicationInfo applicationInfo(const wm::Window *window);
 
     wm::WindowManager *m_manager;
     const decoration::Theme *m_theme;

@@ -10,7 +10,9 @@
 #include "scene/surface_node.h"
 #include "scene/window_animation.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -29,6 +31,7 @@
 #include "base/event_loop.h"
 #include "base/logging.h"
 #include "base/strings.h"
+#include "base/thread_pool.h"
 #include "compositor/surface.h"
 #include "core/main_loop.h"
 #include "cursor/theme.h"
@@ -37,6 +40,7 @@
 #include "input/seat.h"
 #include "selection_bridge.h"
 #include "surface_association.h"
+#include "window_icon.h"
 #include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -127,6 +131,7 @@ const char *const atomNames[] = {"WL_SURFACE_SERIAL",
                                  "MANAGER",
                                  "UTF8_STRING",
                                  "_NET_WM_NAME",
+                                 "_NET_WM_ICON",
                                  "_NET_SUPPORTING_WM_CHECK",
                                  "_NET_SUPPORTED",
                                  "_NET_CLIENT_LIST",
@@ -323,6 +328,8 @@ struct Xwm::X11Window : compositor::SurfaceObserver, wm::WindowObserver {
     bool dragIcon = false;
     uint32_t leader = 0;
     std::string startupId;
+    std::string iconFile;
+    base::Job iconJob;
     // No maximum: an empty size.
     base::Size minimum {1, 1}, maximum, increment {1, 1}, base {0, 0};
     bool hasPosition = false;
@@ -1007,6 +1014,7 @@ void Xwm::setup()
         std::vector<uint32_t> supported;
         for (auto *n : {"_NET_SUPPORTING_WM_CHECK",
                         "_NET_WM_NAME",
+                        "_NET_WM_ICON",
                         "_NET_CLIENT_LIST",
                         "_NET_CLIENT_LIST_STACKING",
                         "_NET_ACTIVE_WINDOW",
@@ -1218,6 +1226,59 @@ void Xwm::shape(X11Window &w)
                         });
               }
               present(w);
+          });
+}
+
+void Xwm::icon(X11Window &w)
+{
+    if (m_iconDirectory.empty() || w.overrideRedirect)
+        return;
+    const uint32_t id = w.id;
+    const auto generation = w.generation;
+    // Four bytes a word; enough for a 512 square beside the usual smaller sizes.
+    constexpr uint32_t kMaxWords = 1 << 19;
+    reply(xcb_get_property(m_connection, 0, id, atom("_NET_WM_ICON"), XCB_ATOM_CARDINAL, 0, kMaxWords).sequence,
+          [this, id, generation](void *p) {
+              auto it = m_windows.find(id);
+              if (it == m_windows.end() || it->second->generation != generation || !p)
+                  return;
+              auto &w = *it->second;
+              auto *r = static_cast<xcb_get_property_reply_t *>(p);
+              const std::string_view bytes = propertyBytes(r);
+              const size_t count = r->type == XCB_ATOM_CARDINAL && r->format == 32 ? bytes.size() / 4 : 0;
+              // The dock and the switcher draw it up to 128 device pixels.
+              ui::Bitmap image = netWmIcon({reinterpret_cast<const uint32_t *>(bytes.data()), count}, 128);
+              if (image.isNull()) {
+                  w.iconJob.cancel();
+                  w.iconFile.clear();
+                  if (w.window)
+                      w.window->setIconFile({});
+                  return;
+              }
+              // Named by content, so windows with the same icon share one file.
+              char name[32];
+              std::snprintf(name, sizeof(name), "/icon-%016zx.png", std::hash<std::string_view>()(bytes));
+              const std::string path = m_iconDirectory + name;
+              w.iconJob = base::ThreadPool::global().run(
+                      [image = std::move(image), path] {
+                          if (access(path.c_str(), F_OK) == 0)
+                              return true;
+                          // A window's icon can be read again while an earlier write is under way.
+                          static std::atomic<uint32_t> serial;
+                          const std::string partial = path + "." + std::to_string(++serial);
+                          if (image.savePng(partial) && rename(partial.c_str(), path.c_str()) == 0)
+                              return true;
+                          unlink(partial.c_str());
+                          return false;
+                      },
+                      [this, id, path](bool written) {
+                          auto it = m_windows.find(id);
+                          if (!written || it == m_windows.end())
+                              return;
+                          it->second->iconFile = path;
+                          if (it->second->window)
+                              it->second->window->setIconFile(path);
+                      });
           });
 }
 
@@ -1601,6 +1662,7 @@ void Xwm::present(X11Window &w)
     w.surface->setRequestedPosition(std::nullopt);
     if (!w.window)
         return;
+    w.window->setIconFile(w.iconFile);
     // From here the state goes to the window and back into the property.
     w.stateRequests.clear();
     w.window->setPingCallback([this, id = w.id] {
@@ -2085,6 +2147,7 @@ void Xwm::event(xcb_generic_event_t *generic)
         w.mapped = true;
         shape(w);
         properties(w);
+        icon(w);
         present(w);
     } else if (type == XCB_UNMAP_NOTIFY || type == XCB_DESTROY_NOTIFY) {
         w.mapped = false;
@@ -2109,6 +2172,8 @@ void Xwm::event(xcb_generic_event_t *generic)
         // Only what changed is read again. Anything else, such as the
         // _NET_WM_USER_TIME GTK updates on every key press, is not followed,
         // and _NET_WM_STATE is the window manager's own to write.
+        if (e->atom == atom("_NET_WM_ICON"))
+            icon(w);
         const auto followed = followedProperties();
         if (e->atom != atom("_NET_WM_STATE")
             && std::find(followed.begin(), followed.end(), e->atom) != followed.end())

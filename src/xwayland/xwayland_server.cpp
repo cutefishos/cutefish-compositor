@@ -319,6 +319,7 @@ bool XwaylandServer::launch()
     m_xwm->setCursorTheme(m_cursorTheme, m_cursorSize);
     m_xwm->setPingTimeout(m_options.pingTimeoutMs);
     m_xwm->setWindowLimit(m_options.windowLimit);
+    m_xwm->setIconDirectory(m_runtime.path());
     m_xwm->initialized = [this](bool ok) {
         if (!ok) {
             deferFailure("XWM initialization failed");

@@ -987,6 +987,7 @@ if(CUTEFISH_ENABLE_XWAYLAND)
         src/xwayland/xwayland_keyboard_grab.cpp
         src/xwayland/xwayland_server.cpp
         src/xwayland/xwm.cpp
+        src/xwayland/window_icon.cpp
         src/xwayland/selection_bridge.cpp
         src/xwayland/dnd_bridge.cpp
         ${xwayland-shell-v1_SOURCES}
