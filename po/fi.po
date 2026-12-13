@@ -445,6 +445,10 @@ msgstr "Pakota lopetus"
 msgid "Wait"
 msgstr "Odota"
 
+#: src/shell/osd/osd.cpp
+msgid "Keyboard Brightness"
+msgstr "Näppäimistön taustavalon kirkkaus"
+
 #: src/shell/screenshot/capture_notifier.cpp
 msgid "Screen Recording"
 msgstr "Näytön tallennus"
