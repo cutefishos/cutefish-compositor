@@ -175,6 +175,10 @@ public:
 
     void setBackgroundBlur(const base::Rect &rect, int radius);
 
+    // Blurs behind `region` (surface-local), shaped to it when it has several
+    // rectangles and kept within the surface's content.
+    void setBackgroundBlurRegion(const base::Region &region);
+
     base::Rect backgroundBlurRect() const { return m_state.basicState.blurRect; }
 
     int backgroundBlurRadius() const { return m_state.basicState.blurRadius; }
@@ -418,6 +422,7 @@ private:
     bool placeSubSurface(Surface *child, Surface *reference, bool above);
     void applyCachedState();
     void updateSubSurfaceStacking();
+    void clipBackgroundBlurToContent();
     void updateMapping();
     void updateHitTestRegion();
     void notifyWindowHintsChanged();
@@ -446,6 +451,7 @@ private:
         base::Rect blurRect;
         int blurRadius = 0;
         ui::Path blurShape;
+        bool blurWithinContent = false;
         std::vector<render::BackdropItem> blurItems;
         render::GlassParams glass;
         base::Rect subsurfaceBlurRect;

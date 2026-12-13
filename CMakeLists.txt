@@ -146,6 +146,8 @@ cutefish_wayland_protocol(text-input-unstable-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/text-input/text-input-unstable-v1.xml)
 cutefish_wayland_protocol(text-input-unstable-v3
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/text-input/text-input-unstable-v3.xml)
+cutefish_wayland_protocol(ext-background-effect-v1
+    ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/ext-background-effect-v1.xml)
 cutefish_wayland_protocol(input-method-unstable-v2
     ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/input-method-unstable-v2.xml)
 cutefish_wayland_protocol(virtual-keyboard-unstable-v1
@@ -177,6 +179,7 @@ add_library(cutefish-protocols STATIC
     ${cutefish-main-menu-v1_SOURCES}
     ${cutefish-window-placement-v1_SOURCES}
     ${xdg-dialog-v1_SOURCES}
+    ${ext-background-effect-v1_SOURCES}
     ${xdg-foreign-unstable-v2_SOURCES}
     ${xdg-toplevel-drag-v1_SOURCES}
     ${cursor-shape-v1_SOURCES} ${tablet-v2_SOURCES} ${linux-dmabuf-v1_SOURCES}
@@ -693,6 +696,8 @@ add_library(cutefish-wayland-shell STATIC
     src/wayland/protocols/window_placement.h
     src/wayland/protocols/surface_blur.cpp
     src/wayland/protocols/surface_blur.h
+    src/wayland/protocols/ext_background_effect.cpp
+    src/wayland/protocols/ext_background_effect.h
     src/wayland/protocols/xdg_decoration.cpp
     src/wayland/protocols/xdg_decoration.h
     src/wayland/protocols/xdg_dialog.cpp
@@ -1005,6 +1010,7 @@ install(TARGETS cutefish-compositor cutefish-displayctl cutefish-screenshot RUNT
 install(FILES
     ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/input-method-unstable-v2.xml
     ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/virtual-keyboard-unstable-v1.xml
+    ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/ext-background-effect-v1.xml
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/cutefish-compositor)
 install(FILES LICENSE LICENSE.chromium LICENSE.sommelier DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/cutefish-compositor)
 install(FILES ${DISPLAY_CONFIG_XML} DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/interfaces)
