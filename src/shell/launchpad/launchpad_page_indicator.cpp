@@ -11,7 +11,6 @@
 
 namespace cutefish::shell {
 
-static const ui::Color kWhite {255, 255, 255, 255};
 
 static int jsRound(double value)
 {
@@ -29,6 +28,14 @@ void LaunchpadPageIndicator::setDotSize(double size)
     if (size == m_dotSize)
         return;
     m_dotSize = size;
+    requestPaint();
+}
+
+void LaunchpadPageIndicator::setInk(ui::Color ink)
+{
+    if (ink == m_ink)
+        return;
+    m_ink = ink;
     requestPaint();
 }
 
@@ -80,7 +87,7 @@ void LaunchpadPageIndicator::paint(ui::Painter &painter)
 {
     for (int i = 0; i < m_count; ++i) {
         const ui::RectF dot = dotRect(i);
-        painter.drawSmoothRectangle(dot, dot.width / 2, kWhite.withAlpha(m_alphas[size_t(i)]));
+        painter.drawSmoothRectangle(dot, dot.width / 2, m_ink.withAlpha(m_alphas[size_t(i)]));
     }
 }
 

@@ -94,6 +94,27 @@ LaunchpadSearchField::LaunchpadSearchField()
 
 LaunchpadSearchField::~LaunchpadSearchField() = default;
 
+static double srgbToLinear(double value)
+{
+    return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+void LaunchpadSearchField::setBackdrop(ui::Color color, bool flat)
+{
+    // Ink.on(): white where white keeps 3:1 contrast, black otherwise.
+    const double luminance = 0.2126 * srgbToLinear(color.r / 255.0) + 0.7152 * srgbToLinear(color.g / 255.0)
+            + 0.0722 * srgbToLinear(color.b / 255.0);
+    const ui::Color ink = 1.05 / (luminance + 0.05) >= 3.0 ? kWhite : ui::Color {0, 0, 0, 255};
+    if (ink == m_ink && flat == m_flat)
+        return;
+    m_ink = ink;
+    m_flat = flat;
+    m_field->setTextColor(ink);
+    m_glyph->setColor(ink);
+    m_label->setColor(ink);
+    requestPaint();
+}
+
 const std::string &LaunchpadSearchField::text() const
 {
     return m_field->text();
@@ -206,14 +227,16 @@ void LaunchpadSearchField::paint(ui::Painter &painter)
     const double radius = pill.height / 2;
     ui::Path shape;
     shape.addRoundedRect(pill, radius, radius);
-    painter.fillPath(shape, kWhite.withAlpha(m_backgroundOpacity));
+    painter.fillPath(shape, m_ink.withAlpha(m_flat ? m_backgroundOpacity * 0.6 : m_backgroundOpacity));
+    if (m_flat)
+        return;
 
     const double inset = std::max(1.0, std::round(pill.height * kRimWidth * scale)) / scale;
     const ui::RectF inner = pill.adjusted(inset, inset, -inset, -inset);
     ui::Path core;
     core.addRoundedRect(inner, radius - inset, radius - inset);
-    const ui::Color edge = kWhite.withAlpha(kRimOpacity);
-    const ui::Color clear = kWhite.withAlpha(0);
+    const ui::Color edge = m_ink.withAlpha(kRimOpacity);
+    const ui::Color clear = m_ink.withAlpha(0);
     const ui::LinearGradient gradient {{pill.x, pill.y},
                                        {pill.x, pill.bottom()},
                                        {{0, edge}, {0.3, clear}, {0.7, clear}, {1, edge}}};

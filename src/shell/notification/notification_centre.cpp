@@ -9,6 +9,7 @@
 
 #include "base/i18n.h"
 #include "core/main_loop.h"
+#include "render/renderer.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
 #include "shell/notification/notification_models.h"
@@ -37,7 +38,7 @@ static ui::Color cardInkColor()
 static render::GlassParams floatingGlass()
 {
     const bool dark = ui::Theme::current().darkMode;
-    render::GlassParams glass = dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    render::GlassParams glass = notificationGlass(dark);
     glass.auraSpread = float(NotificationCentre::kAuraSpread);
     if (dark) {
         glass.auraTint[0] = 0.04f;
@@ -76,7 +77,7 @@ public:
         requestLayout();
     }
 
-    ui::RectF visualRect() const override { return floatingGlassVisualRect(localRect(), 1.0); }
+    ui::RectF visualRect() const override { return cardShadowReach(localRect(), 1.0); }
 
 protected:
     void layout() override
@@ -90,7 +91,7 @@ protected:
 
     void paint(ui::Painter &painter) override
     {
-        paintFloatingGlassChrome(painter, localRect(), kRadius, ui::themeCorners(), 1.0);
+        paintCardShadow(painter, localRect(), kRadius, ui::themeCorners(), 1.0);
     }
 
 private:
@@ -146,14 +147,14 @@ protected:
         title->setGeometry({kCardX, top, title->preferredWidth(maxTitleWidth), kPillHeight});
 
         const double scrollTop = top + kPillHeight;
-        const ui::RectF list {0, scrollTop, width, std::max(0.0, geometry().height - scrollTop)};
+        const ui::RectF list {0, scrollTop, width, std::max(0.0, geometry().height - kPanelMargin - scrollTop)};
         m_centre->m_scroll->setGeometry(list);
 
         m_centre->m_empty->setGeometry({kCardX, top, double(kCardWidth), kEmptyHeight});
         m_centre->invalidateBackdrop();
     }
 
-    void paint(ui::Painter &) override
+    void paint(ui::Painter &painter) override
     {
         const uint64_t generation = ui::Theme::generation();
         if (generation != m_theme) {
@@ -162,6 +163,8 @@ protected:
                 row->card()->setSurfaceColor(cardInkColor());
         }
         m_centre->syncBackdrop();
+        if (m_centre->m_backdropOpaque)
+            m_centre->paintSolidSteps(painter);
     }
 
 private:
@@ -354,6 +357,13 @@ void NotificationCentre::build(const Placement &placement)
     };
     m_scroll = content->addChild<ui::ScrollView>();
     m_scroll->setElastic(false);
+    m_scroll->setLayered(true);
+    m_scroll->setEdgeFade(kEdgeFade, kEdgeFade);
+    // The bottom fade follows the panel's rounded corners, and the scroll bar
+    // stays inside the panel, clear of them.
+    m_scroll->setEdgeFadeShape(kCardX - kInset, kCardX + kCardWidth + kInset, kPanelRadius);
+    m_scroll->setBottomCornerRadius(kPanelRadius);
+    m_scroll->setVerticalBarMargin(kPanelMargin + kBarGap);
     m_scroll->onScrolled = [this] { invalidateBackdrop(); };
     m_list = m_scroll->setContent<List>(this, window);
     m_empty = content->addChild<EmptyCard>(tr("No Notifications"));
@@ -385,10 +395,12 @@ void NotificationCentre::syncBackdrop()
     if (!window || !m_content)
         return;
     const render::GlassParams glass = floatingGlass();
-    if (!m_backdropDirty && glass == m_backdropGlass)
+    const bool opaque = render::usesOpaqueBackdrop(glass);
+    if (!m_backdropDirty && glass == m_backdropGlass && opaque == m_backdropOpaque)
         return;
     m_backdropDirty = false;
     m_backdropGlass = glass;
+    m_backdropOpaque = opaque;
 
     std::vector<render::BackdropItem> items;
     if (m_liveCount == 0 && m_empty && m_empty->isVisible()) {
@@ -410,14 +422,74 @@ void NotificationCentre::syncBackdrop()
         }
         const base::RectF scrollClip = viewWindowRect(m_scroll);
         if (!scrollClip.isEmpty()) {
+            const size_t firstScrolled = items.size();
             for (auto it = m_rows.rbegin(); it != m_rows.rend(); ++it)
                 (*it)->appendBackdrop(items, scrollClip);
             for (const GroupHeader *header : m_headers)
                 header->appendBackdrop(items, scrollClip);
+            // The list fades out at both edges of its viewport; the glass and
+            // its halo fade with the cards the view draws over them.
+            for (size_t index = firstScrolled; index < items.size(); ++index) {
+                items[index].fadeTop = scrollClip.y();
+                items[index].fadeBottom = scrollClip.bottom();
+                items[index].fadeLength = kEdgeFade;
+                items[index].fadeLeft = kCardX - kInset;
+                items[index].fadeRight = kCardX + kCardWidth + kInset;
+                items[index].fadeCorner = kPanelRadius;
+            }
         }
     }
 
-    window->setBackgroundBlurItems(items, glass);
+    m_backdropItems = items;
+    if (!opaque) {
+        window->setBackgroundBlurItems(items, glass);
+        return;
+    }
+    // Reduce Transparency: one solid panel behind the cards, as the
+    // notification centre had before the glass. The cards themselves are
+    // painted a step lighter over it, below.
+    const ui::RectF panel = panelRect();
+    window->setBackgroundBlur(base::Rect(int(panel.x), int(panel.y), int(panel.width), int(panel.height)),
+                              int(kPanelRadius), glass);
+}
+
+ui::RectF NotificationCentre::panelRect() const
+{
+    return {kCardX - kInset, double(kPanelMargin), double(kCardWidth + 2 * kInset),
+            std::max(0.0, m_geometry.height() - 2.0 * kPanelMargin)};
+}
+
+void NotificationCentre::paintSolidSteps(ui::Painter &painter)
+{
+    const ui::PointF origin = m_content->mapToWindow({0, 0});
+    const ui::Color step = panelStepColor(ui::Theme::current().darkMode);
+    painter.save();
+    painter.translate({-origin.x, -origin.y});
+    paintCardShadow(painter, panelRect(), kPanelRadius, ui::themeCorners());
+    for (const render::BackdropItem &item : m_backdropItems) {
+        if (item.rect.isEmpty() || item.opacity <= 0)
+            continue;
+        const ui::RectF rect(item.rect.x(), item.rect.y(), item.rect.width(), item.rect.height());
+        painter.save();
+        if (!item.clip.isEmpty())
+            painter.clip({item.clip.x(), item.clip.y(), item.clip.width(), item.clip.height()});
+        painter.multiplyOpacity(item.opacity);
+        const ui::Corners corners = item.circular ? ui::Corners::Circular : ui::themeCorners();
+        if (item.fadeTouches(0)) {
+            ui::EdgeFade fade;
+            fade.top = item.fadeTop;
+            fade.bottom = item.fadeBottom;
+            fade.topLength = fade.bottomLength = item.fadeLength;
+            fade.left = item.fadeLeft;
+            fade.right = item.fadeRight;
+            fade.cornerRadius = item.fadeCorner;
+            painter.fillRoundedRect(rect, item.radius, step, fade, corners);
+        } else {
+            painter.fillRoundedRect(rect, item.radius, step, corners);
+        }
+        painter.restore();
+    }
+    painter.restore();
 }
 
 NotificationCentre::Row *NotificationCentre::makeRow(int index)
@@ -705,6 +777,9 @@ bool NotificationCentre::disarmClears(std::optional<ui::PointF> windowPoint)
 
 bool NotificationCentre::hitsFloatingElement(ui::PointF windowPoint) const
 {
+    // The solid panel is a surface of its own, not the transparent area.
+    if (m_backdropOpaque && panelRect().contains(windowPoint))
+        return true;
     if (m_liveCount == 0)
         return m_empty && m_empty->isVisible()
                 && m_empty->localRect().contains(m_empty->mapFromWindow(windowPoint));

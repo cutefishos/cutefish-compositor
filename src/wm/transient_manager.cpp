@@ -39,6 +39,7 @@ bool TransientManager::setTransientParent(Window *child, Window *parent)
     child->m_transientParent = parent;
     if (parent)
         parent->m_transientChildren.push_back(child);
+    child->refreshAnimationStyle();
 
     for (WindowObserver *observer : std::vector<WindowObserver *>(child->m_observers)) {
         if (child->hasObserver(observer))

@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <string>
+#include <unordered_map>
 
 #include "decoration/decoration_theme.h"
 #include "decoration/shadow.h"
@@ -54,10 +57,28 @@ scene::OverviewWindowFrame overviewWindowFrame(const Theme *theme)
                                   step(size.height(), least.height()));
             }
             const ShadowGeometry geometry(size, radius, style, rasterScale);
-            if (size == content.size())
+            if (size == content.size()) {
                 paintShadow(renderer, geometry, content.origin(), alpha);
-            else
-                paintStretchedShadow(renderer, geometry, content, alpha);
+                return;
+            }
+            // A size the ladder has not had yet is made by the CPU while the
+            // window keeps the one before it, stretched: the next frame of the
+            // motion is already coming. The first size a window has is drawn
+            // by the GPU at once, as it always was.
+            static std::unordered_map<std::string, base::Size> lastShown;
+            const std::string hint = std::format("{}:{}:{}:{}", static_cast<const void *>(&window),
+                                                 int(elevation), radius, rasterScale);
+            const auto before = lastShown.find(hint);
+            ShadowWait wait;
+            wait.animated = before != lastShown.end();
+            if (paintStretchedShadow(renderer, geometry, content, alpha, wait)) {
+                if (lastShown.size() > 512)
+                    lastShown.clear();
+                lastShown[hint] = size;
+            } else {
+                paintStretchedShadow(renderer, ShadowGeometry(before->second, radius, style, rasterScale),
+                                     content, alpha);
+            }
         };
         auto own = wm::ShadowElevation::None;
         int ownRadius = 0;

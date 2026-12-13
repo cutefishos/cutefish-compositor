@@ -54,6 +54,9 @@ class DockLayoutManager : public WindowObserver
 public:
     static constexpr int kRevealStripPx = 5;
     static constexpr int kAutoHideDelayMs = 200;
+    // The top bar, over a fullscreen window, waits this long once the pointer
+    // has left it.
+    static constexpr int kBarHideDelayMs = 850;
     static constexpr int kSlideDurationMs = 200;
 
     explicit DockLayoutManager(WindowManager *manager);
@@ -104,6 +107,7 @@ private:
         uint64_t revealedOver = 0;
         int revealSent = 0;
         uint64_t pushed = 0;
+        bool solidSent = false;
     };
 
     Dock *dockFor(Window *window);

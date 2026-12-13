@@ -193,7 +193,7 @@ void PowerDialog::updateGlass()
     // of the screen, where the backdrop greys a thin one.
     m_window->setBackgroundBlur(base::Rect(0, 0, size.width(), size.height()),
                                 int(std::lround(ui::Theme::current().windowRadius)),
-                                dark ? popupGlass(0.17, 0.17, 0.19, 0.8) : popupGlass(1, 1, 1, 0.8));
+                                menubarGlass(dark, 0.8));
 }
 
 void PowerDialog::close()

@@ -16,6 +16,11 @@ namespace cutefish::render {
 void setGaussianKernel(const GlProgram &program, float sigma, float stepX, float stepY,
                        int reach = kGaussianMaxReach);
 
+// Kernel and clamp in one call: every backdrop pass sets both, so the pair
+// costs one uniform write fewer than setGaussianKernel + setGaussianClamp.
+void setGaussianKernelClamped(const GlProgram &program, float sigma, float stepX, float stepY,
+                              const base::Rect &texels, const base::Size &size);
+
 // Rows count bottom-up, as GL lays them.
 void setGaussianClamp(const GlProgram &program, const base::Rect &texels, const base::Size &size);
 

@@ -35,6 +35,9 @@ struct TaskWindow {
     // Independent of minimized.
     bool hidden = false;
     bool responsive = true;
+    // Asks for the user while another window has the focus.
+    bool attention = false;
+    // The dbusmenu the window's surface names through the appmenu protocol.
     std::string menuService;
     std::string menuPath;
     // Takes precedence over the dbusmenu.
@@ -56,6 +59,7 @@ enum TaskWindowChange : uint32_t {
     kApplicationMenuChange = 1 << 6,
     kParentChange = 1 << 7,
     kResponsiveChange = 1 << 8,
+    kAttentionChange = 1 << 9,
 };
 
 class TaskWindows

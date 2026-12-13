@@ -67,6 +67,12 @@ std::vector<std::string> ScreenRecording::arguments(const Target &target, const 
         arguments.push_back("--microphone");
         arguments.push_back(target.microphone);
     }
+    if (target.systemAudio)
+        arguments.push_back("--system-audio");
+    if (target.framerate > 0) {
+        arguments.push_back("--framerate");
+        arguments.push_back(std::to_string(target.framerate));
+    }
     arguments.push_back(path);
     return arguments;
 }

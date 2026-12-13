@@ -40,6 +40,8 @@ LaunchpadWindow::LaunchpadWindow(Shell *shell, std::unique_ptr<Launchpad> launch
     model.clearNewInstalled(m_launchpad->takeOpenedApplications());
     m_subscriptions.push_back(model.applicationLaunched.connect([this] { m_launchpad->hide(); }));
     m_subscriptions.push_back(m_view->dismissRequested.connect([this] { m_launchpad->hide(); }));
+    // Opaque once it has what to paint every pixel with, the picture or colour.
+    m_subscriptions.push_back(m_wallpaper->changed.connect([this] { m_window->setOpaque(m_wallpaper->isOpaque()); }));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { updateGeometry(); }));
     if (m_dock)
         m_subscriptions.push_back(m_dock->primaryGeometryChanged.connect([this] { updateGeometry(); }));
@@ -94,7 +96,9 @@ void LaunchpadWindow::updateGeometry()
 void LaunchpadWindow::showWindow()
 {
     updateGeometry();
+    m_wallpaper->refreshLook();
     m_view->setShown(true);
+    m_window->setOpaque(m_wallpaper->isOpaque());
     m_window->show();
     m_window->activate();
 }

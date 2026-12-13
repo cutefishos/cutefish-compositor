@@ -30,6 +30,7 @@ class ApplicationMenu;
 class AppMenuRegistrar;
 class MenuPopup;
 class PowerActions;
+class AboutDialog;
 class Shell;
 
 class AppMenusModel
@@ -95,6 +96,7 @@ private:
     Shell *m_shell;
     PowerActions *m_power;
     std::unique_ptr<ApplicationMenu> m_applicationMenu;
+    std::unique_ptr<AboutDialog> m_about;
     bool m_desktop = false;
 
     std::shared_ptr<compositor::MenuModel> m_desktopMainMenu;

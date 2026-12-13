@@ -77,6 +77,11 @@ struct GlassParams {
     // The items read the aura they sit on; off, only the glass's own blur,
     // so their blur and the aura can come and go apart.
     bool itemsReadAura = true;
+    // Over an opaque backdrop (Reduce Transparency) the colour laid where the
+    // backdrop was, rather than the theme's: a surface that is light or dark by
+    // its own tint stays so, as a solid.
+    bool opaqueOverride = false;
+    float opaqueColor[3] = {0, 0, 0};
     // How far past its lens the glass samples (logical pixels); 0 for
     // kBackdropBlurSupport. Only for glass whose blur and bend stay within.
     float sampleReach = 0.0f;
@@ -121,6 +126,8 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.auraJoined == b.auraJoined && a.auraOpacity == b.auraOpacity
             && a.itemsReadAura == b.itemsReadAura && a.sampleReach == b.sampleReach
             && std::equal(a.auraTint, a.auraTint + 4, b.auraTint)
+            && a.opaqueOverride == b.opaqueOverride
+            && std::equal(a.opaqueColor, a.opaqueColor + 3, b.opaqueColor)
             && std::equal(a.fillTint, a.fillTint + 4, b.fillTint)
             && std::equal(a.fillColor, a.fillColor + 4, b.fillColor);
 }
@@ -151,8 +158,40 @@ struct BackdropItem {
     // This item's own material, for pieces of different sizes sharing one
     // backdrop; the blur and the aura stay the surface's.
     std::optional<GlassParams> glass;
+    // A scrolling list's edges, as the toolkit's EdgeFade, surface-local: the item
+    // is 0 on the `fadeTop` line and rises over `fadeLength`; at the bottom it is
+    // 0 on the boundary of a shape whose bottom edge is the `fadeBottom` line,
+    // between the `fadeLeft` and `fadeRight` lines, its bottom corners rounded by
+    // `fadeCorner`, and rises over `fadeLength` from it. The rise is the square of
+    // a straight ramp. No length, no fade.
+    double fadeTop = 0.0;
+    double fadeBottom = 0.0;
+    double fadeLength = 0.0;
+    double fadeLeft = 0.0;
+    double fadeRight = 0.0;
+    double fadeCorner = 0.0;
 
     bool operator==(const BackdropItem &other) const = default;
+
+    // Whether the fade can change the item, or what lies `margin` around it (its
+    // halo): the fade is below one only within `fadeLength` of the top line and
+    // within `fadeLength` plus the corner radius of the bottom line. Anything else
+    // is drawn as if it had no fade, which is what it comes to.
+    bool fadeTouches(double margin) const
+    {
+        return fadeLength > 0
+                && (rect.y() - margin < fadeTop + fadeLength
+                    || rect.bottom() + margin > fadeBottom - fadeCorner - fadeLength - 1);
+    }
+
+    // Moves the fade's lines with the item.
+    void shiftFade(double dx, double dy)
+    {
+        fadeTop += dy;
+        fadeBottom += dy;
+        fadeLeft += dx;
+        fadeRight += dx;
+    }
 };
 
 } // namespace cutefish::render

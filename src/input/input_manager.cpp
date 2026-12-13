@@ -579,7 +579,12 @@ void InputManager::onKey(Timestamp timestamp, uint32_t physicalCode, bool presse
         return;
     }
     m_secureKeys.erase(evdevCode);
-    if (m_seat->drag()->key(evdevCode, pressed)) {
+    // A drag reads the keys first (Escape cancels it, modifiers pick its
+    // action) but does not take them from the shortcuts: Alt+Tab and Super+Tab
+    // (the overview) work while something is being dragged. Keys nothing else
+    // takes still stay from the clients.
+    const bool dragKey = m_seat->drag()->key(evdevCode, pressed);
+    if (dragKey && evdevCode == KEY_ESC) {
         if (pressed)
             m_seat->suppressKey(evdevCode);
         else if (!suppressed)
@@ -591,6 +596,14 @@ void InputManager::onKey(Timestamp timestamp, uint32_t physicalCode, bool presse
         if (pressed)
             m_seat->suppressKey(evdevCode);
         // Every key the client saw pressed gets its release, whatever handled it, or it stays stuck.
+        else if (!suppressed)
+            m_seat->dispatchKey(timestamp, evdevCode, false);
+        m_seat->syncKeyboardLocks();
+        return;
+    }
+    if (dragKey) {
+        if (pressed)
+            m_seat->suppressKey(evdevCode);
         else if (!suppressed)
             m_seat->dispatchKey(timestamp, evdevCode, false);
         m_seat->syncKeyboardLocks();

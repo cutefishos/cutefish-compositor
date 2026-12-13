@@ -131,7 +131,15 @@ public:
 
     void setOpaque(bool opaque);
 
-    // Every reader waits on it first.
+    // The largest rectangle, in the surface's own coordinates, the client
+    // declared opaque, or empty. Only the occlusion cull reads it, so a change
+    // does not damage anything.
+    const base::Rect &opaqueCore() const { return m_opaqueCore; }
+
+    void setOpaqueCore(const base::Rect &core) { m_opaqueCore = core; }
+
+    // Signalled when the client has finished writing the current buffer. Every
+    // reader - the GPU for composition, KMS for scanout - waits on it first.
     const render::SyncFence &acquireFence() const { return m_acquireFence; }
 
     void setAcquireFence(render::SyncFence fence) { m_acquireFence = std::move(fence); }
@@ -176,6 +184,7 @@ private:
     render::GlassParams m_glass;
     float m_alpha = 1.0f;
     bool m_opaque = false;
+    base::Rect m_opaqueCore;
     std::optional<base::Region> m_contentShape;
 };
 

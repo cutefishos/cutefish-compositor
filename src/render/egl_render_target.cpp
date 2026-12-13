@@ -4,6 +4,9 @@
 
 #include "render/egl_render_target.h"
 
+#include <string>
+
+
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 
@@ -99,14 +102,36 @@ base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std:
         m_frameDamage = full;
     }
     // Repairing an old buffer must not turn unchanged content into future damage.
-    base::Rect repaint = coverSamples(m_damageHistory.repair(m_frameDamage, age, full), samples,
-                                 context, size());
+    const base::Rect repaired = m_damageHistory.repair(m_frameDamage, age, full);
+    base::Rect repaint = coverSamples(repaired, samples, context, size());
+    // The swap damage is everything this buffer shows that the screen does
+    // not: this frame's damage united with the frames its buffer age skips,
+    // as the extension describes it. A buffer whose age is unknown may hold
+    // anything, so only a full swap presents it.
+    const base::Region swap = m_damageHistory.repairRegion(m_frameDamage, age, full);
+    m_swapDamage.clear();
+    if (age > 0 && swap.rectCount() > 0 && swap.rectCount() <= 16) {
+        m_swapDamage.reserve(swap.rectCount() * 4);
+        for (const base::Rect &rect : swap) {
+            m_swapDamage.push_back(rect.x());
+            m_swapDamage.push_back(full.height() - rect.y() - rect.height());
+            m_swapDamage.push_back(rect.width());
+            m_swapDamage.push_back(rect.height());
+        }
+    } else if (age > 0 && swap.rectCount() > 16) {
+        // A more fragmented damage than a driver wants to walk collapses into
+        // its bounding rectangle, which still covers it all.
+        const base::Rect bounds = swap.boundingRect();
+        m_swapDamage = {bounds.x(), full.height() - bounds.y() - bounds.height(),
+                        bounds.width(), bounds.height()};
+    }
     if (m_setDamageRegion) {
         EGLint rect[] = {repaint.x(), full.height() - repaint.y() - repaint.height(),
                          repaint.width(), repaint.height()};
         if (!m_setDamageRegion(m_display, eglSurface(), rect, 1)) {
             repaint = full;
             m_frameDamage = full;
+            m_swapDamage = {0, 0, full.width(), full.height()};
         }
     }
     const double ratio = full.isEmpty()
@@ -121,11 +146,10 @@ bool EglRenderTarget::swap(EglSwapState &state)
 {
     glFlush();
     bool ok = false;
-    if (m_damagePrepared && m_swapBuffersWithDamage && state.damageEnabled()) {
-        EGLint rect[] = {m_frameDamage.x(),
-                         size().height() - m_frameDamage.y() - m_frameDamage.height(),
-                         m_frameDamage.width(), m_frameDamage.height()};
-        ok = m_swapBuffersWithDamage(m_display, eglSurface(), rect, 1);
+    if (m_damagePrepared && m_swapBuffersWithDamage && state.damageEnabled()
+        && !m_swapDamage.empty()) {
+        ok = m_swapBuffersWithDamage(m_display, eglSurface(), m_swapDamage.data(),
+                                     int(m_swapDamage.size()) / 4);
         if (!ok) {
             state.damageFailed();
             ok = eglSwapBuffers(m_display, eglSurface());

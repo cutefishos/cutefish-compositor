@@ -34,6 +34,11 @@ public:
         bool cursor = true;
         // A PipeWire node name; empty for no sound.
         std::string microphone;
+        // Records what the desktop plays, from the default sink's monitor.
+        bool systemAudio = false;
+        // Frames per second to record; 0 for as many as the compositor
+        // produces.
+        int framerate = 0;
     };
 
     // -1 when there is none.

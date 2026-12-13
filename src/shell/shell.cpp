@@ -95,6 +95,7 @@ private:
         theme.fontFamily = m_fontFamily;
         theme.fontPointSize = m_fontPointSize > 0 ? m_fontPointSize : 9;
         theme.continuousCorners = ui::Theme::current().continuousCorners;
+        theme.coloredWindowControls = m_theme && m_theme->coloredWindowControls();
         ui::Theme::setCurrent(theme);
         // After the toolkit theme, so the components restyle in its colours.
         const ShellStyle style = m_theme ? m_theme->look().style : ShellStyle {};

@@ -214,10 +214,15 @@ public:
     std::function<void()> onPlay;
     std::function<void()> onPause;
     std::function<void()> onNext;
+    // A press on the card itself, not on a button: opens the media page.
+    std::function<void()> onExpand;
 
     ui::SizeF sizeHint() const override { return {0, kHeight}; }
+    bool acceptsPointer() const override { return true; }
 
 protected:
+    void pointerPress(const ui::PointerEvent &event) override;
+    void pointerRelease(const ui::PointerEvent &event) override;
     void layout() override;
     void paint(ui::Painter &painter) override;
 
@@ -235,6 +240,7 @@ private:
     IconButton *m_next;
     bool m_square = false;
     bool m_artReady = false;
+    bool m_pressed = false;
 };
 
 class DeviceUsersTile : public ui::View

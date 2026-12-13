@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -43,9 +44,21 @@ public:
     bool canGoPrevious() const;
     bool canPlay() const;
     bool canPause() const;
+    bool canSeek() const;
+    // xesam:title, xesam:artist joined by ", ", mpris:artUrl.
     std::string title() const;
     std::string artist() const;
     std::string artUrl() const;
+    // mpris:length, and where the track is: the player's own Position when it
+    // sent one, carried on by the clock while it plays, checked against the
+    // player every couple of seconds. Seconds; 0 if unknown.
+    double length() const;
+    double position() const;
+    // Moves to `seconds` in the track: SetPosition to the place asked for,
+    // which does not depend on where the position clock stands, or, for a
+    // player that names no track, a Seek by the difference. Nothing is sent
+    // to a player that cannot be controlled or cannot seek.
+    void seekTo(double seconds);
 
     void play();
     void pause();
@@ -61,6 +74,13 @@ private:
     void load(const std::string &interface);
     void apply(const std::string &interface, const base::dbus::VariantMap &properties);
     bool playerFlag(const char *name, bool fallback = false) const;
+    double rate() const;
+    // Asks the player where it is, at most every couple of seconds, and takes
+    // the answer for the clock's base. The interpolation between two answers
+    // drifts - a player that stalls to buffer, or plays at another rate, does
+    // not advance the way a steady clock does - so while the track plays the
+    // clock is set right again whenever the panel asks for the position.
+    void pollPosition() const;
     void callPlayer(const char *method);
 
     base::dbus::Connection *m_bus;
@@ -69,10 +89,20 @@ private:
     base::dbus::Proxy m_player;
     SenderFilter m_sender;
     std::vector<base::dbus::Match> m_matches;
-    PendingCalls m_calls;
+    // Asking for the position sends a call of its own: bookkeeping, not state.
+    mutable PendingCalls m_calls;
     base::dbus::VariantMap m_rootProperties;
     base::dbus::VariantMap m_playerProperties;
     base::dbus::VariantMap m_metadata;
+    // The position clock runs from the place the player last said it is, and
+    // is re-set by the poll, which runs from position(): bookkeeping, not
+    // state.
+    mutable double m_basePosition = 0;
+    mutable std::chrono::steady_clock::time_point m_baseTime = std::chrono::steady_clock::now();
+    // One ask on its way at a time, and none older than the last seek.
+    mutable std::chrono::steady_clock::time_point m_pollAt = std::chrono::steady_clock::now();
+    mutable bool m_positionPending = false;
+    mutable uint64_t m_pollGeneration = 0;
     bool m_rootReady = false;
     bool m_playerReady = false;
 };

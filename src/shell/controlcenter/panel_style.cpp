@@ -63,6 +63,8 @@ static bool keepsDark()
 
 bool controlCenterDark()
 {
+    // A tile is the panel a step lighter, in either theme.
+    return panelStepColor(dark());
     return keepsDark() || dark();
 }
 

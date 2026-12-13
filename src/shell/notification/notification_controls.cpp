@@ -9,6 +9,7 @@
 
 #include "base/i18n.h"
 #include "shell/notification/notification_motion.h"
+#include "shell/shell_data.h"
 #include "ui/application.h"
 #include "ui/label.h"
 #include "ui/painter.h"
@@ -50,31 +51,7 @@ ui::Color pillFill(ui::Color surface, bool hovered, bool pressed)
     return inkOn(surface, pressed ? 0.16 : hovered ? 0.12 : 0.07);
 }
 
-static constexpr double kFloatingShadowSigma = 8.0;
-static constexpr double kFloatingShadowOffset = 3.0;
 static constexpr double kPillShadowScale = 0.65;
-
-void paintFloatingGlassChrome(ui::Painter &painter, const ui::RectF &rect, double radius,
-                              ui::Corners corners, double shadowScale)
-{
-    if (rect.width <= 0 || rect.height <= 0)
-        return;
-    const bool dark = ui::Theme::current().darkMode;
-    const double sigma = kFloatingShadowSigma * shadowScale;
-    const double offset = kFloatingShadowOffset * shadowScale;
-    painter.drawOuterShadow(rect, radius, corners, sigma,
-                            dark ? rgba(0, 0, 0, 0.36) : rgba(0, 0, 0, 0.14), {0, offset});
-    painter.drawOuterShadow(rect, radius, corners, 1.5,
-                            dark ? rgba(0, 0, 0, 0.22) : rgba(0, 0, 0, 0.07), {0, 1.0});
-}
-
-ui::RectF floatingGlassVisualRect(const ui::RectF &rect, double shadowScale)
-{
-    const double sigma = kFloatingShadowSigma * shadowScale;
-    const double offset = kFloatingShadowOffset * shadowScale;
-    const double reach = ui::Painter::shadowReach(sigma);
-    return rect.adjusted(-reach, std::min(0.0, offset - reach), reach, offset + reach);
-}
 
 static ui::Color glassInteractionTint(bool hovered, bool pressed)
 {
@@ -142,7 +119,7 @@ void ClearButton::setFloatingGlass(bool floating)
 
 ui::RectF ClearButton::visualRect() const
 {
-    return m_floatingGlass ? floatingGlassVisualRect(localRect(), kPillShadowScale) : localRect();
+    return m_floatingGlass ? cardShadowReach(localRect(), kPillShadowScale) : localRect();
 }
 
 void ClearButton::setConfirm(bool confirm)
@@ -263,7 +240,7 @@ void ClearButton::paint(ui::Painter &painter)
     const ui::RectF rect = localRect();
     const double radius = rect.height / 2;
     if (m_floatingGlass) {
-        paintFloatingGlassChrome(painter, rect, radius, ui::Corners::Circular, kPillShadowScale);
+        paintCardShadow(painter, rect, radius, ui::Corners::Circular, kPillShadowScale);
         if (const ui::Color tint = glassInteractionTint(m_hovered, m_pressed); tint.a > 0)
             painter.fillRoundedRect(rect, radius, tint, ui::Corners::Circular);
     } else if (m_kind == Kind::Clear) {
@@ -314,7 +291,7 @@ void PillButton::setFloatingGlass(bool floating)
 
 ui::RectF PillButton::visualRect() const
 {
-    return m_floatingGlass ? floatingGlassVisualRect(localRect(), kPillShadowScale) : localRect();
+    return m_floatingGlass ? cardShadowReach(localRect(), kPillShadowScale) : localRect();
 }
 
 double PillButton::preferredWidth() const
@@ -366,7 +343,7 @@ void PillButton::paint(ui::Painter &painter)
     const ui::RectF rect = localRect();
     const double radius = rect.height / 2;
     if (m_floatingGlass) {
-        paintFloatingGlassChrome(painter, rect, radius, ui::Corners::Circular, kPillShadowScale);
+        paintCardShadow(painter, rect, radius, ui::Corners::Circular, kPillShadowScale);
         if (const ui::Color tint = glassInteractionTint(m_hovered, m_pressed); tint.a > 0)
             painter.fillRoundedRect(rect, radius, tint, ui::Corners::Circular);
         return;
@@ -394,7 +371,7 @@ double GlassPill::preferredWidth(double maxWidth) const
 
 ui::RectF GlassPill::visualRect() const
 {
-    return floatingGlassVisualRect(localRect(), kPillShadowScale);
+    return cardShadowReach(localRect(), kPillShadowScale);
 }
 
 void GlassPill::layout()
@@ -409,7 +386,7 @@ void GlassPill::layout()
 void GlassPill::paint(ui::Painter &painter)
 {
     const ui::RectF rect = localRect();
-    paintFloatingGlassChrome(painter, rect, rect.height / 2, ui::Corners::Circular, kPillShadowScale);
+    paintCardShadow(painter, rect, rect.height / 2, ui::Corners::Circular, kPillShadowScale);
 }
 
 } // namespace cutefish::shell

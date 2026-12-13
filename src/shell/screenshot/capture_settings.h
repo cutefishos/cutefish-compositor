@@ -50,6 +50,15 @@ public:
     const std::string &microphone() const { return m_microphone; }
     void setMicrophone(const std::string &node);
 
+    // Records what the desktop plays, from the default sink's monitor.
+    bool systemAudio() const { return m_systemAudio; }
+    void setSystemAudio(bool record);
+
+    // Frames per second the video is capped at; 0 for as many as the
+    // compositor produces.
+    int framerate() const { return m_framerate; }
+    void setFramerate(int fps);
+
     bool showPointer() const { return m_showPointer; }
     void setShowPointer(bool show);
     bool recordPointer() const { return m_recordPointer; }
@@ -78,6 +87,8 @@ public:
         std::string customVideoFolder;
         int timer = 0;
         std::string microphone;
+        bool systemAudio = false;
+        int framerate = 0;
         bool showPointer = false;
         bool recordPointer = true;
         bool rememberSelection = true;
@@ -103,6 +114,8 @@ private:
     std::string m_customVideoFolder;
     int m_timer = 0;
     std::string m_microphone;
+    bool m_systemAudio = false;
+    int m_framerate = 0;
     bool m_showPointer = false;
     bool m_recordPointer = true;
     bool m_rememberSelection = true;

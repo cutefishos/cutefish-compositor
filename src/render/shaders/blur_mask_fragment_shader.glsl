@@ -4,6 +4,9 @@ uniform vec4 uSampleRect;
 uniform vec2 uSize;
 uniform float uRadius;
 uniform float uOpacity;
+// A list's edge fade, as in glass_fragment_shader.
+uniform vec4 uFade;
+uniform vec2 uFadeSides;
 // Lowest and highest texture coordinates sampled, as in blur_fragment_shader.
 uniform vec4 uClamp;
 // A client shape rasterized over the quad replaces the rounded rectangle.
@@ -19,6 +22,10 @@ uniform int uAuraCount;
 uniform float uAuraSpread;
 uniform vec4 uAuraRects[24];
 uniform vec2 uAuraParams[24];
+// Each item's list-edge fade (as uFade) and the lines of its bottom's shape (as
+// uFadeSides), in the same pixels as uAuraRects.
+uniform vec4 uAuraFades[24];
+uniform vec2 uAuraSides[24];
 
 float lum(vec3 c) {
     return dot(c, vec3(0.3, 0.59, 0.11));
@@ -97,6 +104,45 @@ vec3 blend(vec3 b, vec3 s, float mode) {
     return setLum(b, lum(s));
 }
 
+// A list's edge fade at p, as the toolkit's EdgeFade. `fade` is the top line, the bottom
+// line, the length and the bottom corner radius; `sides` the left and right lines of the
+// shape the bottom follows: 0 on the top line and on the boundary of that shape (the
+// bottom line between its rounded corners, and the two quarter arcs), rising over the
+// length. The rise is the square of a straight ramp, which reads straight when the
+// layers it is drawn over fade together. No length, no fade.
+float fadeRamp(float t) {
+    t = clamp(t, 0.0, 1.0);
+    return t * t;
+}
+
+float edgeFade(vec2 p, vec4 fade, vec2 sides) {
+    if (fade.z <= 0.0)
+        return 1.0;
+    float top = fadeRamp((p.y - fade.x) / fade.z);
+    float inside = 0.0;
+    if (p.y < fade.y) {
+        float r = fade.w;
+        if (r <= 0.0) {
+            inside = fade.y - p.y;
+        } else {
+            float dx = max(max(sides.x + r - p.x, p.x - (sides.y - r)), 0.0);
+            inside = length(vec2(dx, fade.y - p.y));
+            vec2 cl = vec2(sides.x + r, fade.y - r);
+            vec2 cr = vec2(sides.y - r, fade.y - r);
+            if (p.x < cl.x) {
+                vec2 v = p - cl;
+                float da = v.y < 0.0 ? length(p - vec2(sides.x, cl.y)) : max(r - length(v), 0.0);
+                inside = min(inside, da);
+            } else if (p.x > cr.x) {
+                vec2 v = p - cr;
+                float da = v.y < 0.0 ? length(p - vec2(sides.y, cr.y)) : max(r - length(v), 0.0);
+                inside = min(inside, da);
+            }
+        }
+    }
+    return top * fadeRamp(inside / fade.z);
+}
+
 float itemDistance(vec2 p, vec4 rect, float radius) {
     vec2 halfSize = rect.zw * 0.5;
     float r = clamp(radius, 0.0, min(halfSize.x, halfSize.y));
@@ -112,9 +158,19 @@ void shade() {
         for (int i = 0; i < 24; ++i) {
             if (i >= uAuraCount)
                 break;
-            float d = itemDistance(point, uAuraRects[i], uAuraParams[i].x);
+            // The halo of the whole item, fading with it at a list's edges. It reaches
+            // uAuraSpread past the item's box, and for any one pixel of a list nearly all
+            // the items are farther than that: they cost these compares and no more, not
+            // a distance, a square root and a fade each.
+            vec4 box = uAuraRects[i];
+            vec2 beyond = max(box.xy - point, point - box.xy - box.zw);
+            if (max(beyond.x, beyond.y) >= uAuraSpread)
+                continue;
+            float d = itemDistance(point, box, uAuraParams[i].x);
             float t = smoothstep(0.0, uAuraSpread, uAuraSpread - d);
-            mask = max(mask, t * t * uAuraParams[i].y);
+            if (t <= 0.0)
+                continue;
+            mask = max(mask, t * t * uAuraParams[i].y * edgeFade(point, uAuraFades[i], uAuraSides[i]));
         }
     } else if (uHasShape > 0.5) {
         mask = texture2D(uShape, vTexCoord).a;
@@ -136,5 +192,5 @@ void shade() {
     } else if (uFillTint.a > 0.0) {
         color = uFillTint + color * (1.0 - uFillTint.a);
     }
-    gl_FragColor = color * mask * uOpacity;
+    gl_FragColor = color * mask * uOpacity * edgeFade(vTexCoord * uSize, uFade, uFadeSides);
 }

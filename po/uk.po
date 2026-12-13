@@ -768,3 +768,16 @@ msgstr "Знімок або запис екрана, вікна чи вибра�
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "знімок екрана;запис екрана;захоплення;запис;screenshot;screen recording;"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgctxt "framerate"
+msgid "Automatic"
+msgstr "Автоматично"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Framerate"
+msgstr "Частота кадрів"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Record System Audio"
+msgstr "Записувати системний звук"

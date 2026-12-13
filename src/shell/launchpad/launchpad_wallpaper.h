@@ -39,12 +39,19 @@ public:
     // In device pixels.
     void setSurfaceSize(const base::Size &size);
     void refresh();
+    // Under Reduce Transparency the launchpad is flat: the theme's solid colour instead of the blurred picture, which is
+    // then neither decoded nor drawn. Looks the setting up again, as the
+    // launchpad shows.
+    void refreshLook();
+    static bool flat();
 
     bool isLoaded() const { return m_loaded; }
     bool isPicture() const { return m_picture; }
     // Null until shrunk, or when the file cannot be read.
     const ui::Image &image() const { return m_image; }
     ui::Color color() const { return m_color; }
+    // It paints every pixel it is given: a picture, a colour or the flat one.
+    bool isOpaque() const { return m_loaded; }
     // Black while unknown.
     ui::Color backdropColor() const;
     void paint(ui::Painter &painter, const ui::RectF &bounds) const;
@@ -68,6 +75,9 @@ private:
     base::Job m_job;
     bool m_loaded = false;
     bool m_picture = true;
+    bool m_flat = false;
+    bool m_light = false;
+    ui::Color m_flatColor {0, 0, 0, 255};
     ui::Image m_image;
     ui::Color m_color {0, 0, 0, 255};
     std::optional<ui::Color> m_average;

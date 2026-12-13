@@ -8,12 +8,17 @@
 //           chromium/src/ui/gfx/animation/tween.cc
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
 
+#include "render/renderer_choice.h"
 #include "scene/window_animation.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
+#include <map>
+#include <string>
 #include <utility>
 
 
@@ -50,6 +55,8 @@ double accel20Decel60(double t)
     return motion::cubicBezier(.2, 0, .4, 1, t);
 }
 
+// A dialog opens from this much larger than it ends up.
+constexpr double kAlertOpenZoom = 1.10;
 // Spring responses in seconds.
 constexpr double kOpenMotion = .36;
 constexpr double kOpenFade = .12;
@@ -90,6 +97,9 @@ int WindowAnimation::duration(Type type, const base::RectF &from, const base::Re
         return 360;
     if (style == Style::Launchpad && type == Type::Close)
         return 160;
+    // An alert closes where it stands, fading for 0.3 s.
+    if (style == Style::Alert && type == Type::Close)
+        return 300;
     if (style == Style::Popup && type == Type::Open)
         return 100;
     if (style == Style::Popup && type == Type::Close)
@@ -125,6 +135,8 @@ WindowAnimation::Sample WindowAnimation::sample(Type type, const base::RectF &fr
         const float opacity = type == Type::Open ? easeOut(t, 2) : 1 - easeOut(t, 2);
         return {to, opacity, t};
     }
+    if (style == Style::Alert && type == Type::Close)
+        return {to, float(1 - t), t};
     if (style == Style::Fade && (type == Type::Open || type == Type::Close)) {
         const float opacity = type == Type::Open ? smoothStep(t / .55) : 1 - smoothStep(t);
         return {to, opacity, t};
@@ -216,6 +228,21 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
         skip(type);
         return;
     }
+    // Reduce Motion: windows and dialogs close with no effect, and plain
+    // windows open with none; a popup (menu, control centre, notification)
+    // opens with none, and fades out. A dialog or an alert still opens with
+    // its effect: the fade in from slightly too large marks the window that
+    // asks for an answer.
+    if (motion::reduceMotion() && (type == Type::Open || type == Type::Close)
+        && (m_style == Style::Window || m_style == Style::Alert) && !m_opensLikePopup
+        && !(type == Type::Open && m_style == Style::Alert)) {
+        skip(type);
+        return;
+    }
+    if (motion::reduceMotion() && (m_style == Style::Popup || m_opensLikePopup) && type == Type::Open) {
+        skip(type);
+        return;
+    }
     const bool interrupted = m_running;
     const Sample previous = interrupted ? m_presented : Sample {from, 1, 0};
     m_from = interrupted ? previous.bounds : base::RectF(from);
@@ -243,9 +270,11 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
     const bool launchpad = m_style == Style::Launchpad;
     const bool inPlace = m_style == Style::Popup || m_style == Style::Fade;
     if (type == Type::Open && !interrupted)
-        m_from = inPlace ? base::RectF(to) : shrink(to, launchpad ? kLaunchpadZoom : .94);
+        m_from = inPlace ? base::RectF(to)
+                : m_style == Style::Alert ? shrink(to, kAlertOpenZoom)
+                                          : shrink(to, launchpad ? kLaunchpadZoom : .94);
     if (type == Type::Close)
-        m_to = inPlace ? m_from : launchpad ? shrink(from, kLaunchpadZoom) : shrink(m_from, .95);
+        m_to = inPlace || m_style == Style::Alert ? m_from : launchpad ? shrink(from, kLaunchpadZoom) : shrink(m_from, .95);
     m_presented = {m_from, m_startOpacity, 0};
     if (type == Type::DragBounds && !base::RectF(to).isEmpty()) {
         m_dragOffset = base::RectF(from).topLeft() - base::RectF(to).topLeft();
@@ -547,7 +576,84 @@ void WindowAnimation::draw(render::Renderer &renderer, render::Texture *texture,
     const base::RectF target = targetRect(coverage, original, value);
     if (!renderer.drawsInto(target.toEnclosingRect()))
         return;
-    renderer.drawTextureF(texture, target, value.opacity * alpha * renderer.opacityScale);
+    const float opacity = value.opacity * alpha * renderer.opacityScale;
+    // Only the part an opaque window drawn after this one leaves showing, of
+    // what this frame repaints: a maximized window under another keeps its
+    // title bar strip and no more.
+    if (!renderer.occluders.empty() && !renderer.capturing) {
+        const base::Rect enclosing = target.toEnclosingRect();
+        const base::Rect wanted = renderer.paintClip ? enclosing.intersected(*renderer.paintClip) : enclosing;
+        base::Region visible(wanted);
+        for (const base::Rect &cover : renderer.occluders)
+            visible -= base::Region(cover);
+        if (visible.isEmpty()) {
+            return;
+        }
+        if (visible.rectCount() > 24) {
+        } else if (!(visible.rectCount() == 1 && visible.boundingRect() == wanted
+                     && wanted == enclosing)) {
+            renderer.drawTexturePieces(texture, target, std::vector<base::Rect>(visible.begin(), visible.end()), opacity);
+            return;
+        }
+    }
+    renderer.drawTextureF(texture, target, opacity);
+}
+
+base::Rect WindowAnimation::opaqueRect(const render::Renderer &renderer) const
+{
+    if (renderer.capturing || renderer.opacityScale < 1.0f) {
+        return {};
+    }
+    if (animating() || presentedScaled() || m_opacity < 1.0f || !isVisible()) {
+        return {};
+    }
+    // The largest opaque body in the window, drawn as it is on screen. A client
+    // that rounds its own corners declares less than its whole surface opaque;
+    // the part it does declare still hides what is under it, blurred or not.
+    base::Rect best;
+    const auto consider = [&best](const base::Rect &box) {
+        if (int64_t(box.width()) * box.height() > int64_t(best.width()) * best.height())
+            best = box;
+    };
+    const std::function<void(const Node &)> visit = [&](const Node &node) {
+        for (const Node *child : node.children()) {
+            if (!child->isVisible())
+                continue;
+            if (child->content() == Content::Opaque) {
+                consider(child->absoluteGeometry());
+            } else if (const auto *surface = dynamic_cast<const SurfaceNode *>(child)) {
+                if (surface->content() == Content::None) {
+                } else if (surface->hasContentShape()) {
+                } else if (surface->alpha() < 1.0f) {
+                } else if (surface->opaqueCore().isEmpty()) {
+                } else {
+                    const base::Rect box = surface->absoluteGeometry();
+                    consider(surface->opaqueCore().translated(box.topLeft()).intersected(box));
+                }
+            }
+            visit(*child);
+        }
+    };
+    visit(*this);
+    if (best.isEmpty()) {
+        return {};
+    }
+    // Rounded or clipped corners leave their corner squares uncovered, and a
+    // fractional scale moves an edge by a pixel.
+    const int inset = (m_visual.clipContent ? int(std::ceil(m_visual.shape.radius)) : 0) + 1;
+    return best.adjusted(inset, inset, -inset, -inset);
+}
+
+base::Rect WindowAnimation::occludableBounds(const render::Renderer &renderer) const
+{
+    if (renderer.capturing || animating() || presentedScaled() || !isVisible() || isPromotedToOverlay()) {
+        return {};
+    }
+    // Only what lands on this output counts: a shadow past its edge is not seen.
+    const base::Rect viewport = renderer.outputContext().logicalViewport;
+    if (viewport.isEmpty())
+        return {};
+    return absolutePaintBounds().intersected(viewport);
 }
 
 void WindowAnimation::drawCrossFade(render::Renderer &renderer, const Sample &value,
@@ -607,6 +713,12 @@ void WindowAnimation::outline(render::Renderer &renderer, const WindowVisualStat
 
 bool WindowAnimation::occludesOutput(const render::Renderer &renderer) const
 {
+    static const bool disabled =
+            std::getenv("CUTEFISH_NO_OCCLUSION") != nullptr || render::safeMode();
+    // A capture shows the subtree whatever lies over it; a fade or a scale
+    // shows what is beneath.
+    if (disabled || renderer.capturing || renderer.opacityScale < 1.0f)
+        return false;
     const base::Rect &viewport = renderer.outputContext().logicalViewport;
     if (!viewport.isEmpty())
         return occludesViewport(viewport);

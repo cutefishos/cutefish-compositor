@@ -80,6 +80,8 @@ public:
     WindowRole role() const { return m_role; }
 
     void setRole(WindowRole role);
+    // A dialog (a window with a parent or a modal one) opens as an alert.
+    void refreshAnimationStyle();
 
     bool isShellWindow() const { return m_role != WindowRole::Normal; }
 
@@ -251,6 +253,11 @@ public:
 
     void setResponsive(bool responsive);
 
+    // The application asked for the user while another window has the focus:
+    // the dock icon hops until the window is active. Cleared by activation.
+    bool demandsAttention() const { return m_demandsAttention; }
+    void setDemandsAttention(bool demands);
+
     using KillCallback = std::function<void()>;
     void setKillCallback(KillCallback callback);
     void kill();
@@ -365,6 +372,7 @@ private:
     bool m_restoringFromDrag = false;
     bool m_modal = false;
     bool m_responsive = true;
+    bool m_demandsAttention = false;
     bool m_protectedFromControl = false;
     int m_edgeReach = 0;
     bool m_alwaysOnTop = false;

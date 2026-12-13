@@ -94,7 +94,8 @@ void ShadowNode::paint(render::Renderer &renderer, const base::Rect &bounds) con
     const base::PointF surface(bounds.origin() + m_surfaceOrigin);
     paintShadow(renderer, geometry,
                 bounds.origin() + base::Point(m_margins.left(), m_margins.top()), m_opacity,
-                renderer.pixelAligned(surface) - surface);
+                renderer.pixelAligned(surface) - surface,
+                ShadowWait {m_alive, [this] { notifyChanged(); }});
 }
 
 Shadow::Shadow(wm::Window *window, Theme *theme)

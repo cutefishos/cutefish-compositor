@@ -452,6 +452,9 @@ bool EglRenderer::renderToTexture(std::unique_ptr<Texture> &texture, const base:
 {
     if (!m_current)
         return false;
+    // Occluders are output rectangles; the pass has its own coordinates.
+    ScopedValue occlusion(occluders);
+    occluders.clear();
     return m_pass.render(*this, texture, bounds, paint, repaint);
 }
 

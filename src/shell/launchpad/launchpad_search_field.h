@@ -29,6 +29,13 @@ public:
     void setMetrics(const LaunchpadMetrics &metrics);
     void setAnimated(bool animated) { m_animated = animated; }
 
+    // What the field sits on: its text and pill take the ink that reads on
+    // it, white over the dark blurred wallpaper and black over a flat light
+    // one. A flat launchpad (Reduce Transparency, Disable Glass) draws the
+    // pill without the glass rim.
+    void setBackdrop(ui::Color color, bool flat);
+    ui::Color ink() const { return m_ink; }
+
     const std::string &text() const;
     void setText(std::string text);
     bool hasFieldFocus() const;
@@ -59,6 +66,8 @@ private:
     bool m_focused = false;
     double m_focusProgress = 0;
     double m_backgroundOpacity = 0.18;
+    ui::Color m_ink {255, 255, 255, 255};
+    bool m_flat = false;
     double m_glyphScale = 1;
     LaunchpadTween m_focusTween;
     LaunchpadTween m_opacityTween;

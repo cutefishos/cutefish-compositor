@@ -2,10 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "render/renderer_choice.h"
 #include "scene/node.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <typeinfo>
+#include <cstdlib>
 #include <unordered_map>
 #include "base/region.h"
 
@@ -246,8 +251,22 @@ void Node::renderSubtree(render::Renderer &renderer) const
     const size_t first = firstUnoccludedChild(renderer);
     if (first <= split)
         paintBackdrop(renderer, absoluteGeometry());
-    for (size_t i = first; i < split; ++i)
+    const Occlusion occlusion = occludedChildren(renderer, first);
+    const auto &hidden = occlusion.hidden;
+    const auto renderChild = [&](size_t i) {
+        if (i >= first && !hidden.empty() && hidden[i - first])
+            return;
+        // What is drawn after child i and opaque hides part of it.
+        const std::vector<base::Rect> outer = renderer.occluders;
+        for (const auto &[index, rect] : occlusion.covers) {
+            if (index > i)
+                renderer.occluders.push_back(rect);
+        }
         m_childOrder[i]->render(renderer);
+        renderer.occluders = outer;
+    };
+    for (size_t i = first; i < split; ++i)
+        renderChild(i);
     if (first <= split) {
         paintOverChildrenBelow(renderer, absoluteGeometry());
         paint(renderer, absoluteGeometry());
@@ -260,7 +279,44 @@ void Node::renderSubtree(render::Renderer &renderer) const
         }
     }
     for (size_t i = next; i < m_childOrder.size(); ++i)
-        m_childOrder[i]->render(renderer);
+        renderChild(i);
+}
+
+Node::Occlusion Node::occludedChildren(const render::Renderer &renderer, size_t first) const
+{
+    static const bool disabled =
+            std::getenv("CUTEFISH_NO_OCCLUSION") != nullptr || render::safeMode();
+    Occlusion result;
+    if (disabled || renderer.capturing || m_childOrder.size() < first + 2)
+        return result;
+    std::vector<bool> hidden(m_childOrder.size() - first, false);
+    bool any = false;
+    for (size_t i = m_childOrder.size(); i-- > first;) {
+        const Node *child = m_childOrder[i];
+        if (!child->isVisible())
+            continue;
+        base::Rect bounds = child->occludableBounds(renderer);
+        // Only what this frame repaints can show: a window under an opaque one
+        // wherever the damage is needs no draw, whatever it does elsewhere.
+        if (!bounds.isEmpty() && renderer.paintClip) {
+            const base::Rect repainted = bounds.intersected(*renderer.paintClip);
+            if (!repainted.isEmpty())
+                bounds = repainted;
+        }
+        if (!bounds.isEmpty()
+            && std::any_of(result.covers.begin(), result.covers.end(),
+                           [&bounds](const auto &cover) { return cover.second.contains(bounds); })) {
+            hidden[i - first] = true;
+            any = true;
+            continue;
+        }
+        const base::Rect cover = child->opaqueRect(renderer);
+        if (!cover.isEmpty())
+            result.covers.emplace_back(i, cover);
+    }
+    if (any)
+        result.hidden = std::move(hidden);
+    return result;
 }
 
 void Node::renderForCapture(render::Renderer &renderer) const

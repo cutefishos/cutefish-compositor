@@ -17,6 +17,96 @@
 
 using namespace cutefish;
 
+TEST(DamageTest, TheEffectLevelDecidesTheQualityCap)
+{
+    float &governed = render::backdropQualityCap();
+    const float saved = governed;
+    // The governor has cut the blur to a third.
+    governed = 0.33f;
+    render::effectLevel() = render::EffectLevel::Auto;
+    EXPECT_FLOAT_EQ(0.33f, render::effectiveQualityCap());
+    EXPECT_TRUE(render::effectsLite());
+    // Full keeps everything at full quality whatever the governor says.
+    render::effectLevel() = render::EffectLevel::Full;
+    EXPECT_FLOAT_EQ(1.0f, render::effectiveQualityCap());
+    EXPECT_FALSE(render::effectsLite());
+    // Performance is the governor's first step at most, and lower when it is lower.
+    render::effectLevel() = render::EffectLevel::Performance;
+    EXPECT_FLOAT_EQ(0.33f, render::effectiveQualityCap());
+    governed = 1.0f;
+    EXPECT_FLOAT_EQ(0.5f, render::effectiveQualityCap());
+    EXPECT_TRUE(render::effectsLite());
+    // Auto with a governor at rest changes nothing.
+    render::effectLevel() = render::EffectLevel::Auto;
+    EXPECT_FALSE(render::effectsLite());
+    governed = saved;
+}
+
+TEST(DamageTest, StoredEffectLevelNumbersAreRead)
+{
+    EXPECT_EQ(render::EffectLevel::Auto, render::effectLevelFromNumber(0));
+    EXPECT_EQ(render::EffectLevel::Full, render::effectLevelFromNumber(1));
+    EXPECT_EQ(render::EffectLevel::Performance, render::effectLevelFromNumber(2));
+    // A number this knows nothing of leaves the governor in charge.
+    EXPECT_EQ(render::EffectLevel::Auto, render::effectLevelFromNumber(7));
+    EXPECT_EQ(render::EffectLevel::Auto, render::effectLevelFromNumber(-1));
+}
+
+TEST(DamageTest, AListEdgeFadeTouchesOnlyWhatLiesInItsBands)
+{
+    render::BackdropItem item;
+    item.rect = base::RectF(20, 100, 360, 90);
+    item.fadeTop = 40;
+    item.fadeBottom = 700;
+    item.fadeLength = 16;
+    item.fadeCorner = 26;
+    // Well inside the list: the fade changes nothing, nor does it for its halo.
+    EXPECT_FALSE(item.fadeTouches(0));
+    EXPECT_FALSE(item.fadeTouches(32));
+    // In the top band, or its halo reaching into it.
+    item.rect = base::RectF(20, 50, 360, 90);
+    EXPECT_TRUE(item.fadeTouches(0));
+    item.rect = base::RectF(20, 70, 360, 90);
+    EXPECT_FALSE(item.fadeTouches(0));
+    EXPECT_TRUE(item.fadeTouches(32));
+    // In the bottom band: the length and the corner radius above the line.
+    item.rect = base::RectF(20, 640, 360, 90);
+    EXPECT_TRUE(item.fadeTouches(0));
+    item.rect = base::RectF(20, 560, 360, 90);
+    EXPECT_FALSE(item.fadeTouches(0));
+    // Without a length there is no fade to touch.
+    item.fadeLength = 0;
+    item.rect = base::RectF(20, 50, 360, 90);
+    EXPECT_FALSE(item.fadeTouches(0));
+}
+
+TEST(DamageTest, TheLensBendIsBoundedByTheGrazingRay)
+{
+    // A glass of 1.7 bends no ray more than 1.37 of its displacement.
+    EXPECT_NEAR(1.375f, render::maxLensBend(1.7f), 0.01f);
+    // The less it refracts, the less it bends; it never exceeds a ray of any
+    // direction (1 / 0.45) however the glass is set.
+    EXPECT_LT(render::maxLensBend(1.2f), render::maxLensBend(1.7f));
+    for (const float ior : {1.0f, 1.2f, 1.7f, 3.0f, 10.0f})
+        EXPECT_LE(render::maxLensBend(ior), 1 / 0.45f + 1e-4f);
+}
+
+TEST(DamageTest, ShellGlassReadsLessThanTheWholeSupportPastItself)
+{
+    // The shell's glass: a sigma of a pixel or so and a lens of 36.
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 1.2f;
+    glass.displacement = 36;
+    for (const double scale : {1.0, 1.5, 2.0}) {
+        const render::BackdropReach reach = render::backdropReach(glass, scale);
+        // At least the lens's own bend, and short of the support damage tracking
+        // assumes (which stays a ceiling).
+        EXPECT_GE(reach.shown, int(glass.displacement));
+        EXPECT_LT(reach.shown, render::kBackdropBlurSupport);
+    }
+}
+
 TEST(Damage, OldNewRemovedAndRestoredCoverage)
 {
     scene::Scene scene;

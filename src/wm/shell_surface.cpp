@@ -7,6 +7,7 @@
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
 
 #include "wm/shell_surface.h"
+#include "wm/new_window_focus.h"
 
 #include <algorithm>
 #include <cassert>
@@ -850,8 +851,11 @@ void ShellSurface::mapToplevel()
 
     if (m_window->role() == WindowRole::Capture || m_window->role() == WindowRole::Picker)
         m_manager->setKeyboardGrab(m_window);
-    else if (!m_window->state()->isMinimized())
+    else if (!m_window->state()->isMinimized() && shouldFocusOnMap())
         m_manager->activation()->activate(m_window);
+    else if (!m_window->state()->isMinimized())
+        // Opened in the background: the dock icon hops for it instead.
+        m_window->setDemandsAttention(true);
     m_configuredContentBounds = m_window->contentBounds();
     updateChildPopupPositions();
 
@@ -859,6 +863,20 @@ void ShellSurface::mapToplevel()
                          << (m_window->isDecorated() ? "ssd" : "csd") << "outer"
                          << m_window->bounds() << "content"
                          << m_window->contentBounds();
+}
+
+// The session's rule for a window that maps, as on macOS: one the user
+// launched, or one of the application that has the focus, takes it.
+bool ShellSurface::shouldFocusOnMap() const
+{
+    if (NewWindowFocus::forced() || m_window->isShellWindow() || m_window->transientParent())
+        return true;
+    const Window *active = m_manager->activation()->activeWindow();
+    if (!active || active == m_window || active->isShellWindow())
+        return true;
+    if (!m_applicationId.empty() && active->applicationId() == m_applicationId)
+        return true;
+    return NewWindowFocus::recentShellAction() || NewWindowFocus::recentPress();
 }
 
 void ShellSurface::unmapToplevel()

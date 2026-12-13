@@ -56,6 +56,15 @@ inline bool usesOpaqueBackdrop(const GlassParams &glass)
     return !glass.ignoresOpaqueBackdrop && opaqueBackdrop().has_value();
 }
 
+// While set, every glass material, the dock's and the menu bar's, popups,
+// notifications and clients' alike, draws as the plain blur frosted with
+// `frost`, the theme's own surface colour, with no refraction, lens, rim or
+// lighting: the cheaper material for GPUs that cannot keep up with the glass
+// shader. The frost follows the light or dark theme, so text over it reads.
+bool glassDisabled();
+Color glassFrost();
+void setGlassDisabled(bool disabled, Color frost = {});
+
 // A non-empty `changed` is the logical rectangle of its backdrop that changed
 // since.
 struct KeptBackdrop {
@@ -178,8 +187,13 @@ public:
     // Animation snapshots retain the body; the physical-width outline is drawn afterward.
     bool suppressWindowOutlines = false;
 
-    // A window drawn scaled from its snapshot is not where its blurs would read
-    // the screen.
+    // Rectangles, in output coordinates, that something opaque drawn after the
+    // current node covers: a window's texture is drawn only where they leave
+    // it visible. Emptied inside an offscreen pass.
+    std::vector<base::Rect> occluders;
+
+    // A window drawn scaled from its snapshot is not where its blurs would
+    // read the screen, so it goes without them.
     bool suppressBackgroundBlur = false;
 
     // Its surfaces hidden along with it are drawn too.
@@ -267,8 +281,22 @@ public:
             drawTextureMapped(texture, rect.target.toEnclosingRect(), alpha, rect.mapping);
     }
 
-    // A non-empty `shape`, in the coordinates of `bounds`, masks the blur
-    // instead of the rounded rectangle.
+    // drawTextureF() of only the `pieces` (inside `target`) of the image, each
+    // drawn at its own place; the rest of the target is left undrawn. The
+    // base version clips, which still shades the whole target for each piece.
+    virtual void drawTexturePieces(Texture *texture, const base::RectF &target,
+                                   const std::vector<base::Rect> &pieces, float alpha)
+    {
+        for (const base::Rect &piece : pieces) {
+            pushRoundedClip(RoundedShape {base::RectF(piece)});
+            drawTextureF(texture, target, alpha);
+            popRoundedClip();
+        }
+    }
+
+    // A non-empty `shape`, in the same coordinates as `bounds`, masks the blur
+    // instead of the rounded rectangle. In a BackdropPass, the blur of surface
+    // `owner`, by damage id, keeps its result for the next pass.
     virtual void drawBackgroundBlur(const base::Rect &bounds, int radius, const base::Rect &clip,
                                     const GlassParams &glass = {}, const ui::Path &shape = {},
                                     uint64_t owner = 0)
@@ -414,14 +442,27 @@ public:
     using TextureSet = std::vector<std::unique_ptr<Texture>>;
     const TextureSet &cachedTextureSet(const std::string &key, const std::function<TextureSet()> &make);
 
+    // The cache by hand, for a texture that is not ready when first asked for:
+    // null while `key` has nothing, and nothing is remembered for the miss.
+    const TextureSet *findCachedTextureSet(const std::string &key);
+    const TextureSet &storeCachedTextureSet(const std::string &key, TextureSet textures);
+
     // Derived GPU renderers clear these before destroying their context.
-    void clearTextureCache() { m_textureCache.clear(); }
+    void clearTextureCache()
+    {
+        m_textureCache.clear();
+        m_textureCacheBytes = 0;
+    }
 
     size_t textureCacheSize() const { return m_textureCache.size(); }
 
     uint64_t textureCacheMisses() const { return m_textureCacheMisses; }
 
-    static constexpr size_t textureCacheLimit = 16;
+    // Both limits apply. Sixteen entries were fewer than the windows of an
+    // overview, each with a shadow of its own size: every frame evicted what
+    // the next one needed, and the shadows were drawn again each time.
+    static constexpr size_t textureCacheLimit = 256;
+    static constexpr uint64_t textureCacheByteLimit = 48ull << 20;
 
 protected:
     std::vector<RoundedShape> m_roundedClips;
@@ -433,10 +474,12 @@ private:
     struct CachedTextures {
         std::string key;
         TextureSet textures;
+        uint64_t bytes = 0;
     };
 
     std::list<CachedTextures> m_textureCache;
     uint64_t m_textureCacheMisses = 0;
+    uint64_t m_textureCacheBytes = 0;
 };
 
 // The blurs of `kept` draw what they kept, redone where their backdrop

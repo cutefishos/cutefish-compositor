@@ -12,6 +12,7 @@
 #include "compositor/surface.h"
 #include "shell/common/task_windows.h"
 #include "shell/shell.h"
+#include "shell/menubar/about_dialog.h"
 #include "shell/menubar/application_menu.h"
 #include "shell/menubar/menu_popup.h"
 #include "shell/menubar/power_actions.h"
@@ -93,7 +94,11 @@ void AppMenusModel::buildUserMenu()
 {
     ui::Menu &menu = *m_userMenu;
     Shell *shell = m_shell;
-    menu.addItem(tr("About"), [shell] { shell->openSettings({"-m", "about"}); });
+    menu.addItem(tr("About"), [this] {
+        if (!m_about)
+            m_about = std::make_unique<AboutDialog>(m_shell);
+        m_about->open();
+    });
     menu.addItem(tr("Settings"), [shell] { shell->openSettings(); });
     menu.addSeparator();
     PowerActions *power = m_power;
@@ -127,6 +132,8 @@ void AppMenusModel::retranslate()
     buildUserMenu();
     m_applicationRowMenu->close();
     m_applicationMenu->retranslate();
+    if (m_about)
+        m_about->retranslate();
 }
 
 void AppMenusModel::fillApplicationMenu()

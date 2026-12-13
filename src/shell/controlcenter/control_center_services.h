@@ -75,6 +75,11 @@ struct MediaState {
     bool canGoNext = false;
     bool canPlay = false;
     bool canPause = false;
+    // The player takes a Seek: the position bar moves the track only then.
+    bool canSeek = false;
+    // Seconds; the length is 0 when the player does not say.
+    double length = 0;
+    double position = 0;
 
     bool operator==(const MediaState &) const = default;
 };
@@ -129,6 +134,8 @@ public:
     virtual void mediaPlay() = 0;
     virtual void mediaPause() = 0;
     virtual void mediaNext() = 0;
+    // To `seconds` in the track.
+    virtual void mediaSeek(double seconds) { (void)seconds; }
 
     // Brightness in percent.
     virtual bool brightnessEnabled() const = 0;

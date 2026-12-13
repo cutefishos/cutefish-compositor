@@ -130,6 +130,8 @@ public:
 
     std::function<void()> onShownBottomChanged;
     std::function<void()> onCloseRequested;
+    // A detail page's way back to the tiles: a chevron before the title.
+    void setBackHandler(std::function<void()> handler);
 
 protected:
     void setTitles(std::string title, std::string settingsText);
@@ -137,6 +139,9 @@ protected:
     // A child of the panel itself, outside the body's clip.
     void setAccessory(ui::View *accessory);
     void setBodyVisible(bool visible);
+    // No settings link and no line above it: the body runs to the bottom.
+    void setFooterless(bool footerless);
+    // What the body needs at the body column's width.
     virtual double bodyHeight() const = 0;
     // Places the body's views below `top`, in body()'s coordinates, whose x is
     // the panel's.
@@ -172,6 +177,8 @@ private:
     ui::Label *m_title;
     ui::Label *m_detail;
     ui::View *m_accessory = nullptr;
+    ui::View *m_back = nullptr;
+    std::function<void()> m_onBack;
     SettingsLink *m_link;
     std::string m_settingsPage;
     double m_rowRadius = status_panel::kBackgroundRadius;
@@ -182,6 +189,7 @@ private:
     double m_tweenTarget = 0;
     double m_reach = 0;
     bool m_bodyVisible = true;
+    bool m_footerless = false;
     bool m_shown = false;
     std::unique_ptr<ui::Animation> m_tween;
 };

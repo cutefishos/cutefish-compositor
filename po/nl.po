@@ -761,3 +761,16 @@ msgstr "Het scherm, een venster of een geselecteerd deel vastleggen of opnemen"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "schermafbeelding;schermopname;vastleggen;opnemen;screenshot;screen recording;capture;record;"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgctxt "framerate"
+msgid "Automatic"
+msgstr "Automatisch"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Framerate"
+msgstr "Beeldsnelheid"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Record System Audio"
+msgstr "Systeemgeluid opnemen"

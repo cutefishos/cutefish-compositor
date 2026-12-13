@@ -754,3 +754,36 @@ msgstr "화면, 창 또는 선택한 부분을 캡처하거나 기록합니다"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "스크린샷;화면 기록;캡처;녹화;screenshot;screen recording;capture;record;"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "Media Controls"
+msgstr "미디어 컨트롤"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "This window is fullscreen."
+msgstr "이 창은 전체 화면입니다."
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "To reach its three buttons, move the pointer"
+msgstr "세 버튼을 사용하려면 여기 왼쪽 모서리로"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "to the left corner here. The menu bar slides"
+msgstr "포인터를 이동하세요. 메뉴 막대가 옆으로"
+
+#: src/shell/menubar/controls_hint.cpp
+msgid "aside to show them."
+msgstr "밀리며 버튼이 나타납니다."
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgctxt "framerate"
+msgid "Automatic"
+msgstr "자동"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Framerate"
+msgstr "프레임 레이트"
+
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Record System Audio"
+msgstr "시스템 소리 녹화"

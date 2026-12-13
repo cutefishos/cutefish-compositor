@@ -17,6 +17,7 @@
 #include "core/main_loop.h"
 #include "core/malloc_policy.h"
 #include "core/scoped_fd.h"
+#include "render/renderer_choice.h"
 #include "scene/motion.h"
 
 namespace {
@@ -42,6 +43,8 @@ int createSignalFd()
 int main(int argc, char *argv[])
 {
     cutefish::core::applyMallocPolicy();
+    // Before anything opens a GBM or EGL device: Mesa reads its driver choice then.
+    cutefish::render::applyRendererChoice();
     signal(SIGPIPE, SIG_IGN);
     // Set now, not only once the embedded toolkit sets it for the lock screen.
     cutefish::base::Locale::setProcessLocale();

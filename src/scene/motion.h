@@ -15,6 +15,11 @@ struct SpringParameters {
 
 // 1 unless --animation-duration-scale sets a positive number.
 double durationScale();
+// Reduce Motion (Settings, or CUTEFISH_REDUCE_MOTION=1): windows open and close
+// without an effect, menus and panels open without one and still fade out, and
+// the Overview fades instead of scaling.
+bool reduceMotion();
+void setReduceMotion(bool reduce);
 void setDurationScale(double scale);
 
 // `x` is clamped to [0, 1].

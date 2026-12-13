@@ -149,8 +149,28 @@ bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize)
     }
     if (!m_config)
         return false;
-    const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, contextAttributes);
+    // A no-error context skips the per-call error bookkeeping the renderer
+    // never reads, and the attribute is unknown to a driver that lacks
+    // EGL_KHR_create_context_no_error, so the context is first asked for with
+    // it and then without when the driver refuses.
+    const EGLint plainAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    if (supports("EGL_KHR_create_context_no_error")) {
+        const EGLint noErrorAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2,
+                                             EGL_CONTEXT_FLAGS_KHR, EGL_CONTEXT_OPENGL_NO_ERROR_KHR,
+                                             EGL_NONE};
+        m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, noErrorAttributes);
+        if (m_context != EGL_NO_CONTEXT) {
+            m_extensions = eglString(m_display, EGL_EXTENSIONS);
+            m_eglVendor = eglString(m_display, EGL_VENDOR);
+            m_eglVersion = eglString(m_display, EGL_VERSION);
+            CF_INFO(cfRender).printf("EGL vendor: %s", m_eglVendor.c_str());
+            CF_INFO(cfRender).printf("EGL version: %s", m_eglVersion.c_str());
+            CF_INFO(cfRender) << "A no-error context; per-call error checks are off";
+            return true;
+        }
+        CF_INFO(cfRender) << "A no-error context was refused; creating a plain one";
+    }
+    m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, plainAttributes);
     if (m_context == EGL_NO_CONTEXT)
         return false;
     m_extensions = eglString(m_display, EGL_EXTENSIONS);

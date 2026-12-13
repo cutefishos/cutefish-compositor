@@ -14,7 +14,12 @@
 #include <memory>
 #include <string>
 
+#include <functional>
+#include <memory>
+#include <optional>
+
 #include "base/geometry.h"
+#include "render/cpu_shadow.h"
 #include "decoration/raster.h"
 #include "ui/path.h"
 
@@ -54,6 +59,9 @@ public:
     std::string key() const;
     // Null where it cannot draw one.
     std::unique_ptr<render::Texture> render(render::Renderer &renderer) const;
+    // The same image for the CPU to make, or nothing for a silhouette the CPU
+    // does not draw (a client's own path) or a style with no visible lobe.
+    std::optional<render::CpuShadowJob> cpuJob() const;
 
 private:
     base::Size m_windowSize;
@@ -72,11 +80,28 @@ private:
     std::array<base::Rect, 9> m_sources;
 };
 
-void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
-                 const base::Point &position, float opacity = 1, const base::PointF &snap = {});
+// Who to call back when a shadow made by the CPU is ready: the frame that asked
+// for it is drawn without, and `ready` repaints it. Left empty, the GPU draws
+// the shadow in the frame, as it always did.
+// `animated` asks for the same without a callback, from a caller whose next
+// frame is coming anyway; paintStretchedShadow() then says it had to go
+// without, so the caller can draw another size in its place.
+struct ShadowWait {
+    std::weak_ptr<void> owner;
+    std::function<void()> ready;
+    bool animated = false;
+};
 
-void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
-                          const base::Rect &window, float opacity = 1);
+void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
+                 const base::Point &position, float opacity = 1, const base::PointF &snap = {},
+                 const ShadowWait &wait = {});
+
+// `geometry` stretched over `window`, a window near its size: one texture
+// stands in for many sizes in a frame of motion.
+// False when `wait` asked for a shadow the CPU is still making and nothing was
+// drawn; true otherwise, also where there was nothing to draw.
+bool paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
+                          const base::Rect &window, float opacity = 1, const ShadowWait &wait = {});
 
 } // namespace cutefish::decoration
 

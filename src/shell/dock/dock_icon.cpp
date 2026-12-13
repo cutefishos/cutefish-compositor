@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <optional>
 
+#include "base/timer.h"
 #include "core/main_loop.h"
 #include "shell/common/count_badge.h"
 #include "shell/common/file_theme_icon.h"
@@ -28,6 +30,9 @@ static constexpr std::chrono::milliseconds kPressAndHold {800};
 static constexpr double kStartDragDistance = 10;
 static constexpr double kBounceRiseMs = 300;
 static constexpr double kBounceFallMs = 370;
+// An application that asks for the user hops again after this pause, until its window is active.
+static constexpr int kAttentionPauseMs = 900;
+// The fall's timing curve, a cubic Bezier from (0, 0) to (1, 1).
 static constexpr double kFallX1 = 0.5;
 static constexpr double kFallY1 = 0;
 static constexpr double kFallX2 = 0.3;
@@ -68,10 +73,16 @@ public:
         : FrameClient(icon->m_dock->window()->window())
         , m_icon(icon)
     {
+        m_pause.setSingleShot(true);
+        m_pause.onTimeout = [this] {
+            if (m_icon->m_attention)
+                start();
+        };
     }
 
     void start()
     {
+        m_pause.stop();
         if (isTicking())
             return;
         m_startMs = -1;
@@ -79,6 +90,8 @@ public:
     }
 
     bool isRunning() const { return isTicking(); }
+    // The hop in progress lands, and no other follows.
+    void cancelRepeat() { m_pause.stop(); }
 
 protected:
     void tick(uint64_t frameTimeNs) override
@@ -90,6 +103,8 @@ protected:
         if (lift < 0) {
             stopTicking();
             m_icon->setLift(0);
+            if (m_icon->m_attention)
+                m_pause.start(std::chrono::milliseconds(kAttentionPauseMs));
             return;
         }
         m_icon->setLift(lift);
@@ -98,6 +113,7 @@ protected:
 private:
     DockIcon *m_icon;
     double m_startMs = -1;
+    base::Timer m_pause;
 };
 
 class DockIcon::SvgFace final : public ui::View
@@ -546,6 +562,17 @@ void DockIcon::bounce()
     if (!m_bounce)
         m_bounce = std::make_unique<Bounce>(this);
     m_bounce->start();
+}
+
+void DockIcon::setAttention(bool attention)
+{
+    if (attention == m_attention)
+        return;
+    m_attention = attention;
+    if (attention)
+        bounce();
+    else if (m_bounce)
+        m_bounce->cancelRepeat();
 }
 
 bool DockIcon::isBouncing() const

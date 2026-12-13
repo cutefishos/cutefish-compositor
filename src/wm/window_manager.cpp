@@ -36,6 +36,7 @@
 #include "wm/mru_window_tracker.h"
 #include "wm/overview/overview_controller.h"
 #include "wm/resize_cursor.h"
+#include "wm/new_window_focus.h"
 #include "wm/resize_handles.h"
 #include "wm/shell_surface.h"
 #include "wm/show_desktop_controller.h"
@@ -1136,6 +1137,9 @@ void WindowManager::activateForPress(Window *window)
     const bool released = m_keyboardGrab && root != m_keyboardGrab;
     if (released)
         m_keyboardGrab = nullptr;
+    NewWindowFocus::notePress();
+    if (window->isShellWindow())
+        NewWindowFocus::noteShellPress();
     m_activation.activate(window);
     if (released)
         releaseKeyboardGrab();

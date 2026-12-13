@@ -8,6 +8,7 @@
 
 #include "compositor/surface.h"
 #include "decoration/window_visual_style.h"
+#include "render/renderer.h"
 #include "ui/geometry_conversions.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -21,7 +22,12 @@ void setShellOutlineColors(scene::WindowVisualState &state, const Window &window
                            const decoration::WindowVisualStyle &style)
 {
     const auto *surface = window.rootSurface();
-    if (surface && surface->glass().enabled && surface->glass().rim > 0) {
+    // The dock's edge is its glass rim, beneath the icons; an outline would be
+    // drawn over the ones that grow past it, so the dock never has one while
+    // it is glass.
+    // Flat, it draws its own edge beneath its icons (DockWindow::Panel).
+    if (window.role() == WindowRole::Dock
+        || (surface && surface->glass().enabled && surface->glass().rim > 0 && !render::glassDisabled())) {
         state.outlineColor = {0, 0, 0, 0};
         state.highlightColor = {0, 0, 0, 0};
         return;
