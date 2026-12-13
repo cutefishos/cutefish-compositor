@@ -236,10 +236,27 @@ TEST_F(BackgroundEffectProtocolTest, TheBlurStaysWithinTheSurface)
     const ui::RectF shape = model->backgroundBlurShape().boundingRect();
     EXPECT_EQ(ui::toBase(shape).toEnclosingRect(), base::Rect(0, 0, 120, 10));
 
+    // A region wholly outside the content blurs nothing, though its bounds
+    // cross the content.
+    wl_region *outside = region({{{-20, 0, 10, 50}}, {{130, 0, 10, 50}}});
+    ext_background_effect_surface_v1_set_blur_region(effect, outside);
+    wl_region_destroy(outside);
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(model->backgroundBlurRect().isEmpty());
+    EXPECT_TRUE(model->backgroundBlurShape().isEmpty());
+
+    // The same region reaches into larger content.
+    wl_buffer *larger = attach(surface, 200, 100);
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_EQ(model->backgroundBlurRect(), base::Rect(130, 0, 10, 50));
+
     ext_background_effect_surface_v1_destroy(effect);
     wl_surface_destroy(surface);
     wl_buffer_destroy(buffer);
     wl_buffer_destroy(smaller);
+    wl_buffer_destroy(larger);
     ASSERT_GE(roundtrip(), 0);
 }
 

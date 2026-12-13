@@ -48,7 +48,8 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
         if (surface && !surface->backgroundBlurItems().empty())
             return state;
         const base::Point origin = state.surfaceOrigin;
-        const ui::Path path = surface ? surface->backgroundBlurShape() : ui::Path();
+        const ui::Path path = surface && !surface->backgroundBlurIsRegion() ? surface->backgroundBlurShape()
+                                                                            : ui::Path();
         if (!path.isEmpty()) {
             state.outlinePath = path.translated(origin.x(), origin.y());
             state.outlineShape = {ui::toBase(state.outlinePath.boundingRect()), 0};
