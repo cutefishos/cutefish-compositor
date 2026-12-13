@@ -17,6 +17,9 @@
 #include "shell/common/task_manager.h"
 #include "shell/common/task_windows.h"
 #include "shell/common/text_match.h"
+#include "shell/dock/dock_settings.h"
+#include "ui/icon.h"
+#include "ui/theme.h"
 
 using cutefish::i18n::tr;
 
@@ -57,6 +60,17 @@ static std::string absolutePath(const std::string &path)
     return std::filesystem::absolute(path, error).lexically_normal().string();
 }
 
+static std::string windowIcon(const TaskWindow *client, const std::string &application)
+{
+    if (client && !client->iconFile.empty())
+        return client->iconFile;
+
+    const std::string name = toLower(application);
+    if (!name.starts_with('/') && !ui::themeIconPath(name, DockSettings::kBaseIconSize).empty())
+        return name;
+    return "application-x-executable";
+}
+
 DockModel::DockModel(TaskManager &tasks, ApplicationLauncher &launcher, std::string pinsPath,
                      RunningApplications *running)
     : m_tasks(tasks)
@@ -84,6 +98,19 @@ DockModel::DockModel(TaskManager &tasks, ApplicationLauncher &launcher, std::str
     // The task manager was connected first, so windows match a new scan before
     // the pins do.
     m_subscriptions.push_back(m_applications.changed.connect([this] { onApplicationsChanged(); }));
+
+    m_subscriptions.push_back(ui::Theme::changed().connect([this] {
+        for (int row = 0; row < count(); ++row) {
+            DockItem &item = *m_items[size_t(row)];
+            if (!item.desktopPath.empty() || item.windows.empty())
+                continue;
+            const std::string icon = windowIcon(m_windows.window(item.windows.front()), item.id);
+            if (icon != item.iconName) {
+                item.iconName = icon;
+                dataChanged(row, row);
+            }
+        }
+    }));
 
     m_pinsJob = runOnFileThread([path = m_pinsPath] { return pinned_applications::load(path); },
                                 [this](std::optional<std::vector<std::string>> saved) {
@@ -562,7 +589,7 @@ std::string DockModel::iconNameForWindow(uint64_t window) const
     if (const DockItem *item = findByWindow(window))
         return item->iconName;
     const TaskWindow *client = m_windows.window(window);
-    return client ? toLower(client->appId) : std::string();
+    return client ? windowIcon(client, client->appId) : std::string();
 }
 
 std::string DockModel::appIdForWindow(uint64_t window) const
@@ -761,7 +788,7 @@ void DockModel::syncApplication(const std::string &application)
         const TaskWindow *client = m_windows.window(windows.front());
         const std::string title = client ? client->title : std::string();
         item->visibleName = title.empty() ? application : title;
-        item->iconName = client && !client->iconFile.empty() ? client->iconFile : toLower(application);
+        item->iconName = windowIcon(client, application);
     }
 
     if (!created) {
