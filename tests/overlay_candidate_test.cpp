@@ -435,4 +435,106 @@ TEST_F(OverlayCandidateTest, OpacityAboveOneCannotBeReproducedByScanout)
     surface->setAlpha(1.5f);
     EXPECT_TRUE(propose().isEmpty());
 }
+
+TEST_F(OverlayCandidateTest, AnOverlayIsPlacedInDevicePixelsAtIntegerAndFractionalScales)
+{
+    // Integer 2x HiDPI: 3840x2160 device pixels, 1920x1080 logical.
+    const base::Size pixels2x(3840, 2160);
+    const base::Size logical2x(1920, 1080);
+    m_scene.setSize(logical2x);
+    addSurface(m_scene.root(), base::Rect(base::Point(), logical2x));
+    scene::SurfaceNode *top2x = addSurface(m_scene.root(), base::Rect(100, 50, 400, 300));
+    top2x->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(800, 600)));
+
+    const scene::OverlayPlan plan2x = scene::proposeOverlays(*m_scene.root(), pixels2x, 2, 2.0);
+    EXPECT_FALSE(plan2x.hasDirectScanout());
+    ASSERT_EQ(plan2x.overlays.size(), 1u);
+    EXPECT_EQ(plan2x.overlays.front().node, top2x);
+    EXPECT_EQ(plan2x.overlays.front().displayRect, base::Rect(200, 100, 800, 600));
+    EXPECT_EQ(plan2x.overlays.front().sourceRect, base::Rect(0, 0, 800, 600));
+
+    // Fractional 5/3: a 2560x1664 mode is 1536x999 logical.
+    const double fractionalScale = 200.0 / 120.0;
+    const base::Size pixelsFractional(2560, 1664);
+    const base::Size logicalFractional(1536, 999);
+    m_scene.setSize(logicalFractional);
+    top2x->setVisible(false);
+    scene::SurfaceNode *bg =
+            addSurface(m_scene.root(), base::Rect(base::Point(), logicalFractional));
+    bg->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(logicalFractional));
+    scene::SurfaceNode *video = addSurface(m_scene.root(), base::Rect(100, 50, 960, 540));
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1600, 900)));
+
+    const scene::OverlayPlan planFractional =
+            scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale);
+    EXPECT_FALSE(planFractional.hasDirectScanout());
+    ASSERT_EQ(planFractional.overlays.size(), 1u);
+    EXPECT_EQ(planFractional.overlays.front().node, video);
+    EXPECT_EQ(planFractional.overlays.front().displayRect, base::Rect(167, 83, 1600, 900));
+    EXPECT_EQ(planFractional.overlays.front().sourceRect, base::Rect(0, 0, 1600, 900));
+
+    // A buffer of the logical size would need scaling, which planes never do.
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(960, 540)));
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale)
+                        .overlays.empty());
+
+    // 999 logical rows end at device row 1665, past the mode's 1664.
+    video->setGeometry(base::Rect(0, 459, 960, 540));
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1600, 900)));
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale)
+                        .overlays.empty());
+
+    // A width whose scaled extent is not an integer (961 * 5/3 = 1601.67 -> 1602)
+    // must keep the same device-pixel size regardless of logical origin, matching
+    // EglRenderer::alignTextureDraw().
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1602, 900)));
+    for (const auto &[logicalX, expectedDeviceX] :
+         std::initializer_list<std::pair<int, int>>{{100, 167}, {101, 168}}) {
+        video->setGeometry(base::Rect(logicalX, 50, 961, 540));
+        const scene::OverlayPlan plan =
+                scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale);
+        ASSERT_EQ(plan.overlays.size(), 1u);
+        EXPECT_EQ(plan.overlays.front().node, video);
+        EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(expectedDeviceX, 83, 1602, 900));
+        EXPECT_EQ(plan.overlays.front().sourceRect, base::Rect(0, 0, 1602, 900));
+    }
+}
+
+TEST_F(OverlayCandidateTest, ContentSharingAnEdgePixelAtAFractionalScaleKeepsTheSurfaceComposited)
+{
+    const double fractionalScale = 200.0 / 120.0;
+    const base::Size pixelsFractional(2560, 1664);
+    m_scene.setSize(base::Size(1536, 999));
+    scene::SurfaceNode *video = addSurface(m_scene.root(), base::Rect(100, 50, 960, 540));
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1600, 900)));
+    auto *strip = static_cast<scene::ColorNode *>(m_scene.root()->addChild(
+            std::make_unique<scene::ColorNode>(render::Color {1.0f, 1.0f, 1.0f, 0.5f})));
+    strip->setGeometry(base::Rect(100, 0, 960, 50));
+
+    // The strip ends at device row 83.33, so composition draws it over row 83,
+    // where the overlay would start.
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale)
+                        .overlays.empty());
+
+    // At 2x the strip ends exactly at row 100, where the overlay starts.
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(1920, 1080)));
+    const scene::OverlayPlan plan2x =
+            scene::proposeOverlays(*m_scene.root(), base::Size(3072, 1998), 1, 2.0);
+    ASSERT_EQ(plan2x.overlays.size(), 1u);
+    EXPECT_EQ(plan2x.overlays.front().displayRect, base::Rect(200, 100, 1920, 1080));
+}
+
+TEST_F(OverlayCandidateTest, ANativeDensitySurfaceReachingAnEdgePixelKeepsTheSurfaceComposited)
+{
+    // At 1.5, a surface at x 101 and 99 wide is drawn from round(151.5) = 152
+    // for round(148.5) = 149 pixels, so it covers column 300, where an overlay
+    // at x 200 starts.
+    const base::Size pixels(2400, 1500);
+    m_scene.setSize(base::Size(1600, 1000));
+    scene::SurfaceNode *video = addSurface(m_scene.root(), base::Rect(200, 100, 400, 300));
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(600, 450)));
+    addSurface(m_scene.root(), base::Rect(101, 100, 99, 300), false);
+
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixels, 1, 1.5).overlays.empty());
+}
 } // namespace cutefish

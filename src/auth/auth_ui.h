@@ -91,6 +91,11 @@ public:
         m_keyRepeat = settings;
     }
 
+    void setShortcutConvention(input::ShortcutConvention convention)
+    {
+        m_convention = convention;
+    }
+
     // In panel coordinates.
     base::RectF fieldBounds() const;
     double fieldOpacity() const;
@@ -124,6 +129,7 @@ private:
     // logind's Lock for this session.
     base::dbus::Match m_lockRequested;
     input::KeyRepeatSettings m_keyRepeat;
+    input::ShortcutConvention m_convention = input::ShortcutConvention::Pc;
     uint32_t m_repeatCode = 0;
     ui::View *m_repeatFocus = nullptr;
     base::PointF m_pointerPosition;

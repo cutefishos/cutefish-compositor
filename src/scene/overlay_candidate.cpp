@@ -12,7 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
-
+#include <optional>
 
 #include "render/damage.h"
 #include "scene/node.h"
@@ -133,9 +133,37 @@ bool isUnscaled(const SurfaceNode &surface, const base::Size &pixels)
             && buffer->scanoutAttributes().size == pixels;
 }
 
-bool isUnscaled(const SurfaceNode &surface)
+std::optional<base::Rect> overlayDisplayRect(const base::Rect &logicalBounds,
+                                             const base::Size &outputPixels, double outputScale)
 {
-    return isUnscaled(surface, surface.geometry().size());
+    base::Rect displayRect = logicalBounds;
+    if (outputScale != 1.0) {
+        const int left = int(std::lround(logicalBounds.left() * outputScale));
+        const int top = int(std::lround(logicalBounds.top() * outputScale));
+        const int width = int(std::lround(logicalBounds.width() * outputScale));
+        const int height = int(std::lround(logicalBounds.height() * outputScale));
+        displayRect = base::Rect(base::Point(left, top), base::Size(width, height));
+    }
+    if (displayRect.isEmpty() || !base::Rect(base::Point(), outputPixels).contains(displayRect))
+        return std::nullopt;
+    return displayRect;
+}
+
+// Composition draws content either over every device pixel its edges touch
+// (Renderer::pixelsAround) or at native density from a rounded origin and a
+// rounded size (EglRenderer::alignTextureDraw), so content above an overlay
+// can reach into its edge pixels either way.
+base::Rect devicePixelsAround(const base::Rect &logicalBounds, double outputScale)
+{
+    constexpr double kEpsilon = 0.01;
+    const auto farEdge = [&](int start, int extent) {
+        return std::max(int(std::ceil((start + extent) * outputScale - kEpsilon)),
+                        int(std::lround(start * outputScale) + std::lround(extent * outputScale)));
+    };
+    return base::Rect::fromEdges(int(std::floor(logicalBounds.left() * outputScale + kEpsilon)),
+                                 int(std::floor(logicalBounds.top() * outputScale + kEpsilon)),
+                                 farEdge(logicalBounds.left(), logicalBounds.width()),
+                                 farEdge(logicalBounds.top(), logicalBounds.height()));
 }
 
 OverlayCandidate makeCandidate(SurfaceNode &surface, const base::Rect &bounds, bool opaque, int zOrder)
@@ -171,32 +199,41 @@ bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRe
 }
 
 void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::Rect> &blurSamples,
-                        size_t maxOverlays, OverlayPlan &plan)
+                        const base::Size &outputPixels, double outputScale, size_t maxOverlays,
+                        OverlayPlan &plan)
 {
     if (maxOverlays == 0)
         return;
 
-    std::vector<SceneItem *> promoted;
+    struct PromotedItem {
+        SceneItem *item;
+        base::Rect displayRect;
+    };
+    std::vector<PromotedItem> promoted;
     for (size_t i = items.size(); i-- > 0 && promoted.size() < maxOverlays;) {
         SceneItem &item = items[i];
-        if (!item.surface || !item.opaque || !isUnscaled(*item.surface))
+        if (!item.surface || !item.opaque)
+            continue;
+        const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale);
+        if (!displayRect || !isUnscaled(*item.surface, displayRect->size()))
             continue;
 
         bool occluded = false;
         for (size_t above = i + 1; above < items.size() && !occluded; ++above)
-            occluded = items[above].bounds.intersects(item.bounds);
+            occluded = devicePixelsAround(items[above].bounds, outputScale).intersects(*displayRect);
         for (const base::Rect &sample : blurSamples)
             occluded = occluded || sample.intersects(item.bounds);
         if (occluded)
             continue;
 
-        promoted.push_back(&item);
+        promoted.push_back({&item, *displayRect});
     }
 
     std::reverse(promoted.begin(), promoted.end());
     int zOrder = 1;
-    for (SceneItem *item : promoted) {
-        auto candidate = makeCandidate(*item->surface, item->bounds, item->opaque, zOrder++);
+    for (const PromotedItem &entry : promoted) {
+        auto candidate = makeCandidate(*entry.item->surface, entry.displayRect, entry.item->opaque,
+                                       zOrder++);
         if (candidate.isValid())
             plan.overlays.push_back(std::move(candidate));
     }
@@ -234,13 +271,9 @@ OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t max
     if (proposeFullscreen(items, outputRect, outputSize, plan))
         return plan;
 
-    // Overlays are placed at their logical bounds, which only at scale one
-    // are the plane's device pixels.
-    if (outputScale != 1)
-        return plan;
     std::vector<base::Rect> blurSamples;
     collectBlurSamples(root, outputRect, blurSamples);
-    proposeSingleOnTop(items, blurSamples, maxOverlays, plan);
+    proposeSingleOnTop(items, blurSamples, outputSize, outputScale, maxOverlays, plan);
     return plan;
 }
 

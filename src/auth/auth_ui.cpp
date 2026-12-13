@@ -121,7 +121,8 @@ input::CursorShape sessionCursor(ui::CursorShape shape)
     }
 }
 
-uint32_t toolkitModifiers(const input::XkbTracker *xkb)
+// The panel reads keys before the KeyTranslator, so it gives Command the meaning clients get.
+uint32_t toolkitModifiers(const input::XkbTracker *xkb, input::ShortcutConvention convention)
 {
     uint32_t modifiers = ui::NoModifier;
     if (xkb->modifierActive(XKB_MOD_NAME_SHIFT))
@@ -131,7 +132,8 @@ uint32_t toolkitModifiers(const input::XkbTracker *xkb)
     if (xkb->modifierActive(XKB_MOD_NAME_ALT))
         modifiers |= ui::AltModifier;
     if (xkb->modifierActive(XKB_MOD_NAME_LOGO))
-        modifiers |= ui::SuperModifier;
+        modifiers |= convention == input::ShortcutConvention::Command ? ui::ControlModifier
+                                                                      : ui::SuperModifier;
     return modifiers;
 }
 } // namespace
@@ -564,7 +566,7 @@ bool AuthUi::sendKey(uint32_t code, bool pressed, bool repeat)
     ui::KeyEvent event;
     event.key = m_xkb->keysym(code);
     event.keycode = code;
-    event.modifiers = toolkitModifiers(m_xkb);
+    event.modifiers = toolkitModifiers(m_xkb, m_convention);
     event.repeat = repeat;
     const char32_t unicode = xkb_keysym_to_utf32(event.key);
     if (unicode >= 0x20 && unicode != 0x7f) {
@@ -621,7 +623,7 @@ bool AuthUi::onPointerButton(input::Timestamp, const base::PointF &position, uin
     const base::PointF local = position - base::PointF(m_node->absolutePosition());
     m_window->updateLayout();
     m_window->pointerMove({local.x(), local.y()});
-    m_window->pointerButton(ui::MouseButton::Left, pressed, m_xkb ? toolkitModifiers(m_xkb) : 0);
+    m_window->pointerButton(ui::MouseButton::Left, pressed, m_xkb ? toolkitModifiers(m_xkb, m_convention) : 0);
     return true;
 }
 } // namespace cutefish::auth

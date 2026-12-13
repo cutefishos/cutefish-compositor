@@ -531,6 +531,7 @@ void CompositorShell::initAccelerators()
     const auto applyConvention = [this] {
         const input::ShortcutConvention convention = m_keyboardSettings.shortcutConvention();
         m_seat.setShortcutConvention(convention);
+        m_authUi.setShortcutConvention(convention);
         m_acceleratorConfiguration->setConvention(convention);
     };
     applyConvention();

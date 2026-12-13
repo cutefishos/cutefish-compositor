@@ -255,6 +255,43 @@ TEST(AuthUiTest, PrewarmedUiRepeatsKeysAndUpdatesCursor)
     seat.shutdown();
 }
 
+TEST(AuthUiTest, CommandEditsThePasswordLikeControlUnderTheCommandConvention)
+{
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+    scene::Node applications;
+    compositor::Compositor compositor(&applications);
+    input::Seat seat(&compositor);
+    seat.setSessionGate(&controller);
+    input::InputManager input(&seat);
+    FakeBackend backend;
+    auth::AuthUi ui(&controller, seat.xkbTracker(), &backend);
+    EXPECT_TRUE(controller.requestLock());
+    ui.refresh();
+    auto *field = focusedField(ui);
+    ASSERT_TRUE(field);
+    const auto commandBackspace = [&] {
+        field->setText("abcdef");
+        // The key beside the space bar on a PC keyboard.
+        input.onKey({}, KEY_LEFTALT, true);
+        input.onKey({}, KEY_BACKSPACE, true);
+        input.onKey({}, KEY_BACKSPACE, false);
+        input.onKey({}, KEY_LEFTALT, false);
+        return fieldText(ui);
+    };
+
+    seat.setShortcutConvention(input::ShortcutConvention::Command);
+    ui.setShortcutConvention(input::ShortcutConvention::Command);
+    EXPECT_EQ(commandBackspace(), "");
+
+    seat.setShortcutConvention(input::ShortcutConvention::Pc);
+    ui.setShortcutConvention(input::ShortcutConvention::Pc);
+    EXPECT_EQ(commandBackspace(), "abcde");
+    seat.shutdown();
+}
+
 TEST(AuthUiTest, WallpaperFollowsSettingsWhileUnlocked)
 {
     test::TemporaryDirectory files;
