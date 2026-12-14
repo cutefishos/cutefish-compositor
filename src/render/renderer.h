@@ -260,33 +260,29 @@ public:
         base::AffineTransform mapping;
     };
 
+    // `points` holds (columns + 1) * (rows + 1) logical positions, row by row; without mesh
+    // support the texture fills their bounds.
+    virtual void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points,
+                                 int columns, int rows, float alpha = 1.0f)
+    {
+        if (points.empty() || columns < 1 || rows < 1)
+            return;
+        double left = points.front().x(), right = left;
+        double top = points.front().y(), bottom = top;
+        for (const base::PointF &point : points) {
+            left = std::min(left, point.x());
+            right = std::max(right, point.x());
+            top = std::min(top, point.y());
+            bottom = std::max(bottom, point.y());
+        }
+        drawTextureF(texture, base::RectF(left, top, right - left, bottom - top), alpha);
+    }
+
     virtual void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
                                         float alpha)
     {
         for (const MappedRect &rect : rects)
             drawTextureMapped(texture, rect.target.toEnclosingRect(), alpha, rect.mapping);
-    }
-
-    struct MeshVertex {
-        base::PointF position; // logical coordinates
-        base::PointF texCoord; // normalized [0, 1] inside texture (top-left origin)
-    };
-
-    // Draws an indexed triangle list (`indices.size()` a multiple of 3) sampling `texture`.
-    virtual void drawTextureMesh(Texture *texture, const std::vector<MeshVertex> &vertices,
-                                 const std::vector<uint16_t> &indices, float alpha = 1.0f)
-    {
-        if (!texture || vertices.empty() || indices.size() < 3)
-            return;
-        double minX = vertices[0].position.x(), maxX = minX;
-        double minY = vertices[0].position.y(), maxY = minY;
-        for (size_t i = 1; i < vertices.size(); ++i) {
-            minX = std::min(minX, vertices[i].position.x());
-            maxX = std::max(maxX, vertices[i].position.x());
-            minY = std::min(minY, vertices[i].position.y());
-            maxY = std::max(maxY, vertices[i].position.y());
-        }
-        drawTextureF(texture, base::RectF::fromEdges(minX, minY, maxX, maxY), alpha);
     }
 
     // A non-empty `shape`, in the coordinates of `bounds`, masks the blur

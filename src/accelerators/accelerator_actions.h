@@ -85,9 +85,7 @@ constexpr AcceleratorActionId toActionId(AcceleratorAction action)
     return static_cast<AcceleratorActionId>(action);
 }
 
-// Custom command shortcuts: slots that run a command the user stored for them
-// (see AcceleratorConfiguration::customCommand). They have no default
-// accelerators and are named "custom-<index>" in preferences and on the bus.
+// Slots for the user's command shortcuts, named "custom-<index>" in preferences and on the bus.
 constexpr AcceleratorActionId kCustomCommandFirst = 0x1000;
 constexpr AcceleratorActionId kCustomCommandCount = 32;
 

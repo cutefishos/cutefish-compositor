@@ -255,13 +255,8 @@ public:
     void setDeskOverlays(std::vector<scene::Node *> overlays);
 
     void setDockTransitionsAbovePanels(bool above);
-    bool dockTransitionsAbovePanels() const { return m_dockTransitionsAbovePanels; }
-
     scene::MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
     void setMinimizeEffect(scene::MinimizeEffect effect) { m_minimizeEffect = effect; }
-
-    scene::MinimizeEdge minimizeEdge() const { return m_minimizeEdge; }
-    void setMinimizeEdge(scene::MinimizeEdge edge) { m_minimizeEdge = edge; }
 
     void pushPopupGrab(ShellSurface *popup);
     void removePopupGrab(ShellSurface *popup);
@@ -411,7 +406,8 @@ private:
     std::vector<scene::Node *> m_deskOverlays;
     bool m_dockTransitionsAbovePanels = true;
     scene::MinimizeEffect m_minimizeEffect = scene::MinimizeEffect::Scale;
-    scene::MinimizeEdge m_minimizeEdge = scene::MinimizeEdge::Bottom;
+    // Windows lifted over the dock whose pointer targeting restackScene() blocked.
+    std::set<uint64_t> m_liftedOverDock;
     std::unique_ptr<ToplevelEventHandler> m_eventHandler;
     Placement m_placement;
     WindowModalityController m_modality;

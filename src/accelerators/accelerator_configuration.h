@@ -74,8 +74,7 @@ public:
     // Changes to built-in actions only; custom command shortcuts don't count.
     bool hasCustomAccelerators() const;
 
-    // A custom command shortcut: what it is called and the command it runs
-    // with /bin/sh -c. Stored in the [CustomCommands] group, one per slot.
+    // Run with /bin/sh -c; stored in the [CustomCommands] group, one per slot.
     struct CustomCommand {
         std::string name;
         std::string command;
@@ -85,8 +84,7 @@ public:
     {
         return m_customCommands;
     }
-    // Creates (no `id`) or changes a custom command. The slot's id, or nothing
-    // when every slot is taken or `id` is not a custom slot.
+    // Creates one when `id` is empty; nothing when no slot is free or `id` is not a slot.
     std::optional<AcceleratorActionId> setCustomCommand(std::optional<AcceleratorActionId> id,
                                                         const std::string &name,
                                                         const std::string &command);

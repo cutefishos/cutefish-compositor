@@ -926,6 +926,17 @@ void WindowManager::restackScene()
             && node != panelTop)
             dockTransitions.push_back(node);
     }
+    // A lifted window's frame may lie under the dock, which must keep the pointer to magnify.
+    for (Window *window : m_stackingOrder) {
+        scene::Node *node = window->node();
+        const bool lifted = node && std::find(dockTransitions.begin(), dockTransitions.end(), node)
+                != dockTransitions.end();
+        if (lifted && m_liftedOverDock.insert(window->id()).second)
+            node->setEventTargetingBlocked(true);
+        else if (!lifted && m_liftedOverDock.erase(window->id()) && node)
+            node->setEventTargetingBlocked(false);
+    }
+    std::erase_if(m_liftedOverDock, [this](uint64_t id) { return !windowById(id); });
     if (!dockTransitions.empty()) {
         order.erase(std::remove_if(order.begin(), order.end(),
                                    [&](scene::Node *node) {
