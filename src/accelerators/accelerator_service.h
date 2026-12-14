@@ -58,10 +58,8 @@ public:
                                    uint32_t modifiers);
     std::string restoreDefault(const std::string &action);
 
-    // Custom command shortcuts. `action` empty creates one; the answer is
-    // {"result", "action"}, the action being the slot's name ("custom-<n>").
-    // Results besides the usual: "invalid-command" for an empty command,
-    // "no-free-slot" when every slot is taken.
+    // An empty `action` creates one; answers {"result", "action"}, where the result may also be
+    // "invalid-command" or "no-free-slot".
     std::string setCustomCommand(const std::string &action, const std::string &name,
                                  const std::string &command);
     std::string removeCustomCommand(const std::string &action);

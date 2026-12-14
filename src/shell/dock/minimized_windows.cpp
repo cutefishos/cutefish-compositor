@@ -107,8 +107,11 @@ void MinimizedWindows::update(uint64_t id)
         m_hiddenMinimized.erase(id);
 
     if (!minimized || window->hidden || !m_settings.minimizedArea()) {
-        if (row >= 0)
+        if (row >= 0) {
+            if (!minimized && window && !window->hidden && m_settings.minimizedArea() && onRestore)
+                onRestore(id);
             remove(id, false);
+        }
         return;
     }
 

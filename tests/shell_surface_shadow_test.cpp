@@ -110,6 +110,23 @@ TEST_F(ShellSurfaceTest, MinimizePassesOverTheDockOnlyWithItsMinimizedArea)
     EXPECT_GT(position(animation), position(dock->window()->node()));
 }
 
+TEST_F(ShellSurfaceTest, MinimizeUsesTheGenieOnlyWhenTheDockAsksForIt)
+{
+    auto *shell = makeMappedToplevel(base::Size(400, 300));
+    shell->window()->setMinimizedGeometry(base::Rect(500, 750, 40, 30));
+
+    manager.setMinimizeEffect(scene::MinimizeEffect::Scale);
+    shell->minimize();
+    auto *animation = dynamic_cast<scene::WindowAnimation *>(shell->window()->node());
+    ASSERT_NE(nullptr, animation);
+    EXPECT_FALSE(animation->usesGenie());
+
+    shell->window()->restore();
+    manager.setMinimizeEffect(scene::MinimizeEffect::Genie);
+    shell->minimize();
+    EXPECT_TRUE(animation->usesGenie());
+}
+
 TEST_F(ShellSurfaceTest, PopupClientShadowSuppressesTheSharedCompositorShadow)
 {
     ShadowController shadows(&manager, &shadowProvider, &shadowDelegate);

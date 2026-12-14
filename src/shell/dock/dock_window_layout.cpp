@@ -248,6 +248,7 @@ void DockWindow::layoutItems()
     const double slotsStart = layoutOrigin - m_drawn.iconGap / 2;
     const double slotsEnd = m_start + m_length - m_drawn.lengthPadding + m_drawn.iconGap / 2;
     const DockMagnification field = magnification(slotsStart, slotsEnd);
+    m_minimizeField = field;
     const int rasterSize = field.isIdentity() ? 0 : magnifiedIconSize();
     const int reach = m_dock->settings().magnification()
             ? std::max(0, DockSettings::kLargestMagnifiedIconSize - m_metrics.iconSize)
@@ -522,104 +523,138 @@ base::Rect DockWindow::applicationSlot(double position) const
                       int(alongStart), size, size);
 }
 
-void DockWindow::updateMinimizeTargetFor(uint64_t id, const base::Rect &next, bool useLiveMagnified)
+namespace {
+
+// The icon as drawn, magnification included, in restIconRect()'s coordinates.
+base::Rect shownIconRect(const DockIcon &icon);
+
+} // namespace
+
+// Matches DockIcon::magnifiedIconRect() for a slot that has no icon yet.
+base::Rect DockWindow::magnifiedSlot(const base::Rect &rest) const
+{
+    if (m_minimizeField.isIdentity() || rest.isEmpty())
+        return rest;
+    const DockSettings::Direction direction = m_dock->settings().direction();
+    const bool bottom = direction == DockSettings::Bottom;
+    const double gap = m_drawn.iconGap;
+    const double restStart = bottom ? rest.x() : rest.y();
+    const double restLength = bottom ? rest.width() : rest.height();
+    const double start = m_minimizeField.map(restStart - gap / 2);
+    const double end = m_minimizeField.map(restStart + restLength + gap / 2);
+    const double scale = std::max(1.0, (end - start - gap) / restLength);
+    const double width = rest.width() * scale;
+    const double height = rest.height() * scale;
+    const double centre = (start + end) / 2;
+    ui::RectF shown;
+    if (bottom)
+        shown = {centre - width / 2, rest.y() + rest.height() - height, width, height};
+    else if (direction == DockSettings::Left)
+        shown = {double(rest.x()), centre - height / 2, width, height};
+    else
+        shown = {rest.x() + rest.width() - width, centre - height / 2, width, height};
+    return base::Rect(int(std::lround(shown.x)), int(std::lround(shown.y)), int(std::lround(shown.width)),
+                      int(std::lround(shown.height)));
+}
+
+namespace {
+
+base::Rect shownIconRect(const DockIcon &icon)
+{
+    const ui::RectF &slot = icon.geometry();
+    const ui::RectF shown = icon.magnifiedIconRect();
+    return base::Rect(int(std::lround(slot.x + shown.x)), int(std::lround(slot.y + shown.y)),
+                      int(std::lround(shown.width)), int(std::lround(shown.height)));
+}
+
+} // namespace
+
+void DockWindow::updateMinimizeTargets()
 {
     wm::Window *panel = m_window->wmWindow();
     if (!panel)
         return;
-    const TaskWindow *window = m_shell->taskWindows().window(id);
-    if (!window || !window->isTaskListWindow())
-        return;
-
+    wm::WindowManager *manager = m_shell->windowManager();
+    TaskWindows &windows = m_shell->taskWindows();
     MinimizedWindows &minimized = m_dock->minimizedWindows();
     const bool area = m_dock->settings().minimizedArea();
-    bool active = m_activeMinimizes.contains(id);
-    const auto &entries = minimized.entries();
-    auto entry = entries.end();
-    const DockIcon *minIcon = nullptr;
-    if (area && window->minimized) {
-        entry = std::find_if(entries.begin(), entries.end(),
-                             [id](const MinimizedWindows::Entry &e) { return e.id == id; });
-        minIcon = minimizedIcon(id);
-        if (entry == entries.end() || !minIcon)
-            return;
-        active = active || !entry->landed;
-    }
-
-    // Idle minimized windows do not consume target geometry while sweeping the
-    // pointer across a magnified Dock; syncMinimizeTarget() pushes the current
-    // magnified icon rectangle right before restoring.
-    if (window->minimized && !active && !useLiveMagnified && m_magnifier.amount() > 0
-        && m_sentTargets.contains(id)) {
-        return;
-    }
-
-    const auto drawnIconRect = [](const DockIcon *icon) -> base::Rect {
-        if (!icon)
-            return {};
-        const ui::RectF geo = icon->geometry();
-        const ui::RectF mag = icon->magnifiedIconRect();
-        if (mag.width <= 0 || mag.height <= 0)
-            return {};
-        return base::Rect(int(std::lround(geo.x + mag.x)), int(std::lround(geo.y + mag.y)),
-                          int(std::lround(mag.width)), int(std::lround(mag.height)));
-    };
-
-    const bool wantLiveRect = active || useLiveMagnified;
-    base::Rect target;
-    if (!area) {
-        const std::string application = m_dock->applications().appIdForWindow(id);
-        target = next;
-        for (const DockPresentation::Entry &appEntry : m_applications->entries()) {
-            if (appEntry.key == application && !appEntry.leaving) {
-                const base::Rect drawn = window->minimized && wantLiveRect
-                        ? drawnIconRect(applicationIcon(application))
-                        : base::Rect();
-                target = !drawn.isEmpty()
-                        ? drawn
-                        : applicationSlot(m_applications->targetPosition(appEntry));
+    const base::Rect next = magnifiedSlot(minimizedSlot(minimized.count(), minimized.count() + 1));
+    for (uint64_t id : windows.windows()) {
+        const TaskWindow *window = windows.window(id);
+        if (!window || !window->isTaskListWindow())
+            continue;
+        base::Rect target;
+        bool fit = true;
+        if (!area) {
+            const std::string application = m_dock->applications().appIdForWindow(id);
+            target = next;
+            for (const DockPresentation::Entry &entry : m_applications->entries()) {
+                if (entry.key == application && !entry.leaving) {
+                    const DockIcon *icon = applicationIcon(entry.key);
+                    target = icon ? shownIconRect(*icon)
+                                  : magnifiedSlot(applicationSlot(m_applications->targetPosition(entry)));
+                }
             }
-        }
-    } else if (window->minimized) {
-        if (!entry->landed && m_magnifier.amount() <= 0) {
-            target = minimizedSlot(int(entry - entries.begin()), minimized.count());
-        } else {
-            const base::Rect drawn = wantLiveRect ? drawnIconRect(minIcon) : base::Rect();
-            if (!drawn.isEmpty()) {
-                target = drawn;
+        } else if (!window->minimized && m_restoring.contains(id)) {
+            const DockIcon *icon = minimizedIcon(id);
+            if (!icon)
+                continue;
+            target = closingSlot(id, *icon, window->geometry);
+            fit = false;
+        } else if (window->minimized) {
+            const auto &entries = minimized.entries();
+            const auto entry = std::find_if(entries.begin(), entries.end(),
+                                            [id](const MinimizedWindows::Entry &e) { return e.id == id; });
+            const DockIcon *icon = minimizedIcon(id);
+            if (entry == entries.end() || !icon)
+                continue;
+            if (!entry->landed) {
+                target = magnifiedSlot(minimizedSlot(int(entry - entries.begin()), minimized.count()));
             } else {
-                const ui::RectF rect = minIcon->restIconRect();
-                target = base::Rect(int(std::lround(rect.x)), int(std::lround(rect.y)),
-                                    int(std::lround(rect.width)), int(std::lround(rect.height)));
+                target = shownIconRect(*icon);
             }
+        } else {
+            target = next;
         }
-    } else {
-        target = next;
+        const base::Rect fitted = fit ? fitToWindow(target, window->geometry) : target;
+        if (fitted.isEmpty() || m_sentTargets[id] == fitted)
+            continue;
+        m_sentTargets[id] = fitted;
+        if (wm::Window *wmWindow = manager->windowById(id))
+            wmWindow->setMinimizedGeometry(panel, fitted);
     }
-    const bool genieToAppIcon = !area
-            && m_dock->settings().minimizeEffect() == DockSettings::Genie;
-    const base::Rect fitted = genieToAppIcon ? target : fitToWindow(target, window->geometry);
-    if (fitted.isEmpty() || m_sentTargets[id] == fitted)
-        return;
-    m_sentTargets[id] = fitted;
-    if (wm::Window *wmWindow = m_shell->windowManager()->windowById(id))
-        wmWindow->setMinimizedGeometry(panel, fitted);
 }
 
-void DockWindow::syncMinimizeTarget(uint64_t id)
+void DockWindow::beginRestoreSteering(uint64_t window)
 {
-    const int count = m_dock->minimizedWindows().count();
-    updateMinimizeTargetFor(id, minimizedSlot(count, count + 1), true);
+    auto timer = std::make_unique<base::Timer>();
+    timer->setSingleShot(true);
+    timer->onTimeout = [this, window] { m_restoring.erase(window); };
+    timer->start(kRestoreSteeringFallback);
+    m_restoring[window] = std::move(timer);
 }
 
-void DockWindow::updateMinimizeTargets()
+// From the rest geometry, as a leaving icon is not laid out again. The thumbnail narrows along
+// the dock only: shrinking it whole would move its edges across the dock.
+base::Rect DockWindow::closingSlot(uint64_t window, const DockIcon &icon, const base::Rect &geometry) const
 {
-    if (!m_window->wmWindow())
-        return;
-    const int count = m_dock->minimizedWindows().count();
-    const base::Rect next = minimizedSlot(count, count + 1);
-    for (uint64_t id : m_shell->taskWindows().windows())
-        updateMinimizeTargetFor(id, next, false);
+    double open = 0;
+    const std::string key = std::to_string(window);
+    for (const DockPresentation::Entry &entry : m_minimized->entries()) {
+        if (entry.key == key)
+            open = m_minimized->appearance(entry);
+    }
+    const ui::RectF rest = icon.restIconRect();
+    const base::Rect thumbnail =
+            fitToWindow(magnifiedSlot(base::Rect(int(std::lround(rest.x)), int(std::lround(rest.y)),
+                                                 int(std::lround(rest.width)), int(std::lround(rest.height)))),
+                        geometry);
+    if (m_dock->settings().direction() == DockSettings::Bottom) {
+        const int width = int(std::lround(thumbnail.width() * open));
+        return base::Rect(thumbnail.x() + (thumbnail.width() - width) / 2, thumbnail.y(), width, thumbnail.height());
+    }
+    const int height = int(std::lround(thumbnail.height() * open));
+    return base::Rect(thumbnail.x(), thumbnail.y() + (thumbnail.height() - height) / 2, thumbnail.width(), height);
 }
 
 void DockWindow::handOffLanded()

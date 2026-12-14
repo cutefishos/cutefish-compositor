@@ -32,6 +32,9 @@ public:
         bool pending = false;
         bool revealing = false;
         bool opening = false;
+        // Set by setNextChange(); 0 for the usual timing.
+        double durationMs = 0;
+        bool easeInOut = false;
 
         void snap(double target);
         bool retarget(double target);
@@ -52,14 +55,14 @@ public:
     ~DockPresentation() override;
 
     void setKeys(const std::vector<std::string> &keys);
+    // The next key change animates over `durationMs`, easing in and out.
+    void setNextChange(double durationMs) { m_nextChangeMs = durationMs; }
     // -1 for none.
     void setSection(int row, double extent, bool animate);
     void setPitch(double pitch, bool animate);
     void setItemSize(double size) { m_itemSize = size; }
     void setAnimationsEnabled(bool enabled) { m_animationsEnabled = enabled; }
     void setOpensForNewIcons(bool enabled) { m_opensForNewIcons = enabled; }
-    void setSlideDurationMs(double durationMs) { m_slideDurationMs = durationMs; }
-    void setSmoothSlide(bool smooth) { m_smoothSlide = smooth; }
     bool animationsEnabled() const { return m_animationsEnabled; }
 
     // `row` is -1 for a drag from outside.
@@ -125,10 +128,10 @@ private:
     Tween m_trailing;
     Tween m_resize;
     bool m_animationsEnabled = false;
+    double m_nextChangeMs = 0;
+    std::vector<std::string> m_keys;
     bool m_opensForNewIcons = false;
     bool m_opening = false;
-    double m_slideDurationMs = kDurationMs;
-    bool m_smoothSlide = false;
     std::string m_dragKey;
     bool m_dragging = false;
     bool m_removeDragSource = false;

@@ -12,28 +12,9 @@ enum class MinimizeEffect : int {
     Genie = 1,
 };
 
-enum class MinimizeEdge : int {
-    Bottom = 0,
-    Left = 1,
-    Right = 2,
-};
-
 constexpr MinimizeEffect minimizeEffectFromInt(int value)
 {
     return value == int(MinimizeEffect::Genie) ? MinimizeEffect::Genie : MinimizeEffect::Scale;
-}
-
-// Maps DockSettings::Direction values (0 Left, 1 Bottom, 2 Right) to their screen edge.
-constexpr MinimizeEdge minimizeEdgeFromDockDirection(int direction)
-{
-    switch (direction) {
-    case 0:
-        return MinimizeEdge::Left;
-    case 2:
-        return MinimizeEdge::Right;
-    default:
-        return MinimizeEdge::Bottom;
-    }
 }
 
 } // namespace cutefish::scene

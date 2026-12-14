@@ -60,6 +60,8 @@ public:
     void move(int from, int to);
 
     std::function<void()> hideLaunchpad;
+    // Called just before a restored window's entry goes.
+    std::function<void(uint64_t)> onRestore;
 
 private:
     int indexOf(uint64_t id) const;

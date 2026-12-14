@@ -163,6 +163,7 @@ TEST_F(DockTest, LoadsThePinsAndForgetsUninstalledOnes)
     EXPECT_EQ(settings.intValue("Dock/Direction"), 1);
     EXPECT_EQ(settings.intValue("Dock/Style"), 0);
     EXPECT_TRUE(settings.boolValue("Dock/MinimizedArea"));
+    EXPECT_EQ(settings.intValue("Dock/MinimizeEffect"), 0);
 }
 
 TEST_F(DockTest, KeepsAPinnedBundleWhileItIsGone)
@@ -465,8 +466,12 @@ TEST_F(DockTest, KeepsMinimizedWindowsBesideTheTrash)
     windows.requests.clear();
     minimized.restore(window);
     EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + std::to_string(window)}));
+    std::vector<uint64_t> restored;
+    minimized.onRestore = [&restored](uint64_t id) { restored.push_back(id); };
     windows.change(window, [](shell::TaskWindow &w) { w.minimized = false; }, shell::kStateChange);
     EXPECT_EQ(minimized.count(), 0);
+    EXPECT_EQ(restored, std::vector<uint64_t> {window});
+    minimized.onRestore = nullptr;
 
     windows.change(window, [](shell::TaskWindow &w) { w.minimized = true; }, shell::kStateChange);
     EXPECT_TRUE(test::runUntil([&] { return minimized.entries()[0].landed; }));

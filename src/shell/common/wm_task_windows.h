@@ -61,6 +61,7 @@ private:
     void onWindowHiddenChanged(wm::Window *window) override;
     void onWindowMinimizedSnapshotChanged(wm::Window *window) override;
     void onWindowMinimizeLanded(wm::Window *window) override;
+    void onWindowRestoreFinished(wm::Window *window) override;
     void onWindowDestroying(wm::Window *window) override;
 
     void onSurfaceDestroying(compositor::Surface *surface) override;

@@ -75,21 +75,18 @@ base::Rect WindowAnimation::absolutePaintBounds() const
         if (child->isVisible())
             bounds = bounds.united(subtreeBounds(child));
     }
+    if (usesGenie() && (m_running || m_holding)) {
+        const GenieSetup setup = genieSetup();
+        const double rise = std::max(genieRise(setup), m_genieRise);
+        bounds = bounds.united(genieEnvelope(setup, rise).toEnclosingRect());
+    }
     if (!animating())
         return bounds.united(m_coverage);
-    bounds = bounds.united(m_coverage)
-                     .united(m_oldCoverage)
-                     .united(m_presented.bounds.toEnclosingRect())
-                     .united(m_from.toEnclosingRect())
-                     .united(m_to.toEnclosingRect());
-    if (usesGenie()) {
-        bounds = bounds.united(m_dockWindow.toEnclosingRect())
-                         .united(m_dockSlot.toEnclosingRect());
-        if (!m_genie.dockRect.isEmpty())
-            bounds = bounds.united(m_genie.dockRect.toEnclosingRect());
-        bounds = bounds.adjusted(-2, -2, 2, 2);
-    }
-    return bounds;
+    return bounds.united(m_coverage)
+            .united(m_oldCoverage)
+            .united(m_presented.bounds.toEnclosingRect())
+            .united(m_from.toEnclosingRect())
+            .united(m_to.toEnclosingRect());
 }
 
 base::Rect WindowAnimation::textureCoverage() const
@@ -105,7 +102,8 @@ base::Rect WindowAnimation::textureCoverage() const
 bool WindowAnimation::textureReusable(const base::Rect &coverage, const base::Rect &viewport,
                                       double scale) const
 {
-    if (!m_textureReusable || !m_texture || animating() || coverage.size() != m_coverage.size()
+    if (!m_textureReusable || !m_texture || (animating() && !keepsSnapshotWhileAnimating())
+        || coverage.size() != m_coverage.size()
         || scale != m_textureScale || viewport != m_textureViewport
         || sceneRoot(*this).revision() != m_textureRootRevision || hasPromotedSurface(*this))
         return false;
@@ -530,7 +528,8 @@ void WindowAnimation::render(render::Renderer &renderer) const
             m_presented = {base::RectF(absoluteGeometry()), 1, 1};
             return;
         } else {
-            const bool reusable = !animating() && !hasPromotedSurface(*this);
+            const bool reusable =
+                    (!animating() || keepsSnapshotWhileAnimating()) && !hasPromotedSurface(*this);
             const uint64_t backdropScope = renderer.backdropScope;
             if (!renderer.renderToTexture(m_texture, coverage, repaint, [&] {
                     renderer.backdropScope = backdropScope;
@@ -580,7 +579,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
         }
     }
 
-    if (m_running && m_type == Type::Minimize && !usesGenie())
+    if (m_running && m_type == Type::Minimize)
         renderer.enableTrilinearFiltering(m_texture.get());
     if (m_snapshot && m_type == Type::Minimize && !m_presentedAt)
         readSnapshot(renderer);
@@ -619,7 +618,14 @@ void WindowAnimation::render(render::Renderer &renderer) const
     if (m_running && m_type == Type::Minimize && value.progress >= 1 && m_landingSnapshot)
         readSnapshot(renderer, true);
 
-    if ((m_running || m_holding) && m_type == Type::Minimize && value.progress >= 1
+    if (const bool above = drawsAbovePanels(); above != m_drewAbovePanels) {
+        m_drewAbovePanels = above;
+        if (m_abovePanelsChanged)
+            m_abovePanelsChanged();
+    }
+    if (drawsGenie(value)) {
+        drawGenie(renderer, value);
+    } else if ((m_running || m_holding) && m_type == Type::Minimize && value.progress >= 1
         && m_landingTexture && !isPresentedHidden()) {
         renderer.drawTextureF(m_landingTexture.get(), value.bounds, value.opacity);
     } else if (!frozen || m_running || m_holding) {
@@ -628,8 +634,6 @@ void WindowAnimation::render(render::Renderer &renderer) const
         const float exterior = exteriorOpacity(value);
         if (m_presentedAt) {
             drawPresented(renderer, value);
-        } else if (usesGenie() && (m_running || m_holding) && !isPresentedHidden()) {
-            drawGenie(renderer, value);
         } else if (morphsExterior()) {
             drawExteriorMorph(renderer, value, blend);
         } else {
@@ -674,8 +678,6 @@ void WindowAnimation::render(render::Renderer &renderer) const
             m_running = false;
             m_holding = m_holdAtEnd && m_type == Type::Minimize;
             m_oldTexture.reset();
-            if (!m_holding)
-                resetGenieState();
             if (m_finished)
                 m_finished();
         }

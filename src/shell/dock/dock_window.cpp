@@ -49,8 +49,6 @@ constexpr double kPace[] = {0.000, 0.048, 0.116, 0.174, 0.249, 0.314, 0.361,
 constexpr double kOpaqueLightShade = 1.06;
 constexpr double kOpaqueBlurSigma = 30;
 constexpr double kOpaqueTintAlpha = 0.7;
-constexpr double kGenieMinimizedSlideMs = 380.0;
-constexpr double kScaleMinimizedSlideMs = 320.0;
 
 double glassAmount(double tint)
 {
@@ -232,12 +230,6 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     m_applications = std::make_unique<DockPresentation>(window);
     m_minimized = std::make_unique<DockPresentation>(window);
     m_applications->setOpensForNewIcons(true);
-    const auto syncMinimizedTiming = [this] {
-        const bool genie = m_dock->settings().minimizeEffect() == DockSettings::Genie;
-        m_minimized->setSlideDurationMs(genie ? kGenieMinimizedSlideMs : kScaleMinimizedSlideMs);
-        m_minimized->setSmoothSlide(true);
-    };
-    syncMinimizedTiming();
     m_applications->onChanged = [this] { layoutItems(); };
     m_minimized->onChanged = [this] { layoutItems(); };
     m_magnificationFrames = std::make_unique<MagnificationFrames>(this);
@@ -299,6 +291,11 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
             icon->bounce();
     };
     m_dock->minimizedWindows().hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
+    // The slot closes gently behind a restore, which follows it.
+    m_dock->minimizedWindows().onRestore = [this](uint64_t id) {
+        m_minimized->setNextChange(kRestoreCollapseMs);
+        beginRestoreSteering(id);
+    };
     m_dock->primaryGeometry = [this] { return m_announcedGeometry; };
 
     const auto changed = [this] {
@@ -328,10 +325,7 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_minimized->setAnimationsEnabled(true);
     }));
     DockSettings &settings = m_dock->settings();
-    m_subscriptions.push_back(settings.ready.connect([this, syncMinimizedTiming] {
-        syncMinimizedTiming();
-        resize(false);
-    }));
+    m_subscriptions.push_back(settings.ready.connect([this] { resize(false); }));
     m_subscriptions.push_back(settings.iconSizeChanged.connect([this] {
         resize(false);
         m_strutSettle.start();
@@ -356,11 +350,6 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_sentTargets.clear();
         updateMinimizeTargets();
     }));
-    m_subscriptions.push_back(settings.minimizeEffectChanged.connect([this, syncMinimizedTiming] {
-        syncMinimizedTiming();
-        m_sentTargets.clear();
-        updateMinimizeTargets();
-    }));
     m_subscriptions.push_back(settings.magnifiedIconSizeChanged.connect([this] {
         resize(false);
         resumeMagnification(false);
@@ -378,38 +367,20 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     });
 
     TaskWindows &windows = m_shell->taskWindows();
-    for (uint64_t id : windows.windows()) {
-        if (const TaskWindow *window = windows.window(id); window && window->minimized)
-            m_knownMinimized.insert(id);
-    }
-    m_subscriptions.push_back(windows.windowAdded.connect([this](uint64_t id) {
-        if (const TaskWindow *window = m_shell->taskWindows().window(id); window && window->minimized)
-            m_knownMinimized.insert(id);
+    m_subscriptions.push_back(windows.windowAdded.connect([this](uint64_t) {
         updateMinimizeTargets();
     }));
-    m_subscriptions.push_back(windows.windowChanged.connect([this](uint64_t id, uint32_t changes) {
-        if (changes & kStateChange) {
-            const TaskWindow *window = m_shell->taskWindows().window(id);
-            if (window && window->minimized) {
-                if (m_knownMinimized.insert(id).second)
-                    m_activeMinimizes.insert(id);
-            } else {
-                m_knownMinimized.erase(id);
-                m_activeMinimizes.erase(id);
-            }
-        }
+    m_subscriptions.push_back(windows.windowChanged.connect([this](uint64_t, uint32_t changes) {
         if (changes & (kGeometryChange | kStateChange | kSkipTaskbarChange))
             updateMinimizeTargets();
     }));
     m_subscriptions.push_back(windows.windowRemoved.connect([this](uint64_t id) {
         m_sentTargets.erase(id);
-        m_knownMinimized.erase(id);
-        m_activeMinimizes.erase(id);
+    }));
+    m_subscriptions.push_back(windows.restoreFinished.connect([this](uint64_t id) {
+        m_restoring.erase(id);
     }));
     m_subscriptions.push_back(windows.minimizeLanded.connect([this](uint64_t id) {
-        m_activeMinimizes.erase(id);
-        if (!m_dock->settings().minimizedArea())
-            return;
         // The model reveals the thumbnail; the window manager stops drawing
         // the window once a frame with it is composed.
         if (std::find(m_landed.begin(), m_landed.end(), id) == m_landed.end())
@@ -429,6 +400,8 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 DockWindow::~DockWindow()
 {
     *m_alive = false;
+    m_dock->minimizedWindows().onRestore = nullptr;
+    m_restoring.clear();
     m_shell->windowManager()->setApplicationQuit({});
     m_subscriptions.clear();
     m_retired.clear();

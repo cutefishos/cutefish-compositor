@@ -10,6 +10,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -96,10 +97,10 @@ public:
     void drawTexture(Texture *texture, const base::Rect &target, float alpha) override;
     void drawTextureMapped(Texture *texture, const base::Rect &target, float alpha,
                            const base::AffineTransform &mapping) override;
+    void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points, int columns,
+                         int rows, float alpha) override;
     void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
                                 float alpha) override;
-    void drawTextureMesh(Texture *texture, const std::vector<MeshVertex> &vertices,
-                         const std::vector<uint16_t> &indices, float alpha = 1.0f) override;
 
     std::unique_ptr<Texture> createTexture(const base::Size &size, const uint8_t *pixels, int stride,
                                            PixelFormat format) override;
@@ -229,10 +230,12 @@ private:
                           base::RectF &aligned, base::AffineTransform &texelMapping) const;
     void textureQuad(const GlTexture &texture, const base::RectF &target, const base::AffineTransform &mapping,
                      const base::AffineTransform &geometry, TextureQuad &quad) const;
+    // The state every texture draw shares, then one draw of `count` vertices, indexed when
+    // `indices` is set.
+    void drawTextureTriangles(GlTexture *texture, const float *vertices, const float *texCoords,
+                              const uint16_t *indices, int count, float alpha);
     void drawTextureQuads(GlTexture *texture, const TextureQuad *quads, size_t count,
                           float alpha);
-    bool prepareTextureProgram(const GlTexture &glTexture, float shaderAlpha, bool hasAlpha);
-    base::PointF logicalToNdc(const base::PointF &local, double invWidth, double invHeight) const;
     void applyRoundedClip(const GlProgram &program);
     void fillColorRects(std::initializer_list<base::RectF> rects, const Color &color);
     void quadFor(const base::RectF &rect, float *vertices) const;
@@ -254,6 +257,12 @@ private:
     GlProgram m_textureProgram;
     GlProgram m_crossFadeProgram;
     GlProgram m_externalProgram;
+    // Reused by drawTextureGrid() from frame to frame.
+    std::vector<float> m_gridVertices;
+    std::vector<float> m_gridTexCoords;
+    std::vector<uint16_t> m_gridIndices;
+    int m_gridIndexColumns = 0;
+    int m_gridIndexRows = 0;
     std::vector<ClipUniforms> m_clipUniforms;
     GLint m_colorUniform = -1;
     TextureUniforms m_textureUniforms;
@@ -261,8 +270,6 @@ private:
     TextureUniforms m_externalUniforms;
     RoundedShape m_outlineShape;
     double m_outlineWidth = 0;
-    std::vector<float> m_meshPositions;
-    std::vector<float> m_meshTexCoords;
     EglSwapState m_swapState;
     // The scissor of a partial repaint, in target pixels.
     std::optional<base::Rect> m_repaint;
