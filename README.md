@@ -24,6 +24,21 @@ sudo make install
 
 Pass `-DBUILD_TESTING=ON` to build the tests.
 
+### One-line install
+
+On a Debian/Ubuntu-based Cutefish system, this fork can be built and
+installed with a single command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash
+```
+
+The script clones this fork, bootstraps a local sysroot of build
+dependencies (nothing is installed system-wide for building), builds
+Release and installs to `/usr` with sudo, then holds the
+`cutefish-compositor` apt package so upgrades do not overwrite the fork
+build. Re-running it updates in place.
+
 ## Custom resolutions
 
 Modes the monitor does not advertise can be generated with VESA CVT
