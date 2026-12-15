@@ -54,8 +54,6 @@ inline constexpr auto kAcceleratorData = std::to_array<AcceleratorData>({
 
         {true, XKB_KEY_bracketleft, MetaDown, AcceleratorAction::DesksActivateDeskLeft},
         {true, XKB_KEY_bracketright, MetaDown, AcceleratorAction::DesksActivateDeskRight},
-        {true, XKB_KEY_Left, ControlDown, AcceleratorAction::DesksActivateDeskLeft},
-        {true, XKB_KEY_Right, ControlDown, AcceleratorAction::DesksActivateDeskRight},
         {true, XKB_KEY_bracketleft, MetaDown | ShiftDown,
          AcceleratorAction::DesksMoveActiveItemLeft},
         {true, XKB_KEY_bracketright, MetaDown | ShiftDown,
@@ -118,8 +116,6 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
          AcceleratorAction::DesksActivateDeskLeft},
         {true, XKB_KEY_bracketright, ControlDown | MetaDown,
          AcceleratorAction::DesksActivateDeskRight},
-        {true, XKB_KEY_Left, ControlDown, AcceleratorAction::DesksActivateDeskLeft},
-        {true, XKB_KEY_Right, ControlDown, AcceleratorAction::DesksActivateDeskRight},
         {true, XKB_KEY_bracketleft, ControlDown | MetaDown | ShiftDown,
          AcceleratorAction::DesksMoveActiveItemLeft},
         {true, XKB_KEY_bracketright, ControlDown | MetaDown | ShiftDown,

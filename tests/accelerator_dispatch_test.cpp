@@ -614,11 +614,6 @@ TEST_F(AcceleratorTest, DeskKeysAddSwitchSendAndRemoveDesksUnderBothConventions)
     chord({KEY_LEFTMETA}, KEY_LEFTBRACE);
     EXPECT_EQ(0, desks->activeDeskIndex());
     EXPECT_EQ(window, manager.activation()->activeWindow());
-    chord({KEY_LEFTCTRL}, KEY_RIGHT);
-    EXPECT_EQ(1, desks->activeDeskIndex());
-    chord({KEY_LEFTCTRL}, KEY_LEFT);
-    EXPECT_EQ(0, desks->activeDeskIndex());
-    EXPECT_EQ(window, manager.activation()->activeWindow());
 
     chord({KEY_LEFTMETA, KEY_LEFTSHIFT}, KEY_RIGHTBRACE);
     EXPECT_EQ(0, desks->activeDeskIndex());
@@ -645,10 +640,8 @@ TEST_F(AcceleratorTest, DeskKeysAddSwitchSendAndRemoveDesksUnderBothConventions)
     EXPECT_EQ(1, desks->activeDeskIndex());
     chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_1);
     chord({KEY_LEFTCTRL}, KEY_RIGHT);
-    EXPECT_EQ(1, desks->activeDeskIndex());
     chord({KEY_LEFTCTRL}, KEY_2);
-    EXPECT_EQ(1, desks->activeDeskIndex());
-    chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_1);
+    EXPECT_EQ(0, desks->activeDeskIndex());
     chord({KEY_LEFTCTRL, KEY_LEFTALT, KEY_LEFTSHIFT}, KEY_RIGHTBRACE);
     EXPECT_EQ(desks->deskAt(1), desks->deskOf(window));
     chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_MINUS);
