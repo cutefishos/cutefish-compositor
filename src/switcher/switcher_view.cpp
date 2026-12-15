@@ -23,6 +23,7 @@
 #include "toolkit/compositor_colors.h"
 #include "toolkit/toolkit_host.h"
 #include "ui/embedded_window.h"
+#include "ui/icon.h"
 #include "ui/icon_image.h"
 #include "ui/label.h"
 #include "ui/theme.h"
@@ -358,6 +359,13 @@ ApplicationInfo SwitcherView::applicationInfo(const wm::Window *window)
     ApplicationInfo info = m_applications.lookup(window->applicationId(), window->title());
     if (info.icon == kFallbackIcon && !window->iconFile().empty())
         info.icon = window->iconFile();
+    else if (!info.icon.starts_with('/')) {
+        // Bare names can miss in IconImage's lookup where themeIconPath
+        // finds the file (e.g. scalable-only icons); the path always loads.
+        if (const std::string path = ui::themeIconPath(info.icon, int(kCellSize * kIconRatio));
+            !path.empty())
+            info.icon = path;
+    }
     return info;
 }
 
