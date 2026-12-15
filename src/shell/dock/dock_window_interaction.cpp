@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
 #include "base/dbus.h"
 #include "base/i18n.h"
+#include "base/desktop_entry.h"
 #include "base/mime_database.h"
+#include "base/paths.h"
 #include "base/strings.h"
 #include "base/url.h"
 #include "compositor/menu_model.h"
@@ -25,6 +28,7 @@
 #include "ui/drag.h"
 #include "ui/embedded_window.h"
 #include "ui/event.h"
+#include "ui/icon.h"
 #include "ui/image.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
@@ -150,6 +154,8 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
             menu->addSeparator();
         if (dockMenu && addDockMenuEntries(*menu, dockMenu, 0))
             menu->addSeparator();
+        if (addRecentDocuments(*menu, id))
+            menu->addSeparator();
         if (item.pinnable() || (item.missing && item.isPinned)) {
             const bool pinned = item.isPinned;
             menu->addItem(pinned ? tr("Remove from Dock") : tr("Keep in Dock"), [&model, id, pinned] {
@@ -199,6 +205,54 @@ void DockWindow::prepareDockMenu(const std::string &id, const std::shared_ptr<co
     m_dockMenuWait.onTimeout = show;
     m_dockMenuWait.start();
     dockMenu->prepare(0);
+}
+
+// Like the Dock of macOS and the jump list of Windows: what the application
+// opened last, by name, the folder it is in added where two share a name.
+bool DockWindow::addRecentDocuments(ui::Menu &menu, const std::string &id)
+{
+    constexpr size_t kMaxRecentDocuments = 10;
+    DockModel &model = m_dock->applications();
+    const DesktopEntryPtr entry = model.desktopEntry(id);
+    if (!entry || entry->exec.empty())
+        return false;
+    const auto documents = m_dock->recentDocuments().forApplication(*entry, kMaxRecentDocuments);
+    if (documents.empty())
+        return false;
+    // Single-colour outlines tinted like the text, as the menu's other glyphs:
+    // a theme's full-colour folder fades into a dark menu.
+    static const bool registered = [] {
+        ui::Icon::registerGlyph("dock-recent-folder",
+                                R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round" d="M1.6 4.2a1 1 0 0 1 1-1h3.3l1.5 1.6h6a1 1 0 0 1 1 1v6.9a1 1 0 0 1-1 1H2.6a1 1 0 0 1-1-1z"/></svg>)");
+        ui::Icon::registerGlyph("dock-recent-file",
+                                R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round" d="M3.6 1.6h5.6l3.2 3.2v9a.6.6 0 0 1-.6.6H3.6a.6.6 0 0 1-.6-.6V2.2a.6.6 0 0 1 .6-.6zM9 1.8v3.2h3.2"/></svg>)");
+        return true;
+    }();
+    (void)registered;
+
+    auto name = [](const std::string &path) {
+        const std::filesystem::path file(path);
+        const std::string base = file.filename().string();
+        return base.empty() ? path : base;
+    };
+    const std::string home = base::paths::home();
+    auto folder = [&home](const std::string &path) {
+        std::string parent = std::filesystem::path(path).parent_path().string();
+        if (!home.empty() && (parent == home || parent.starts_with(home + "/")))
+            parent = "~" + parent.substr(home.size());
+        return parent;
+    };
+    for (const RecentDocuments::Document *document : documents) {
+        const std::string title = name(document->path);
+        const bool shared = std::count_if(documents.begin(), documents.end(), [&](const auto *other) {
+            return name(other->path) == title;
+        }) > 1;
+        const size_t index = menu.addItem(shared ? title + " \u2014 " + folder(document->path) : title,
+                                          [&model, id, path = document->path] { model.openFiles(id, {path}); });
+        menu.setItemGlyph(index, document->mimeType == "inode/directory" ? "dock-recent-folder" : "dock-recent-file");
+        menu.setItemMaximumWidth(index, 320);
+    }
+    return true;
 }
 
 // True when there were any.

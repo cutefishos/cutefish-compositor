@@ -111,6 +111,8 @@ public:
     // Opens the files with the item's application, as dropping them on its
     // icon does.
     bool openFiles(const std::string &id, const std::vector<std::string> &paths);
+    // The item's desktop entry; null without one.
+    DesktopEntryPtr desktopEntry(const std::string &id) const;
     void quit(const std::string &id);
     void pin(const std::string &id);
     void unPin(const std::string &id);
