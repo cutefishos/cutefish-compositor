@@ -167,14 +167,12 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
         {true, XKB_KEY_XF86KbdBrightnessUp, NoModifier, AcceleratorAction::KeyboardBrightnessUp},
 });
 
-// Switching applications and desks always works, over a fullscreen game
-// too, and the overview comes up over one.
+// Switching applications always switches, over a fullscreen game too, and
+// the overview comes up over one.
 inline constexpr std::array kPreferredActions = {
         AcceleratorAction::CycleBackwardMru,
         AcceleratorAction::CycleForwardMru,
         AcceleratorAction::ToggleOverview,
-        AcceleratorAction::DesksActivateDeskLeft,
-        AcceleratorAction::DesksActivateDeskRight,
 };
 
 inline constexpr std::array kReservedActions = {

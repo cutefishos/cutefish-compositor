@@ -737,12 +737,6 @@ TEST_F(AcceleratorTest, FullscreenWindowsKeepNonReservedKeysExceptMetaOnes)
     EXPECT_EQ(0, closes);
     EXPECT_EQ(4u, keyboardDelegate->keys.size());
 
-    // Switching desks with Ctrl+arrows works over fullscreen too.
-    chord({KEY_LEFTMETA, KEY_LEFTSHIFT}, KEY_EQUAL);
-    ASSERT_EQ(2u, manager.desks()->desks().size());
-    chord({KEY_LEFTCTRL}, KEY_LEFT);
-    EXPECT_EQ(0, manager.desks()->activeDeskIndex());
-
     chord({KEY_LEFTMETA}, KEY_F);
     EXPECT_EQ(wm::WindowStateType::Normal, window->stateType());
 
