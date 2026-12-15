@@ -95,6 +95,8 @@ public:
     std::function<bool(const std::string &)> capturePending;
     // Reported before the outputs are re-sent; Xwayland renders at it.
     std::function<void(double)> maximumScaleChanged;
+    // Likewise, the desktop's top-left, from which Xwayland lays its outputs out.
+    std::function<void(const base::Point &)> outputOriginChanged;
     // A lock is not complete until every output has shown the shield with no
     // application plane beside it.
     std::function<void(const std::string &)> securelyPresented;

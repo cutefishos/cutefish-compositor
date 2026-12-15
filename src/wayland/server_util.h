@@ -67,6 +67,7 @@ bool isClientDestroyed(wl_client* client);
 // 1 for every client but Xwayland.
 double clientScale(wl_client* client);
 double cursorScale(wl_client* client);
+base::Point clientOutputOrigin(wl_client* client);
 
 // Every edge stays within 2^24 of zero, so no sum the compositor makes of them overflows. A negative
 // size is empty.

@@ -157,8 +157,10 @@ void sendXdg(Binding *binding, wl_resource *resource, bool initial)
     const int version = wl_resource_get_version(resource);
     // A scaled client lays its outputs out in its own units: Xwayland sizes
     // its X11 screen from these.
-    const double scale = clientScale(wl_resource_get_client(resource));
-    const base::Point position = (base::PointF(metrics.position) * scale).toPoint();
+    wl_client *client = wl_resource_get_client(resource);
+    const double scale = clientScale(client);
+    const base::Point position =
+            (base::PointF(metrics.position - clientOutputOrigin(client)) * scale).toPoint();
     zxdg_output_v1_send_logical_position(resource, position.x(), position.y());
     const base::Size size = (base::SizeF(metrics.logicalSize()) * scale).toSize();
     zxdg_output_v1_send_logical_size(resource, size.width(), size.height());
@@ -183,8 +185,9 @@ void sendMetrics(Binding *binding, bool initial)
         return;
     const auto &metrics = binding->output->metrics;
     auto *resource = binding->resource;
+    wl_client *client = wl_resource_get_client(resource);
     const base::Point position =
-            (base::PointF(metrics.position) * clientScale(wl_resource_get_client(resource)))
+            (base::PointF(metrics.position - clientOutputOrigin(client)) * clientScale(client))
                     .toPoint();
     wl_output_send_geometry(resource, position.x(), position.y(),
                             metrics.physicalSizeMm.width(), metrics.physicalSizeMm.height(),
