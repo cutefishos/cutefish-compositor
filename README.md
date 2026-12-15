@@ -58,8 +58,6 @@ cannot scan them out; the test commit is what decides.
 
 ## Shortcuts and gestures
 
-- **Ctrl+Left / Ctrl+Right** switch to the desk on the left/right, next to
-  the Meta+[ / Meta+] bindings.
 - **Three- or four-finger swipe** left/right switches desks; swipe up
   opens the overview and swipe down closes it again.
 
