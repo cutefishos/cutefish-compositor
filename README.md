@@ -37,7 +37,13 @@ The script clones this fork, bootstraps a local sysroot of build
 dependencies (nothing is installed system-wide for building), builds
 Release and installs to `/usr` with sudo, then holds the
 `cutefish-compositor` apt package so upgrades do not overwrite the fork
-build. Re-running it updates in place.
+build. Re-running it updates in place. To uninstall later (removing the
+apt hold, reinstalling the distro package and deleting the work
+directory):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash -s -- --uninstall
+```
 
 ## Custom resolutions
 

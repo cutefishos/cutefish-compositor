@@ -11,6 +11,8 @@
 #
 # Overrides: CUTEFISH_FORK_HOME (work directory), CUTEFISH_FORK_REPO,
 # CUTEFISH_FORK_BRANCH.  --build-only stops before installing.
+# --uninstall removes the apt hold, reinstalls the distro package and
+# deletes the work directory (source, build and sysroot).
 set -euo pipefail
 
 WORKDIR="${CUTEFISH_FORK_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/cutefish-compositor-fork}"
@@ -22,10 +24,12 @@ REPO_URL="${CUTEFISH_FORK_REPO:-https://github.com/selahaddinFurkanYildirim/cute
 BRANCH="${CUTEFISH_FORK_BRANCH:-main}"
 
 SKIP_INSTALL=0
+UNINSTALL=0
 case "${1:-}" in
     --build-only) SKIP_INSTALL=1 ;;
+    --uninstall) UNINSTALL=1 ;;
     --help | -h)
-        echo "Usage: install.sh [--build-only]"
+        echo "Usage: install.sh [--build-only|--uninstall]"
         echo "Work directory: $WORKDIR (override with CUTEFISH_FORK_HOME)"
         exit 0
         ;;
@@ -37,6 +41,29 @@ case "${1:-}" in
 esac
 
 step() { printf '\n==> %s\n' "$*"; }
+
+# --- Uninstall ------------------------------------------------------------------
+# Runs before anything is fetched or built.
+if [ "$UNINSTALL" = "1" ]; then
+    case "$WORKDIR" in
+        "" | "/" | "$HOME")
+            echo "Refusing to delete work directory: $WORKDIR" >&2
+            exit 1
+            ;;
+    esac
+    step "Removing the apt hold and reinstalling the distro package"
+    sudo apt-mark unhold cutefish-compositor >/dev/null 2>&1 || true
+    if ! sudo apt-get install -y --reinstall cutefish-compositor; then
+        echo "Could not reinstall the distro cutefish-compositor package;" >&2
+        echo "the fork build is left in place. Re-hold it with:" >&2
+        echo "  sudo apt-mark hold cutefish-compositor" >&2
+        exit 1
+    fi
+    step "Deleting work directory $WORKDIR"
+    rm -rf "$WORKDIR"
+    step "Uninstalled. Log out and back in for the distro compositor to start."
+    exit 0
+fi
 
 # --- 1. Source ------------------------------------------------------------------
 step "Fetching fork source ($REPO_URL @ $BRANCH)"
