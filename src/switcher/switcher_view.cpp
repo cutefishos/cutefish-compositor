@@ -356,7 +356,8 @@ void SwitcherView::warmNext()
 
 ApplicationInfo SwitcherView::applicationInfo(const wm::Window *window)
 {
-    ApplicationInfo info = m_applications.lookup(window->applicationId(), window->title());
+    ApplicationInfo info =
+            m_applications.lookup(window->applicationId(), window->title(), window->processId());
     if (info.icon == kFallbackIcon && !window->iconFile().empty())
         info.icon = window->iconFile();
     else if (!info.icon.starts_with('/')) {

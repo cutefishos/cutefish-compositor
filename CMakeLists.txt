@@ -916,6 +916,7 @@ add_library(cutefish-switcher STATIC
 target_include_directories(cutefish-switcher PUBLIC src)
 target_link_libraries(cutefish-switcher PUBLIC cutefish-wm cutefish-decoration cutefish-scene
     cutefish-toolkit-host)
+target_link_libraries(cutefish-switcher PRIVATE cutefish-shell-common)
 
 add_library(cutefish-shell STATIC
     src/shell/shell.cpp src/shell/shell.h

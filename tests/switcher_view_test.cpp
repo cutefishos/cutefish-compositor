@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <thread>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -92,6 +93,14 @@ TEST(SwitcherViewTest, FindsEntriesByIdAndWindowClassAndRemembersMisses)
     writeEntry("paint.desktop", "Name=Paint\nIcon=paint-icon\n");
     cache.refresh();
     EXPECT_EQ(cache.lookup("paint", "x").name, std::string("Paint"));
+
+    // A custom app id names no entry, but the process still runs its program.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    writeEntry("term.desktop", "Name=TermEntry\nIcon=term-icon\nExec=switcher_view_test --flag\n");
+    cache.refresh();
+    EXPECT_EQ(cache.lookup("", "x", getpid()).name, std::string("TermEntry"));
+    EXPECT_EQ(cache.lookup("", "x", getpid()).icon, std::string("term-icon"));
+    EXPECT_EQ(cache.lookup("Terminal", "x", getpid()).name, std::string("TermEntry"));
 }
 
 TEST(SwitcherViewTest, DrawsARowCentredOnTheOutputAndFindsItsEntries)
