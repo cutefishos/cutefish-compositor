@@ -42,7 +42,7 @@ apt hold, reinstalling the distro package and deleting the work
 directory):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/uninstall.sh | bash
 ```
 
 ## Custom resolutions
