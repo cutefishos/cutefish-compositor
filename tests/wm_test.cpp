@@ -38,6 +38,7 @@
 #include "wm/toplevel_event_handler.h"
 #include "wm/transient_manager.h"
 #include "wm/window.h"
+#include "wm/window_observer.h"
 #include "wm/window_manager.h"
 #include "wm/window_modality_controller.h"
 #include "wm/window_resizer.h"
@@ -561,6 +562,33 @@ TEST_F(WmTest, NormalToMaximizedUsesTheWorkArea)
     EXPECT_EQ(base::Rect(100, 100, 300, 200), window->state()->restoreBounds());
 }
 
+TEST_F(WmTest, MinimizedGeometryFollowsWhereTheDockIsDrawn)
+{
+    Window *dock = makeWindow(base::Rect(100, 600, 800, 80));
+    Window *window = makeWindow(base::Rect(0, 0, 300, 200));
+    const base::Rect icon(10, 8, 48, 48);
+    window->setMinimizedGeometry(dock, icon);
+    const base::Rect shown = window->minimizedGeometry();
+    dock->setPresentationOffset(base::Point(0, 100));
+    EXPECT_EQ(window->minimizedGeometry(), shown.translated(0, 100));
+    dock->setPresentationOffset(base::Point());
+    EXPECT_EQ(window->minimizedGeometry(), shown);
+}
+
+TEST_F(WmTest, AHiddenDockTakesMinimizingWindowsToTheScreenEdge)
+{
+    Window *dock = makeWindow(base::Rect(100, 700, 800, 80));
+    Window *window = makeWindow(base::Rect(0, 0, 300, 200));
+    window->setMinimizedGeometry(dock, base::Rect(10, 8, 48, 48));
+
+    dock->setPresentationOffset(base::Point(0, 100));
+    EXPECT_EQ(base::Rect(110, kOutput.bottom() - 1, 48, 1), window->minimizedGeometry());
+
+    // An icon reaching past the screen while the dock shows is left whole.
+    dock->setPresentationOffset(base::Point(0, 50));
+    EXPECT_EQ(base::Rect(110, 758, 48, 48), window->minimizedGeometry());
+}
+
 TEST_F(WmTest, MinimizedGeometryFollowsDockMovementWithoutAnotherIconUpdate)
 {
     Window *window = makeWindow({100, 100, 300, 200});
@@ -569,7 +597,7 @@ TEST_F(WmTest, MinimizedGeometryFollowsDockMovementWithoutAnotherIconUpdate)
     window->setMinimizedGeometry(dock, icon);
     EXPECT_EQ(window->minimizedGeometry(), icon.translated(dock->contentBounds().topLeft()));
     for (const base::Rect bounds :
-         {base::Rect(700, 1100, 300, 80), base::Rect(200, 500, 300, 80), base::Rect(-800, 600, 300, 80)}) {
+         {base::Rect(600, 700, 300, 80), base::Rect(200, 500, 300, 80), base::Rect(0, 600, 300, 80)}) {
         dock->setBounds(bounds);
         EXPECT_EQ(window->minimizedGeometry(), icon.translated(dock->contentBounds().topLeft()));
         window->minimize();
@@ -672,6 +700,8 @@ TEST_F(WmTest, RestoreUsesLatestDockGeometryOrOutputFallback)
     // One frame time: on the wall clock a slow run's restore moves on
     // between the samples of a single frame.
     snapshotRenderer.frameTime = 1000;
+    // The scale effect's samples.
+    manager.setMinimizeEffect(scene::MinimizeEffect::Scale);
 
     const base::Rect bounds(100, 100, 300, 200);
     Window *window = makeWindow(bounds);
@@ -773,6 +803,27 @@ TEST_F(WmTest, AHiddenWindowStaysMinimizedUnderneath)
 
     window->restore();
     EXPECT_TRUE(window->isVisible());
+}
+
+TEST_F(WmTest, ARestoreWithoutAnAnimationIsOverAtOnce)
+{
+    struct RestoreObserver : WindowObserver {
+        int finished = 0;
+        void onWindowRestoreFinished(Window *) override { ++finished; }
+    } observer;
+    Window *window = makeWindow(base::Rect(0, 0, 300, 200));
+    window->addObserver(&observer);
+    window->minimize();
+    EXPECT_EQ(observer.finished, 0);
+    // Hidden, the restore skips its animation.
+    window->setHidden(true);
+    window->restore();
+    EXPECT_EQ(observer.finished, 1);
+    // Leaving another state is no restore from minimized.
+    window->maximize();
+    window->restore();
+    EXPECT_EQ(observer.finished, 1);
+    window->removeObserver(&observer);
 }
 
 TEST_F(WmTest, AMinimizedWindowSurvivesACommit)

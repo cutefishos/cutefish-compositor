@@ -165,6 +165,8 @@ set_tests_properties(shadow_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFT
 
 cutefish_add_test(motion_test cutefish-scene)
 cutefish_add_test(window_animation_test cutefish-scene)
+cutefish_add_test(genie_test cutefish-scene)
+cutefish_add_test(effect_preferences_test cutefish-wm)
 cutefish_add_test(screen_transition_node_test cutefish-scene)
 cutefish_add_test(desk_switch_node_test cutefish-scene)
 cutefish_add_test(desks_test cutefish-wm)
@@ -287,6 +289,8 @@ cutefish_add_test(display_runtime_test cutefish-display-runtime cutefish-session
 cutefish_add_test(capture_pixel_test cutefish-render)
 cutefish_add_test(render_internals_test cutefish-render PkgConfig::Gbm PkgConfig::Libdrm)
 set_tests_properties(render_internals_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+cutefish_add_test(texture_grid_test cutefish-render)
+set_tests_properties(texture_grid_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 set_tests_properties(capture_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 cutefish_add_test(desk_switch_pixel_test cutefish-scene cutefish-render)
 set_tests_properties(desk_switch_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")

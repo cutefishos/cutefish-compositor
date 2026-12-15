@@ -6,8 +6,12 @@
 #include "core/logging.h"
 
 #include <algorithm>
+#include <cctype>
 #include <limits>
+#include <string_view>
 
+#include "base/file.h"
+#include "base/strings.h"
 #include "core/preferences.h"
 #include "input/dbus_export.h"
 #include "input/types.h"
@@ -25,6 +29,95 @@ static constexpr auto commandConvention = "command";
 static std::string defaultLayout()
 {
     return "us";
+}
+
+static std::optional<std::vector<std::string>> &testSystemKeyboardFiles()
+{
+    static std::optional<std::vector<std::string>> files;
+    return files;
+}
+
+static bool isLayoutToken(std::string_view token)
+{
+    if (token.empty() || token.size() > 64)
+        return false;
+    if (!std::isalnum(static_cast<unsigned char>(token.front())))
+        return false;
+    return std::all_of(token.begin(), token.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '-' || c == '_';
+    });
+}
+
+static std::string unquoteShellValue(std::string_view raw)
+{
+    raw = base::strings::trimmed(raw);
+    if (raw.size() >= 2
+        && ((raw.front() == '"' && raw.back() == '"')
+            || (raw.front() == '\'' && raw.back() == '\''))) {
+        return std::string(raw.substr(1, raw.size() - 2));
+    }
+    const size_t hash = raw.find('#');
+    if (hash != std::string_view::npos)
+        raw = base::strings::trimmed(raw.substr(0, hash));
+    return std::string(raw);
+}
+
+static std::string firstListEntry(std::string_view value)
+{
+    const size_t comma = value.find(',');
+    if (comma != std::string_view::npos)
+        value = value.substr(0, comma);
+    return std::string(base::strings::trimmed(value));
+}
+
+void setSystemKeyboardFilesForTesting(std::optional<std::vector<std::string>> files)
+{
+    testSystemKeyboardFiles() = std::move(files);
+}
+
+std::string readSystemKeyboardLayout()
+{
+    const std::vector<std::string> defaults {"/etc/default/keyboard", "/etc/vconsole.conf"};
+    const auto &overrideFiles = testSystemKeyboardFiles();
+    const std::vector<std::string> &files = overrideFiles ? *overrideFiles : defaults;
+
+    for (const std::string &filePath : files) {
+        const std::optional<std::string> contents = base::file::read(filePath);
+        if (!contents)
+            continue;
+
+        std::string xkbLayout;
+        std::string xkbVariant;
+        size_t pos = 0;
+        while (pos < contents->size()) {
+            size_t end = contents->find('\n', pos);
+            if (end == std::string::npos)
+                end = contents->size();
+            const std::string_view line =
+                    base::strings::trimmed(std::string_view(*contents).substr(pos, end - pos));
+            pos = end + 1;
+            if (line.empty() || line.front() == '#')
+                continue;
+            const size_t eq = line.find('=');
+            if (eq == std::string_view::npos || eq == 0)
+                continue;
+            const std::string_view key = base::strings::trimmed(line.substr(0, eq));
+            if (key == "XKBLAYOUT")
+                xkbLayout = unquoteShellValue(line.substr(eq + 1));
+            else if (key == "XKBVARIANT")
+                xkbVariant = unquoteShellValue(line.substr(eq + 1));
+        }
+
+        const std::string layout = firstListEntry(xkbLayout);
+        if (!isLayoutToken(layout))
+            continue;
+
+        const std::string variant = firstListEntry(xkbVariant);
+        const std::string combined =
+                isLayoutToken(variant) ? layout + '-' + variant : layout;
+        return combined == defaultLayout() ? std::string() : combined;
+    }
+    return {};
 }
 
 static int storedMilliseconds(const base::Settings &settings, const std::string &key,
@@ -51,6 +144,7 @@ KeyboardSettings::KeyboardSettings(const std::string &settingsFile)
                                           kDefaultKeyRepeatIntervalMs, kMinRepeatIntervalMs,
                                           kMaxRepeatIntervalMs);
     m_layout = m_settings.stringValue("Keyboard/layout");
+    m_systemLayout = readSystemKeyboardLayout();
     if (m_settings.stringValue("Keyboard/shortcutConvention") == pcConvention)
         m_shortcutConvention = ShortcutConvention::Pc;
 }
@@ -105,16 +199,34 @@ void KeyboardSettings::notify(const base::Signal<> &signal, const char *member)
 void KeyboardSettings::setLayoutApplier(LayoutApplier applier)
 {
     m_applier = std::move(applier);
-    if (m_layout.empty() || !m_applier || m_applier(m_layout))
+    if (!m_applier)
         return;
-    CF_WARNING(cfInput).printf("Cannot use the saved keyboard layout \"%s\"", m_layout.c_str());
-    m_layout.clear();
-    notify(layoutChanged, "layoutChanged");
+    if (!m_layout.empty()) {
+        if (m_applier(m_layout))
+            return;
+        CF_WARNING(cfInput).printf("Cannot use the saved keyboard layout \"%s\"", m_layout.c_str());
+        m_layout.clear();
+        if (!m_systemLayout.empty() && !m_applier(m_systemLayout)) {
+            CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
+                                       m_systemLayout.c_str());
+            m_systemLayout.clear();
+        }
+        notify(layoutChanged, "layoutChanged");
+        return;
+    }
+    if (!m_systemLayout.empty() && !m_applier(m_systemLayout)) {
+        CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
+                                   m_systemLayout.c_str());
+        m_systemLayout.clear();
+        notify(layoutChanged, "layoutChanged");
+    }
 }
 
 std::string KeyboardSettings::layout() const
 {
-    return m_layout.empty() ? defaultLayout() : m_layout;
+    if (!m_layout.empty())
+        return m_layout;
+    return m_systemLayout.empty() ? defaultLayout() : m_systemLayout;
 }
 
 std::string KeyboardSettings::shortcutConventionName() const
@@ -166,8 +278,23 @@ bool KeyboardSettings::setLayout(const std::string &name)
 {
     if (name == m_layout)
         return true;
-    if (!m_applier || !m_applier(name))
+    if (!m_applier)
         return false;
+    if (name.empty()) {
+        if (!m_systemLayout.empty()) {
+            if (!m_applier(m_systemLayout)) {
+                CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
+                                           m_systemLayout.c_str());
+                m_systemLayout.clear();
+                if (!m_applier(std::string()))
+                    return false;
+            }
+        } else if (!m_applier(std::string())) {
+            return false;
+        }
+    } else if (!m_applier(name)) {
+        return false;
+    }
     m_layout = name;
     save("layout", name.empty() ? std::nullopt : std::optional(name));
     notify(layoutChanged, "layoutChanged");

@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_DOCK_DOCK_WINDOW_H_
 #define CUTEFISH_SHELL_DOCK_DOCK_WINDOW_H_
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -172,6 +173,8 @@ private:
     void prepareMagnification();
     double farSide(DockIcon *icon) const;
     base::Rect minimizedSlot(int index, int count) const;
+    // `rest` as drawn under the current magnification.
+    base::Rect magnifiedSlot(const base::Rect &rest) const;
     base::Rect applicationSlot(double position) const;
     double place(double position, double rest) const;
     void showTooltip(DockIcon *icon);
@@ -218,6 +221,8 @@ private:
     DockMetrics m_metrics;
     DrawnDockMetrics m_fromMetrics;
     DrawnDockMetrics m_drawn;
+    // The magnification of the last layout, for minimize targets.
+    DockMagnification m_minimizeField;
     base::Rect m_windowRect;
     base::Rect m_restPanelRect;
     base::Rect m_drawnPanelRect;
@@ -265,6 +270,12 @@ private:
     bool m_dockMenuPrepared = false;
 
     std::vector<uint64_t> m_landed;
+    // Restored windows aiming at their closing slot, each with a fallback end.
+    static constexpr double kRestoreCollapseMs = 600;
+    static constexpr std::chrono::milliseconds kRestoreSteeringFallback{2000};
+    std::map<uint64_t, std::unique_ptr<base::Timer>> m_restoring;
+    void beginRestoreSteering(uint64_t window);
+    base::Rect closingSlot(uint64_t window, const DockIcon &icon, const base::Rect &geometry) const;
     std::map<uint64_t, base::Rect> m_sentTargets;
     base::Timer m_strutSettle;
     std::vector<base::Subscription> m_subscriptions;

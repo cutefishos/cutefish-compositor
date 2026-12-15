@@ -149,6 +149,50 @@ TEST(WindowAnimation, DockTransitionsSettleSmoothly)
     EXPECT_LT(Animation::sample(Type::Restore, to, from, .5).bounds.x(), 250);
 }
 
+TEST(WindowAnimation, AGenieRepaintsAllItCanDrawIntoButNoMore)
+{
+    const base::Rect window(200, 100, 800, 960), slot(560, 1020, 48, 48);
+    const base::Rect screen(0, 0, 1920, 1080), dock(400, 1000, 1000, 80);
+    for (const auto type : {Type::Minimize, Type::Restore}) {
+        Animation genie;
+        genie.setGenie(true, 550, 30, screen, dock);
+        if (type == Type::Minimize)
+            genie.start(type, window, slot, false);
+        else
+            genie.start(type, slot, window, false);
+        EXPECT_FALSE(genie.requiresFullRepaint());
+        // The window risen 60 to clear the dock, and the slot.
+        const base::Rect bounds = genie.absolutePaintBounds();
+        EXPECT_TRUE(bounds.contains(base::Rect(200, 100 - 60, 800, 960 + 60))) << int(type);
+        EXPECT_TRUE(bounds.contains(slot)) << int(type);
+        EXPECT_FALSE(bounds.contains(screen)) << int(type);
+    }
+    Animation scaled;
+    scaled.start(Type::Minimize, window, slot, false);
+    EXPECT_TRUE(scaled.requiresFullRepaint());
+}
+
+TEST(WindowAnimation, AGenieMinimizeDodgesTheDockOnlyWhileItIsThere)
+{
+    const base::Rect window(200, 100, 800, 960), slot(560, 1020, 48, 48);
+    const base::Rect screen(0, 0, 1920, 1080);
+    Animation genie;
+    genie.setGenie(true, 300, 30, screen, base::Rect(400, 1000, 1000, 80));
+    genie.start(Type::Minimize, window, slot, false);
+    // Rising: under the dock it is clearing.
+    EXPECT_TRUE(genie.isRunning());
+    EXPECT_FALSE(genie.drawsAbovePanels());
+    // The dock heads off screen: the window keeps the rise of 60 it started...
+    genie.setGenieDock(base::Rect(400, 1100, 1000, 80));
+    EXPECT_FALSE(genie.drawsAbovePanels());
+    EXPECT_TRUE(genie.absolutePaintBounds().contains(base::Rect(200, 100 - 60, 800, 960)));
+    // ...and with no dock and the window clear of the icon, none at all.
+    Animation clear;
+    clear.setGenie(true, 300, 30, screen, base::Rect(400, 1100, 1000, 80));
+    clear.start(Type::Minimize, base::Rect(200, 100, 800, 600), slot, false);
+    EXPECT_TRUE(clear.drawsAbovePanels());
+}
+
 TEST(WindowAnimation, VisibilityCurvesAreBoundedAndHaveSoftEndpoints)
 {
     const base::RectF from(100, 50, 800, 600), to(500, 900, 48, 40);
@@ -413,6 +457,31 @@ TEST_F(SnapshotReuse, UnchangedContentIsDrawnFromTheLastSnapshotAndStillPresente
     EXPECT_EQ(renderer.captures, 1);
     EXPECT_EQ(countKind(renderer, "texture"), 1);
     EXPECT_TRUE(submission.contains(content));
+}
+
+TEST_F(SnapshotReuse, AGenieRestoreKeepsItsSnapshotUnlessDamaged)
+{
+    window->setGenie(true);
+    window->start(Type::Restore, base::Rect(300, 600, 48, 48), base::Rect(100, 100, 400, 300));
+    scene.render(renderer);
+    const int captures = renderer.captures;
+    for (int frame = 0; frame < 4; ++frame)
+        scene.render(renderer);
+    ASSERT_TRUE(window->isRunning());
+    EXPECT_EQ(renderer.captures, captures);
+    surface->notifyDamage(base::Rect(0, 0, 10, 10));
+    scene.render(renderer);
+    EXPECT_EQ(renderer.captures, captures + 1);
+}
+
+TEST_F(SnapshotReuse, AScaledRestoreRedrawsItsSnapshotEveryFrame)
+{
+    window->start(Type::Restore, base::Rect(300, 600, 48, 48), base::Rect(100, 100, 400, 300));
+    scene.render(renderer);
+    const int captures = renderer.captures;
+    scene.render(renderer);
+    ASSERT_TRUE(window->isRunning());
+    EXPECT_EQ(renderer.captures, captures + 1);
 }
 
 TEST_F(SnapshotReuse, DamageRedrawsItsPartAndAWholePixelMoveKeepsTheSnapshot)

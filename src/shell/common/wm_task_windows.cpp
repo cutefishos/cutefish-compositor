@@ -306,6 +306,12 @@ void WmTaskWindows::onWindowMinimizeLanded(wm::Window *window)
         minimizeLanded(window->id());
 }
 
+void WmTaskWindows::onWindowRestoreFinished(wm::Window *window)
+{
+    if (m_windows.count(window->id()))
+        restoreFinished(window->id());
+}
+
 void WmTaskWindows::onWindowDestroying(wm::Window *window)
 {
     // Catches a window torn down without the window manager.

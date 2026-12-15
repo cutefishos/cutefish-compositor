@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <map>
 
 namespace cutefish::shell {
@@ -21,6 +22,11 @@ double outQuint(double t)
 {
     t -= 1;
     return t * t * t * t * t + 1;
+}
+
+double inOutCubic(double t)
+{
+    return t < 0.5 ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3) / 2;
 }
 
 double outQuad(double t)
@@ -60,6 +66,10 @@ DockPresentation::~DockPresentation() = default;
 
 void DockPresentation::setKeys(const std::vector<std::string> &keys)
 {
+    // A setNextChange() waits for a call that changes the keys.
+    const bool keysChanged = keys != m_keys;
+    m_keys = keys;
+    const double nextChange = std::exchange(m_nextChangeMs, keysChanged ? m_nextChangeMs : 0);
     std::map<std::string, int> rows;
     for (int row = 0; row < int(keys.size()); ++row)
         rows[keys[size_t(row)]] = row;
@@ -92,6 +102,7 @@ void DockPresentation::setKeys(const std::vector<std::string> &keys)
         m_entries.push_back(entry);
     }
     retarget();
+    m_nextChangeMs = keysChanged ? 0 : nextChange;
 }
 
 void DockPresentation::setSection(int row, double extent, bool animate)
@@ -317,6 +328,8 @@ void DockPresentation::beginResize(bool animate)
 
 void DockPresentation::begin(Tween &tween)
 {
+    tween.durationMs = m_nextChangeMs;
+    tween.easeInOut = m_nextChangeMs > 0;
     tween.pending = true;
     if (!isTicking())
         startTicking();
@@ -326,12 +339,15 @@ bool DockPresentation::advance(Tween &tween, double nowMs)
 {
     if (!tween.active || tween.pending)
         return false;
-    const double duration = tween.revealing ? kRevealDurationMs
-            : tween.opening                 ? kOpeningDurationMs
-                                            : kDurationMs;
+    const double duration = tween.durationMs > 0 ? tween.durationMs
+            : tween.revealing                     ? kRevealDurationMs
+            : tween.opening                       ? kOpeningDurationMs
+                                                  : kDurationMs;
     const double delay = tween.revealing ? kRevealDelayMs : 0;
     const double progress = std::clamp((nowMs - tween.startMs - delay) / duration, 0.0, 1.0);
-    const double eased = tween.opening && !tween.revealing ? outQuad(progress) : outQuint(progress);
+    const double eased = tween.easeInOut                  ? inOutCubic(progress)
+            : tween.opening && !tween.revealing ? outQuad(progress)
+                                                : outQuint(progress);
     const double next = progress >= 1 ? tween.to : tween.from + (tween.to - tween.from) * eased;
     tween.active = progress < 1;
     if (next == tween.value)

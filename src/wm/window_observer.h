@@ -45,6 +45,9 @@ public:
 
     virtual void onWindowMinimizeLanded(Window* window) { }
 
+    // A restore from minimized has finished, its animation played or skipped.
+    virtual void onWindowRestoreFinished(Window* window) { }
+
     virtual void onWindowClientDecorationChanged(Window* window) { }
 
     virtual void onWindowShadowOpacityChanged(Window* window) { }

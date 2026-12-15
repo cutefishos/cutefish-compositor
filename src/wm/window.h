@@ -111,6 +111,10 @@ public:
 
     void beginMinimizeHandoff();
     void endMinimizeHandoff();
+    void notifyRestoreFinished();
+    Window *minimizedPanel() const;
+    // Windows minimizing into this panel follow it as it slides.
+    void notifyMinimizingWindows();
 
     static constexpr int kMinimizeHandoffTimeoutMs = 250;
 
@@ -161,6 +165,9 @@ public:
 
     // In output coordinates. Input follows it; bounds() does not.
     base::Point presentationOffset() const { return m_presentationOffset; }
+    // Where a sliding panel's offset is heading; its offset when not sliding.
+    base::Point presentationOffsetTarget() const { return m_presentationOffsetTarget; }
+    void setPresentationOffsetTarget(const base::Point &offset);
     void setPresentationOffset(const base::Point &offset);
 
     bool isPresentationHidden() const { return m_presentationHidden; }
@@ -355,6 +362,7 @@ private:
     base::Point m_surfaceOrigin;
     base::Rect m_surfaceTargetBounds;
     base::Point m_presentationOffset;
+    base::Point m_presentationOffsetTarget;
     bool m_presentationHidden = false;
     Insets m_clientExteriorInsets;
     Insets m_clientInputInsets;

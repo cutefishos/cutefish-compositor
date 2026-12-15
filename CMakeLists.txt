@@ -301,6 +301,8 @@ add_library(cutefish-scene STATIC
     src/scene/slide_out_node.h
     src/scene/window_animation.cpp
     src/scene/window_animation_render.cpp
+    src/scene/genie.cpp
+    src/scene/genie.h
     src/scene/window_animation.h
     src/scene/node.cpp
     src/scene/node.h
@@ -473,6 +475,8 @@ add_library(cutefish-wm STATIC
     src/wm/wm_shadow_controller_delegate.cpp
     src/wm/wm_shadow_controller_delegate.h
     src/wm/window_state.cpp
+    src/wm/effect_preferences.cpp
+    src/wm/effect_preferences.h
     src/wm/window_state.h
     src/wm/activation.cpp
     src/wm/activation.h

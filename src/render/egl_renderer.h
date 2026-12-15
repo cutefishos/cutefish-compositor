@@ -10,6 +10,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -96,6 +97,8 @@ public:
     void drawTexture(Texture *texture, const base::Rect &target, float alpha) override;
     void drawTextureMapped(Texture *texture, const base::Rect &target, float alpha,
                            const base::AffineTransform &mapping) override;
+    void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points, int columns,
+                         int rows, float alpha) override;
     void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
                                 float alpha) override;
 
@@ -227,6 +230,10 @@ private:
                           base::RectF &aligned, base::AffineTransform &texelMapping) const;
     void textureQuad(const GlTexture &texture, const base::RectF &target, const base::AffineTransform &mapping,
                      const base::AffineTransform &geometry, TextureQuad &quad) const;
+    // The state every texture draw shares, then one draw of `count` vertices, indexed when
+    // `indices` is set.
+    void drawTextureTriangles(GlTexture *texture, const float *vertices, const float *texCoords,
+                              const uint16_t *indices, int count, float alpha);
     void drawTextureQuads(GlTexture *texture, const TextureQuad *quads, size_t count,
                           float alpha);
     void applyRoundedClip(const GlProgram &program);
@@ -250,6 +257,12 @@ private:
     GlProgram m_textureProgram;
     GlProgram m_crossFadeProgram;
     GlProgram m_externalProgram;
+    // Reused by drawTextureGrid() from frame to frame.
+    std::vector<float> m_gridVertices;
+    std::vector<float> m_gridTexCoords;
+    std::vector<uint16_t> m_gridIndices;
+    int m_gridIndexColumns = 0;
+    int m_gridIndexRows = 0;
     std::vector<ClipUniforms> m_clipUniforms;
     GLint m_colorUniform = -1;
     TextureUniforms m_textureUniforms;

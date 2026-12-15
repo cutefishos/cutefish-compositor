@@ -291,6 +291,11 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
             icon->bounce();
     };
     m_dock->minimizedWindows().hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
+    // The slot closes gently behind a restore, which follows it.
+    m_dock->minimizedWindows().onRestore = [this](uint64_t id) {
+        m_minimized->setNextChange(kRestoreCollapseMs);
+        beginRestoreSteering(id);
+    };
     m_dock->primaryGeometry = [this] { return m_announcedGeometry; };
 
     const auto changed = [this] {
@@ -372,6 +377,9 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     m_subscriptions.push_back(windows.windowRemoved.connect([this](uint64_t id) {
         m_sentTargets.erase(id);
     }));
+    m_subscriptions.push_back(windows.restoreFinished.connect([this](uint64_t id) {
+        m_restoring.erase(id);
+    }));
     m_subscriptions.push_back(windows.minimizeLanded.connect([this](uint64_t id) {
         // The model reveals the thumbnail; the window manager stops drawing
         // the window once a frame with it is composed.
@@ -392,6 +400,8 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 DockWindow::~DockWindow()
 {
     *m_alive = false;
+    m_dock->minimizedWindows().onRestore = nullptr;
+    m_restoring.clear();
     m_shell->windowManager()->setApplicationQuit({});
     m_subscriptions.clear();
     m_retired.clear();

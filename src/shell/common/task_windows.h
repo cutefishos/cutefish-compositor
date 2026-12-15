@@ -92,6 +92,8 @@ public:
     base::Signal<uint64_t> activeWindowChanged;
     base::Signal<uint64_t> minimizedSnapshotChanged;
     base::Signal<uint64_t> minimizeLanded;
+    // A restore from minimized has finished.
+    base::Signal<uint64_t> restoreFinished;
 };
 
 } // namespace cutefish::shell

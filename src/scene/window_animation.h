@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "scene/damage_tracker.h"
+#include "scene/genie.h"
 #include "scene/node.h"
 #include "scene/window_visual_node.h"
 #include "base/geometry.h"
@@ -83,11 +84,36 @@ public:
 
     // Holds the last frame on the dock slot until releaseHold().
     void setHoldAtEnd(bool hold) { m_holdAtEnd = hold; }
+
+    // Minimize and restore pour the window into its slot (see genie.h); `dock` is the dock's
+    // panel where it is going.
+    void setGenie(bool genie, double durationMs = 490, double gridResolution = 30,
+                      const base::Rect &screen = {}, const base::Rect &dock = {})
+    {
+        m_genie = genie;
+        m_genieDurationMs = durationMs;
+        m_genieGrid = gridResolution;
+        m_genieScreen = screen;
+        m_genieDock = dock;
+    }
+    // Where the dock is going now, while the effect runs.
+    void setGenieDock(const base::Rect &dock)
+    {
+        if (dock == m_genieDock)
+            return;
+        m_genieDock = dock;
+        if (m_running)
+            changed();
+    }
     void releaseHold();
 
     bool isHolding() const { return m_holding; }
 
-    bool drawsAbovePanels() const { return isDockTransition(); }
+    // A genie only while it pours into or out of the dock (see genieOverDock()).
+    bool usesGenie() const;
+    bool drawsAbovePanels() const;
+    // Called when drawsAbovePanels() changes while the animation runs.
+    void setAbovePanelsChanged(std::function<void()> callback) { m_abovePanelsChanged = std::move(callback); }
 
     void setFinishedCallback(std::function<void()> callback) { m_finished = std::move(callback); }
 
@@ -138,7 +164,8 @@ public:
 
     bool requiresFullRepaint() const override
     {
-        return animating() && (isCrossFade(m_type) || m_type == Type::Minimize);
+        // A genie's paint bounds hold all it can draw instead.
+        return animating() && (isCrossFade(m_type) || (m_type == Type::Minimize && !m_genie));
     }
 
     bool occludesOutput(const render::Renderer &renderer) const override;
@@ -193,6 +220,19 @@ private:
     void draw(render::Renderer &renderer, render::Texture *texture, const base::Rect &coverage,
               const base::Rect &original, const Sample &sample, float alpha = 1) const;
     void drawCrossFade(render::Renderer &renderer, const Sample &sample, float blend) const;
+    // A genie restore only reshapes the window as drawn, so an undamaged snapshot stays valid.
+    bool keepsSnapshotWhileAnimating() const
+    {
+        return usesGenie() && m_type == Type::Restore && m_running;
+    }
+    GenieSetup genieSetup() const;
+    double genieElapsedMs() const;
+    double genieTravelMs() const;
+    double genieLength() const;
+    // The setup and model time to draw `elapsedMs` into the effect.
+    GenieSetup steppedGenie(double elapsedMs, double *modelMs) const;
+    bool drawsGenie(const Sample &sample) const;
+    void drawGenie(render::Renderer &renderer, const Sample &sample) const;
     base::Rect textureCoverage() const;
     bool textureReusable(const base::Rect &coverage, const base::Rect &viewport, double scale) const;
     // `repaint` receives the part to draw again, or empty for all of it.
@@ -283,6 +323,18 @@ private:
     int m_snapshotPixels = 0;
     std::function<void()> m_finished;
     bool m_holdAtEnd = false;
+    bool m_genie = false;
+    std::function<void()> m_abovePanelsChanged;
+    mutable bool m_drewAbovePanels = false;
+    double m_genieDurationMs = 490;
+    mutable GenieFrame m_genieFrame;
+    // A minimize keeps the highest rise called for while it rose; a restore keeps its first.
+    mutable bool m_genieRisen = false;
+    mutable double m_genieRise = 0;
+    mutable bool m_genieRiseKnown = false;
+    double m_genieGrid = 30;
+    base::Rect m_genieScreen;
+    base::Rect m_genieDock;
     mutable bool m_holding = false;
     base::RectF m_dockWindow;
     base::RectF m_dockSlot;

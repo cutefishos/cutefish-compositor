@@ -373,6 +373,7 @@ TEST_F(ShellComponentsTest, TheOsdAndTheDockServeTheirNames)
     EXPECT_NE(std::string::npos, dockXml.find("<interface name=\"org.cutefish.Dock\">")) << dockXml;
     EXPECT_NE(std::string::npos, dockXml.find("<method name=\"setMinimizedArea\">")) << dockXml;
     EXPECT_NE(std::string::npos, dockXml.find("<method name=\"setStyle\">")) << dockXml;
+    EXPECT_NE(std::string::npos, dockXml.find("<method name=\"setMinimizeEffect\">")) << dockXml;
 
     client.call("org.cutefish.Osd", "/Osd", "org.cutefish.Osd", "brightnessUp");
     EXPECT_EQ(69, values->m_brightness);
@@ -382,6 +383,11 @@ TEST_F(ShellComponentsTest, TheOsdAndTheDockServeTheirNames)
     client.call("org.cutefish.Dock", "/Dock", "org.cutefish.Dock", "setStyle", int32_t(shell::DockSettings::Docked));
     EXPECT_TRUE(test::runUntil([dockService] {
         return dockService->settings().style() == shell::DockSettings::Docked;
+    }));
+    client.call("org.cutefish.Dock", "/Dock", "org.cutefish.Dock", "setMinimizeEffect",
+                int32_t(shell::DockSettings::Genie));
+    EXPECT_TRUE(test::runUntil([dockService] {
+        return dockService->settings().minimizeEffect() == shell::DockSettings::Genie;
     }));
 }
 
@@ -812,7 +818,11 @@ TEST_F(ShellComponentsTest, TheDockMagnifiesUnderThePointerAndKeepsItsRestGeomet
 
     EXPECT_EQ(rest, dock->panelRect());
     EXPECT_EQ(primary, dock->primaryGeometry());
-    EXPECT_EQ(target, dock->minimizeTarget(id));
+    // A minimize aims at its slot as drawn, so it follows the magnification.
+    const base::Rect magnifiedTarget = dock->minimizeTarget(id);
+    EXPECT_GT(magnifiedTarget.width(), target.width());
+    EXPECT_GT(magnifiedTarget.height(), target.height());
+    EXPECT_EQ(magnifiedTarget.bottom(), target.bottom());
     EXPECT_EQ(base::Rect(0, kMenuBar, 1440, 960 - kMenuBar - 92), manager.workAreaFor(nullptr));
 
     EXPECT_TRUE(takesInput(dock, {int(centre.x()) - bounds.x(), above}));
@@ -1676,6 +1686,92 @@ TEST_F(ShellComponentsTest, AClosedMinimizedWindowFadesOutAsItsThumbnail)
         return !dock->minimizedIcon(id);
     }));
     EXPECT_TRUE(faded);
+}
+
+TEST_F(ShellComponentsTest, ARestoredWindowsSlotClosesBehindItAndItsTargetShrinksWithIt)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    shell::TaskWindow window;
+    window.appId = "terminal";
+    window.title = "One";
+    window.geometry = base::Rect(100, 100, 400, 200);
+    window.minimized = true;
+    const uint64_t id = windows->add(window);
+    windows->m_snapshots[id] = ui::Bitmap(base::Size(40, 20), ui::Bitmap::Format::Argb32Premultiplied);
+    windows->minimizeLanded(id);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return !dock->minimizedPresentation()->isRunning() && !dock->applicationPresentation()->isRunning();
+    }));
+    const base::Rect rest = dock->minimizeTarget(id);
+    ASSERT_FALSE(rest.isEmpty());
+
+    const auto started = std::chrono::steady_clock::now();
+    windows->change(id, [](shell::TaskWindow &w) { w.minimized = false; }, shell::kStateChange);
+    bool shrank = false;
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        const base::Rect target = dock->minimizeTarget(id);
+        if (dock->minimizedIcon(id) && !target.isEmpty()) {
+            // Barely shrunk while the window is just starting to come out.
+            if (elapsed < std::chrono::milliseconds(200))
+                EXPECT_GE(target.width(), rest.width() * 0.6) << std::chrono::duration<double, std::milli>(elapsed).count();
+            shrank = shrank || target.width() < rest.width();
+            // Narrowing about its middle, its height and edges across the dock unmoved.
+            EXPECT_NEAR(target.x() + target.width() / 2.0, rest.x() + rest.width() / 2.0, 1.5);
+            EXPECT_EQ(target.y(), rest.y());
+            EXPECT_EQ(target.height(), rest.height());
+        }
+        return !dock->minimizedIcon(id);
+    }, std::chrono::seconds(5)));
+    const auto closed = std::chrono::steady_clock::now() - started;
+    EXPECT_TRUE(shrank);
+    // Slower than the usual 260 ms.
+    EXPECT_GE(closed, std::chrono::milliseconds(500));
+}
+
+TEST_F(ShellComponentsTest, ARestoreComesOutOfItsSlotAsTheMagnificationDrawsIt)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\nMagnifiedIconSize=96\n");
+    shell::TaskWindow window;
+    window.appId = "terminal";
+    window.title = "One";
+    window.geometry = base::Rect(100, 100, 400, 200);
+    window.minimized = true;
+    const uint64_t id = windows->add(window);
+    windows->m_snapshots[id] = ui::Bitmap(base::Size(40, 20), ui::Bitmap::Format::Argb32Premultiplied);
+    windows->minimizeLanded(id);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return !dock->minimizedPresentation()->isRunning() && !dock->applicationPresentation()->isRunning();
+    }));
+    const base::Rect resting = dock->minimizeTarget(id);
+    shell::DockIcon *thumbnail = dock->minimizedIcon(id);
+    ASSERT_NE(nullptr, thumbnail);
+    const base::PointF centre = centreOf(dock, thumbnail);
+    move(1, centre.x(), centre.y());
+    settleMagnification(dock);
+    const base::Rect magnified = dock->minimizeTarget(id);
+    ASSERT_GT(magnified.width(), resting.width());
+
+    windows->change(id, [](shell::TaskWindow &w) { w.minimized = false; }, shell::kStateChange);
+    frame();
+    // The leaving slot is not laid out again, but its target is still the
+    // magnified slot.
+    EXPECT_GT(dock->minimizeTarget(id).width(), resting.width());
+
+    // The pointer leaves while the slot closes: the slot is no longer
+    // magnified, and the restore follows that, at the slot's size as it closes.
+    move(2, centre.x(), 100);
+    settleMagnification(dock);
+    double open = -1;
+    for (const auto &entry : dock->minimizedPresentation()->entries()) {
+        if (entry.key == std::to_string(id))
+            open = dock->minimizedPresentation()->appearance(entry);
+    }
+    ASSERT_GT(open, 0) << "the slot closed before the magnification settled";
+    EXPECT_LE(dock->minimizeTarget(id).width(), thumbnail->restIconRect().width * open + 2);
 }
 
 TEST_F(ShellComponentsTest, AMinimizingWindowAimsAtWhereItsThumbnailComesToRest)

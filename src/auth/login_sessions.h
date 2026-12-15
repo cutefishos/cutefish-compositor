@@ -45,6 +45,8 @@ void setLoginBackgroundDirectoryForTesting(std::string directory);
 std::optional<std::map<std::string, std::string>> loginLanguageEnvironment(const std::string &user);
 // The current process's locale variables, for restoring the system default.
 std::map<std::string, std::string> currentLanguageEnvironment();
+// The user's saved XKB layout from cutefish-dm, or unset when none is stored.
+std::optional<std::string> loginKeyboardLayout(const std::string &user);
 
 // Splits a command line on white space, with double quotes around an
 // argument holding spaces and three in a row standing for one.
