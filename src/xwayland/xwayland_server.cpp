@@ -374,9 +374,14 @@ bool XwaylandServer::spawn(const std::vector<std::string>& arguments,
     // Built before the fork: the child may only make async-signal-safe calls.
     std::vector<std::string> environment;
     for (const std::string& variable : childEnvironment()) {
-        if (!variable.starts_with("WAYLAND_SOCKET="))
+        if (!variable.starts_with("WAYLAND_SOCKET=") && !variable.starts_with("XCURSOR_THEME=")
+            && !variable.starts_with("XCURSOR_SIZE="))
             environment.push_back(variable);
     }
+    std::string theme = m_cursorTheme;
+    const int cursorSize = x11CursorSize(m_cursorSize, m_scale, theme);
+    environment.push_back("XCURSOR_THEME=" + theme);
+    environment.push_back("XCURSOR_SIZE=" + std::to_string(cursorSize));
     environment.push_back("WAYLAND_SOCKET=" + std::to_string(waylandSocket));
     std::vector<char*> argv {const_cast<char*>(program.c_str())};
     for (const std::string& argument : arguments)
