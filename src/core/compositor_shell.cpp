@@ -746,6 +746,8 @@ void CompositorShell::initShell()
         return shortcutText(key, modifiers, activeWindow);
     };
     m_shell = std::make_unique<shell::Shell>(environment);
+    if (m_switcherView)
+        m_switcherView->setApplications(&m_shell->tasks().applicationSource());
 
     // First, so the components that share its decode go before it.
     auto *wallpaper = m_shell->addComponent(std::make_unique<shell::Wallpaper>(m_shell.get()));

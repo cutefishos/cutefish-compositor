@@ -43,6 +43,10 @@ namespace cutefish::scene {
 class Node;
 }
 
+namespace cutefish::shell {
+class Applications;
+}
+
 namespace cutefish::wm {
 class WindowManager;
 }
@@ -74,6 +78,10 @@ public:
     void preload();
     // preload() once `delay` has passed; the view going first cancels it.
     void preloadAfter(std::chrono::milliseconds delay);
+
+    // The task manager's application source, for resolving windows whose
+    // app id names no desktop entry (bundles, custom app ids).
+    void setApplications(shell::Applications *applications) { m_resolverApplications = applications; }
 
     static constexpr int kWarmDelayMs = 200;
 
@@ -109,6 +117,7 @@ private:
     wm::WindowManager *m_manager;
     const decoration::Theme *m_theme;
     ApplicationInfoCache m_applications;
+    shell::Applications *m_resolverApplications = nullptr;
     std::string m_iconTheme;
     std::deque<uint64_t> m_warmQueue;
     base::Timer m_warmTimer;
