@@ -3,9 +3,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash
 #
-# Clones this fork, bootstraps a local sysroot of build dependencies (the
-# system is not modified for building), builds Release and installs to /usr
-# with sudo. Re-running updates the checkout in place. The
+# Clones this fork, builds Release (using the system build dependencies
+# when they are complete, otherwise a local sysroot; the system is not
+# modified for building) and installs to /usr with sudo. Re-running
+# updates the checkout in place. The
 # cutefish-compositor apt package is then held so upgrades do not overwrite
 # the fork build (undo with: sudo apt-mark unhold cutefish-compositor).
 #
@@ -49,7 +50,18 @@ else
     git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$SRC"
 fi
 
-# --- 2. Sysroot of build dependencies -------------------------------------------
+# --- 2. Build dependencies: system packages if complete, else sysroot ----------
+USE_SYSROOT=1
+if command -v cmake >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 \
+        && command -v wayland-scanner >/dev/null 2>&1 && command -v msgfmt >/dev/null 2>&1 \
+        && pkg-config --exists wayland-server libdrm gbm egl glesv2 libseat libinput libudev \
+            xkbcommon harfbuzz freetype2 fontconfig icu-uc icu-i18n wayland-protocols \
+            xcb xcb-composite xcb-xfixes xcb-shape xcb-sync xcb-render 2>/dev/null; then
+    USE_SYSROOT=0
+    step "Using system build dependencies"
+fi
+
+if [ "$USE_SYSROOT" = "1" ]; then
 if [ ! -x "$SYSROOT/usr/bin/cmake" ]; then
     step "Bootstrapping build dependencies into $SYSROOT (first run only)"
     mkdir -p "$DEBDIR" "$SYSROOT"
@@ -110,29 +122,40 @@ if [ ! -f "$CLIENTS_CMAKE/CutefishClientsConfig.cmake" ] \
         "$CLIENTS_CMAKE"/*.cmake
 fi
 
+fi
+
 # --- 3. Configure + build ---------------------------------------------------------
-export PATH="$SYSROOT/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu"
-export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
-export PKG_CONFIG_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
-CMAKE_BIN="$SYSROOT/usr/bin/cmake"
-[ -x "$CMAKE_BIN" ] || CMAKE_BIN=cmake
+CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr)
+PAM_INCLUDE=()
+PAM_LIBDIR=()
+if [ "$USE_SYSROOT" = "1" ]; then
+    export PATH="$SYSROOT/usr/bin:$PATH"
+    export LD_LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu"
+    export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
+    export PKG_CONFIG_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+    CMAKE_BIN="$SYSROOT/usr/bin/cmake"
+    [ -x "$CMAKE_BIN" ] || CMAKE_BIN=cmake
+    CMAKE_ARGS+=(-DCutefishClients_DIR="$CLIENTS_CMAKE")
+    PAM_INCLUDE=(-I"$SYSROOT/usr/include")
+    PAM_LIBDIR=(-L"$SYSROOT/usr/lib/x86_64-linux-gnu")
+else
+    CMAKE_BIN=cmake
+fi
 
 step "Configuring (Release, prefix /usr)"
-"$CMAKE_BIN" -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr -DCutefishClients_DIR="$CLIENTS_CMAKE"
+"$CMAKE_BIN" -S "$SRC" -B "$BUILD" "${CMAKE_ARGS[@]}"
 
 step "Building"
 "$CMAKE_BIN" --build "$BUILD" -j"$(nproc)" --target \
     cutefish-compositor cutefish-displayctl cutefish-screenshot \
     cutefish-compositor-translations
 
-# The CMake target expects system PAM headers; build it against the sysroot's.
+# The CMake target expects system PAM headers; with a sysroot, use its PAM.
 step "Building cutefish-auth-helper"
-g++ -O3 -DNDEBUG -std=c++20 -I"$SYSROOT/usr/include" \
+g++ -O3 -DNDEBUG -std=c++20 "${PAM_INCLUDE[@]}" \
     "$SRC/src/auth/auth_helper.cpp" -o "$BUILD/cutefish-auth-helper" \
-    -L"$SYSROOT/usr/lib/x86_64-linux-gnu" -lpam
+    "${PAM_LIBDIR[@]}" -lpam
 
 if [ "$SKIP_INSTALL" = "1" ]; then
     step "Build only: skipping install (binary in $BUILD)"
@@ -144,8 +167,12 @@ step "Installing to /usr (sudo password may be asked)"
 # A running compositor cannot be overwritten in place; rename over it.
 sudo install -m 0755 "$BUILD/cutefish-compositor" /usr/bin/cutefish-compositor.new
 sudo mv /usr/bin/cutefish-compositor.new /usr/bin/cutefish-compositor
-sudo env LD_LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu" \
-    "$CMAKE_BIN" --install "$BUILD"
+if [ "$USE_SYSROOT" = "1" ]; then
+    sudo env LD_LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu" \
+        "$CMAKE_BIN" --install "$BUILD"
+else
+    sudo "$CMAKE_BIN" --install "$BUILD"
+fi
 sudo apt-mark hold cutefish-compositor >/dev/null 2>&1 || true
 
 step "Installed. Log out and back in for the new compositor to start."
