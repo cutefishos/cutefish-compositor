@@ -20,8 +20,6 @@
 #include "render/renderer.h"
 #include "scene/node.h"
 #include "scene/window_visual_node.h"
-#include "shell/common/applications.h"
-#include "shell/common/process_info.h"
 #include "toolkit/compositor_colors.h"
 #include "toolkit/toolkit_host.h"
 #include "ui/embedded_window.h"
@@ -250,9 +248,10 @@ private:
 };
 
 SwitcherView::SwitcherView(scene::Node *container, wm::WindowManager *manager,
-                           const decoration::Theme *theme)
+                           const decoration::Theme *theme, BundleLookup bundleLookup)
     : m_manager(manager)
     , m_theme(theme)
+    , m_bundleLookup(std::move(bundleLookup))
     , m_warmTimer(core::mainLoop())
     , m_preloadTimer(core::mainLoop())
 {
@@ -358,30 +357,20 @@ void SwitcherView::warmNext()
 
 ApplicationInfo SwitcherView::applicationInfo(const wm::Window *window)
 {
-    ApplicationInfo info =
-            m_applications.lookup(window->applicationId(), window->title(), window->processId());
+    const auto bundle = m_bundleLookup ? m_bundleLookup(window->id()) : std::nullopt;
+    ApplicationInfo info = bundle ? *bundle
+                                  : m_applications.lookup(window->applicationId(), window->title(),
+                                                          window->processId());
+    if (info.icon.empty())
+        info.icon = kFallbackIcon;
     if (info.icon == kFallbackIcon && !window->iconFile().empty())
         info.icon = window->iconFile();
-    else {
-        if (info.icon == kFallbackIcon && m_resolverApplications) {
-            // No desktop entry by app id or program (a bundle, say): the
-            // task manager's registry resolves the window like the Dock.
-            const shell::ProcessCommand command = shell::processCommand(window->processId());
-            if (const auto entry = m_resolverApplications->resolveWindow(
-                        window->applicationId(), window->applicationId(), command.program, command.name)) {
-                if (!entry->name.empty())
-                    info.name = entry->name;
-                if (!entry->icon.empty())
-                    info.icon = entry->icon;
-            }
-        }
-        if (!info.icon.starts_with('/')) {
-            // Bare names can miss in IconImage's lookup where themeIconPath
-            // finds the file (e.g. scalable-only icons); the path always loads.
-            if (const std::string path = ui::themeIconPath(info.icon, int(kCellSize * kIconRatio));
-                !path.empty())
-                info.icon = path;
-        }
+    else if (!info.icon.starts_with('/') && info.icon != kFallbackIcon) {
+        // Bare names can miss in IconImage's lookup where themeIconPath
+        // finds the file (e.g. scalable-only icons); the path always loads.
+        if (const std::string path = ui::themeIconPath(info.icon, int(kCellSize * kIconRatio));
+            !path.empty())
+            info.icon = path;
     }
     return info;
 }
