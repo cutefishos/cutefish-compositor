@@ -33,10 +33,11 @@ installed with a single command:
 curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash
 ```
 
-The script clones this fork, builds Release (using the system build
-dependencies when they are present, otherwise a local sysroot — nothing
-is installed system-wide for building) and installs to `/usr` with sudo,
-then holds the
+The script downloads the published prebuilt release when available
+(falling back to cloning and building from source, using the system
+build dependencies when they are present or a local sysroot otherwise —
+nothing is installed system-wide for building) and installs to `/usr`
+with sudo, then holds the
 `cutefish-compositor` apt package so upgrades do not overwrite the fork
 build. Re-running it updates in place. To uninstall later (removing the
 apt hold, reinstalling the distro package and deleting the work
