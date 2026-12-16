@@ -311,6 +311,16 @@ TEST_F(DesksTest, TheApplicationSwitcherListsWindowsOfEveryDesk)
     EXPECT_TRUE(canIncludeWindowInMruList(first));
 }
 
+TEST_F(DesksTest, AWindowWithAModalDialogStillAppearsInTheSwitcher)
+{
+    Window *parent = makeWindow("parent");
+    Window *dialog = manager.createWindow(makeSurface({100, 100}),
+                                          {.requestedSize = {100, 100}, .transientParent = parent, .modal = true});
+    manager.activation()->activate(dialog);
+    EXPECT_EQ(dialog, active());
+    EXPECT_EQ((std::vector<Window *> {parent}), manager.mruWindowTracker()->buildWindowListForCycling());
+}
+
 TEST_F(DesksTest, NextActivationStaysOnTheActiveDesk)
 {
     addDesks(1);
