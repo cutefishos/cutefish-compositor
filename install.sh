@@ -11,7 +11,9 @@
 # the fork build (undo with: sudo apt-mark unhold cutefish-compositor).
 #
 # Overrides: CUTEFISH_FORK_HOME (work directory), CUTEFISH_FORK_REPO,
-# CUTEFISH_FORK_BRANCH.  --build-only stops before installing.
+# CUTEFISH_FORK_BRANCH, CUTEFISH_FORK_TAG (prebuilt release tag),
+# CUTEFISH_FORK_NO_PREBUILD=1 (always build from source).
+# --build-only stops before installing.
 # Uninstalling is uninstall.sh's job.
 set -euo pipefail
 
@@ -39,6 +41,36 @@ case "${1:-}" in
 esac
 
 step() { printf '\n==> %s\n' "$*"; }
+
+# --- Prebuilt fast path ---------------------------------------------------------
+# Downloads the published release tree instead of compiling. Any failure
+# falls through to the source build below.
+PREBUILT_TAG="${CUTEFISH_FORK_TAG:-fork-2026.12.16}"
+PREBUILT_ASSET="cutefish-compositor-$PREBUILT_TAG-linux-x86_64.tar.gz"
+if [ "$SKIP_INSTALL" = "0" ] && [ "$(uname -m)" = "x86_64" ] \
+        && [ "${CUTEFISH_FORK_NO_PREBUILD:-0}" != "1" ]; then
+    step "Trying prebuilt release $PREBUILT_TAG"
+    PREBUILT_DIR="$WORKDIR/prebuilt-$PREBUILT_TAG"
+    mkdir -p "$PREBUILT_DIR/root"
+    if curl -fsSL --retry 3 -o "$PREBUILT_DIR/$PREBUILT_ASSET" \
+            "https://github.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/releases/download/$PREBUILT_TAG/$PREBUILT_ASSET" 2>/dev/null \
+            && tar -xzf "$PREBUILT_DIR/$PREBUILT_ASSET" -C "$PREBUILT_DIR/root" \
+            && [ -x "$PREBUILT_DIR/root/usr/bin/cutefish-compositor" ]; then
+        step "Installing prebuilt package (sudo password may be asked)"
+        # A running compositor cannot be overwritten in place; rename over
+        # it, then lay down the rest of the tree around it.
+        sudo install -m 0755 "$PREBUILT_DIR/root/usr/bin/cutefish-compositor" \
+            /usr/bin/cutefish-compositor.new
+        sudo mv /usr/bin/cutefish-compositor.new /usr/bin/cutefish-compositor
+        sudo tar --no-same-owner --exclude='./usr/bin/cutefish-compositor' \
+            --exclude='usr/bin/cutefish-compositor' \
+            -xzf "$PREBUILT_DIR/$PREBUILT_ASSET" -C /
+        sudo apt-mark hold cutefish-compositor >/dev/null 2>&1 || true
+        step "Installed prebuilt $PREBUILT_TAG. Log out and back in for the new compositor to start."
+        exit 0
+    fi
+    step "Prebuilt unavailable; falling back to building from source"
+fi
 
 # --- 1. Source ------------------------------------------------------------------
 step "Fetching fork source ($REPO_URL @ $BRANCH)"
