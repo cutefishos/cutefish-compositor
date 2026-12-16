@@ -1788,6 +1788,36 @@ TEST_F(WmTest, ASnappedWindowKeepsItsStateWhileItsSharedEdgeIsResized)
     EXPECT_EQ(base::Rect(0, 0, 650, 800), window->bounds());
 }
 
+TEST_F(WmTest, TwoSnappedWindowsResizeTogetherAtTheirSharedEdge)
+{
+    Window *left = makeWindow(base::Rect(200, 100, 400, 300));
+    Window *right = makeWindow(base::Rect(600, 100, 400, 300));
+    left->snapPrimary();
+    right->snapSecondary();
+    ASSERT_EQ(base::Rect(0, 0, 500, 800), left->bounds());
+    ASSERT_EQ(base::Rect(500, 0, 500, 800), right->bounds());
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(left, ResizeEdge::Right, base::PointF(500, 400)));
+    manager.eventHandler()->onPointerMotion(base::PointF(650, 400));
+    EXPECT_EQ(base::Rect(0, 0, 650, 800), left->bounds());
+    EXPECT_EQ(base::Rect(650, 0, 350, 800), right->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    EXPECT_EQ(WindowStateType::PrimarySnapped, left->stateType());
+    EXPECT_EQ(WindowStateType::SecondarySnapped, right->stateType());
+    EXPECT_EQ(base::Rect(0, 0, 650, 800), left->bounds());
+    EXPECT_EQ(base::Rect(650, 0, 350, 800), right->bounds());
+
+    // From the other side, and cancelled back to the start.
+    ASSERT_TRUE(manager.eventHandler()->beginResize(right, ResizeEdge::Left, base::PointF(650, 400)));
+    manager.eventHandler()->onPointerMotion(base::PointF(400, 400));
+    EXPECT_EQ(base::Rect(0, 0, 400, 800), left->bounds());
+    EXPECT_EQ(base::Rect(400, 0, 600, 800), right->bounds());
+    manager.eventHandler()->onKeyPressed(KEY_ESC);
+    EXPECT_EQ(base::Rect(0, 0, 650, 800), left->bounds());
+    EXPECT_EQ(base::Rect(650, 0, 350, 800), right->bounds());
+}
+
 TEST_F(WmTest, ASnappedWindowResizedOffItsEdgeBecomesNormal)
 {
     Window *window = makeWindow(base::Rect(200, 100, 400, 300));

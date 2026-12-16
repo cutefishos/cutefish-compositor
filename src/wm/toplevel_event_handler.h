@@ -9,6 +9,7 @@
 #ifndef CUTEFISH_WM_TOPLEVEL_EVENT_HANDLER_H_
 #define CUTEFISH_WM_TOPLEVEL_EVENT_HANDLER_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 
@@ -73,6 +74,8 @@ private:
     // Called with the drag already detached from the handler.
     void settleDrag(WindowResizer *resizer, SnapType snapped, const base::Rect &initialRestoreBounds);
     void applyMotion(const base::PointF &location);
+    // The snapped neighbour sharing the dragged vertical edge, if any.
+    Window *resizePartner(Window *window, ResizeEdge edge) const;
     void holdResize();
     void releaseHeldResize();
 
@@ -87,6 +90,10 @@ private:
     // Empty unless the drag started from a tiled state.
     base::Rect m_initialRestoreBounds;
     WindowStateType m_initialStateType = WindowStateType::Normal;
+    // The snapped neighbour sharing the dragged edge, if any: its id and
+    // bounds when the drag began, so both windows resize together.
+    uint64_t m_resizePartnerId = 0;
+    base::Rect m_resizePartnerInitialBounds;
 };
 
 } // namespace cutefish::wm

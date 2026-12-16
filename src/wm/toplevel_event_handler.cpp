@@ -104,6 +104,12 @@ bool ToplevelEventHandler::beginDrag(Window *window, ResizeEdge edge,
                                 << (touchId ? "touch point" : "pointer") << touchId.value_or(-1);
     window->setDraggedInternal(true);
     window->setResizingInternal(edge != ResizeEdge::None);
+    m_resizePartnerId = 0;
+    m_resizePartnerInitialBounds = {};
+    if (Window *partner = resizePartner(window, edge)) {
+        m_resizePartnerId = partner->id();
+        m_resizePartnerInitialBounds = partner->bounds();
+    }
     if (edge == ResizeEdge::None)
         m_snapController->begin(window, pointerPosition);
     CF_DEBUG(cfCompositor) << "drag started:" << toString(edge) << "from"
@@ -192,6 +198,41 @@ void ToplevelEventHandler::releaseHeldResize()
     applyMotion(*location);
 }
 
+Window *ToplevelEventHandler::resizePartner(Window *window, ResizeEdge edge) const
+{
+    const WindowStateType type = window->state()->stateType();
+    const bool primary = type == WindowStateType::PrimarySnapped;
+    if (!primary && type != WindowStateType::SecondarySnapped)
+        return nullptr;
+    if (primary && edge != ResizeEdge::Right)
+        return nullptr;
+    if (!primary && edge != ResizeEdge::Left)
+        return nullptr;
+
+    const base::Rect workArea = m_manager->workAreaFor(window);
+    const base::Rect bounds = window->bounds();
+    if (bounds.y() != workArea.y() || bounds.height() != workArea.height())
+        return nullptr;
+    for (Window *other : m_manager->windows()) {
+        if (other == window || !other->isResizable() || !other->state()->isSnapped())
+            continue;
+        if (other->state()->stateType()
+            != (primary ? WindowStateType::SecondarySnapped : WindowStateType::PrimarySnapped))
+            continue;
+        if (other->bounds().y() != bounds.y() || other->bounds().height() != bounds.height())
+            continue;
+        if (m_manager->workAreaFor(other) != workArea)
+            continue;
+        const bool adjacent = primary ? other->bounds().x() == bounds.right()
+                                        && other->bounds().right() == workArea.right()
+                                      : other->bounds().right() == bounds.x()
+                                        && other->bounds().x() == workArea.x();
+        if (adjacent)
+            return other;
+    }
+    return nullptr;
+}
+
 void ToplevelEventHandler::applyMotion(const base::PointF &location)
 {
     const bool hadMoved = m_resizer->hasMovedOrResized();
@@ -207,6 +248,46 @@ void ToplevelEventHandler::applyMotion(const base::PointF &location)
     // A client-facing callback can end the drag or destroy the window from inside that call.
     if (!m_resizer)
         return;
+
+    // Dragging the shared edge of two side-by-side snapped windows resizes
+    // both: the divider moves, neither side's outer edge does.
+    if (m_resizePartnerId) {
+        if (Window *partner = m_manager->windowById(m_resizePartnerId)) {
+            const bool primary = window->state()->stateType() == WindowStateType::PrimarySnapped;
+            const base::Rect initial = m_resizer->initialBounds();
+            const base::Rect primaryInitial = primary ? initial : m_resizePartnerInitialBounds;
+            const base::Rect secondaryInitial = primary ? m_resizePartnerInitialBounds : initial;
+            Window *primaryWindow = primary ? window : partner;
+            Window *secondaryWindow = primary ? partner : window;
+            int lo = primaryInitial.x() + std::max(1, primaryWindow->minimumOuterSize().width());
+            if (secondaryWindow->maximumOuterSize().width() > 0)
+                lo = std::max(lo, secondaryInitial.right() - secondaryWindow->maximumOuterSize().width());
+            int hi = secondaryInitial.right() - std::max(1, secondaryWindow->minimumOuterSize().width());
+            if (primaryWindow->maximumOuterSize().width() > 0)
+                hi = std::min(hi, primaryInitial.x() + primaryWindow->maximumOuterSize().width());
+            if (lo <= hi) {
+                const int sharedX =
+                        std::clamp(primary ? window->bounds().right() : window->bounds().x(), lo, hi);
+                base::Rect draggedBounds = window->bounds();
+                base::Rect partnerBounds = partner->bounds();
+                if (primary) {
+                    draggedBounds.setWidth(sharedX - draggedBounds.x());
+                    partnerBounds.setX(sharedX);
+                    partnerBounds.setWidth(secondaryInitial.right() - sharedX);
+                } else {
+                    draggedBounds.setX(sharedX);
+                    draggedBounds.setWidth(secondaryInitial.right() - sharedX);
+                    partnerBounds.setWidth(sharedX - partnerBounds.x());
+                }
+                window->setBounds(draggedBounds);
+                if (!m_resizer || m_manager->windowById(m_resizePartnerId) != partner)
+                    return;
+                partner->setBounds(partnerBounds);
+                if (auto *animation = animationFor(partner))
+                    animation->setDragTarget(partnerBounds);
+            }
+        }
+    }
 
     if (!hadMoved && m_resizer->hasMovedOrResized() && !m_resizer->restoreBounds().isEmpty()) {
         window->state()->clearRestoreBounds();
@@ -322,6 +403,8 @@ void ToplevelEventHandler::completeDrag(DragResult result)
     std::unique_ptr<WindowResizer> resizer = std::move(m_resizer);
     m_touchId.reset();
     const base::Rect initialRestoreBounds = std::exchange(m_initialRestoreBounds, base::Rect());
+    const uint64_t partnerId = std::exchange(m_resizePartnerId, 0);
+    const base::Rect partnerInitialBounds = std::exchange(m_resizePartnerInitialBounds, base::Rect());
     CF_DEBUG(cfInputTransitions) << "drag capture cleared";
     const SnapType snapped = m_snapController->end();
 
@@ -333,6 +416,10 @@ void ToplevelEventHandler::completeDrag(DragResult result)
                 animation->setDragTarget(window->bounds());
             if (!initialRestoreBounds.isEmpty())
                 window->state()->setRestoreBounds(initialRestoreBounds);
+            if (partnerId && !partnerInitialBounds.isEmpty()) {
+                if (Window *partner = m_manager->windowById(partnerId))
+                    partner->setBounds(partnerInitialBounds);
+            }
         } else {
             resizer->completeDrag();
             settleDrag(resizer.get(), snapped, initialRestoreBounds);
@@ -352,6 +439,10 @@ void ToplevelEventHandler::completeDrag(DragResult result)
 
 void ToplevelEventHandler::onWindowRemoving(Window *window)
 {
+    if (window->id() == m_resizePartnerId) {
+        m_resizePartnerId = 0;
+        m_resizePartnerInitialBounds = {};
+    }
     if (m_resizer && m_resizer->window() == window)
         completeDrag(DragResult::WindowDestroyed);
 }
