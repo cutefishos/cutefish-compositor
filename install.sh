@@ -57,6 +57,13 @@ if [ "$SKIP_INSTALL" = "0" ] && [ "$(uname -m)" = "x86_64" ] \
             && tar -xzf "$PREBUILT_DIR/$PREBUILT_ASSET" -C "$PREBUILT_DIR/root" \
             && [ -x "$PREBUILT_DIR/root/usr/bin/cutefish-compositor" ]; then
         step "Installing prebuilt package (sudo password may be asked)"
+        # Show every privileged command before sudo asks for a password, so
+        # the user sees exactly what is about to run.
+        printf '%s\n' \
+            "+ sudo install -m 0755 \"$PREBUILT_DIR/root/usr/bin/cutefish-compositor\" /usr/bin/cutefish-compositor.new" \
+            "+ sudo mv /usr/bin/cutefish-compositor.new /usr/bin/cutefish-compositor" \
+            "+ sudo tar --no-same-owner --exclude='./usr/bin/cutefish-compositor' --exclude='usr/bin/cutefish-compositor' -xzf \"$PREBUILT_DIR/$PREBUILT_ASSET\" -C /" \
+            "+ sudo apt-mark hold cutefish-compositor"
         # A running compositor cannot be overwritten in place; rename over
         # it, then lay down the rest of the tree around it.
         sudo install -m 0755 "$PREBUILT_DIR/root/usr/bin/cutefish-compositor" \
@@ -196,6 +203,18 @@ fi
 
 # --- 4. Install ---------------------------------------------------------------------
 step "Installing to /usr (sudo password may be asked)"
+# Show every privileged command before sudo asks for a password, so the
+# user sees exactly what is about to run.
+printf '%s\n' \
+    "+ sudo install -m 0755 \"$BUILD/cutefish-compositor\" /usr/bin/cutefish-compositor.new" \
+    "+ sudo mv /usr/bin/cutefish-compositor.new /usr/bin/cutefish-compositor"
+if [ "$USE_SYSROOT" = "1" ]; then
+    printf '+ sudo env LD_LIBRARY_PATH=%s %s --install %s\n' \
+        "$SYSROOT/usr/lib/x86_64-linux-gnu" "$CMAKE_BIN" "$BUILD"
+else
+    printf '+ sudo %s --install %s\n' "$CMAKE_BIN" "$BUILD"
+fi
+printf '%s\n' "+ sudo apt-mark hold cutefish-compositor"
 # A running compositor cannot be overwritten in place; rename over it.
 sudo install -m 0755 "$BUILD/cutefish-compositor" /usr/bin/cutefish-compositor.new
 sudo mv /usr/bin/cutefish-compositor.new /usr/bin/cutefish-compositor
