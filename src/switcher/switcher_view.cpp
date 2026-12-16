@@ -247,9 +247,10 @@ private:
 };
 
 SwitcherView::SwitcherView(scene::Node *container, wm::WindowManager *manager,
-                           const decoration::Theme *theme)
+                           const decoration::Theme *theme, BundleLookup bundleLookup)
     : m_manager(manager)
     , m_theme(theme)
+    , m_bundleLookup(std::move(bundleLookup))
     , m_warmTimer(core::mainLoop())
     , m_preloadTimer(core::mainLoop())
 {
@@ -355,7 +356,10 @@ void SwitcherView::warmNext()
 
 ApplicationInfo SwitcherView::applicationInfo(const wm::Window *window)
 {
-    ApplicationInfo info = m_applications.lookup(window->applicationId(), window->title());
+    const auto bundle = m_bundleLookup ? m_bundleLookup(window->id()) : std::nullopt;
+    ApplicationInfo info = bundle ? *bundle : m_applications.lookup(window->applicationId(), window->title());
+    if (info.icon.empty())
+        info.icon = kFallbackIcon;
     if (info.icon == kFallbackIcon && !window->iconFile().empty())
         info.icon = window->iconFile();
     return info;

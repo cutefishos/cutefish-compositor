@@ -448,9 +448,14 @@ void CompositorShell::initAccelerators()
 {
     m_windowCycle = std::make_unique<wm::WindowCycleController>(
             &m_windowManager, m_windowManager.mruWindowTracker());
-    m_switcherView = std::make_unique<switcher::SwitcherView>(m_switcherContainer,
-                                                              &m_windowManager,
-                                                              &m_decorationTheme);
+    auto bundleLookup = [this](uint64_t id) -> std::optional<switcher::ApplicationInfo> {
+        const auto entry = m_shell ? m_shell->tasks().entryForWindow(id) : nullptr;
+        if (!entry || !entry->bundle)
+            return std::nullopt;
+        return switcher::ApplicationInfo {entry->name, entry->icon};
+    };
+    m_switcherView = std::make_unique<switcher::SwitcherView>(
+            m_switcherContainer, &m_windowManager, &m_decorationTheme, bundleLookup);
     m_windowCycle->setView(m_switcherView.get());
     if (!m_options.login) {
         m_switcherView->preloadAfter(std::chrono::milliseconds(kSwitcherPreloadDelayMs));
