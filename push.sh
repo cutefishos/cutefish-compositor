@@ -2,9 +2,9 @@
 # Build a prebuilt release from the current tree, push it, and publish it
 # on GitHub with the tarball install.sh downloads.
 #
-#   ./make-release.sh                     # release the current HEAD
-#   ./make-release.sh "fix(wm): bir şey"  # commit pending changes, then release
-#   TAG=fork-2027.01.05 ./make-release.sh # override the tag name
+#   ./push.sh                             # commit pending changes, then release
+#   ./push.sh "fix(wm): bir şey"          # ... with this commit message
+#   TAG=fork-2027.01.05 ./push.sh         # override the tag name
 #
 # Overrides: CUTEFISH_FORK_HOME (sysroot/staging home, as in install.sh),
 # BUILD_DIR (default /tmp/opencode/cfc-build-release).
@@ -41,10 +41,9 @@ gh release view "$TAG" >/dev/null 2>&1 && die "release $TAG already exists"
 
 # --- Commit pending changes --------------------------------------------------
 if [ -n "$(git status --porcelain)" ]; then
-    [ -n "${1:-}" ] || die "working tree is dirty; pass a commit message: ./make-release.sh \"fix: ...\""
     step "Committing pending changes"
     git add -A
-    git commit -m "$1"
+    git commit -m "${1:-chore: local build $(date '+%Y-%m-%d %H:%M')}"
 fi
 
 # --- Point the installer at the new prebuilt ---------------------------------
