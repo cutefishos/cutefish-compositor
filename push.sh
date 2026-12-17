@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a prebuilt release from the current tree, push it, and publish it
-# on GitHub with the tarball install.sh downloads.
+# on GitHub with the tarball install.sh downloads. The release's changes
+# are recorded on top of CHANGES.md and quoted in the release notes.
 #
 #   ./push.sh                             # commit pending changes, then release
 #   ./push.sh "fix(wm): bir şey"          # ... with this commit message
@@ -50,12 +51,35 @@ if [ -n "$(git status --porcelain)" ]; then
     git commit -m "${1:-chore: local build $(date '+%Y-%m-%d %H:%M')}"
 fi
 
+# --- Record this release's changes in CHANGES.md -----------------------------
+step "Recording changes in CHANGES.md"
+CHANGELOG_SECTION=$(mktemp)
+{
+    printf '## %s — %s\n\n' "$TAG" "$(date +%Y-%m-%d)"
+    if [ -n "$PREV_TAG" ]; then range="$PREV_TAG..HEAD"; else range="HEAD"; fi
+    changes=$(git log --reverse --no-merges --format='- %s (%h)' "$range" \
+        | grep -vE '^- (chore\(installer\): point prebuilt|docs: changelog|chore\(release\):)' || true)
+    if [ -n "$changes" ]; then
+        printf '%s\n' "$changes"
+    else
+        printf -- '- No changes since the previous release.\n'
+    fi
+    printf '\n'
+} > "$CHANGELOG_SECTION"
+if [ -f CHANGES.md ]; then
+    { head -n 1 CHANGES.md; printf '\n'; cat "$CHANGELOG_SECTION"; tail -n +2 CHANGES.md; } > CHANGES.md.tmp
+else
+    { printf '# Changelog\n\n'; cat "$CHANGELOG_SECTION"; } > CHANGES.md.tmp
+fi
+mv CHANGES.md.tmp CHANGES.md
+rm -f "$CHANGELOG_SECTION"
+
 # --- Point the installer at the new prebuilt ---------------------------------
 step "Bumping install.sh prebuilt tag to $TAG"
 sed -i "s|PREBUILT_TAG=\"\${CUTEFISH_FORK_TAG:-[^}]*}\"|PREBUILT_TAG=\"\${CUTEFISH_FORK_TAG:-$TAG}\"|" install.sh
-if ! git diff --quiet -- install.sh; then
-    git add install.sh
-    git commit -m "chore(installer): point prebuilt fast path at $TAG"
+if ! git diff --quiet -- install.sh CHANGES.md; then
+    git add install.sh CHANGES.md
+    git commit -m "chore(release): changelog and prebuilt bump for $TAG"
 fi
 
 step "Pushing main"
@@ -99,9 +123,10 @@ NOTES=$(mktemp)
 {
     printf 'Prebuilt x86_64 build of this fork (main at %s), built on Debian trixie (glibc 2.41).\n' \
         "$(git rev-parse --short HEAD)"
-    if [ -n "$PREV_TAG" ]; then
-        printf '\nChanges since %s:\n' "$PREV_TAG"
-        git log --oneline "$PREV_TAG..HEAD" --no-merges | sed 's/^/- /'
+    section=$(awk -v tag="## $TAG" '$0 ~ "^" tag " " { flag = 1; next } /^## / { flag = 0 } flag' CHANGES.md)
+    if [ -n "$(printf '%s' "$section" | tr -d '[:space:]')" ]; then
+        printf '\nChanges in this release:\n'
+        printf '%s\n' "$section"
     fi
     printf '\nInstall with the one-liner (downloads this asset, falls back to building from source):\n\n'
     printf 'curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash\n\n'
