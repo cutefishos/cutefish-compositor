@@ -21,6 +21,10 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 command -v gh >/dev/null || die "gh not found"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in"
+# With several remotes (origin is this fork, upstream is cutefishos) gh
+# cannot pick a default repository, so name it explicitly everywhere.
+REPO=$(git remote get-url origin | sed -E 's#.*github\.com[:/]##; s#\.git$##')
+[ -n "$REPO" ] || die "cannot parse the origin remote"
 [ -d "$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig" ] \
     || die "no sysroot at $SYSROOT (see install.sh bootstrap)"
 
@@ -32,12 +36,12 @@ TAG="${TAG:-fork-$(date +%Y.%m.%d)}"
 for suffix in "" b c d e f; do
     candidate="$TAG$suffix"
     git rev-parse -q --verify "refs/tags/$candidate" >/dev/null && continue
-    gh release view "$candidate" >/dev/null 2>&1 && continue
+    gh release view "$candidate" --repo "$REPO" >/dev/null 2>&1 && continue
     TAG="$candidate"
     break
 done
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG already exists"
-gh release view "$TAG" >/dev/null 2>&1 && die "release $TAG already exists"
+gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 && die "release $TAG already exists"
 
 # --- Commit pending changes --------------------------------------------------
 if [ -n "$(git status --porcelain)" ]; then
@@ -105,10 +109,10 @@ NOTES=$(mktemp)
 } > "$NOTES"
 
 step "Publishing release $TAG"
-gh release create "$TAG" "$ASSET" \
+gh release create "$TAG" "$ASSET" --repo "$REPO" \
     --title "Fork prebuilt $(printf '%s' "${TAG#fork-}" | tr '.' '-')" \
     --notes-file "$NOTES"
 rm -f "$NOTES"
 git fetch origin tag "$TAG" >/dev/null 2>&1 || true
 
-printf '\nReleased: https://github.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/releases/tag/%s\n' "$TAG"
+printf '\nReleased: https://github.com/%s/releases/tag/%s\n' "$REPO" "$TAG"
