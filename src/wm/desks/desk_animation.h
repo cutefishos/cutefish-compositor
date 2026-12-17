@@ -9,6 +9,7 @@
 #ifndef CUTEFISH_WM_DESKS_DESK_ANIMATION_H_
 #define CUTEFISH_WM_DESKS_DESK_ANIMATION_H_
 
+#include <map>
 #include <optional>
 #include <set>
 
@@ -16,6 +17,11 @@
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 #include "wm/desks/desks_controller.h"
+
+namespace cutefish::scene {
+class Node;
+class WallpaperNode;
+} // namespace cutefish::scene
 
 namespace cutefish::wm {
 
@@ -67,6 +73,14 @@ protected:
     scene::DeskSwitchNode *m_node = nullptr;
     std::optional<base::Subscription> m_liveSubscription;
     std::set<int> m_liveDesks;
+    // The desk the strip started on: the original wallpaper layer and the
+    // desktop-icon window slide out with it, clones slide in for the rest.
+    int m_liveOriginDesk = -1;
+    struct LiveWallpaper {
+        base::Rect geometry;
+        std::map<int, scene::Node *> clones;
+    };
+    std::map<scene::WallpaperNode *, LiveWallpaper> m_liveWallpapers;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;

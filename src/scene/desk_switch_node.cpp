@@ -121,10 +121,11 @@ void DeskSwitchNode::startLive(Type type, int desks, int startingDesk, int endin
     m_endingDesk = endingDesk;
     m_width = std::max(1, width);
     m_live = true;
+    // Like start(): only the starting desk is on the strip until the ending
+    // desk joins through takeEndingScreenshot(), whose shift keeps the
+    // strip position on the starting desk. Inserting it here would leave
+    // the position on the wrong slot when it sorts before the starting desk.
     m_strip = {startingDesk};
-    if (endingDesk != startingDesk)
-        m_strip.insert(endingDesk);
-    m_animationStart = m_now();
     notifyChanged();
 }
 

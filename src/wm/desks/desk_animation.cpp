@@ -16,6 +16,8 @@
 #include "base/event_loop.h"
 #include "compositor/compositor.h"
 #include "core/main_loop.h"
+#include "scene/node.h"
+#include "scene/wallpaper_node.h"
 #include "wm/desks/desk.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -47,6 +49,9 @@ void DeskAnimationBase::beginLiveStrip()
 {
     if (!m_node || !m_node->isLive() || m_liveSubscription)
         return;
+    m_liveOriginDesk = m_node->startingDesk();
+    if (m_liveOriginDesk < 0 || !m_node->stripDesks().count(m_liveOriginDesk))
+        m_liveOriginDesk = m_node->stripDesks().empty() ? -1 : *m_node->stripDesks().begin();
     if (compositor::Compositor *compositor = m_controller->windowManager()->compositor()) {
         m_liveSubscription = compositor->frameStarted.connect([this](double frameTime) {
             if (m_node && m_node->isLive())
@@ -62,9 +67,23 @@ void DeskAnimationBase::applyLiveStrip(double position)
         return;
     m_liveDesks = m_node->stripDesks();
     WindowManager *manager = m_controller->windowManager();
+    const auto offsetFor = [&](Window *window, int slot) {
+        const int width = manager->outputBoundsFor(window).width();
+        const double distance = m_node->slotDistance(width > 0 ? width : 1);
+        return int(std::lround((slot - position) * distance));
+    };
     for (Window *window : std::vector<Window *>(manager->windows())) {
         if (!manager->hasWindow(window))
             continue;
+        if (window->role() == WindowRole::Desktop) {
+            // The desktop icons slide out with the desk the strip started on.
+            if (m_liveOriginDesk < 0)
+                continue;
+            const int offset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
+            if (window->presentationOffset() != base::Point(offset, 0))
+                window->setPresentationOffset(base::Point(offset, 0));
+            continue;
+        }
         Desk *desk = m_controller->deskOf(window);
         if (!desk || !m_liveDesks.count(m_controller->deskIndex(desk)))
             continue;
@@ -77,6 +96,41 @@ void DeskAnimationBase::applyLiveStrip(double position)
         if (window->presentationOffset() != base::Point(offset, 0))
             window->setPresentationOffset(base::Point(offset, 0));
     }
+
+    // The wallpaper slides with its desk too: the original layer follows
+    // the starting desk, and a copy of the same picture slides in for every
+    // other desk on the strip. The gap between the layers is the line
+    // between the desks.
+    for (scene::WallpaperNode *node : manager->wallpaperNodes()) {
+        if (!node || !node->parent())
+            continue;
+        LiveWallpaper &live = m_liveWallpapers[node];
+        if (live.geometry.isEmpty())
+            live.geometry = node->geometry();
+        const double distance =
+                m_node->slotDistance(live.geometry.width() > 0 ? live.geometry.width() : 1);
+        for (int desk : m_liveDesks) {
+            scene::Node *target = node;
+            if (desk != m_liveOriginDesk) {
+                auto [it, inserted] = live.clones.try_emplace(desk, nullptr);
+                if (inserted) {
+                    auto clone = std::make_unique<scene::WallpaperNode>();
+                    clone->setPicture(node->picture());
+                    clone->setColor(node->color());
+                    clone->setGradient(node->gradient());
+                    scene::Node *container = node->parent();
+                    it->second = static_cast<scene::Node *>(container->addChild(std::move(clone)));
+                    container->lower(it->second);
+                }
+                target = it->second;
+            }
+            const int offset =
+                    int(std::lround((m_node->slotOfDesk(desk) - position) * distance));
+            const base::Rect geometry = live.geometry.translated(base::Point(offset, 0));
+            if (target->geometry() != geometry)
+                target->setGeometry(geometry);
+        }
+    }
 }
 
 void DeskAnimationBase::clearLiveStrip()
@@ -84,10 +138,24 @@ void DeskAnimationBase::clearLiveStrip()
     m_liveSubscription.reset();
     if (m_liveDesks.empty())
         return;
+    for (auto &[node, live] : m_liveWallpapers) {
+        for (const auto &[desk, clone] : live.clones) {
+            if (clone && clone->parent())
+                clone->parent()->removeChild(clone);
+        }
+        node->setGeometry(live.geometry);
+    }
+    m_liveWallpapers.clear();
+
     WindowManager *manager = m_controller->windowManager();
     for (Window *window : std::vector<Window *>(manager->windows())) {
         if (!manager->hasWindow(window))
             continue;
+        if (window->role() == WindowRole::Desktop) {
+            if (window->presentationOffset() != base::Point())
+                window->setPresentationOffset(base::Point());
+            continue;
+        }
         Desk *desk = m_controller->deskOf(window);
         if (!desk || !m_liveDesks.count(m_controller->deskIndex(desk)))
             continue;
@@ -96,6 +164,7 @@ void DeskAnimationBase::clearLiveStrip()
         window->setDeskHidden(desk && !desk->isActive());
     }
     m_liveDesks.clear();
+    m_liveOriginDesk = -1;
 }
 
 void DeskAnimationBase::releaseNode()

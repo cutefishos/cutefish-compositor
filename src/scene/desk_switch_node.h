@@ -67,6 +67,7 @@ public:
     void startLive(Type type, int desks, int startingDesk, int endingDesk, int width);
     bool isLive() const { return m_live; }
     std::set<int> stripDesks() const { return m_strip; }
+    int startingDesk() const { return m_startingDesk; }
     int slotOfDesk(int desk) const { return slotOf(desk); }
     double currentPosition() const { return position(m_now()); }
     double stripPosition(double now) const { return position(now); }

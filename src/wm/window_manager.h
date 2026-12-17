@@ -48,6 +48,7 @@ class DisplayManager;
 
 namespace cutefish::scene {
 class Node;
+class WallpaperNode;
 }
 
 namespace cutefish::wm {
@@ -254,6 +255,14 @@ public:
 
     void setDeskOverlays(std::vector<scene::Node *> overlays);
 
+    // The shell's per-output wallpaper layers, which a live desk switch
+    // slides with their desks. Not owned by the window manager.
+    void setWallpaperNodes(std::vector<scene::WallpaperNode *> nodes)
+    {
+        m_wallpaperNodes = std::move(nodes);
+    }
+    const std::vector<scene::WallpaperNode *> &wallpaperNodes() const { return m_wallpaperNodes; }
+
     void setDockTransitionsAbovePanels(bool above);
     scene::MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
     void setMinimizeEffect(scene::MinimizeEffect effect) { m_minimizeEffect = effect; }
@@ -404,6 +413,7 @@ private:
     std::unique_ptr<ShowDesktopController> m_showDesktop;
     std::unique_ptr<StatusItems> m_statusItems;
     std::vector<scene::Node *> m_deskOverlays;
+    std::vector<scene::WallpaperNode *> m_wallpaperNodes;
     bool m_dockTransitionsAbovePanels = true;
     scene::MinimizeEffect m_minimizeEffect = scene::MinimizeEffect::Scale;
     // Windows lifted over the dock whose pointer targeting restackScene() blocked.

@@ -23,6 +23,7 @@
 #include "scene/desk_switch_node.h"
 #include "scene/node.h"
 #include "scene/scene.h"
+#include "scene/wallpaper_node.h"
 #include "scene/slide_out_node.h"
 #include "scene/window_animation.h"
 #include "shm_test_util.h"
@@ -1063,6 +1064,80 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesBothDesksRealWindows)
     EXPECT_TRUE(second->isVisible());
     EXPECT_FALSE(first->isVisible());
     EXPECT_TRUE(first->isDeskHidden());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchToALowerDeskStartsOnTheStartingDesk)
+{
+    addDesks(2);
+    desks->activateDesk(desk(2), DesksSwitchSource::DeskRestored);
+    Window *starting = makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *ending = makeWindow();
+    desks->activateDesk(desk(2), DesksSwitchSource::DeskRestored);
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // The first frame still shows the starting desk in place, with the
+    // ending desk one slot to its left, not the other way round.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_TRUE(starting->isVisible());
+    EXPECT_TRUE(ending->isVisible());
+    EXPECT_EQ(base::Point(0, 0), starting->presentationOffset());
+    EXPECT_EQ(base::Point(-1050, 0), ending->presentationOffset());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(1, desks->activeDeskIndex());
+    EXPECT_EQ(base::Point(0, 0), ending->presentationOffset());
+    EXPECT_FALSE(starting->isVisible());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheWallpaperWithItsDesks)
+{
+    addDesks(1);
+    makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    auto *wallpaper = static_cast<scene::WallpaperNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::WallpaperNode>()));
+    wallpaper->setGeometry(kOutput);
+    surfaceContainer->lower(wallpaper);
+    manager.setWallpaperNodes({wallpaper});
+    const auto wallpapers = [&] {
+        std::vector<scene::WallpaperNode *> nodes;
+        for (scene::Node *child : surfaceContainer->children()) {
+            if (auto *node = dynamic_cast<scene::WallpaperNode *>(child))
+                nodes.push_back(node);
+        }
+        return nodes;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    // First frame: the original layer stays with the starting desk and a
+    // copy of the same picture sits one slot over, ready to slide in. The
+    // gap between the layers is the line between the desks.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(kOutput, wallpaper->geometry());
+    ASSERT_EQ(2u, wallpapers().size());
+    scene::WallpaperNode *clone = wallpapers()[0] == wallpaper ? wallpapers()[1] : wallpapers()[0];
+    EXPECT_EQ(base::Rect(1050, 0, 1000, 800), clone->geometry());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(kOutput, wallpaper->geometry());
+    EXPECT_EQ(1u, wallpapers().size());
 }
 
 namespace {
