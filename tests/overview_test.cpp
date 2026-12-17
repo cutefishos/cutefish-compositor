@@ -556,7 +556,7 @@ TEST_F(OverviewTest, AClickedDeskSlidesInWhileTheDeskBarGoes)
     EXPECT_FALSE(node->isActive());
 }
 
-TEST_F(OverviewTest, ASwitchingDeskFromTheKeyboardWhileShownTakesTheOverviewAway)
+TEST_F(OverviewTest, ASwitchingDeskWhileShownStaysInTheOverviewOnTheNewDesk)
 {
     auto *switchNode = static_cast<scene::DeskSwitchNode *>(
             surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
@@ -572,27 +572,32 @@ TEST_F(OverviewTest, ASwitchingDeskFromTheKeyboardWhileShownTakesTheOverviewAway
         frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
         return frames;
     });
-    makeWindow(base::Rect(100, 100, 500, 400));
+    Window *first = makeWindow(base::Rect(100, 100, 500, 400));
     ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow(base::Rect(200, 100, 500, 400));
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
     show();
     ASSERT_EQ(State::Shown, overview->state());
+    ASSERT_GE(indexOf(first), 0);
+    ASSERT_LT(indexOf(second), 0);
 
-    // The keyboard path, not a mini-view click.
+    // The keyboard path, not a mini-view click: the desk changes inside
+    // the overview, which stays up showing the new desk's windows.
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     EXPECT_EQ(0, screenshots);
-    ASSERT_NE(nullptr, desks->animation());
-    EXPECT_TRUE(switchNode->isLive());
-    EXPECT_TRUE(switchNode->isActive());
-    EXPECT_EQ(State::Exiting, overview->state());
-    EXPECT_FALSE(node->covers());
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_FALSE(switchNode->isActive());
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_TRUE(node->covers());
     EXPECT_EQ(desk(1), desks->activeDesk());
+    EXPECT_LT(indexOf(first), 0);
+    EXPECT_GE(indexOf(second), 0);
 
     settle();
-    settle();
-    EXPECT_EQ(nullptr, desks->animation());
-    EXPECT_EQ(State::Hidden, overview->state());
+    EXPECT_EQ(State::Shown, overview->state());
     EXPECT_EQ(desk(1), desks->activeDesk());
-    EXPECT_FALSE(switchNode->isActive());
+    EXPECT_GE(indexOf(second), 0);
 }
 
 TEST_F(OverviewTest, ClickingTheDeskItIsOnTakesItAway)
