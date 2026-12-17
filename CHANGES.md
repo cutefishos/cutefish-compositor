@@ -1,5 +1,14 @@
 # Changelog
 
+## fork-2026.12.17c — 2026-12-17
+
+- fix(release): pass --repo to gh so push.sh works with multiple remotes (fd21470)
+- fix(overview): take the overview away on keyboard and touchpad desk switches (bb9ee93)
+- fix(overview): switch desks inside the overview instead of leaving it (a96480d)
+- feat(overview): slide desk switches inside the overview, following touchpad fingers (960e353)
+- feat(release): record release changes in CHANGES.md from push.sh (e55ffc9)
+
+
 ## fork-2026.12.17b — 2026-12-17
 
 - fix(desks): slide the wallpaper with its desk in live switches, and start live strips on the starting desk (switching to a lower desk no longer jumps)
