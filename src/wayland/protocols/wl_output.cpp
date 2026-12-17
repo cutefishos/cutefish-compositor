@@ -56,6 +56,24 @@ struct Binding {
     std::vector<Membership> members;
 };
 
+// All OutputStates, so the layout offset can be computed from every output's
+// position whenever geometry is sent. Only touched on the compositor thread.
+std::vector<OutputState *> g_outputs;
+
+// The offset that maps the leftmost/topmost output to 0. Matches
+// Xwm::toX, which subtracts outputBounds().topLeft().
+base::Point outputLayoutOffset()
+{
+    int minX = 0, minY = 0;
+    for (auto *state : g_outputs) {
+        if (!state->active)
+            continue;
+        minX = std::min(minX, state->metrics.position.x());
+        minY = std::min(minY, state->metrics.position.y());
+    }
+    return base::Point(-minX, -minY);
+}
+
 void destroy(wl_client *, wl_resource *resource)
 {
     wl_resource_destroy(resource);
@@ -158,7 +176,9 @@ void sendXdg(Binding *binding, wl_resource *resource, bool initial)
     // A scaled client lays its outputs out in its own units: Xwayland sizes
     // its X11 screen from these.
     const double scale = clientScale(wl_resource_get_client(resource));
-    const base::Point position = (base::PointF(metrics.position) * scale).toPoint();
+    const base::Point offset = (base::PointF(outputLayoutOffset()) * scale).toPoint();
+    const base::Point position =
+            (base::PointF(metrics.position) * scale).toPoint() + offset;
     zxdg_output_v1_send_logical_position(resource, position.x(), position.y());
     const base::Size size = (base::SizeF(metrics.logicalSize()) * scale).toSize();
     zxdg_output_v1_send_logical_size(resource, size.width(), size.height());
@@ -183,9 +203,10 @@ void sendMetrics(Binding *binding, bool initial)
         return;
     const auto &metrics = binding->output->metrics;
     auto *resource = binding->resource;
+    const double scale = clientScale(wl_resource_get_client(resource));
+    const base::Point offset = (base::PointF(outputLayoutOffset()) * scale).toPoint();
     const base::Point position =
-            (base::PointF(metrics.position) * clientScale(wl_resource_get_client(resource)))
-                    .toPoint();
+            (base::PointF(metrics.position) * scale).toPoint() + offset;
     wl_output_send_geometry(resource, position.x(), position.y(),
                             metrics.physicalSizeMm.width(), metrics.physicalSizeMm.height(),
                             subpixel(metrics.subpixel), metrics.make.c_str(),
@@ -255,6 +276,7 @@ void destroyState(OutputState *state)
     }
     state->capture->active = false;
     state->capture->changed();
+    std::erase(g_outputs, state);
     delete state;
 }
 
@@ -319,6 +341,7 @@ wl_global *createOutputGlobal(wl_display *display, const compositor::Output *out
         return nullptr;
     }
     state->capture->output = *output;
+    g_outputs.push_back(state);
     state->global = global;
     state->destroy.notify = [](wl_listener *listener, void *) {
         OutputState *state = wl_container_of(listener, state, destroy);
