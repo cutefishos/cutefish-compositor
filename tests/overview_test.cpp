@@ -556,7 +556,7 @@ TEST_F(OverviewTest, AClickedDeskSlidesInWhileTheDeskBarGoes)
     EXPECT_FALSE(node->isActive());
 }
 
-TEST_F(OverviewTest, ASwitchingDeskWhileShownStaysInTheOverviewOnTheNewDesk)
+TEST_F(OverviewTest, ASwitchingDeskWhileShownSlidesInsideTheOverview)
 {
     auto *switchNode = static_cast<scene::DeskSwitchNode *>(
             surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
@@ -582,21 +582,78 @@ TEST_F(OverviewTest, ASwitchingDeskWhileShownStaysInTheOverviewOnTheNewDesk)
     ASSERT_GE(indexOf(first), 0);
     ASSERT_LT(indexOf(second), 0);
 
-    // The keyboard path, not a mini-view click: the desk changes inside
-    // the overview, which stays up showing the new desk's windows.
+    // The keyboard path, not a mini-view click: the overview stays up and
+    // the two desks' windows slide inside it.
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     EXPECT_EQ(0, screenshots);
-    EXPECT_EQ(nullptr, desks->animation());
-    EXPECT_FALSE(switchNode->isActive());
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(switchNode->isLive());
     EXPECT_EQ(State::Shown, overview->state());
-    EXPECT_TRUE(node->covers());
     EXPECT_EQ(desk(1), desks->activeDesk());
-    EXPECT_LT(indexOf(first), 0);
-    EXPECT_GE(indexOf(second), 0);
+
+    flush();
+    compositor.frameStarted(double(now));
+    EXPECT_TRUE(node->hasDeskTransition());
+    now += 150;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_TRUE(node->hasDeskTransition());
+    EXPECT_GT(node->deskTransitionSlide(), 0);
+    EXPECT_LT(node->deskTransitionSlide(), 1000);
 
     settle();
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(State::Shown, overview->state());
     EXPECT_EQ(desk(1), desks->activeDesk());
+    EXPECT_FALSE(node->hasDeskTransition());
+    EXPECT_LT(indexOf(first), 0);
+    EXPECT_GE(indexOf(second), 0);
+}
+
+TEST_F(OverviewTest, ASwipeInTheOverviewFollowsTheFingersToTheNextDesk)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    Window *first = makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow(base::Rect(200, 100, 500, 400));
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    show();
+    ASSERT_EQ(State::Shown, overview->state());
+
+    const double t0 = double(now);
+    ASSERT_TRUE(desks->startSwipeAnimation(false));
+    desks->updateSwipeAnimation(-0.5, t0 + 16);
+    compositor.frameStarted(t0 + 16);
+    flush();
+    EXPECT_EQ(State::Shown, overview->state());
+    ASSERT_TRUE(node->hasDeskTransition());
+    // Half a desk over, following the fingers one to one.
+    EXPECT_GT(node->deskTransitionSlide(), 300);
+    EXPECT_LT(node->deskTransitionSlide(), 700);
+
+    desks->endSwipeAnimation(t0 + 32);
+    now = int64_t(t0 + 32);
+    settle();
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_EQ(desk(1), desks->activeDesk());
+    EXPECT_FALSE(node->hasDeskTransition());
+    EXPECT_LT(indexOf(first), 0);
     EXPECT_GE(indexOf(second), 0);
 }
 

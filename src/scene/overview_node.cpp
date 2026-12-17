@@ -287,6 +287,21 @@ void OverviewNode::setItems(std::vector<Item> items, bool animate)
     notifyChanged();
 }
 
+void OverviewNode::setDeskTransition(std::vector<Item> outgoing, std::vector<Item> incoming,
+                                     double slide)
+{
+    m_deskTransition = DeskTransition {std::move(outgoing), std::move(incoming), slide};
+    notifyChanged();
+}
+
+void OverviewNode::clearDeskTransition()
+{
+    if (!m_deskTransition)
+        return;
+    m_deskTransition.reset();
+    notifyChanged();
+}
+
 void OverviewNode::setDragged(int index, const base::RectF &rect)
 {
     m_dragged = index >= 0 && index < int(m_items.size()) ? index : -1;
@@ -519,15 +534,30 @@ void OverviewNode::render(render::Renderer &renderer) const
     }
     renderer.opacityScale = opacity;
 
-    const int raised = m_raised < int(m_items.size()) && m_raised != m_dragged ? m_raised : -1;
-    for (int index = 0; index < int(m_items.size()); ++index) {
-        if (index != m_dragged && index != raised)
-            renderItem(renderer, index, progress, now);
-    }
-    if (raised >= 0)
-        renderItem(renderer, raised, progress, now);
+    if (m_deskTransition) {
+        const auto drawSet = [&](const std::vector<Item> &items, double dx) {
+            for (const Item &item : items) {
+                if (item.windows.empty())
+                    continue;
+                base::RectF rect = transitionRect(item, progress).translated(base::PointF(dx, 0));
+                if (progress > 0)
+                    rect = snapped(rect, renderer.rasterScale());
+                renderItem(renderer, item, rect, progress, now);
+            }
+        };
+        drawSet(m_deskTransition->outgoing, -m_deskTransition->slide);
+        drawSet(m_deskTransition->incoming, viewport.width() - m_deskTransition->slide);
+    } else {
+        const int raised = m_raised < int(m_items.size()) && m_raised != m_dragged ? m_raised : -1;
+        for (int index = 0; index < int(m_items.size()); ++index) {
+            if (index != m_dragged && index != raised)
+                renderItem(renderer, index, progress, now);
+        }
+        if (raised >= 0)
+            renderItem(renderer, raised, progress, now);
 
-    renderChrome(renderer, viewport, now);
+        renderChrome(renderer, viewport, now);
+    }
 
     if (!renderer.capturing)
         advance(now);
@@ -556,6 +586,13 @@ void OverviewNode::advance(double now) const
         notifyChanged();
 }
 
+base::RectF OverviewNode::transitionRect(const Item &item, double progress) const
+{
+    if (item.windows.empty())
+        return item.to;
+    return lerp(item.windows.front()->absoluteGeometry(), item.to, progress);
+}
+
 void OverviewNode::renderItem(render::Renderer &renderer, int index, double progress,
                               double now) const
 {
@@ -565,6 +602,14 @@ void OverviewNode::renderItem(render::Renderer &renderer, int index, double prog
     base::RectF rect = presentedRect(index, progress, now);
     if (progress > 0)
         rect = snapped(rect, renderer.rasterScale());
+    renderItem(renderer, item, rect, progress, now);
+}
+
+void OverviewNode::renderItem(render::Renderer &renderer, const Item &item, const base::RectF &rect,
+                              double progress, double now) const
+{
+    if (item.windows.empty())
+        return;
     const base::Rect reach = viewportOf(renderer, *this)
                                 .adjusted(-kShadowMargin, -kShadowMargin, kShadowMargin,
                                           kShadowMargin);

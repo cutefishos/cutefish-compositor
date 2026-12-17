@@ -18,6 +18,7 @@
 #include "core/main_loop.h"
 #include "scene/node.h"
 #include "scene/wallpaper_node.h"
+#include "wm/overview/overview_controller.h"
 #include "wm/desks/desk.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -45,10 +46,11 @@ DeskAnimationBase::~DeskAnimationBase()
         releaseNode();
 }
 
-void DeskAnimationBase::beginLiveStrip()
+void DeskAnimationBase::beginLiveStrip(bool inOverview)
 {
     if (!m_node || !m_node->isLive() || m_liveSubscription)
         return;
+    m_overviewStrip = inOverview;
     m_liveOriginDesk = m_node->startingDesk();
     if (m_liveOriginDesk < 0 || !m_node->stripDesks().count(m_liveOriginDesk))
         m_liveOriginDesk = m_node->stripDesks().empty() ? -1 : *m_node->stripDesks().begin();
@@ -66,6 +68,11 @@ void DeskAnimationBase::applyLiveStrip(double position)
     if (!m_node || !m_node->isLive())
         return;
     m_liveDesks = m_node->stripDesks();
+    if (m_overviewStrip) {
+        if (OverviewController *overview = m_controller->windowManager()->overview())
+            overview->applyDeskTransition(m_liveDesks, position);
+        return;
+    }
     WindowManager *manager = m_controller->windowManager();
     const auto offsetFor = [&](Window *window, int slot) {
         const int width = manager->outputBoundsFor(window).width();
@@ -136,6 +143,11 @@ void DeskAnimationBase::applyLiveStrip(double position)
 void DeskAnimationBase::clearLiveStrip()
 {
     m_liveSubscription.reset();
+    if (m_overviewStrip) {
+        if (OverviewController *overview = m_controller->windowManager()->overview())
+            overview->endDeskTransition();
+        m_overviewStrip = false;
+    }
     if (m_liveDesks.empty())
         return;
     for (auto &[node, live] : m_liveWallpapers) {
@@ -256,12 +268,15 @@ DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, in
     , m_source(source)
     , m_updateWindowActivation(updateWindowActivation)
     , m_startingDesk(startingDesk)
-    , m_type(source == DesksSwitchSource::DeskSwitchShortcut
-                             || source == DesksSwitchSource::DeskSwitchTouchpad
-                     ? scene::DeskSwitchNode::Type::Continuous
-                     : source == DesksSwitchSource::MiniViewButton
-                     ? scene::DeskSwitchNode::Type::Glide
-                     : scene::DeskSwitchNode::Type::Quick)
+    , m_type(live ? (source == DesksSwitchSource::MiniViewButton
+                         ? scene::DeskSwitchNode::Type::Glide
+                         : scene::DeskSwitchNode::Type::Continuous)
+                  : source == DesksSwitchSource::DeskSwitchShortcut
+                          || source == DesksSwitchSource::DeskSwitchTouchpad
+                  ? scene::DeskSwitchNode::Type::Continuous
+                  : source == DesksSwitchSource::MiniViewButton
+                  ? scene::DeskSwitchNode::Type::Glide
+                  : scene::DeskSwitchNode::Type::Quick)
     , m_live(live)
 {
     if (m_isContinuousGestureAnimation)
@@ -276,7 +291,9 @@ bool DeskActivationAnimation::startNode()
                           m_endingDesk, m_controller->referenceWidth());
         if (!m_node->isActive())
             return false;
-        beginLiveStrip();
+        OverviewController *overview = m_controller->windowManager()->overview();
+        beginLiveStrip(m_source != DesksSwitchSource::MiniViewButton && overview
+                       && overview->isActive());
         return true;
     }
     auto frames = m_controller->takeScreenshots([this](render::Renderer &renderer) {

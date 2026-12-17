@@ -102,6 +102,13 @@ public:
     void setItems(std::vector<Item> items, bool animate);
     const std::vector<Item> &items() const { return m_items; }
 
+    // During a desk switch inside the overview: the outgoing desk's items
+    // slide out and the incoming desk's slide in, `slide` pixels along.
+    void setDeskTransition(std::vector<Item> outgoing, std::vector<Item> incoming, double slide);
+    void clearDeskTransition();
+    bool hasDeskTransition() const { return m_deskTransition.has_value(); }
+    double deskTransitionSlide() const { return m_deskTransition ? m_deskTransition->slide : 0; }
+
     // None for -1. Drawn by renderDragged(), over the desk bar.
     void setDragged(int index, const base::RectF &rect);
     void renderDragged(render::Renderer &renderer) const;
@@ -162,6 +169,9 @@ private:
     bool backdropCovers(const base::Rect &viewport) const;
     float chromeOpacity(double timeMs) const;
     void renderItem(render::Renderer &renderer, int index, double progress, double now) const;
+    void renderItem(render::Renderer &renderer, const Item &item, const base::RectF &rect,
+                    double progress, double now) const;
+    base::RectF transitionRect(const Item &item, double progress) const;
     render::RoundedShape restingBody(int index, const base::RectF &rect) const;
     void renderChrome(render::Renderer &renderer, const base::Rect &viewport, double now) const;
     void landed(double now) const;
@@ -173,6 +183,12 @@ private:
     std::vector<const Node *> m_backdrop;
     std::vector<const Node *> m_fadingBackdrop;
     std::vector<Item> m_items;
+    struct DeskTransition {
+        std::vector<Item> outgoing;
+        std::vector<Item> incoming;
+        double slide = 0;
+    };
+    std::optional<DeskTransition> m_deskTransition;
     std::vector<base::RectF> m_layoutFrom;
     std::optional<motion::Tween> m_layout;
     int m_dragged = -1;

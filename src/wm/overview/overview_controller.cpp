@@ -108,12 +108,123 @@ void OverviewController::setNodes(scene::OverviewNode *node, scene::OverviewDesk
 
 bool OverviewController::isOverviewWindow(const Window *window) const
 {
-    if (!window || window->isShellWindow() || layerFor(window) != StackingLayer::Normal
+    return isOverviewWindowFor(window, m_manager->desks()->activeDesk());
+}
+
+bool OverviewController::isOverviewWindowFor(const Window *window, const Desk *desk) const
+{
+    if (!window || !desk || window->isShellWindow() || layerFor(window) != StackingLayer::Normal
         || !canIncludeWindowInMruList(window) || window->state()->isMinimized()
         || window->isHidden() || window->isDragPreview()
         || !animationOf(window) || window->bounds().isEmpty())
         return false;
-    return m_manager->desks()->belongsToActiveDesk(window);
+    return m_manager->desks()->deskOf(window) == desk;
+}
+
+std::vector<scene::OverviewNode::Item> OverviewController::nodeItemsForDesk(const Desk *desk) const
+{
+    std::vector<scene::OverviewNode::Item> items;
+    if (!desk)
+        return items;
+    const std::vector<Window *> &windows = m_manager->windows();
+    std::vector<Window *> roots;
+    for (Window *window : windows) {
+        if (isOverviewWindowFor(window, desk))
+            roots.push_back(window);
+    }
+    const auto outputs = m_manager->outputAreas();
+    std::map<Window *, base::RectF> places;
+    for (size_t index = 0; index < outputs.size(); ++index) {
+        const auto &output = outputs[index];
+        std::vector<Window *> onOutput;
+        std::vector<base::Rect> rects;
+        for (Window *window : roots) {
+            const base::Point centre = centerPixel(window->bounds());
+            const bool here = output.bounds.contains(centre)
+                    || (std::none_of(outputs.begin(), outputs.end(),
+                                     [centre](const auto &other) {
+                                         return other.bounds.contains(centre);
+                                     })
+                        && m_manager->outputBoundsFor(window) == output.bounds);
+            if (!here)
+                continue;
+            onOutput.push_back(window);
+            rects.push_back(window->bounds());
+        }
+        const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
+        const int top = index < m_bars.size() ? int(std::ceil(m_bars[index].bounds.bottom()))
+                                              : work.top();
+        const base::Rect area = base::Rect::fromEdges(work.left() + kMargin, top + kMargin / 2,
+                                                      work.right() - kMargin, work.bottom() - kMargin);
+        const auto spread = overview::spreadLayout(rects, area, kWindowGap, output.scale);
+        for (size_t i = 0; i < onOutput.size() && i < spread.size(); ++i)
+            places[onOutput[i]] = spread[i];
+    }
+    for (Window *root : roots) {
+        const auto place = places.find(root);
+        if (place == places.end())
+            continue;
+        scene::OverviewNode::Item node;
+        node.windows.push_back(animationOf(root));
+        for (Window *window : windows) {
+            if (window != root && m_manager->desks()->deskOf(window) == desk
+                && transientRoot(window) == root && animationOf(window))
+                node.windows.push_back(animationOf(window));
+        }
+        node.to = place->second;
+        node.title = root->title();
+        items.push_back(std::move(node));
+    }
+    return items;
+}
+
+void OverviewController::applyDeskTransition(const std::set<int> &stripDesks, double position)
+{
+    if (!isActive() || !m_node || stripDesks.empty())
+        return;
+    const std::vector<int> desks(stripDesks.begin(), stripDesks.end());
+    const double last = double(desks.size()) - 1;
+    int lowerDesk = desks.front();
+    int upperDesk = desks.front();
+    double slide = position;
+    bool rubber = false;
+    if (position < 0) {
+        rubber = true;
+    } else if (position > last) {
+        lowerDesk = upperDesk = desks.back();
+        slide = position - last;
+        rubber = true;
+    } else {
+        const int slot = int(std::floor(position));
+        lowerDesk = desks[slot];
+        if (slot < int(desks.size()) - 1) {
+            upperDesk = desks[slot + 1];
+            slide = position - slot;
+        } else {
+            upperDesk = lowerDesk;
+            slide = 0;
+        }
+    }
+    DesksController *desksController = m_manager->desks();
+    const auto itemsFor = [&](int index) -> const std::vector<scene::OverviewNode::Item> & {
+        auto it = m_transitionCache.find(index);
+        if (it == m_transitionCache.end())
+            it = m_transitionCache.emplace(index, nodeItemsForDesk(desksController->deskAt(index))).first;
+        return it->second;
+    };
+    const double width = m_node->geometry().width() > 0 ? m_node->geometry().width()
+                                                       : m_manager->outputBounds().width();
+    m_node->setDeskTransition(itemsFor(lowerDesk),
+                              rubber ? std::vector<scene::OverviewNode::Item> {}
+                                     : itemsFor(upperDesk),
+                              slide * width);
+}
+
+void OverviewController::endDeskTransition()
+{
+    m_transitionCache.clear();
+    if (m_node)
+        m_node->clearDeskTransition();
 }
 
 std::string OverviewController::deskName(int index) const
@@ -265,6 +376,7 @@ void OverviewController::rebuild(bool animate, bool keepPlaces)
 {
     if (!m_node)
         return;
+    m_transitionCache.clear();
     std::map<Window *, base::RectF> kept;
     if (keepPlaces) {
         for (const Item &item : m_items)

@@ -59,7 +59,9 @@ protected:
     void takeEndingScreenshot(int desk);
     // Live strip: keeps every desk on the switch node's strip visible, each
     // offset to its slot at the strip's current position, for each frame.
-    void beginLiveStrip();
+    // In the overview the strip position instead slides the presented
+    // items of the two desks it straddles.
+    void beginLiveStrip(bool inOverview);
     void applyLiveStrip(double position);
     void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }
@@ -73,6 +75,7 @@ protected:
     scene::DeskSwitchNode *m_node = nullptr;
     std::optional<base::Subscription> m_liveSubscription;
     std::set<int> m_liveDesks;
+    bool m_overviewStrip = false;
     // The desk the strip started on: the original wallpaper layer and the
     // desktop-icon window slide out with it, clones slide in for the rest.
     int m_liveOriginDesk = -1;

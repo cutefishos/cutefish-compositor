@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_WM_OVERVIEW_OVERVIEW_CONTROLLER_H_
 #define CUTEFISH_WM_OVERVIEW_OVERVIEW_CONTROLLER_H_
 
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -74,6 +75,10 @@ public:
     // Activates `window` first when given.
     void exit(Window *window = nullptr);
     void exitImmediately();
+    // Drives an in-overview desk switch: slide the strip desks' items by
+    // the strip position while the overview stays up.
+    void applyDeskTransition(const std::set<int> &stripDesks, double position);
+    void endDeskTransition();
     // A desk switch slides the real windows underneath; hide the presented
     // content and play the exit out while it slides.
     void leaveForDeskSwitch();
@@ -143,6 +148,8 @@ private:
     };
 
     bool isOverviewWindow(const Window *window) const;
+    bool isOverviewWindowFor(const Window *window, const Desk *desk) const;
+    std::vector<scene::OverviewNode::Item> nodeItemsForDesk(const Desk *desk) const;
     void rebuild(bool animate, bool keepPlaces = false);
     void buildBars();
     void arrangeDraggedDesk();
@@ -183,6 +190,7 @@ private:
     input::EventSink *m_next = nullptr;
     State m_state = State::Hidden;
     std::vector<Item> m_items;
+    std::map<int, std::vector<scene::OverviewNode::Item>> m_transitionCache;
     std::vector<scene::OverviewDeskBarNode::Bar> m_bars;
     std::vector<std::vector<Desk *>> m_barDesks;
 
