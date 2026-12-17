@@ -74,6 +74,9 @@ public:
     // Activates `window` first when given.
     void exit(Window *window = nullptr);
     void exitImmediately();
+    // A desk switch slides the real windows underneath; hide the presented
+    // content and play the exit out while it slides.
+    void leaveForDeskSwitch();
     void retranslate();
     // Not while the fingers hold it.
     void completeTransition();

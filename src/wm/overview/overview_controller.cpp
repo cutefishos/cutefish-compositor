@@ -648,6 +648,14 @@ void OverviewController::exit(Window *window)
     leave(window);
 }
 
+void OverviewController::leaveForDeskSwitch()
+{
+    if (!isActive() || !m_node)
+        return;
+    m_node->setContentHidden(true);
+    leave(nullptr);
+}
+
 void OverviewController::leave(Window *window)
 {
     cancelPress();
@@ -889,8 +897,7 @@ void OverviewController::release(const base::PointF &location)
                 exit();
                 break;
             }
-            m_node->setContentHidden(true);
-            leave(nullptr);
+            leaveForDeskSwitch();
         }
         break;
     case Hit::Type::DeskClose:

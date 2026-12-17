@@ -556,6 +556,45 @@ TEST_F(OverviewTest, AClickedDeskSlidesInWhileTheDeskBarGoes)
     EXPECT_FALSE(node->isActive());
 }
 
+TEST_F(OverviewTest, ASwitchingDeskFromTheKeyboardWhileShownTakesTheOverviewAway)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    int screenshots = 0;
+    desks->setScreenshotter([this, &screenshots](const std::function<void(render::Renderer &)> &paint) {
+        ++screenshots;
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+    ASSERT_EQ(State::Shown, overview->state());
+
+    // The keyboard path, not a mini-view click.
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    EXPECT_EQ(0, screenshots);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(switchNode->isLive());
+    EXPECT_TRUE(switchNode->isActive());
+    EXPECT_EQ(State::Exiting, overview->state());
+    EXPECT_FALSE(node->covers());
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
+    settle();
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(State::Hidden, overview->state());
+    EXPECT_EQ(desk(1), desks->activeDesk());
+    EXPECT_FALSE(switchNode->isActive());
+}
+
 TEST_F(OverviewTest, ClickingTheDeskItIsOnTakesItAway)
 {
     Window *window = makeWindow(base::Rect(100, 100, 500, 400));

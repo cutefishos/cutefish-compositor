@@ -203,6 +203,14 @@ void DesksController::launchActivationAnimation(Desk *desk, DesksSwitchSource so
                                                             deskIndex(desk), source,
                                                             updateWindowActivation, live);
     m_animation->launch();
+    // A switch from the keyboard or touchpad while the overview is up takes
+    // the same coordinated exit as clicking a mini-view: the presented
+    // content would otherwise be transformed twice, by the overview and by
+    // the sliding strip underneath it.
+    if (source != DesksSwitchSource::MiniViewButton && m_animation) {
+        if (OverviewController *overview = m_manager->overview())
+            overview->leaveForDeskSwitch();
+    }
 }
 
 bool DesksController::activateAdjacentDesk(bool goingLeft, DesksSwitchSource source)
