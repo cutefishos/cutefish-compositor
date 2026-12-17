@@ -531,6 +531,12 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
             || !m_boundsTransitionOldContentSize.isEmpty();
     if (acknowledged && newContent && resized)
         markBoundsContentReady();
+    else if (acknowledged && ack && !ack->size.isEmpty()
+             && surface->contentSize() == m_window->contentBounds().size())
+        // An explicit-size configure at the size the surface already has
+        // (an acknowledgement-only commit, or a viewport resize to it)
+        // needs no new buffer either.
+        markBoundsContentReady();
     else if (acknowledged && ack && ack->size.isEmpty())
         awaitSizeChoice();
     updateChildPopupPositions();
@@ -666,9 +672,16 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
                     && window->contentBounds().size() != m_surface->contentSize()
             ? m_surface->contentSize()
             : base::Size();
+    // Already at the target size (snapping between halves, say): the current
+    // buffer satisfies the configure however the client commits it, so there
+    // is no resized content to wait for. A client-chosen size still awaits
+    // the choice.
+    const bool alreadySized = !m_surface->contentSize().isEmpty()
+            && m_surface->contentSize() == targetSize
+            && !(m_clientChoosesNormalSize && window->state()->isNormal());
     stopAwaitingContent();
     if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node()))
-        animation->setBoundsContentReady(!m_configureCallback);
+        animation->setBoundsContentReady(!m_configureCallback || alreadySized);
     configure();
 }
 

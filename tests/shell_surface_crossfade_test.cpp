@@ -324,3 +324,42 @@ TEST_F(ShellSurfaceTest, AViewportResizeWithoutANewBufferEndsTheCrossFade)
 
     EXPECT_FALSE(animation->isWaitingForBoundsContent());
 }
+
+TEST_F(ShellSurfaceTest, SnappingBetweenHalvesDoesNotWaitForANewBufferAtTheSameSize)
+{
+    Recorder *recorder = nullptr;
+    auto *shell = makeMappedToplevel({400, 300}, &recorder);
+    auto *window = shell->window();
+    auto *animation = static_cast<scene::WindowAnimation *>(window->node());
+
+    window->snapPrimary();
+    ASSERT_EQ(WindowStateType::PrimarySnapped, window->stateType());
+    ASSERT_EQ(base::Rect(0, 0, 500, 800), window->bounds());
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), {500, 800});
+    shell->rootSurface()->commit();
+    ASSERT_FALSE(animation->isWaitingForBoundsContent());
+
+    // Both halves are the same size, so a client that only acknowledges the
+    // configure and commits without attaching a new buffer has nothing to
+    // wait for: the current buffer already has the target size.
+    for (int round = 0; round < 3; ++round) {
+        window->snapSecondary();
+        ASSERT_EQ(WindowStateType::SecondarySnapped, window->stateType());
+        ASSERT_EQ(base::Rect(500, 0, 500, 800), window->bounds());
+        EXPECT_FALSE(animation->isWaitingForBoundsContent());
+        EXPECT_EQ(base::RectF(500, 0, 500, 800), animation->targetBounds());
+        ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+        shell->rootSurface()->commit();
+        EXPECT_FALSE(animation->isWaitingForBoundsContent());
+
+        window->snapPrimary();
+        ASSERT_EQ(WindowStateType::PrimarySnapped, window->stateType());
+        ASSERT_EQ(base::Rect(0, 0, 500, 800), window->bounds());
+        EXPECT_FALSE(animation->isWaitingForBoundsContent());
+        EXPECT_EQ(base::RectF(0, 0, 500, 800), animation->targetBounds());
+        ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+        shell->rootSurface()->commit();
+        EXPECT_FALSE(animation->isWaitingForBoundsContent());
+    }
+}

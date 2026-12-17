@@ -6,7 +6,9 @@
 
 #include <linux/input-event-codes.h>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "compositor/compositor.h"
@@ -27,6 +29,55 @@ namespace cutefish::wm {
 namespace {
 
 constexpr int kHeldResizeTimeoutMs = 50;
+// How close a moving window's edge may land to another window's edge and
+// still pin flush against it.
+constexpr int kEdgePinThreshold = 12;
+
+bool spansOverlap(int begin, int end, int otherBegin, int otherEnd)
+{
+    return std::max(begin, otherBegin) < std::min(end, otherEnd);
+}
+
+// Along one axis of an edge shared by two windows: `xAxis` reads x/right and
+// width, otherwise y/bottom and height.
+int axisBegin(const base::Rect &rect, bool xAxis)
+{
+    return xAxis ? rect.x() : rect.y();
+}
+
+int axisEnd(const base::Rect &rect, bool xAxis)
+{
+    return xAxis ? rect.right() : rect.bottom();
+}
+
+void setAxisBegin(base::Rect &rect, bool xAxis, int value)
+{
+    if (xAxis)
+        rect.setX(value);
+    else
+        rect.setY(value);
+}
+
+void setAxisSize(base::Rect &rect, bool xAxis, int value)
+{
+    if (xAxis)
+        rect.setWidth(value);
+    else
+        rect.setHeight(value);
+}
+
+int minimumAxisSize(Window *window, bool xAxis)
+{
+    const base::Size size = window->minimumOuterSize();
+    return std::max(1, xAxis ? size.width() : size.height());
+}
+
+// Zero when the window has no maximum along the axis.
+int maximumAxisSize(Window *window, bool xAxis)
+{
+    const base::Size size = window->maximumOuterSize();
+    return xAxis ? size.width() : size.height();
+}
 
 scene::WindowAnimation *animationFor(Window *window)
 {
@@ -104,12 +155,9 @@ bool ToplevelEventHandler::beginDrag(Window *window, ResizeEdge edge,
                                 << (touchId ? "touch point" : "pointer") << touchId.value_or(-1);
     window->setDraggedInternal(true);
     window->setResizingInternal(edge != ResizeEdge::None);
-    m_resizePartnerId = 0;
-    m_resizePartnerInitialBounds = {};
-    if (Window *partner = resizePartner(window, edge)) {
-        m_resizePartnerId = partner->id();
-        m_resizePartnerInitialBounds = partner->bounds();
-    }
+    m_resizeNeighbors.clear();
+    for (Window *neighbor : edgeNeighbors(window, edge))
+        m_resizeNeighbors.push_back({neighbor->id(), neighbor->bounds()});
     if (edge == ResizeEdge::None)
         m_snapController->begin(window, pointerPosition);
     CF_DEBUG(cfCompositor) << "drag started:" << toString(edge) << "from"
@@ -198,39 +246,233 @@ void ToplevelEventHandler::releaseHeldResize()
     applyMotion(*location);
 }
 
-Window *ToplevelEventHandler::resizePartner(Window *window, ResizeEdge edge) const
+std::vector<Window *> ToplevelEventHandler::edgeNeighbors(Window *window, ResizeEdge edge) const
 {
-    const WindowStateType type = window->state()->stateType();
-    const bool primary = type == WindowStateType::PrimarySnapped;
-    if (!primary && type != WindowStateType::SecondarySnapped)
-        return nullptr;
-    if (primary && edge != ResizeEdge::Right)
-        return nullptr;
-    if (!primary && edge != ResizeEdge::Left)
-        return nullptr;
+    std::vector<Window *> neighbors;
+    if (!window || edge == ResizeEdge::None)
+        return neighbors;
 
     const base::Rect workArea = m_manager->workAreaFor(window);
     const base::Rect bounds = window->bounds();
-    if (bounds.y() != workArea.y() || bounds.height() != workArea.height())
-        return nullptr;
-    for (Window *other : m_manager->windows()) {
-        if (other == window || !other->isResizable() || !other->state()->isSnapped())
-            continue;
-        if (other->state()->stateType()
-            != (primary ? WindowStateType::SecondarySnapped : WindowStateType::PrimarySnapped))
-            continue;
-        if (other->bounds().y() != bounds.y() || other->bounds().height() != bounds.height())
-            continue;
+    const auto eligible = [&](Window *other, bool xAxis, int shared) {
+        if (other == window || !other->isResizable() || other->isPopup() || !other->isVisible())
+            return false;
+        const WindowStateType type = other->state()->stateType();
+        if (type == WindowStateType::Maximized || type == WindowStateType::Fullscreen
+            || type == WindowStateType::Minimized)
+            return false;
         if (m_manager->workAreaFor(other) != workArea)
+            return false;
+        const base::Rect otherBounds = other->bounds();
+        if (otherBounds.isEmpty()
+            || (axisBegin(otherBounds, xAxis) != shared && axisEnd(otherBounds, xAxis) != shared))
+            return false;
+        if (isSnappedStateType(type)) {
+            // A snapped neighbour only follows along its inner vertical edge,
+            // full height against the work area's own edge; any other move
+            // would leave its snapped bounds invalid.
+            const bool primaryInner = type == WindowStateType::PrimarySnapped
+                    && otherBounds.right() == shared && otherBounds.x() == workArea.x();
+            const bool secondaryInner = type == WindowStateType::SecondarySnapped
+                    && otherBounds.x() == shared && otherBounds.right() == workArea.right();
+            const bool fullHeight = otherBounds.y() == workArea.y()
+                    && otherBounds.height() == workArea.height();
+            if (!xAxis || (edge != ResizeEdge::Left && edge != ResizeEdge::Right) || !fullHeight
+                || (!primaryInner && !secondaryInner))
+                return false;
+        }
+        return true;
+    };
+
+    // Every window with an edge on the dragged edge's line, chained by
+    // overlapping spans along it: dragging one link of the line moves the
+    // whole line, on both sides of it.
+    const auto collect = [&](bool xAxis) {
+        if (xAxis ? !changesWidth(edge) : !changesHeight(edge))
+            return;
+        const int shared = (xAxis ? isRightEdge(edge) : isBottomEdge(edge))
+                ? axisEnd(bounds, xAxis)
+                : axisBegin(bounds, xAxis);
+        std::vector<Window *> group {window};
+        for (bool added = true; added;) {
+            added = false;
+            for (Window *other : m_manager->windows()) {
+                if (std::find(group.begin(), group.end(), other) != group.end()
+                    || !eligible(other, xAxis, shared))
+                    continue;
+                const base::Rect otherBounds = other->bounds();
+                const bool chained = std::any_of(group.begin(), group.end(), [&](Window *member) {
+                    const base::Rect memberBounds = member->bounds();
+                    return spansOverlap(axisBegin(otherBounds, !xAxis), axisEnd(otherBounds, !xAxis),
+                                        axisBegin(memberBounds, !xAxis), axisEnd(memberBounds, !xAxis));
+                });
+                if (!chained)
+                    continue;
+                group.push_back(other);
+                added = true;
+            }
+        }
+        for (Window *member : group) {
+            if (member != window
+                && std::find(neighbors.begin(), neighbors.end(), member) == neighbors.end())
+                neighbors.push_back(member);
+        }
+    };
+    collect(true);
+    collect(false);
+    return neighbors;
+}
+
+base::Rect ToplevelEventHandler::pinnedForMove(Window *window, const base::Rect &bounds) const
+{
+    const base::Rect output = m_manager->outputBoundsFor(window);
+    std::optional<int> bestX;
+    std::optional<int> bestY;
+    const auto consider = [](int delta, std::optional<int> &best) {
+        if (delta == 0 || std::abs(delta) > kEdgePinThreshold)
+            return;
+        if (!best || std::abs(delta) < std::abs(*best))
+            best = delta;
+    };
+    for (Window *other : m_manager->windows()) {
+        if (other == window || other->isPopup() || other->isShellWindow() || !other->isVisible()
+            || other->state()->isMinimized())
             continue;
-        const bool adjacent = primary ? other->bounds().x() == bounds.right()
-                                        && other->bounds().right() == workArea.right()
-                                      : other->bounds().right() == bounds.x()
-                                        && other->bounds().x() == workArea.x();
-        if (adjacent)
-            return other;
+        if (!output.isEmpty() && m_manager->outputBoundsFor(other) != output)
+            continue;
+        const base::Rect otherBounds = other->bounds();
+        if (otherBounds.isEmpty())
+            continue;
+        // Flush against, or aligned with, one of its vertical edges.
+        if (spansOverlap(bounds.y(), bounds.bottom(), otherBounds.y(), otherBounds.bottom())) {
+            consider(otherBounds.right() - bounds.x(), bestX);
+            consider(otherBounds.x() - bounds.right(), bestX);
+            consider(otherBounds.x() - bounds.x(), bestX);
+            consider(otherBounds.right() - bounds.right(), bestX);
+        }
+        if (spansOverlap(bounds.x(), bounds.right(), otherBounds.x(), otherBounds.right())) {
+            consider(otherBounds.bottom() - bounds.y(), bestY);
+            consider(otherBounds.y() - bounds.bottom(), bestY);
+            consider(otherBounds.y() - bounds.y(), bestY);
+            consider(otherBounds.bottom() - bounds.bottom(), bestY);
+        }
     }
-    return nullptr;
+    base::Rect pinned = bounds;
+    if (bestX)
+        pinned.moveLeft(bounds.x() + *bestX);
+    if (bestY)
+        pinned.moveTop(bounds.y() + *bestY);
+    return pinned;
+}
+
+bool ToplevelEventHandler::applySharedEdges(Window *window)
+{
+    if (m_resizeNeighbors.empty() || !m_resizer)
+        return true;
+    const base::Rect initial = m_resizer->initialBounds();
+    const ResizeEdge edge = m_resizer->edge();
+    const std::vector<ResizeNeighbor> neighbors = m_resizeNeighbors;
+
+    // One axis of the shared edge: the edge's coordinate is clamped by every
+    // window on it, then each window's near edge moves to it while its far
+    // edge stays. False when a bounds change ended the drag.
+    const auto applyAxis = [&](bool xAxis) {
+        if (xAxis ? !changesWidth(edge) : !changesHeight(edge))
+            return true;
+        const bool draggedBefore = xAxis ? isRightEdge(edge) : isBottomEdge(edge);
+        const int initialShared = draggedBefore ? axisEnd(initial, xAxis) : axisBegin(initial, xAxis);
+        int lo = std::numeric_limits<int>::min() / 2;
+        int hi = std::numeric_limits<int>::max() / 2;
+        const auto constrain = [&](Window *side, const base::Rect &sideInitial, bool before) {
+            const int begin = axisBegin(sideInitial, xAxis);
+            const int end = axisEnd(sideInitial, xAxis);
+            const int minimum = minimumAxisSize(side, xAxis);
+            const int maximum = maximumAxisSize(side, xAxis);
+            if (before) {
+                lo = std::max(lo, begin + minimum);
+                if (maximum > 0)
+                    hi = std::min(hi, begin + maximum);
+            } else {
+                hi = std::min(hi, end - minimum);
+                if (maximum > 0)
+                    lo = std::max(lo, end - maximum);
+            }
+        };
+        constrain(window, initial, draggedBefore);
+        struct Side {
+            const ResizeNeighbor *neighbor;
+            bool before;
+        };
+        // This axis's chain along the line, as in edgeNeighbors: a neighbour
+        // captured for the other axis, or only corner-touching this one, is
+        // not moved along it.
+        std::vector<Side> sides;
+        std::vector<base::Rect> chained {initial};
+        for (bool added = true; added;) {
+            added = false;
+            for (const ResizeNeighbor &neighbor : neighbors) {
+                const base::Rect &bounds = neighbor.initialBounds;
+                const bool onLine = axisBegin(bounds, xAxis) == initialShared
+                        || axisEnd(bounds, xAxis) == initialShared;
+                const bool link = std::any_of(chained.begin(), chained.end(), [&](const base::Rect &member) {
+                    return spansOverlap(axisBegin(bounds, !xAxis), axisEnd(bounds, !xAxis),
+                                        axisBegin(member, !xAxis), axisEnd(member, !xAxis));
+                });
+                if (!onLine || !link
+                    || std::find_if(sides.begin(), sides.end(), [&](const Side &side) {
+                           return side.neighbor == &neighbor;
+                       }) != sides.end())
+                    continue;
+                const bool before = axisEnd(bounds, xAxis) == initialShared;
+                if (Window *other = m_manager->windowById(neighbor.id))
+                    constrain(other, bounds, before);
+                sides.push_back({&neighbor, before});
+                chained.push_back(bounds);
+                added = true;
+            }
+        }
+        if (lo > hi)
+            return true;
+        const int desired = draggedBefore ? axisEnd(window->bounds(), xAxis)
+                                          : axisBegin(window->bounds(), xAxis);
+        const int at = std::clamp(desired, lo, hi);
+
+        base::Rect draggedBounds = window->bounds();
+        if (draggedBefore) {
+            // From the initial edge, not the current one: a client rounding
+            // its size to a grid shifts this edge a little on every commit,
+            // and measuring from it would accumulate the difference.
+            setAxisBegin(draggedBounds, xAxis, axisBegin(initial, xAxis));
+            setAxisSize(draggedBounds, xAxis, at - axisBegin(draggedBounds, xAxis));
+        } else {
+            setAxisBegin(draggedBounds, xAxis, at);
+            setAxisSize(draggedBounds, xAxis, axisEnd(initial, xAxis) - at);
+        }
+        window->setBounds(draggedBounds);
+        if (!m_resizer)
+            return false;
+        for (const Side &side : sides) {
+            Window *other = m_manager->windowById(side.neighbor->id);
+            if (!other)
+                continue;
+            base::Rect bounds = other->bounds();
+            if (side.before) {
+                setAxisBegin(bounds, xAxis, axisBegin(side.neighbor->initialBounds, xAxis));
+                setAxisSize(bounds, xAxis, at - axisBegin(bounds, xAxis));
+            } else {
+                setAxisBegin(bounds, xAxis, at);
+                setAxisSize(bounds, xAxis, axisEnd(side.neighbor->initialBounds, xAxis) - at);
+            }
+            other->setBounds(bounds);
+            if (!m_resizer)
+                return false;
+            if (auto *animation = animationFor(other))
+                animation->setDragTarget(bounds);
+        }
+        return true;
+    };
+
+    return applyAxis(true) && applyAxis(false);
 }
 
 void ToplevelEventHandler::applyMotion(const base::PointF &location)
@@ -249,45 +491,21 @@ void ToplevelEventHandler::applyMotion(const base::PointF &location)
     if (!m_resizer)
         return;
 
-    // Dragging the shared edge of two side-by-side snapped windows resizes
-    // both: the divider moves, neither side's outer edge does.
-    if (m_resizePartnerId) {
-        if (Window *partner = m_manager->windowById(m_resizePartnerId)) {
-            const bool primary = window->state()->stateType() == WindowStateType::PrimarySnapped;
-            const base::Rect initial = m_resizer->initialBounds();
-            const base::Rect primaryInitial = primary ? initial : m_resizePartnerInitialBounds;
-            const base::Rect secondaryInitial = primary ? m_resizePartnerInitialBounds : initial;
-            Window *primaryWindow = primary ? window : partner;
-            Window *secondaryWindow = primary ? partner : window;
-            int lo = primaryInitial.x() + std::max(1, primaryWindow->minimumOuterSize().width());
-            if (secondaryWindow->maximumOuterSize().width() > 0)
-                lo = std::max(lo, secondaryInitial.right() - secondaryWindow->maximumOuterSize().width());
-            int hi = secondaryInitial.right() - std::max(1, secondaryWindow->minimumOuterSize().width());
-            if (primaryWindow->maximumOuterSize().width() > 0)
-                hi = std::min(hi, primaryInitial.x() + primaryWindow->maximumOuterSize().width());
-            if (lo <= hi) {
-                const int sharedX =
-                        std::clamp(primary ? window->bounds().right() : window->bounds().x(), lo, hi);
-                base::Rect draggedBounds = window->bounds();
-                base::Rect partnerBounds = partner->bounds();
-                if (primary) {
-                    draggedBounds.setWidth(sharedX - draggedBounds.x());
-                    partnerBounds.setX(sharedX);
-                    partnerBounds.setWidth(secondaryInitial.right() - sharedX);
-                } else {
-                    draggedBounds.setX(sharedX);
-                    draggedBounds.setWidth(secondaryInitial.right() - sharedX);
-                    partnerBounds.setWidth(sharedX - partnerBounds.x());
-                }
-                window->setBounds(draggedBounds);
-                if (!m_resizer || m_manager->windowById(m_resizePartnerId) != partner)
-                    return;
-                partner->setBounds(partnerBounds);
-                if (auto *animation = animationFor(partner))
-                    animation->setDragTarget(partnerBounds);
-            }
+    // A moved window pins flush to another window's edge when it lands
+    // within the threshold of it.
+    if (!m_resizer->isResize()) {
+        const base::Rect pinned = pinnedForMove(window, window->bounds());
+        if (pinned != window->bounds()) {
+            window->setBounds(pinned);
+            if (!m_resizer)
+                return;
         }
     }
+
+    // Dragging a shared edge resizes every window pinned along it: the edge
+    // moves, neither side's outer edge does.
+    if (!applySharedEdges(window))
+        return;
 
     if (!hadMoved && m_resizer->hasMovedOrResized() && !m_resizer->restoreBounds().isEmpty()) {
         window->state()->clearRestoreBounds();
@@ -403,8 +621,7 @@ void ToplevelEventHandler::completeDrag(DragResult result)
     std::unique_ptr<WindowResizer> resizer = std::move(m_resizer);
     m_touchId.reset();
     const base::Rect initialRestoreBounds = std::exchange(m_initialRestoreBounds, base::Rect());
-    const uint64_t partnerId = std::exchange(m_resizePartnerId, 0);
-    const base::Rect partnerInitialBounds = std::exchange(m_resizePartnerInitialBounds, base::Rect());
+    const std::vector<ResizeNeighbor> neighbors = std::exchange(m_resizeNeighbors, {});
     CF_DEBUG(cfInputTransitions) << "drag capture cleared";
     const SnapType snapped = m_snapController->end();
 
@@ -416,9 +633,9 @@ void ToplevelEventHandler::completeDrag(DragResult result)
                 animation->setDragTarget(window->bounds());
             if (!initialRestoreBounds.isEmpty())
                 window->state()->setRestoreBounds(initialRestoreBounds);
-            if (partnerId && !partnerInitialBounds.isEmpty()) {
-                if (Window *partner = m_manager->windowById(partnerId))
-                    partner->setBounds(partnerInitialBounds);
+            for (const ResizeNeighbor &neighbor : neighbors) {
+                if (Window *other = m_manager->windowById(neighbor.id))
+                    other->setBounds(neighbor.initialBounds);
             }
         } else {
             resizer->completeDrag();
@@ -439,10 +656,8 @@ void ToplevelEventHandler::completeDrag(DragResult result)
 
 void ToplevelEventHandler::onWindowRemoving(Window *window)
 {
-    if (window->id() == m_resizePartnerId) {
-        m_resizePartnerId = 0;
-        m_resizePartnerInitialBounds = {};
-    }
+    std::erase_if(m_resizeNeighbors,
+                  [window](const ResizeNeighbor &neighbor) { return neighbor.id == window->id(); });
     if (m_resizer && m_resizer->window() == window)
         completeDrag(DragResult::WindowDestroyed);
 }

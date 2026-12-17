@@ -1818,6 +1818,163 @@ TEST_F(WmTest, TwoSnappedWindowsResizeTogetherAtTheirSharedEdge)
     EXPECT_EQ(base::Rect(650, 0, 350, 800), right->bounds());
 }
 
+TEST_F(WmTest, AMovedWindowPinsFlushToAnotherWindowsEdge)
+{
+    Window *neighbor = makeWindow(base::Rect(500, 100, 300, 300));
+    Window *window = makeWindow(base::Rect(100, 150, 200, 200));
+
+    ASSERT_TRUE(manager.eventHandler()->beginMove(window, base::PointF(150, 200)));
+    // Five pixels from flush against the neighbour's left edge: pinned to it.
+    manager.eventHandler()->onPointerMotion(base::PointF(355, 200));
+    EXPECT_EQ(base::Rect(300, 150, 200, 200), window->bounds());
+    // Too far from every edge of the neighbour to pin.
+    manager.eventHandler()->onPointerMotion(base::PointF(600, 200));
+    EXPECT_EQ(base::Rect(550, 150, 200, 200), window->bounds());
+    // Five pixels from aligned with its top edge: pinned to that instead.
+    manager.eventHandler()->onPointerMotion(base::PointF(600, 145));
+    EXPECT_EQ(base::Rect(550, 100, 200, 200), window->bounds());
+    manager.eventHandler()->onPointerMotion(base::PointF(250, 300));
+    EXPECT_EQ(base::Rect(200, 250, 200, 200), window->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(base::Rect(200, 250, 200, 200), window->bounds());
+    EXPECT_EQ(base::Rect(500, 100, 300, 300), neighbor->bounds());
+}
+
+TEST_F(WmTest, TwoNormalWindowsFlushResizeTogetherAtTheirSharedVerticalEdge)
+{
+    Window *left = makeWindow(base::Rect(0, 0, 500, 400));
+    Window *right = makeWindow(base::Rect(500, 0, 400, 400));
+    right->setMinimumSize(base::Size(100, 1));
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(left, ResizeEdge::Right, base::PointF(500, 200)));
+    manager.eventHandler()->onPointerMotion(base::PointF(650, 200));
+    EXPECT_EQ(base::Rect(0, 0, 650, 400), left->bounds());
+    EXPECT_EQ(base::Rect(650, 0, 250, 400), right->bounds());
+    // The shared edge stops at the right window's minimum width.
+    manager.eventHandler()->onPointerMotion(base::PointF(850, 200));
+    manager.eventHandler()->onPointerButtonReleased();
+
+    EXPECT_EQ(WindowStateType::Normal, left->stateType());
+    EXPECT_EQ(WindowStateType::Normal, right->stateType());
+    EXPECT_EQ(base::Rect(0, 0, 800, 400), left->bounds());
+    EXPECT_EQ(base::Rect(800, 0, 100, 400), right->bounds());
+}
+
+TEST_F(WmTest, SeveralWindowsOnOneSharedEdgeResizeTogether)
+{
+    Window *left = makeWindow(base::Rect(0, 0, 400, 800));
+    Window *topRight = makeWindow(base::Rect(400, 0, 300, 400));
+    Window *bottomRight = makeWindow(base::Rect(400, 400, 300, 400));
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(left, ResizeEdge::Right, base::PointF(400, 400)));
+    manager.eventHandler()->onPointerMotion(base::PointF(550, 400));
+    EXPECT_EQ(base::Rect(0, 0, 550, 800), left->bounds());
+    EXPECT_EQ(base::Rect(550, 0, 150, 400), topRight->bounds());
+    EXPECT_EQ(base::Rect(550, 400, 150, 400), bottomRight->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(left, ResizeEdge::Right, base::PointF(550, 400)));
+    manager.eventHandler()->onPointerMotion(base::PointF(300, 400));
+    EXPECT_EQ(base::Rect(0, 0, 300, 800), left->bounds());
+    EXPECT_EQ(base::Rect(300, 0, 400, 400), topRight->bounds());
+    EXPECT_EQ(base::Rect(300, 400, 400, 400), bottomRight->bounds());
+    manager.eventHandler()->onKeyPressed(KEY_ESC);
+    EXPECT_EQ(base::Rect(0, 0, 550, 800), left->bounds());
+    EXPECT_EQ(base::Rect(550, 0, 150, 400), topRight->bounds());
+    EXPECT_EQ(base::Rect(550, 400, 150, 400), bottomRight->bounds());
+}
+
+TEST_F(WmTest, WindowsChainedAlongOneSharedEdgeLineResizeTogether)
+{
+    // One line, three windows: 1 and 3 on the left, 2 alone on the right.
+    // Dragging 1's or 3's edge with 2 moves 3 (or 1) along the same line,
+    // even though it touches only 2.
+    Window *one = makeWindow(base::Rect(0, 0, 500, 400));
+    Window *two = makeWindow(base::Rect(500, 0, 400, 800));
+    Window *three = makeWindow(base::Rect(0, 400, 500, 400));
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(one, ResizeEdge::Right, base::PointF(500, 200)));
+    manager.eventHandler()->onPointerMotion(base::PointF(650, 200));
+    EXPECT_EQ(base::Rect(0, 0, 650, 400), one->bounds());
+    EXPECT_EQ(base::Rect(650, 0, 250, 800), two->bounds());
+    EXPECT_EQ(base::Rect(0, 400, 650, 400), three->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(three, ResizeEdge::Right, base::PointF(650, 600)));
+    manager.eventHandler()->onPointerMotion(base::PointF(500, 600));
+    EXPECT_EQ(base::Rect(0, 0, 500, 400), one->bounds());
+    EXPECT_EQ(base::Rect(500, 0, 400, 800), two->bounds());
+    EXPECT_EQ(base::Rect(0, 400, 500, 400), three->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(three, ResizeEdge::Right, base::PointF(500, 600)));
+    manager.eventHandler()->onPointerMotion(base::PointF(650, 600));
+    manager.eventHandler()->onKeyPressed(KEY_ESC);
+    EXPECT_EQ(base::Rect(0, 0, 500, 400), one->bounds());
+    EXPECT_EQ(base::Rect(500, 0, 400, 800), two->bounds());
+    EXPECT_EQ(base::Rect(0, 400, 500, 400), three->bounds());
+}
+
+TEST_F(WmTest, NeighbourRoundingItsSizeDuringASharedEdgeDragDoesNotAccumulate)
+{
+    Window *left = makeWindow(base::Rect(0, 0, 500, 400));
+    Window *right = makeWindow(base::Rect(500, 0, 400, 400));
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(right, ResizeEdge::Left, base::PointF(500, 200)));
+    manager.eventHandler()->onPointerMotion(base::PointF(450, 200));
+    ASSERT_EQ(base::Rect(0, 0, 450, 400), left->bounds());
+    ASSERT_EQ(base::Rect(450, 0, 450, 400), right->bounds());
+
+    // The left client rounds its buffer down to whole cells, keeping the
+    // shared edge flush: its left edge gives way by the rounding.
+    left->setBounds(base::Rect(8, 0, 442, 400));
+
+    // The next step is measured from where the drag began, not from the
+    // rounded edge, so the rounding does not eat into it again.
+    manager.eventHandler()->onPointerMotion(base::PointF(400, 200));
+    manager.eventHandler()->onPointerButtonReleased();
+    EXPECT_EQ(base::Rect(0, 0, 400, 400), left->bounds());
+    EXPECT_EQ(base::Rect(400, 0, 500, 400), right->bounds());
+}
+
+TEST_F(WmTest, TwoNormalWindowsFlushResizeTogetherAtTheirSharedHorizontalEdge)
+{
+    Window *top = makeWindow(base::Rect(0, 0, 500, 400));
+    Window *bottom = makeWindow(base::Rect(0, 400, 500, 300));
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(top, ResizeEdge::Bottom, base::PointF(250, 400)));
+    manager.eventHandler()->onPointerMotion(base::PointF(250, 550));
+    EXPECT_EQ(base::Rect(0, 0, 500, 550), top->bounds());
+    EXPECT_EQ(base::Rect(0, 550, 500, 150), bottom->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    EXPECT_EQ(WindowStateType::Normal, top->stateType());
+    EXPECT_EQ(WindowStateType::Normal, bottom->stateType());
+    EXPECT_EQ(base::Rect(0, 0, 500, 550), top->bounds());
+    EXPECT_EQ(base::Rect(0, 550, 500, 150), bottom->bounds());
+}
+
+TEST_F(WmTest, ASnappedWindowAndItsNormalNeighbourResizeTogetherAtTheirSharedEdge)
+{
+    Window *left = makeWindow(base::Rect(200, 100, 400, 300));
+    left->snapPrimary();
+    ASSERT_EQ(base::Rect(0, 0, 500, 800), left->bounds());
+    Window *right = makeWindow(base::Rect(500, 100, 300, 300));
+
+    ASSERT_TRUE(manager.eventHandler()->beginResize(left, ResizeEdge::Right, base::PointF(500, 400)));
+    manager.eventHandler()->onPointerMotion(base::PointF(650, 400));
+    EXPECT_EQ(base::Rect(0, 0, 650, 800), left->bounds());
+    EXPECT_EQ(base::Rect(650, 100, 150, 300), right->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+
+    EXPECT_EQ(WindowStateType::PrimarySnapped, left->stateType());
+    EXPECT_EQ(WindowStateType::Normal, right->stateType());
+    EXPECT_EQ(base::Rect(0, 0, 650, 800), left->bounds());
+    EXPECT_EQ(base::Rect(650, 100, 150, 300), right->bounds());
+}
+
 TEST_F(WmTest, ASnappedWindowResizedOffItsEdgeBecomesNormal)
 {
     Window *window = makeWindow(base::Rect(200, 100, 400, 300));
