@@ -491,6 +491,12 @@ bool DockModel::openFiles(const std::string &id, const std::vector<std::string> 
     return true;
 }
 
+DesktopEntryPtr DockModel::desktopEntry(const std::string &id) const
+{
+    const DockItem *item = findById(id);
+    return item ? m_applications.byId(item->id) : nullptr;
+}
+
 bool DockModel::dropApplication(const std::string &id, int row, bool pinned)
 {
     DockItem *item = findById(id);
