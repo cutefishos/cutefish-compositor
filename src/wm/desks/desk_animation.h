@@ -9,6 +9,10 @@
 #ifndef CUTEFISH_WM_DESKS_DESK_ANIMATION_H_
 #define CUTEFISH_WM_DESKS_DESK_ANIMATION_H_
 
+#include <optional>
+#include <set>
+
+#include "base/signal.h"
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 #include "wm/desks/desks_controller.h"
@@ -47,6 +51,11 @@ protected:
     virtual void onDeskSwitchAnimationFinishedInternal() = 0;
 
     void takeEndingScreenshot(int desk);
+    // Live strip: keeps every desk on the switch node's strip visible, each
+    // offset to its slot at the strip's current position, for each frame.
+    void beginLiveStrip();
+    void applyLiveStrip(double position);
+    void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }
     void onEndingDeskScreenshotTaken();
     void onDeskSwitchAnimationFinished();
@@ -56,6 +65,8 @@ protected:
 
     DesksController *m_controller = nullptr;
     scene::DeskSwitchNode *m_node = nullptr;
+    std::optional<base::Subscription> m_liveSubscription;
+    std::set<int> m_liveDesks;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;
@@ -72,7 +83,7 @@ class DeskActivationAnimation : public DeskAnimationBase
 {
 public:
     DeskActivationAnimation(DesksController *controller, int startingDesk, int endingDesk,
-                            DesksSwitchSource source, bool updateWindowActivation);
+                            DesksSwitchSource source, bool updateWindowActivation, bool live);
 
     bool replace(bool movingLeft, DesksSwitchSource source) override;
     bool updateSwipeAnimation(double deskDelta, double timeMs) override;
@@ -90,6 +101,7 @@ private:
     const bool m_updateWindowActivation;
     const int m_startingDesk;
     const scene::DeskSwitchNode::Type m_type;
+    const bool m_live;
 };
 
 class DeskRemovalAnimation : public DeskAnimationBase

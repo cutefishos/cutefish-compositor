@@ -532,7 +532,7 @@ TEST_F(OverviewTest, AClickedDeskSlidesInWhileTheDeskBarGoes)
     show();
 
     click(overview->bars()[0].desks[1].bounds.center());
-    EXPECT_EQ(1, screenshots);
+    EXPECT_EQ(0, screenshots);
     ASSERT_NE(nullptr, desks->animation());
     EXPECT_TRUE(switchNode->isActive());
     EXPECT_EQ(desk(1), desks->activeDesk());

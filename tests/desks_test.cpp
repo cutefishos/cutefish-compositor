@@ -507,13 +507,14 @@ TEST_F(DesksTest, PreferencesKeepTheDesksAcrossSessions)
     std::filesystem::remove_all(directory);
 }
 
-TEST_F(DeskAnimationTest, ASwitchActivatesTheDeskBehindTheStartingFrame)
+TEST_F(DeskAnimationTest, ASwitchActivatesTheEndingDeskBehindTheLiveStrip)
 {
     addDesks(1);
     Window *first = makeWindow();
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
-    EXPECT_EQ(1, screenshots);
+    EXPECT_TRUE(node->isLive());
+    EXPECT_EQ(0, screenshots);
     EXPECT_TRUE(node->isActive());
     EXPECT_TRUE(desk(1)->isActive());
     EXPECT_FALSE(first->isVisible());
@@ -545,26 +546,34 @@ TEST_F(DeskAnimationTest, TheNodeDrawsRightAboveTheDesksWindows)
     EXPECT_LT(at(slideOut), at(dock->node()));
 }
 
-TEST_F(DeskAnimationTest, WithoutScreenshotsTheDeskSwitchesAtOnce)
+TEST_F(DeskAnimationTest, WithoutScreenshotsTheDeskStillSwitchesLive)
 {
     addDesks(1);
     screenshotsFail = true;
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     flush();
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
     EXPECT_TRUE(desk(1)->isActive());
+    finish();
     EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_TRUE(desk(1)->isActive());
     EXPECT_FALSE(node->isActive());
 }
 
-TEST_F(DeskAnimationTest, AnOutputThatNeverDrawsDoesNotHoldTheSwitchUp)
+TEST_F(DeskAnimationTest, ALiveSwitchDoesNotWaitForAnEndingCapture)
 {
     addDesks(1);
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
+    // No output ever draws an ending frame for the switch to copy, and none
+    // is needed: the strip starts sliding on the next main-loop turn.
     test::runFor(std::chrono::milliseconds(DeskAnimationBase::kEndingScreenshotTimeoutMs + 100));
     flush();
-    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_TRUE(node->isAnimating());
     EXPECT_TRUE(desk(1)->isActive());
+    finish();
+    EXPECT_EQ(nullptr, desks->animation());
     EXPECT_FALSE(node->isActive());
 }
 
@@ -579,7 +588,7 @@ TEST_F(DeskAnimationTest, PressingAgainTakesTheAnimationOneDeskFurther)
     finish();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(2, desks->activeDeskIndex());
-    EXPECT_EQ(1, screenshots);
+    EXPECT_EQ(0, screenshots);
 }
 
 TEST_F(DeskAnimationTest, AtTheEndTheDeskHitsTheWall)
@@ -1009,14 +1018,13 @@ TEST_F(DesksTest, AWindowBeingDraggedComesAlong)
     EXPECT_TRUE(dragged->isVisible());
 }
 
-TEST_F(DeskAnimationTest, EveryOutputHasItsEndingFrameBeforeTheStripMoves)
+TEST_F(DeskAnimationTest, ALiveSwitchMovesWithoutEndingFrames)
 {
     outputs = {"a", "b"};
     addDesks(1);
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
-    paint("a");
-    EXPECT_FALSE(node->isAnimating());
-    paint("b");
+    flush();
+    EXPECT_TRUE(node->isLive());
     EXPECT_TRUE(node->isAnimating());
     renderer.setOutputContext({"c", kOutput, kOutput.size(), 1, 0, 0, {}});
     EXPECT_FALSE(node->occludesOutput(renderer));
@@ -1024,6 +1032,37 @@ TEST_F(DeskAnimationTest, EveryOutputHasItsEndingFrameBeforeTheStripMoves)
     paint("a");
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_TRUE(desk(1)->isActive());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesBothDesksRealWindows)
+{
+    addDesks(1);
+    Window *first = makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_EQ(0, screenshots);
+
+    // The first frame of the slide: both desks' real windows are shown,
+    // the ending desk offset one slot to the right.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_TRUE(second->isVisible());
+    EXPECT_EQ(base::Point(0, 0), first->presentationOffset());
+    EXPECT_EQ(base::Point(1050, 0), second->presentationOffset());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), second->presentationOffset());
+    EXPECT_TRUE(second->isVisible());
+    EXPECT_FALSE(first->isVisible());
+    EXPECT_TRUE(first->isDeskHidden());
 }
 
 namespace {

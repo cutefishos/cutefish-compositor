@@ -142,6 +142,7 @@ public:
     {
         m_screenshotter = std::move(screenshotter);
     }
+    bool hasScreenshotter() const { return bool(m_screenshotter); }
 
     DeskAnimationBase *animation() const { return m_animation.get(); }
 

@@ -8,10 +8,13 @@
 
 #include "wm/desks/desk_animation.h"
 
+#include <cmath>
 #include <set>
 #include <utility>
+#include <vector>
 
 #include "base/event_loop.h"
+#include "compositor/compositor.h"
 #include "core/main_loop.h"
 #include "wm/desks/desk.h"
 #include "wm/window.h"
@@ -40,8 +43,64 @@ DeskAnimationBase::~DeskAnimationBase()
         releaseNode();
 }
 
+void DeskAnimationBase::beginLiveStrip()
+{
+    if (!m_node || !m_node->isLive() || m_liveSubscription)
+        return;
+    if (compositor::Compositor *compositor = m_controller->windowManager()->compositor()) {
+        m_liveSubscription = compositor->frameStarted.connect([this](double frameTime) {
+            if (m_node && m_node->isLive())
+                applyLiveStrip(m_node->stripPosition(frameTime));
+        });
+    }
+    applyLiveStrip(m_node->currentPosition());
+}
+
+void DeskAnimationBase::applyLiveStrip(double position)
+{
+    if (!m_node || !m_node->isLive())
+        return;
+    m_liveDesks = m_node->stripDesks();
+    WindowManager *manager = m_controller->windowManager();
+    for (Window *window : std::vector<Window *>(manager->windows())) {
+        if (!manager->hasWindow(window))
+            continue;
+        Desk *desk = m_controller->deskOf(window);
+        if (!desk || !m_liveDesks.count(m_controller->deskIndex(desk)))
+            continue;
+        if (window->isDeskHidden())
+            window->setDeskHidden(false);
+        const int width = manager->outputBoundsFor(window).width();
+        const double distance = m_node->slotDistance(width > 0 ? width : 1);
+        const int offset = int(std::lround((m_node->slotOfDesk(m_controller->deskIndex(desk)) - position)
+                                           * distance));
+        if (window->presentationOffset() != base::Point(offset, 0))
+            window->setPresentationOffset(base::Point(offset, 0));
+    }
+}
+
+void DeskAnimationBase::clearLiveStrip()
+{
+    m_liveSubscription.reset();
+    if (m_liveDesks.empty())
+        return;
+    WindowManager *manager = m_controller->windowManager();
+    for (Window *window : std::vector<Window *>(manager->windows())) {
+        if (!manager->hasWindow(window))
+            continue;
+        Desk *desk = m_controller->deskOf(window);
+        if (!desk || !m_liveDesks.count(m_controller->deskIndex(desk)))
+            continue;
+        if (window->presentationOffset() != base::Point())
+            window->setPresentationOffset(base::Point());
+        window->setDeskHidden(desk && !desk->isActive());
+    }
+    m_liveDesks.clear();
+}
+
 void DeskAnimationBase::releaseNode()
 {
+    clearLiveStrip();
     m_screenshotTimeout.stop();
     if (m_node) {
         m_node->setEndingScreenshotCallback({});
@@ -123,7 +182,7 @@ void DeskAnimationBase::activateTargetDeskWithoutAnimation()
 
 DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, int startingDesk,
                                                  int endingDesk, DesksSwitchSource source,
-                                                 bool updateWindowActivation)
+                                                 bool updateWindowActivation, bool live)
     : DeskAnimationBase(controller, endingDesk, source == DesksSwitchSource::DeskSwitchTouchpad)
     , m_source(source)
     , m_updateWindowActivation(updateWindowActivation)
@@ -134,6 +193,7 @@ DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, in
                      : source == DesksSwitchSource::MiniViewButton
                      ? scene::DeskSwitchNode::Type::Glide
                      : scene::DeskSwitchNode::Type::Quick)
+    , m_live(live)
 {
     if (m_isContinuousGestureAnimation)
         m_chosenDesk = startingDesk;
@@ -141,12 +201,20 @@ DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, in
 
 bool DeskActivationAnimation::startNode()
 {
+    m_node->setGeometry(m_controller->windowManager()->outputBounds());
+    if (m_live) {
+        m_node->startLive(m_type, int(m_controller->desks().size()), m_startingDesk,
+                          m_endingDesk, m_controller->referenceWidth());
+        if (!m_node->isActive())
+            return false;
+        beginLiveStrip();
+        return true;
+    }
     auto frames = m_controller->takeScreenshots([this](render::Renderer &renderer) {
         m_node->paintCoveredContent(renderer);
     });
     if (frames.empty())
         return false;
-    m_node->setGeometry(m_controller->windowManager()->outputBounds());
     m_node->start(m_type, int(m_controller->desks().size()), m_startingDesk, m_endingDesk,
                   std::move(frames), m_controller->referenceWidth());
     return m_node->isActive();

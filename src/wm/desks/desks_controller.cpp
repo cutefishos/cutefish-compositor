@@ -193,9 +193,15 @@ void DesksController::launchActivationAnimation(Desk *desk, DesksSwitchSource so
     const bool updateWindowActivation =
             source != DesksSwitchSource::WindowActivated && (!active || deskOf(active));
 
+    // Continuous and glide switches slide the real windows; a quick switch
+    // cross-fades, which only a copied frame can do.
+    const bool live = hasScreenshotter()
+            && (source == DesksSwitchSource::DeskSwitchShortcut
+                || source == DesksSwitchSource::DeskSwitchTouchpad
+                || source == DesksSwitchSource::MiniViewButton);
     m_animation = std::make_unique<DeskActivationAnimation>(this, activeDeskIndex(),
                                                             deskIndex(desk), source,
-                                                            updateWindowActivation);
+                                                            updateWindowActivation, live);
     m_animation->launch();
 }
 

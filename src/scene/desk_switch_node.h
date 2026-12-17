@@ -61,6 +61,16 @@ public:
     // Phase (1): `frames` are taken before the ending desk is activated.
     void start(Type type, int desks, int startingDesk, int endingDesk, Frames frames, int width);
 
+    // Live: no frames are taken or drawn. The caller keeps every desk on
+    // the strip visible and offset by stripPosition() each frame, so the
+    // real scenes slide.
+    void startLive(Type type, int desks, int startingDesk, int endingDesk, int width);
+    bool isLive() const { return m_live; }
+    std::set<int> stripDesks() const { return m_strip; }
+    int slotOfDesk(int desk) const { return slotOf(desk); }
+    double currentPosition() const { return position(m_now()); }
+    double stripPosition(double now) const { return position(now); }
+
     void startRemoval(int desks, int removedDesk, int endingDesk, Frames stillFrames,
                       std::set<std::string> outputs, int width);
 
@@ -88,7 +98,10 @@ public:
 
     void stop();
 
-    bool isActive() const { return !m_frames.empty() || !m_stillFrames.empty(); }
+    bool isActive() const
+    {
+        return m_live ? !m_strip.empty() : (!m_frames.empty() || !m_stillFrames.empty());
+    }
     bool isTracking() const { return m_motion == Motion::Tracking; }
     bool isAnimating() const
     {
@@ -105,7 +118,10 @@ public:
     void paintCoveredContent(render::Renderer &renderer) const;
 
     void render(render::Renderer &renderer) const override;
-    Content content() const override { return isActive() ? Content::Opaque : Content::None; }
+    Content content() const override
+    {
+        return isActive() && !m_live ? Content::Opaque : Content::None;
+    }
     bool paintsSubtree() const override { return isActive(); }
     bool acceptsInput(const base::PointF &) const override { return false; }
     bool occludesOutput(const render::Renderer &renderer) const override;
@@ -150,6 +166,7 @@ private:
     int m_endingDesk = -1;
     int m_width = 0;
     std::set<int> m_strip;
+    bool m_live = false;
     mutable std::map<std::string, std::map<int, std::unique_ptr<render::Texture>>> m_frames;
     std::map<std::string, std::unique_ptr<render::Texture>> m_stillFrames;
     mutable int m_captureDesk = -1;
