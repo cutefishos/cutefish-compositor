@@ -45,7 +45,7 @@ public:
     static constexpr int kQuickFadeInAnimationDurationMs = 100;
     static constexpr int kGlideDurationMs = 320;
     // Critically damped springs, response in seconds.
-    static constexpr double kSwitchResponse = 0.5;
+    static constexpr double kSwitchResponse = 0.34;
     static constexpr double kSettleResponse = 0.4;
     // In desks per second.
     static constexpr double kFlickVelocity = 0.5;
