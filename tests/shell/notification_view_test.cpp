@@ -248,12 +248,13 @@ TEST_F(NotificationViewTest, ABannerShowsTopRightOnGlassAndTimesOut)
     ASSERT_NE(nullptr, window);
     EXPECT_EQ(wm::WindowRole::Notification, window->role());
     EXPECT_EQ(wm::FocusPolicy::NoFocus, window->focusPolicy());
-    EXPECT_EQ(base::Rect(1440 - 8 - 360, kMenuBar + 8, 360, banner->card()->implicitHeight(360)),
+    const int padX = shell::NotificationPopups::kPadX;
+    const int padY = shell::NotificationPopups::kPadY;
+    EXPECT_EQ(base::Rect(1440 - 8 - 360 - padX, kMenuBar + 8 - padY, 360 + padX, banner->card()->implicitHeight(360) + padY),
               window->bounds());
     const compositor::Surface *surface = banner->window()->surface();
     EXPECT_TRUE(surface->glass().enabled);
-    EXPECT_EQ(20, surface->backgroundBlurRadius());
-    EXPECT_EQ(base::Rect(0, 0, 360, window->bounds().height()), surface->backgroundBlurRect());
+    EXPECT_EQ(base::Rect(padX, padY, 360, window->bounds().height() - padY), surface->backgroundBlurRect());
     EXPECT_NEAR(0.6, surface->glass().tintAlpha, 1.0 / 256);
 
     EXPECT_EQ(std::chrono::milliseconds(7000), banner->timeout());
@@ -297,16 +298,17 @@ TEST_F(NotificationViewTest, BannersStackNewestFirstAndGlide)
     notify("First");
     const auto *first = popups().banners()[0].get();
     const int height = first->height();
-    EXPECT_EQ(base::Point(1072, 40), first->window()->geometry().topLeft());
+    EXPECT_EQ(base::Point(1072 - shell::NotificationPopups::kPadX, 40 - shell::NotificationPopups::kPadY), first->window()->geometry().topLeft());
     notify("Second");
     const auto *second = popups().banners()[1].get();
-    EXPECT_EQ(base::Point(1072, 40), second->window()->geometry().topLeft());
+    EXPECT_EQ(base::Point(1072 - shell::NotificationPopups::kPadX, 40 - shell::NotificationPopups::kPadY), second->window()->geometry().topLeft());
     EXPECT_EQ(base::Point(1072, 40 + second->height() + 10), first->stackPosition());
     frames(40);
-    EXPECT_GT(first->window()->geometry().y(), 40);
-    EXPECT_LT(first->window()->geometry().y(), 40 + height + 10);
+    const int padY = shell::NotificationPopups::kPadY;
+    EXPECT_GT(first->window()->geometry().y(), 40 - padY);
+    EXPECT_LT(first->window()->geometry().y(), 40 + height + 10 - padY);
     frames(450);
-    EXPECT_EQ(40 + second->height() + 10, first->window()->geometry().y());
+    EXPECT_EQ(40 + second->height() + 10 - padY, first->window()->geometry().y());
 
     // No more than 60 % of the work area; the oldest that do not fit hide.
     // Four lines of body each: three of these fill the 60 %.
@@ -336,7 +338,7 @@ TEST_F(NotificationViewTest, ClicksInvokeAndClose)
 {
     const uint32_t plain = notify("Plain", "Body", {"default", "Open"});
     const auto *banner = popups().banners().back().get();
-    const base::Point origin = banner->window()->geometry().topLeft();
+    const base::Point origin = banner->window()->geometry().topLeft() + base::Point(shell::NotificationPopups::kPadX, shell::NotificationPopups::kPadY);
     click(origin.x() + 100, origin.y() + 50);
     EXPECT_TRUE(test::runUntil([&] { return !closedSignals(2).empty(); }));
     EXPECT_EQ(std::vector<uint32_t> {plain}, closedSignals(2));
@@ -361,7 +363,7 @@ TEST_F(NotificationViewTest, ClicksInvokeAndClose)
     EXPECT_DOUBLE_EQ(rects[0].x + rects[0].width + 8, rects[1].x);
     EXPECT_DOUBLE_EQ(30, rects[0].height);
     EXPECT_DOUBLE_EQ(banner->height() - 12 - 30, rects[0].y);
-    const base::Point bannerOrigin = banner->window()->geometry().topLeft();
+    const base::Point bannerOrigin = banner->window()->geometry().topLeft() + base::Point(shell::NotificationPopups::kPadX, shell::NotificationPopups::kPadY);
     client.signalsSeen.clear();
     click(bannerOrigin.x() + rects[1].x + 10, bannerOrigin.y() + rects[1].y + 10);
     EXPECT_TRUE(test::runUntil([&] { return !closedSignals(2).empty(); }));
@@ -381,11 +383,23 @@ TEST_F(NotificationViewTest, ClicksInvokeAndClose)
     frames();
     ASSERT_TRUE(banner->card()->closeButton()->isVisible());
     const ui::RectF closeRect = banner->card()->closeButton()->geometry();
-    EXPECT_DOUBLE_EQ(360 - 10 - 22, closeRect.x);
-    EXPECT_DOUBLE_EQ(10, closeRect.y);
+    // Sticks out past the card's top-left corner.
+    EXPECT_DOUBLE_EQ(shell::NotificationPopups::kPadX - 9, closeRect.x);
+    EXPECT_DOUBLE_EQ(shell::NotificationPopups::kPadY - 4, closeRect.y);
     EXPECT_DOUBLE_EQ(22, closeRect.width);
+    // The transparent padding takes no input, except under the button.
+    const auto input = banner->window()->surface()->inputRegion();
+    ASSERT_TRUE(input.has_value());
+    EXPECT_FALSE(input->contains(base::Point(1, shell::NotificationPopups::kPadY + 40)));
+    EXPECT_TRUE(input->contains(base::Point(int(closeRect.x) + 2, int(closeRect.y) + 2)));
+    EXPECT_TRUE(input->contains(base::Point(shell::NotificationPopups::kPadX + 100, shell::NotificationPopups::kPadY + 40)));
+    // Over the button the card still counts as hovered.
+    move(at.x() + closeRect.x + 11, at.y() + closeRect.y + 11);
+    frames();
+    EXPECT_TRUE(banner->card()->isHoveredWithClose());
+    EXPECT_FALSE(banner->isTimerRunning());
     client.signalsSeen.clear();
-    click(at.x() + 360 - 10 - 11, at.y() + 10 + 11);
+    click(at.x() + closeRect.x + 11, at.y() + closeRect.y + 11);
     EXPECT_TRUE(test::runUntil([&] { return !closedSignals(2).empty(); }));
     EXPECT_EQ(std::vector<uint32_t> {closable}, closedSignals(2));
 }
@@ -503,7 +517,7 @@ TEST_F(NotificationViewTest, TheCentreStacksEachApplicationAndFansItOut)
     // List top pad (12) + group header (28 + 8).
     EXPECT_DOUBLE_EQ(48, rows[0]->targetY());
     frames(450);
-    EXPECT_DOUBLE_EQ(48, rows[0]->geometry().y);
+    EXPECT_DOUBLE_EQ(48 - shell::NotificationCard::kCloseOverhangY, rows[0]->geometry().y);
     EXPECT_DOUBLE_EQ(1, rows[1]->contentOpacity());
 
     click(centreOf(header->showLessButton(), origin).x(), centreOf(header->showLessButton(), origin).y());
@@ -529,13 +543,13 @@ TEST_F(NotificationViewTest, ALongGroupGlidesOnlyTheCardsInView)
     click(centreOf(rows[0]->card(), origin).x(), centreOf(rows[0]->card(), origin).y());
     ASSERT_TRUE(centre().isExpanded("org.example.Chat"));
 
-    EXPECT_LT(rows[1]->geometry().y, rows[1]->targetY());
+    EXPECT_LT(rows[1]->geometry().y, rows[1]->targetY() - shell::NotificationCard::kCloseOverhangY);
     const shell::NotificationCentre::Row *last = rows.back();
     EXPECT_GT(last->targetY(), centre().geometry().height());
-    EXPECT_DOUBLE_EQ(last->targetY(), last->geometry().y);
+    EXPECT_DOUBLE_EQ(last->targetY() - shell::NotificationCard::kCloseOverhangY, last->geometry().y);
     EXPECT_DOUBLE_EQ(1, last->contentOpacity());
     frames(450);
-    EXPECT_DOUBLE_EQ(rows[1]->targetY(), rows[1]->geometry().y);
+    EXPECT_DOUBLE_EQ(rows[1]->targetY() - shell::NotificationCard::kCloseOverhangY, rows[1]->geometry().y);
 
     const base::Point at = centreOf(rows[1]->card(), origin).toPoint();
     move(at.x(), at.y());
@@ -561,6 +575,15 @@ TEST_F(NotificationViewTest, TheCentreDismissesAfterTheCardsFade)
     frames();
     ASSERT_TRUE(mail->card()->closeButton()->isVisible());
     const base::PointF close = centreOf(mail->card()->closeButton(), origin);
+    // The button blurs what is behind it, as a circle of its own.
+    const ui::RectF closeRect = mail->card()->closeButton()->geometry();
+    bool blurred = false;
+    for (const render::BackdropItem &item : centre().shellWindow()->surface()->backgroundBlurItems()) {
+        blurred = blurred
+                || (item.circular && std::abs(item.rect.width() - closeRect.width) < 0.5
+                    && std::abs(item.rect.height() - closeRect.height) < 0.5 && item.glass.has_value());
+    }
+    EXPECT_TRUE(blurred);
     click(close.x(), close.y());
     EXPECT_TRUE(mail->dismissing);
     frames(100);

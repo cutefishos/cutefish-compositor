@@ -9,6 +9,8 @@
 #include <cstdlib>
 
 #include "base/process.h"
+#include "base/event_loop.h"
+#include "core/main_loop.h"
 #include "base/strings.h"
 #include "shell/notification/notification_controls.h"
 #include "shell/notification/notification_motion.h"
@@ -291,20 +293,49 @@ NotificationCard::NotificationCard(ui::Window *window)
     };
 
     m_close = addChild<ClearButton>(window, ClearButton::Kind::CardClose);
-    m_close->setTint([this](int state) { return controlTint(state); });
     m_close->setVisible(false);
     m_close->onClicked = [this] {
         if (onCloseClicked)
             onCloseClicked();
     };
-    m_close->onWidthChanged = [this] { requestLayout(); };
+    m_close->onWidthChanged = [this] {
+        requestLayout();
+        if (onCloseChanged)
+            onCloseChanged();
+    };
     m_close->onArmedChanged = [this] { updateClose(); };
+    m_close->onHoverChanged = [this] { scheduleCloseUpdate(); };
 
     m_progress->onChanged = [this] { requestPaint(); };
     m_progress->snap(0);
 }
 
-NotificationCard::~NotificationCard() = default;
+NotificationCard::~NotificationCard()
+{
+    *m_alive = false;
+}
+
+void NotificationCard::setCloseHost(ui::View *host, ui::PointF origin)
+{
+    m_closeOrigin = origin;
+    if (m_close->parent() != host)
+        host->addChild(takeChild(m_close));
+    placeClose();
+}
+
+void NotificationCard::setCloseOrigin(ui::PointF origin)
+{
+    if (origin.x == m_closeOrigin.x && origin.y == m_closeOrigin.y)
+        return;
+    m_closeOrigin = origin;
+    placeClose();
+}
+
+void NotificationCard::placeClose()
+{
+    m_close->setGeometry({m_closeOrigin.x - kCloseOverhangX, m_closeOrigin.y - kCloseOverhangY,
+                          m_close->currentWidth(), m_close->buttonHeight()});
+}
 
 void NotificationCard::setNotification(const Notification &notification)
 {
@@ -349,7 +380,8 @@ void NotificationCard::setNotification(const Notification &notification)
     m_actions.clear();
     for (auto &[key, label] : wanted)
         m_actions.push_back(addChild<ActionButton>(this, key, label));
-    raiseChild(m_close);
+    if (m_close->parent() == this)
+        raiseChild(m_close);
 
     requestLayout();
     requestPaint();
@@ -439,8 +471,6 @@ NotificationCard::Geometry NotificationCard::computeGeometry(double width) const
     Geometry g;
     g.textX = kPaddingH + kIconSize + kIconGap;
     g.textWidth = std::max(0.0, width - kPaddingH - g.textX);
-    g.closeY = kCloseMargin;
-    g.closeX = width - kCloseMargin - m_close->currentWidth();
 
     const bool thumbnail = showsThumbnail();
     g.thumbnailX = width - kPaddingH - kThumbnailSize;
@@ -517,19 +547,41 @@ void NotificationCard::heightMayHaveChanged()
 
 void NotificationCard::updateClose()
 {
-    const bool showClose = isHovered() || m_close->isArmed();
+    const bool showClose = isHoveredWithClose() || m_close->isArmed();
     m_close->setVisible(showClose);
     if (!showClose)
         m_close->reset();
-    m_when->setVisible(!showClose && !m_timeText.empty());
-    requestLayout();
+    if (onCloseChanged)
+        onCloseChanged();
+}
+
+bool NotificationCard::isHoveredWithClose() const
+{
+    return isHovered() || m_close->isHovered();
+}
+
+void NotificationCard::scheduleCloseUpdate()
+{
+    // Moving from the card onto the button drops the card's hover before the
+    // button's arrives; settle after both.
+    if (isHoveredWithClose()) {
+        updateClose();
+        if (onHoveredChanged)
+            onHoveredChanged();
+        return;
+    }
+    core::mainLoop()->post([this, alive = m_alive] {
+        if (!*alive)
+            return;
+        updateClose();
+        if (onHoveredChanged)
+            onHoveredChanged();
+    });
 }
 
 void NotificationCard::hoverChanged()
 {
-    updateClose();
-    if (onHoveredChanged)
-        onHoveredChanged();
+    scheduleCloseUpdate();
 }
 
 void NotificationCard::pointerPress(const ui::PointerEvent &event)
@@ -571,18 +623,16 @@ void NotificationCard::layout()
     const double width = geometry().width;
     const Geometry g = computeGeometry(width);
 
-    m_close->setGeometry({g.closeX, g.closeY, m_close->currentWidth(), m_close->buttonHeight()});
+    placeClose();
     m_themeIcon->setGeometry({kPaddingH, g.iconY, kIconSize, kIconSize});
     m_fileIcon->setGeometry({kPaddingH, g.iconY, kIconSize, kIconSize});
 
     m_when->setText(m_timeText);
     const ui::SizeF when = m_when->sizeHint();
-    const bool showClose = m_close->isVisible();
-    m_when->setVisible(!showClose && !m_timeText.empty());
+    m_when->setVisible(!m_timeText.empty());
 
     if (g.titleY >= 0) {
-        const double trailingRight = showClose ? g.closeX - 8.0
-                : (!m_timeText.empty() ? width - kPaddingH - when.width - 8.0 : width - kPaddingH);
+        const double trailingRight = !m_timeText.empty() ? width - kPaddingH - when.width - 8.0 : width - kPaddingH;
         const double titleWidth = std::max(0.0, trailingRight - g.textX);
         m_title->setGeometry({g.textX, g.titleY, titleWidth, g.titleHeight});
         if (!m_timeText.empty()) {
