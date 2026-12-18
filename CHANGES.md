@@ -1,5 +1,13 @@
 # Changelog
 
+## fork-2026.12.18c — 2026-12-18
+
+- feat(notification): move the close button to the top-left corner as a glass circle (24280ae)
+- feat(overview): move the desk close button to the top-left corner as a glass circle (1099afb)
+- fix(overview): hit the desk close button only while it is shown, share its look with the notification one (f01ce67)
+- fix(notification): open body links with the desktop's chosen application (3444bcd)
+
+
 ## fork-2026.12.18b — 2026-12-18
 
 - No changes since the previous release.
