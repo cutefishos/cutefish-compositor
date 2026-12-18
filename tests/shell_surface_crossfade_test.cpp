@@ -325,6 +325,25 @@ TEST_F(ShellSurfaceTest, AViewportResizeWithoutANewBufferEndsTheCrossFade)
     EXPECT_FALSE(animation->isWaitingForBoundsContent());
 }
 
+TEST_F(ShellSurfaceTest, ACrossFadeStopsWaitingForContentThatNeverArrives)
+{
+    Recorder *recorder = nullptr;
+    auto *shell = makeMappedToplevel({400, 300}, &recorder);
+    auto *animation = static_cast<scene::WindowAnimation *>(shell->window()->node());
+
+    shell->maximize();
+    ASSERT_TRUE(animation->isWaitingForBoundsContent());
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    // Acknowledged, but no buffer at the new size ever follows: the wait
+    // must still end, not hold the cross-fade (and its repaints) forever.
+    shell->rootSurface()->commit();
+    EXPECT_TRUE(animation->isWaitingForBoundsContent());
+
+    EXPECT_TRUE(test::runUntil([animation] {
+        return !animation->isWaitingForBoundsContent();
+    }));
+}
+
 TEST_F(ShellSurfaceTest, SnappingBetweenHalvesDoesNotWaitForANewBufferAtTheSameSize)
 {
     Recorder *recorder = nullptr;

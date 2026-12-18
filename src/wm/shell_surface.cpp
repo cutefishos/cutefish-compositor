@@ -34,6 +34,9 @@ namespace cutefish::wm {
 namespace {
 
 constexpr std::chrono::milliseconds kContentAwaitTimeout(100);
+// As in the XWayland frontend: a bounds cross-fade whose resized content
+// never arrives ends after this long instead of repainting forever.
+constexpr std::chrono::milliseconds kBoundsContentTimeout(1000);
 
 } // namespace
 
@@ -67,12 +70,18 @@ ShellSurface::ShellSurface(WindowManager *manager, compositor::Surface *surface)
     , m_manager(manager)
     , m_surface(surface)
     , m_contentAwaitTimer(core::mainLoop())
+    , m_boundsContentTimer(core::mainLoop())
 {
     if (m_surface)
         m_surface->addSurfaceObserver(this);
     m_contentAwaitTimer.setSingleShot(true);
     m_contentAwaitTimer.setInterval(kContentAwaitTimeout);
     m_contentAwaitTimer.onTimeout = [this] {
+        finishAwaitingContent();
+    };
+    m_boundsContentTimer.setSingleShot(true);
+    m_boundsContentTimer.setInterval(kBoundsContentTimeout);
+    m_boundsContentTimer.onTimeout = [this] {
         finishAwaitingContent();
     };
 }
@@ -599,6 +608,7 @@ void ShellSurface::stopAwaitingContent()
     for (compositor::Surface *surface : std::exchange(m_awaitedContent, {}))
         surface->removeSurfaceObserver(this);
     m_contentAwaitTimer.stop();
+    m_boundsContentTimer.stop();
 }
 
 void ShellSurface::onWindowBoundsChanged(Window *window, const base::Rect &)
@@ -680,8 +690,11 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
             && m_surface->contentSize() == targetSize
             && !(m_clientChoosesNormalSize && window->state()->isNormal());
     stopAwaitingContent();
-    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node()))
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node())) {
         animation->setBoundsContentReady(!m_configureCallback || alreadySized);
+        if (animation->isWaitingForBoundsContent())
+            m_boundsContentTimer.start();
+    }
     configure();
 }
 
