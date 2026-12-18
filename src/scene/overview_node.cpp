@@ -13,6 +13,8 @@
 #include "base/geometry.h"
 #include "render/shape_mask.h"
 #include "ui/bitmap_painter.h"
+#include "ui/path.h"
+#include "ui/theme.h"
 #include "scene/wallpaper_node.h"
 #include "scene/window_animation.h"
 
@@ -26,7 +28,6 @@ constexpr render::Color kRingColor {1, 1, 1, 0.85f};
 constexpr render::Color kSelectionColor {1, 1, 1, 0.55f};
 constexpr render::Color kTitlePlateColor {1, 1, 1, 0.72f};
 constexpr render::Color kTitleColor {0, 0, 0, 0.85f};
-constexpr render::Color kClosePlateColor {0.16f, 0.16f, 0.16f, 0.92f};
 constexpr render::Color kButtonColor {1, 1, 1, 0.16f};
 constexpr render::Color kButtonHighlightColor {1, 1, 1, 0.3f};
 constexpr render::Color kPreviewOutlineColor {1, 1, 1, 0.22f};
@@ -41,6 +42,10 @@ constexpr double kRingWidth = 2;
 constexpr double kRingOffset = 3;
 constexpr double kLabelGap = 6;
 constexpr double kPlusSize = 14;
+constexpr double kCloseShadowSigma = 2;
+constexpr double kCloseShadowOffset = 0.75;
+constexpr double kCloseContactSigma = 1.5;
+constexpr double kCloseContactOffset = 1;
 constexpr int kShadowMargin = 64;
 constexpr size_t kCacheLimit = 32;
 constexpr motion::TimingCurve kLinear {0, 0, 1, 1};
@@ -136,6 +141,36 @@ base::RectF scaledFromTop(const base::RectF &rect, double scale)
                   rect.height() * scale);
 }
 
+ui::Color rgba(double red, double green, double blue, double alpha)
+{
+    const auto channel = [](double value) {
+        return uint8_t(std::lround(std::clamp(value, 0.0, 1.0) * 255));
+    };
+    return {channel(red), channel(green), channel(blue), channel(alpha)};
+}
+
+// The shell's popup glass, as the notification close button's.
+render::GlassParams popupGlass(bool dark)
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 6;
+    glass.displacement = 20;
+    glass.chroma = 0.03f;
+    glass.saturation = 1.2f;
+    glass.tintRed = dark ? 0.17f : 1;
+    glass.tintGreen = dark ? 0.17f : 1;
+    glass.tintBlue = dark ? 0.19f : 1;
+    glass.tintAlpha = 0.6f;
+    return glass;
+}
+
+// Blurred disc coverage at `distance` past its edge.
+double discShadow(double distance, double sigma)
+{
+    return 0.5 * std::erfc(distance / (sigma * std::sqrt(2.0)));
+}
+
 void fillRounded(render::Renderer &renderer, const base::RectF &rect, double radius,
                  const render::Color &color)
 {
@@ -214,14 +249,6 @@ render::Texture *OverviewChromeCache::glyph(render::Renderer &renderer, Glyph gl
         const ui::Color stroke = render::toUiColor(color);
         const double width = std::max(1.0, 1.6 * density);
         switch (glyph) {
-        case Glyph::Close: {
-            painter.fillEllipse(bounds, render::toUiColor(kClosePlateColor));
-            const double inset = bounds.width() * 0.34;
-            const base::RectF cross = bounds.adjusted(inset, inset, -inset, -inset);
-            painter.drawLine(cross.topLeft(), cross.bottomRight(), stroke, width, ui::LineCap::Round);
-            painter.drawLine(cross.topRight(), cross.bottomLeft(), stroke, width, ui::LineCap::Round);
-            break;
-        }
         case Glyph::Plus: {
             const base::PointF centre = bounds.center();
             const double half = std::min(bounds.width(), bounds.height()) / 2 - width;
@@ -234,6 +261,81 @@ render::Texture *OverviewChromeCache::glyph(render::Renderer &renderer, Glyph gl
         }
     }
     return insert(renderer, key, image, size);
+}
+
+render::Texture *OverviewChromeCache::closeButton(render::Renderer &renderer, int diameter,
+                                                  ButtonState state, int *padding)
+{
+    const double density = renderer.rasterScale();
+    const ui::Theme &theme = ui::Theme::current();
+    const bool dark = theme.darkMode;
+    const int pad = int(std::ceil((3 * kCloseShadowSigma + kCloseShadowOffset) * density));
+    *padding = pad;
+    const std::string key = std::format("close|{}|{}|{}|{}|{},{},{},{}", diameter, int(state), density,
+                                        dark, theme.text.r, theme.text.g, theme.text.b,
+                                        theme.text.a);
+    if (render::Texture *texture = find(key, nullptr))
+        return texture;
+    const int side = diameter + 2 * pad;
+    ui::Bitmap image(base::Size(side, side), ui::Bitmap::Format::Rgba8888Premultiplied);
+    const double radius = diameter / 2.0;
+    const double centre = pad + radius;
+    const double shadow = dark ? 0.36 : 0.14;
+    const double contact = dark ? 0.22 : 0.07;
+    for (int y = 0; y < side; ++y) {
+        uint8_t *line = image.scanLine(y);
+        for (int x = 0; x < side; ++x) {
+            const double px = x + 0.5 - centre;
+            const double py = y + 0.5 - centre;
+            const auto past = [&](double offset) {
+                return std::hypot(px, py - offset * density) - radius;
+            };
+            const double outside = std::clamp(std::hypot(px, py) - radius + 0.5, 0.0, 1.0);
+            const double far = shadow * discShadow(past(kCloseShadowOffset), kCloseShadowSigma * density);
+            const double near =
+                    contact * discShadow(past(kCloseContactOffset), kCloseContactSigma * density);
+            const double alpha = (1 - (1 - far) * (1 - near)) * outside;
+            uint8_t *pixel = line + size_t(x) * 4;
+            pixel[0] = pixel[1] = pixel[2] = 0;
+            pixel[3] = uint8_t(std::lround(alpha * 255));
+        }
+    }
+    {
+        ui::BitmapPainter painter(image);
+        painter.setAntialiasing(true);
+        const base::RectF circle(pad, pad, diameter, diameter);
+        // The glass behind supplies the base colour and the blur.
+        const ui::Color fill = dark
+                ? (state == ButtonState::Pressed  ? rgba(0, 0, 0, 0.18)
+                           : state == ButtonState::Hovered ? rgba(1, 1, 1, 0.20)
+                                                           : rgba(1, 1, 1, 0.10))
+                : (state == ButtonState::Pressed  ? rgba(0, 0, 0, 0.10)
+                           : state == ButtonState::Hovered ? rgba(1, 1, 1, 0.55)
+                                                           : rgba(1, 1, 1, 0.30));
+        painter.fillEllipse(circle, fill);
+        ui::Path border;
+        border.addEllipse({pad + 0.5, pad + 0.5, diameter - 1.0, diameter - 1.0});
+        painter.strokePath(border, dark ? rgba(1, 1, 1, 0.12) : rgba(0, 0, 0, 0.07), 1.0);
+
+        const double half = diameter * 0.45 / 2;
+        const double thickness = 0.5 * density;
+        ui::Color ink = theme.text;
+        ink.a = uint8_t(std::lround(ink.a * 0.72));
+        for (const double sign : {1.0, -1.0}) {
+            const double alongX = half / std::sqrt(2.0);
+            const double alongY = sign * half / std::sqrt(2.0);
+            const double acrossX = -sign * thickness / std::sqrt(2.0);
+            const double acrossY = thickness / std::sqrt(2.0);
+            ui::Path cross;
+            cross.addPolygon({{centre - alongX - acrossX, centre - alongY - acrossY},
+                              {centre + alongX - acrossX, centre + alongY - acrossY},
+                              {centre + alongX + acrossX, centre + alongY + acrossY},
+                              {centre - alongX + acrossX, centre - alongY + acrossY}});
+            painter.fillPath(cross, ink);
+        }
+    }
+    const base::SizeF logical(side / density, side / density);
+    return insert(renderer, key, image, logical);
 }
 
 OverviewNode::OverviewNode(std::function<int64_t()> clock)
@@ -816,8 +918,8 @@ void OverviewDeskBarNode::invalidatePreviews()
 
 base::RectF OverviewDeskBarNode::closeButtonRect(const base::RectF &preview)
 {
-    return base::RectF(preview.right() - kCloseButtonMargin - kCloseButtonSize,
-                  preview.top() + kCloseButtonMargin, kCloseButtonSize, kCloseButtonSize);
+    return base::RectF(preview.left() - kCloseOverhangX, preview.top() - kCloseOverhangY,
+                       kCloseButtonSize, kCloseButtonSize);
 }
 
 double OverviewDeskBarNode::slideOffset(const Bar &bar, double progress)
@@ -917,10 +1019,23 @@ void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &des
     }
     if (desk.closeShown) {
         const base::RectF button = snapped(closeButtonRect(body), density);
-        const render::Color cross = desk.closeHovered ? kWhite : faded(kWhite, 0.8f);
-        if (render::Texture *glyph = m_chromeCache.glyph(
-                    renderer, OverviewChromeCache::Glyph::Close, button.size(), cross))
-            renderer.drawTextureF(glyph, button, opacity);
+        const bool dark = ui::Theme::current().darkMode;
+        const render::GlassParams glass = popupGlass(dark);
+        render::GlassParams lens = popupGlass(dark);
+        lens.blurSigma = 14;
+        renderer.drawBackgroundBlurItems(
+                button.toEnclosingRect(),
+                {{button, button.height() / 2, opacity, true, {}, lens}},
+                viewportOf(renderer, *this), glass);
+        const auto state = desk.closePressed ? OverviewChromeCache::ButtonState::Pressed
+                : desk.closeHovered        ? OverviewChromeCache::ButtonState::Hovered
+                                           : OverviewChromeCache::ButtonState::Rest;
+        int padding = 0;
+        if (render::Texture *texture = m_chromeCache.closeButton(
+                    renderer, base::roundToInt(button.width() * density), state, &padding)) {
+            const double reach = padding / density;
+            renderer.drawTextureF(texture, button.adjusted(-reach, -reach, reach, reach), opacity);
+        }
     }
 }
 

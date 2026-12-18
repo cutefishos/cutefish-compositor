@@ -868,7 +868,7 @@ TEST_F(OverviewTest, ADraggedWindowShrinksOnItsWayToTheBar)
     EXPECT_EQ(place.size(), dragged().size());
 
     const auto bar = overview->bars()[0];
-    const double expanded = 116;
+    const double expanded = bar.bounds.height();
     const base::PointF onBar = bar.desks[1].bounds.center();
     moveTo(onBar);
     EXPECT_NEAR(500 * expanded / 800, dragged().width(), 0.01);
@@ -933,7 +933,8 @@ TEST_F(OverviewTest, APreviewsCloseButtonCombinesItsDeskIntoTheNext)
     EXPECT_TRUE(overview->bars()[0].desks[1].closeShown);
     EXPECT_FALSE(overview->bars()[0].desks[1].closeHovered);
     const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
-    EXPECT_TRUE(preview.contains(button));
+    EXPECT_EQ(preview.left() - scene::OverviewDeskBarNode::kCloseOverhangX, button.left());
+    EXPECT_EQ(preview.top() - scene::OverviewDeskBarNode::kCloseOverhangY, button.top());
     moveTo(button.center());
     EXPECT_TRUE(overview->bars()[0].desks[1].closeHovered);
 
@@ -945,6 +946,44 @@ TEST_F(OverviewTest, APreviewsCloseButtonCombinesItsDeskIntoTheNext)
     EXPECT_GE(indexOf(here), 0);
     moveTo(overview->bars()[0].desks[0].bounds.center());
     EXPECT_FALSE(overview->bars()[0].desks[0].closeShown);
+}
+
+TEST_F(OverviewTest, TheCloseButtonsOverhangPastItsPreviewHitsIt)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+    const auto &bar = overview->bars()[0];
+    const base::RectF first = bar.desks[0].bounds;
+    const base::RectF preview = bar.desks[1].bounds;
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    EXPECT_GT(button.left(), first.right());
+    EXPECT_GE(button.top(), bar.bounds.top());
+    EXPECT_GE(scene::OverviewDeskBarNode::closeButtonRect(first).left(), bar.bounds.left());
+
+    const base::PointF outside(preview.left() - scene::OverviewDeskBarNode::kCloseOverhangX / 2,
+                               preview.top() + 4);
+    ASSERT_FALSE(preview.contains(outside));
+    ASSERT_TRUE(button.contains(outside));
+    const OverviewController::Hit hit = overview->hitTest(outside);
+    EXPECT_EQ(OverviewController::Hit::Type::DeskClose, hit.type);
+    EXPECT_EQ(1, hit.index);
+    const base::PointF beside(button.left() - 1, outside.y());
+    EXPECT_EQ(OverviewController::Hit::Type::Bar, overview->hitTest(beside).type);
+
+    moveTo(outside);
+    EXPECT_TRUE(overview->bars()[0].desks[1].closeShown);
+    EXPECT_TRUE(overview->bars()[0].desks[1].closeHovered);
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    EXPECT_TRUE(overview->bars()[0].desks[1].closePressed);
+    EXPECT_FALSE(overview->bars()[0].desks[1].pressed);
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    ASSERT_EQ(1u, desks->desks().size());
+
+    const base::RectF only = overview->bars()[0].desks[0].bounds;
+    const base::PointF overhang(only.left() - scene::OverviewDeskBarNode::kCloseOverhangX / 2,
+                                only.top() + 4);
+    EXPECT_EQ(OverviewController::Hit::Type::Bar, overview->hitTest(overhang).type);
 }
 
 TEST_F(OverviewTest, ClosingTheActiveDeskSwitchesAtOnceWithoutTheRemovalStrip)

@@ -449,8 +449,8 @@ void OverviewController::updateChrome()
         return;
     const Hit target = m_dragged >= 0 ? hitTest(m_pointer) : m_barHover;
     const bool closable = m_dragged < 0 && canCloseDesks();
-    const Hit pressedOn =
-            m_press && m_dragged < 0 && !m_deskDrag && m_press->hit.type == Hit::Type::Desk
+    const Hit pressedOn = m_press && m_dragged < 0 && !m_deskDrag
+                    && (m_press->hit.type == Hit::Type::Desk || m_press->hit.type == Hit::Type::DeskClose)
             ? hitTest(m_press->touch ? m_touchLocation : m_pointer)
             : Hit();
     for (size_t index = 0; index < m_bars.size(); ++index) {
@@ -459,12 +459,15 @@ void OverviewController::updateChrome()
             const bool on = (target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
                     && target.bar == int(index) && target.index == int(desk);
             bar.desks[desk].highlighted = on && m_dragged >= 0;
-            bar.desks[desk].pressed = pressedOn.type == Hit::Type::Desk
+            const bool stillOn = m_press && pressedOn.type == m_press->hit.type
                     && pressedOn.bar == m_press->hit.bar && pressedOn.index == m_press->hit.index
                     && pressedOn.bar == int(index) && pressedOn.index == int(desk);
+            bar.desks[desk].pressed = stillOn && pressedOn.type == Hit::Type::Desk;
             bar.desks[desk].closeShown = on && closable;
             bar.desks[desk].closeHovered =
                     bar.desks[desk].closeShown && target.type == Hit::Type::DeskClose;
+            bar.desks[desk].closePressed =
+                    bar.desks[desk].closeShown && stillOn && pressedOn.type == Hit::Type::DeskClose;
         }
         bar.newDeskHighlighted = target.type == Hit::Type::NewDesk && target.bar == int(index);
     }
@@ -736,11 +739,12 @@ OverviewController::Hit OverviewController::hitTest(const base::PointF &location
         if (!containsWithEdges(candidate.bounds, onBar))
             continue;
         hit.bar = int(bar);
+        const bool closable = m_dragged < 0 && canCloseDesks();
         for (size_t desk = 0; desk < candidate.desks.size(); ++desk) {
             const base::RectF &bounds = candidate.desks[desk].bounds;
-            if (containsWithEdges(bounds, onBar)) {
-                const bool close = m_dragged < 0 && canCloseDesks()
-                        && containsWithEdges(scene::OverviewDeskBarNode::closeButtonRect(bounds), onBar);
+            const bool close = closable
+                    && containsWithEdges(scene::OverviewDeskBarNode::closeButtonRect(bounds), onBar);
+            if (close || containsWithEdges(bounds, onBar)) {
                 hit.type = close ? Hit::Type::DeskClose : Hit::Type::Desk;
                 hit.index = int(desk);
                 return hit;
@@ -945,8 +949,8 @@ void OverviewController::dropDesk()
 void OverviewController::drop(const base::PointF &location)
 {
     Window *window = m_items[m_dragged].window;
-    m_dragged = -1;
     const Hit target = hitTest(location);
+    m_dragged = -1;
     DesksController *desks = m_manager->desks();
     Desk *desk = nullptr;
     if ((target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
