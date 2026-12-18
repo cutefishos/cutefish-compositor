@@ -38,6 +38,7 @@ private:
     Theme &m_theme;
     base::Settings m_settings;
     base::FileWatch m_watch;
+    base::FileWatch m_controlsWatch;
     base::dbus::Proxy m_appearance;
     std::vector<base::dbus::Match> m_signals;
     base::dbus::PendingCall m_captionPointSizeRead;

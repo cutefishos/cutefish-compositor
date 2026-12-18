@@ -619,19 +619,20 @@ TEST_F(DecorationTest, ACaptionButtonIsNotTheTitleBar)
     }
 }
 
-TEST_F(DecorationTest, TheButtonsCentreInTheTitleBarAtItsStart)
+TEST_F(DecorationTest, TheButtonsCentreInTheTitleBarAtItsEnd)
 {
     ShellSurface *shell = makeToplevel(base::Size(400, 300));
     decoration::Decoration *frame = frameOf(shell->window());
     const auto &metrics = theme.metrics();
+    theme.setWindowControlsOnRight(true);
 
     const auto &buttons = frame->buttons();
     ASSERT_EQ(3u, buttons.size());
-    EXPECT_EQ(decoration::CaptionButtonType::Close, buttons[0].type());
-    EXPECT_EQ(decoration::CaptionButtonType::Minimize, buttons[1].type());
-    EXPECT_EQ(decoration::CaptionButtonType::Maximize, buttons[2].type());
+    EXPECT_EQ(decoration::CaptionButtonType::Minimize, buttons[0].type());
+    EXPECT_EQ(decoration::CaptionButtonType::Maximize, buttons[1].type());
+    EXPECT_EQ(decoration::CaptionButtonType::Close, buttons[2].type());
     const int top = (metrics.titleBarHeight - metrics.buttonSize) / 2;
-    EXPECT_EQ(top, buttons.front().geometry().left());
+    EXPECT_EQ(400 - metrics.buttonsMargin, buttons.back().geometry().right());
     for (size_t index = 0; index < buttons.size(); ++index) {
         const base::Rect geometry = buttons[index].geometry();
         EXPECT_EQ(base::Size(metrics.buttonSize, metrics.buttonSize), geometry.size());
@@ -640,6 +641,28 @@ TEST_F(DecorationTest, TheButtonsCentreInTheTitleBarAtItsStart)
             EXPECT_EQ(metrics.buttonSpacing,
                       geometry.left() - buttons[index - 1].geometry().right());
     }
+}
+
+TEST_F(DecorationTest, MovingControlsLeftPreservesButtonActionsAndAvoidsCaption)
+{
+    ShellSurface *shell = makeToplevel(base::Size(400, 300));
+    Window *window = shell->window();
+    decoration::Decoration *frame = frameOf(window);
+    const auto &metrics = theme.metrics();
+    theme.setWindowControlsOnRight(false);
+    const auto &buttons = frame->buttons();
+    ASSERT_EQ(buttons.size(), 3u);
+    EXPECT_EQ(buttons[0].type(), decoration::CaptionButtonType::Close);
+    EXPECT_EQ(buttons[1].type(), decoration::CaptionButtonType::Minimize);
+    EXPECT_EQ(buttons[2].type(), decoration::CaptionButtonType::Maximize);
+    EXPECT_EQ(buttons.front().geometry().left(), metrics.buttonsMargin);
+    EXPECT_EQ(frame->captionArea().left(), buttons.back().geometry().right() + metrics.captionMargin);
+    for (const auto &button : buttons)
+        EXPECT_EQ(frame->areaAt(onFrame(window, wm::centerPixel(button.geometry()))), FrameArea::CaptionButton);
+
+    theme.setWindowControlsOnRight(true);
+    EXPECT_EQ(buttons.back().type(), decoration::CaptionButtonType::Close);
+    EXPECT_EQ(frame->captionArea().right(), buttons.front().geometry().left() - metrics.captionMargin);
 }
 
 TEST_F(DecorationTest, ColoredWindowControlsSitCloser)
@@ -754,7 +777,7 @@ TEST_F(DecorationTest, TheCloseButtonAsksTheClientToClose)
     Recorder *recorder = nullptr;
     ShellSurface *shell = makeToplevel(base::Size(400, 300), true, &recorder);
     Window *window = shell->window();
-    const base::Rect close = frameOf(window)->buttons()[0].geometry();
+    const base::Rect close = frameOf(window)->buttons()[2].geometry();
 
     press(onFrame(window, wm::centerPixel(close)));
     EXPECT_TRUE(frameOf(window)->isTrackingPress());
@@ -770,7 +793,7 @@ TEST_F(DecorationTest, APressThatWandersOffItsButtonDoesNothing)
     Recorder *recorder = nullptr;
     ShellSurface *shell = makeToplevel(base::Size(400, 300), true, &recorder);
     Window *window = shell->window();
-    const base::Rect close = frameOf(window)->buttons()[0].geometry();
+    const base::Rect close = frameOf(window)->buttons()[2].geometry();
 
     press(onFrame(window, wm::centerPixel(close)));
     release(onTitleBar(window));
@@ -784,7 +807,7 @@ TEST_F(DecorationTest, TheMinimizeButtonMinimizes)
 {
     ShellSurface *shell = makeToplevel(base::Size(400, 300));
     Window *window = shell->window();
-    const base::Rect minimize = frameOf(window)->buttons()[1].geometry();
+    const base::Rect minimize = frameOf(window)->buttons()[0].geometry();
 
     press(onFrame(window, wm::centerPixel(minimize)));
     release(onFrame(window, wm::centerPixel(minimize)));
@@ -798,7 +821,7 @@ TEST_F(DecorationTest, TheMaximizeButtonMaximizesAndThenRestores)
     Recorder *recorder = nullptr;
     ShellSurface *shell = makeToplevel(base::Size(400, 300), true, &recorder);
     Window *window = shell->window();
-    const base::Rect maximize = frameOf(window)->buttons()[2].geometry();
+    const base::Rect maximize = frameOf(window)->buttons()[1].geometry();
 
     press(onFrame(window, wm::centerPixel(maximize)));
     release(onFrame(window, wm::centerPixel(maximize)));
@@ -808,7 +831,7 @@ TEST_F(DecorationTest, TheMaximizeButtonMaximizesAndThenRestores)
     ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
     attach(shell->rootSurface(), window->contentBounds().size());
     shell->rootSurface()->commit();
-    const base::Rect restore = frameOf(window)->buttons()[2].geometry();
+    const base::Rect restore = frameOf(window)->buttons()[1].geometry();
     press(onFrame(window, wm::centerPixel(restore)));
     release(onFrame(window, wm::centerPixel(restore)));
     EXPECT_EQ(WindowStateType::Normal, window->stateType());
@@ -1060,7 +1083,7 @@ TEST_F(DecorationTest, TappingTheCloseButtonAsksTheClientToClose)
     Recorder *recorder = nullptr;
     ShellSurface *shell = makeToplevel(base::Size(400, 300), true, &recorder);
     Window *window = shell->window();
-    const base::Rect close = frameOf(window)->buttons()[0].geometry();
+    const base::Rect close = frameOf(window)->buttons()[2].geometry();
 
     touchDown(1, 1, onFrame(window, wm::centerPixel(close)));
     touchMotion(2, 1, onTitleBar(window));
@@ -1314,7 +1337,7 @@ TEST_F(DecorationTest, ADecorationTornDownFromInsideItsOwnCallbackIsSurvivable)
 {
     ShellSurface *shell = makeToplevel(base::Size(400, 300));
     Window *window = shell->window();
-    const base::Rect close = frameOf(window)->buttons()[0].geometry();
+    const base::Rect close = frameOf(window)->buttons()[2].geometry();
 
     shell->setCloseCallback([this, shell] {
         shell->rootSurface()->attach(nullptr, {});

@@ -40,9 +40,9 @@ Decoration::Decoration(wm::Window *window, Theme *theme)
     : m_window(window)
     , m_theme(theme)
 {
-    m_buttons.emplace_back(CaptionButtonType::Close);
     m_buttons.emplace_back(CaptionButtonType::Minimize);
     m_buttons.emplace_back(CaptionButtonType::Maximize);
+    m_buttons.emplace_back(CaptionButtonType::Close);
 
     if (scene::Node *windowNode = m_window->visualNode()) {
         auto node = std::make_unique<DecorationNode>(this, m_theme);
@@ -141,8 +141,12 @@ base::Rect Decoration::captionArea() const
 {
     const Metrics &metrics = m_theme->metrics();
     const base::Rect area = titleBarRect();
-    const int start = m_buttons.empty() ? 0 : controlsRect().right() - area.left();
-    return area.adjusted(start + metrics.captionMargin, 0, -metrics.captionMargin, 0);
+    const base::Rect controls = controlsRect();
+    const bool right = m_theme->windowControlsOnRight();
+    const int start = !right && !controls.isEmpty() ? controls.right() : area.left();
+    const int end = right && !controls.isEmpty() ? controls.left() : area.right();
+    return {start + metrics.captionMargin, area.top(),
+            std::max(0, end - start - 2 * metrics.captionMargin), area.height()};
 }
 
 base::Rect Decoration::controlsRect() const
@@ -157,7 +161,21 @@ void Decoration::layout()
     const Metrics &metrics = m_theme->metrics();
     const base::Rect titleBar = titleBarRect();
 
-    int left = titleBar.left() + metrics.buttonsMargin;
+    const int count = static_cast<int>(m_buttons.size());
+    const int rowWidth = count * metrics.buttonSize
+            + std::max(0, count - 1) * metrics.buttonSpacing;
+    const bool right = m_theme->windowControlsOnRight();
+    const bool closeLast = !m_buttons.empty() && m_buttons.back().type() == CaptionButtonType::Close;
+    if (!m_buttons.empty() && right != closeLast) {
+        cancelPress();
+        setHoveredButton(-1);
+        setControlsHovered(false);
+        const auto middle = right ? m_buttons.begin() + 1 : m_buttons.end() - 1;
+        std::rotate(m_buttons.begin(), middle, m_buttons.end());
+    }
+    const int room = std::max(0, titleBar.width() - rowWidth);
+    const int margin = std::min(room, metrics.buttonsMargin);
+    int left = titleBar.left() + (right ? room - margin : margin);
     const int top = titleBar.top() + std::max(0, (titleBar.height() - metrics.buttonSize) / 2);
     for (CaptionButton &button : m_buttons) {
         button.setGeometry(base::Rect(left, top, metrics.buttonSize, metrics.buttonSize));
