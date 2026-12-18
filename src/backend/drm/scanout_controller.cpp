@@ -336,9 +336,9 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
 
     // A plane no longer in use must be switched off, or it keeps scanning out;
     // secure commits and modesets clear every plane not programmed.
-    if (secure || (modeset && !off)) {
+    if (secure || modeset) {
         std::vector<const DrmPlane *> planes = allPlanes();
-        if (!m_hardwareCursor)
+        if (off || !m_hardwareCursor)
             planes.insert(planes.end(), m_cursorPlanes.begin(), m_cursorPlanes.end());
         for (const DrmPlane *plane : planes) {
             if (std::find(used.begin(), used.end(), plane->id) == used.end())
