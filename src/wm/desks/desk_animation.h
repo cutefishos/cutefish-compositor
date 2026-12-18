@@ -62,6 +62,10 @@ protected:
     // In the overview the strip position instead slides the presented
     // items of the two desks it straddles.
     void beginLiveStrip(bool inOverview);
+    // Captures one desk's windows at their real geometry before it slides
+    // in, so its first visible frames blit ready textures instead of
+    // waking, uploading and blurring all at once.
+    void warmDesk(int deskIndex);
     void applyLiveStrip(double position);
     void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }
@@ -76,6 +80,7 @@ protected:
     std::optional<base::Subscription> m_liveSubscription;
     std::set<int> m_liveDesks;
     bool m_overviewStrip = false;
+    std::set<int> m_warmedDesks;
     // The desk the strip started on: the original wallpaper layer and the
     // desktop-icon window slide out with it, clones slide in for the rest.
     int m_liveOriginDesk = -1;

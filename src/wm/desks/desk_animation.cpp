@@ -18,6 +18,7 @@
 #include "core/main_loop.h"
 #include "scene/node.h"
 #include "scene/wallpaper_node.h"
+#include "scene/window_animation.h"
 #include "wm/overview/overview_controller.h"
 #include "wm/desks/desk.h"
 #include "wm/window.h"
@@ -177,6 +178,7 @@ void DeskAnimationBase::clearLiveStrip()
     }
     m_liveDesks.clear();
     m_liveOriginDesk = -1;
+    m_warmedDesks.clear();
 }
 
 void DeskAnimationBase::releaseNode()
@@ -227,6 +229,43 @@ void DeskAnimationBase::takeEndingScreenshot(int desk)
 {
     m_node->takeEndingScreenshot(desk);
     m_screenshotTimeout.start();
+    if (m_node->isLive() && !m_overviewStrip)
+        warmDesk(desk);
+}
+
+void DeskAnimationBase::warmDesk(int deskIndex)
+{
+    if (deskIndex == m_liveOriginDesk || m_warmedDesks.count(deskIndex))
+        return;
+    m_warmedDesks.insert(deskIndex);
+    Desk *desk = m_controller->deskAt(deskIndex);
+    if (!desk || !m_controller->hasScreenshotter())
+        return;
+    WindowManager *manager = m_controller->windowManager();
+    std::vector<Window *> incoming;
+    for (Window *window : manager->windows()) {
+        if (manager->hasWindow(window) && m_controller->deskOf(window) == desk && window->node())
+            incoming.push_back(window);
+    }
+    if (incoming.empty())
+        return;
+
+    // Rendered presented at their real geometry, without unhiding them:
+    // the capture warms each window's texture while the strip is at rest.
+    std::vector<std::pair<Window *, base::Point>> saved;
+    for (Window *window : incoming) {
+        saved.emplace_back(window, window->presentationOffset());
+        window->setPresentationOffset(base::Point());
+    }
+    m_controller->takeScreenshots([&](render::Renderer &renderer) {
+        for (Window *window : incoming) {
+            if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node()))
+                animation->renderPresented(
+                        renderer, {base::RectF(window->bounds()), 1, 0, 0});
+        }
+    });
+    for (auto &[window, offset] : saved)
+        window->setPresentationOffset(offset);
 }
 
 void DeskAnimationBase::onEndingDeskScreenshotTaken()
@@ -281,6 +320,11 @@ DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, in
 {
     if (m_isContinuousGestureAnimation)
         m_chosenDesk = startingDesk;
+    // In the overview the bar outlines the ending desk from the first
+    // frame on, so it flips before the slide gets moving.
+    if (OverviewController *overview = controller->windowManager()->overview();
+        overview && overview->isActive())
+        m_chosenDesk = endingDesk;
 }
 
 bool DeskActivationAnimation::startNode()
@@ -310,8 +354,14 @@ bool DeskActivationAnimation::replace(bool movingLeft, DesksSwitchSource source)
 {
     if (source != m_source)
         return false;
+    const int chosenBefore = m_chosenDesk;
+    OverviewController *overview = m_controller->windowManager()->overview();
+    const bool overviewActive = overview && overview->isActive();
     if (m_isContinuousGestureAnimation) {
-        m_chosenDesk = m_endingDesk;
+        if (overviewActive)
+            m_chosenDesk = m_endingDesk;
+        if (m_chosenDesk != chosenBefore)
+            m_controller->notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
         return true;
     }
     if (!m_node->endingScreenshotTaken())
@@ -321,6 +371,10 @@ bool DeskActivationAnimation::replace(bool movingLeft, DesksSwitchSource source)
     if (ending < 0 || ending >= int(m_controller->desks().size()))
         return false;
     m_endingDesk = ending;
+    if (overviewActive)
+        m_chosenDesk = ending;
+    if (m_chosenDesk != chosenBefore)
+        m_controller->notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
 
     if (!m_node->replaceAnimation(ending)) {
         onEndingDeskScreenshotTaken();
@@ -336,11 +390,22 @@ bool DeskActivationAnimation::updateSwipeAnimation(double deskDelta, double time
     if (!m_isContinuousGestureAnimation)
         return false;
     const std::optional<int> ending = m_node->updateSwipeAnimation(deskDelta, timeMs);
-    if (!ending)
-        return true;
-    m_endingDesk = *ending;
-    prepareDeskForScreenshot(*ending);
-    takeEndingScreenshot(*ending);
+    if (ending) {
+        m_endingDesk = *ending;
+        prepareDeskForScreenshot(*ending);
+        takeEndingScreenshot(*ending);
+    }
+    // In the overview the outline follows the desk most of the strip is
+    // showing, so it flips as the fingers cross halfway instead of only
+    // on release.
+    if (OverviewController *overview = m_controller->windowManager()->overview();
+        overview && overview->isActive()) {
+        const int visible = m_node->mostVisibleDesk();
+        if (visible != m_chosenDesk) {
+            m_chosenDesk = visible;
+            m_controller->notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
+        }
+    }
     return true;
 }
 

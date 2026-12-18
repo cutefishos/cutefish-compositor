@@ -590,6 +590,10 @@ TEST_F(OverviewTest, ASwitchingDeskWhileShownSlidesInsideTheOverview)
     EXPECT_TRUE(switchNode->isLive());
     EXPECT_EQ(State::Shown, overview->state());
     EXPECT_EQ(desk(1), desks->activeDesk());
+    // The bar's active outline flips to the ending desk at once, before
+    // the slide has moved.
+    EXPECT_TRUE(overview->bars()[0].desks[1].active);
+    EXPECT_FALSE(overview->bars()[0].desks[0].active);
 
     flush();
     compositor.frameStarted(double(now));
@@ -641,9 +645,12 @@ TEST_F(OverviewTest, ASwipeInTheOverviewFollowsTheFingersToTheNextDesk)
     flush();
     EXPECT_EQ(State::Shown, overview->state());
     ASSERT_TRUE(node->hasDeskTransition());
-    // Half a desk over, following the fingers one to one.
+    // Half a desk over, following the fingers one to one, and the bar's
+    // active outline already on the desk most of the strip is showing.
     EXPECT_GT(node->deskTransitionSlide(), 300);
     EXPECT_LT(node->deskTransitionSlide(), 700);
+    EXPECT_TRUE(overview->bars()[0].desks[1].active);
+    EXPECT_FALSE(overview->bars()[0].desks[0].active);
 
     desks->endSwipeAnimation(t0 + 32);
     now = int64_t(t0 + 32);

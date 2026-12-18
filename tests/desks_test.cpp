@@ -1045,7 +1045,8 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesBothDesksRealWindows)
 
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
-    EXPECT_EQ(0, screenshots);
+    // One warm-up capture of the incoming desk, no starting frame.
+    EXPECT_EQ(1, screenshots);
 
     // The first frame of the slide: both desks' real windows are shown,
     // the ending desk offset one slot to the right.

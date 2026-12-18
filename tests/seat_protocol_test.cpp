@@ -1094,6 +1094,39 @@ TEST_F(SeatProtocolTest, KeyboardSendsKeymapRepeatInfoEnterKeysAndModifiers)
     });
 }
 
+TEST_F(SeatProtocolTest, RefocusingResendsLockedModifiers)
+{
+    run([&](Client& c) {
+        c.getKeyboard();
+        c.makeSurface(base::Size(100, 100));
+        c.sync();
+        check([&] { seat.setFocusedSurface(compositor.surfaces()[0]); });
+        c.sync();
+        ASSERT_FALSE(c.observed.modifiers.empty());
+        const auto focusedLocked = c.observed.modifiers.back()[2];
+
+        check([&] {
+            seat.onKey(at(1), KEY_NUMLOCK, true);
+            seat.onKey(at(2), KEY_NUMLOCK, false);
+        });
+        c.sync();
+        ASSERT_FALSE(c.observed.modifiers.empty());
+        EXPECT_NE(focusedLocked, c.observed.modifiers.back()[2]);
+        const auto locked = c.observed.modifiers.back()[2];
+        const size_t modifierCount = c.observed.modifiers.size();
+
+        // Away and back: the client resets its keyboard state on enter, so
+        // the locked modifiers must be resent even though they never
+        // changed while it was unfocused.
+        check([&] { seat.setFocusedSurface(nullptr); });
+        c.sync();
+        check([&] { seat.setFocusedSurface(compositor.surfaces()[0]); });
+        c.sync();
+        EXPECT_GT(c.observed.modifiers.size(), modifierCount);
+        EXPECT_EQ(locked, c.observed.modifiers.back()[2]);
+    });
+}
+
 TEST_F(SeatProtocolTest, ClickingASurfaceGivesItKeyboardFocus)
 {
     run([&](Client& c) {

@@ -63,6 +63,10 @@ void WaylandKeyboardDelegate::onKeyboardEnter(compositor::Surface *surface,
     wl_keyboard_send_enter(m_keyboardResource, serial, surfaceResource, &keys);
     wl_array_release(&keys);
     wl_client_flush(client());
+    // Clients reset their keyboard state on enter, so the current modifiers
+    // (locked NumLock and CapsLock above all) must follow it every time,
+    // even when they have not changed since this client last had focus.
+    sendKeyboardModifiers();
 }
 
 void WaylandKeyboardDelegate::onKeyboardLeave(compositor::Surface *surface)
