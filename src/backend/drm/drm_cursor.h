@@ -54,6 +54,7 @@ public:
     void setFlipPending(bool pending);
 
     bool isVisible() const { return m_visible; }
+    bool hasFailed() const { return m_failed; }
 
 private:
     struct Buffer {

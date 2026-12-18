@@ -102,6 +102,7 @@ DrmOutput::~DrmOutput()
         retireEvent(std::move(entry.second));
     reportStats();
     m_cursor.reset();
+    m_retiringCursor.reset();
     releaseScanoutBuffers();
 
     if (m_renderer)
@@ -399,7 +400,10 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     m_scanout->setColorTransform(m_colorTransform);
 
     m_cursor = DrmCursor::create(m_device, m_config.crtcId);
-    m_scanout->setHardwareCursor(m_cursor != nullptr);
+    // Do not claim the hardware cursor plane until setCursorImage() succeeds,
+    // so the initial atomic modeset clears any inherited cursor plane (e.g.
+    // left behind by a login greeter).
+    m_scanout->setHardwareCursor(false);
 
     CF_INFO(cfDrm).printf("Render target initialized for %s: %zu overlay planes, hardware cursor %s",
                           m_config.name.c_str(), m_scanout->maxOverlays(),
@@ -833,6 +837,9 @@ void DrmOutput::disable()
     }
     if (m_cursor)
         m_cursor->hide();
+    m_retiringCursor.reset();
+    if (m_scanout)
+        m_scanout->setHardwareCursor(false);
     m_enabled = false;
     m_lastPresentedSecure = false;
     destroyModeBlob();
@@ -947,12 +954,17 @@ void DrmOutput::wakeup()
                 || m_beginFrameCallback(std::chrono::duration<double, std::milli>(
                                                 m_scheduler.sampleTime().time_since_epoch())
                                                 .count())
-                || m_forceFrame);
+                || m_forceFrame || m_needsModeset);
     if (frame && !drawn) {
         m_scheduler.skipped(frame);
     } else if (frame) {
         const auto started = m_now();
-        if (renderFrame(frame, false)) {
+        const bool modeset = m_needsModeset;
+        if (renderFrame(frame, modeset)) {
+            if (modeset) {
+                m_needsModeset = false;
+                m_retiringCursor.reset();
+            }
             m_forceFrame = false;
             m_scheduler.submitted(frame);
             frameDrawn(frame, aimedNs());
@@ -1398,7 +1410,26 @@ bool DrmOutput::setCursorImage(const render::CursorImage &image)
         return true;
     if (!m_cursor)
         return false;
-    return m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
+    const bool ok = m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
+    if (ok) {
+        if (m_scanout)
+            m_scanout->setHardwareCursor(true);
+        return true;
+    }
+    if (!m_cursor->hasFailed()) {
+        // Recoverable rejection (e.g. oversized cursor image): hide the
+        // hardware plane for this image without destroying m_cursor or
+        // forcing a modeset.
+        hideCursor();
+        return false;
+    }
+    if (m_scanout)
+        m_scanout->setHardwareCursor(false);
+    m_retiringCursor = std::move(m_cursor);
+    m_needsModeset = true;
+    m_forceFrame = true;
+    scheduleFrame(Reason::Scene);
+    return false;
 }
 
 void DrmOutput::hideCursor()

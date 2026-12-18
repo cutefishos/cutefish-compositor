@@ -351,11 +351,13 @@ private:
     std::function<bool(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
+    bool m_needsModeset = false;
     bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
 
     std::unique_ptr<ScanoutController> m_scanout;
     std::unique_ptr<DrmCursor> m_cursor;
+    std::unique_ptr<DrmCursor> m_retiringCursor;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.
     std::vector<scene::SurfaceNode *> m_promoted;
