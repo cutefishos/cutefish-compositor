@@ -22,9 +22,14 @@ constexpr float kMinCombinedBlue = 0.15f;
 
 float rowSum(const render::ColorTransform &transform, int row)
 {
-    return transform.matrix[row * 3 + 0]
-         + transform.matrix[row * 3 + 1]
-         + transform.matrix[row * 3 + 2];
+    return transform.rowSum(row);
+}
+
+float positiveRowSum(const std::array<float, 9> &matrix, int row)
+{
+    return std::max(matrix[row * 3 + 0], 0.0f)
+         + std::max(matrix[row * 3 + 1], 0.0f)
+         + std::max(matrix[row * 3 + 2], 0.0f);
 }
 
 void scaleRow(std::array<float, 9> &matrix, int row, float factor)
@@ -79,20 +84,25 @@ render::ColorTransform ColorPipeline::compose(const render::ColorTransform &nigh
         std::array<float, 9> adjusted = composed.matrix;
         bool modified = false;
 
-        const auto clampChannel = [&](int row, float nlGain, float floorLimit) {
+        const auto clampChannel = [&](int row, float nlSum, float floorLimit) {
             const float ttSum = rowSum(ttNorm, row);
             const float combinedSum = rowSum(composed, row);
-            if (nlGain < 1.0f && ttSum < 1.0f && combinedSum > 1e-4f) {
-                const float targetFloor = std::min({floorLimit, nlGain, ttSum});
+            if (nlSum < 1.0f && ttSum < 1.0f && combinedSum > 1e-4f) {
+                const float targetFloor = std::min({floorLimit, nlSum, ttSum});
                 if (combinedSum < targetFloor) {
-                    scaleRow(adjusted, row, targetFloor / combinedSum);
-                    modified = true;
+                    const float posSum = positiveRowSum(adjusted, row);
+                    const float maxFactor = posSum > 1e-6f ? (1.0f / posSum) : 1.0f;
+                    const float factor = std::min(targetFloor / combinedSum, maxFactor);
+                    if (factor > 1.0f) {
+                        scaleRow(adjusted, row, factor);
+                        modified = true;
+                    }
                 }
             }
         };
 
-        clampChannel(1, nightLight.green, kMinCombinedGreen);
-        clampChannel(2, nightLight.blue, kMinCombinedBlue);
+        clampChannel(1, rowSum(nightLight, 1), kMinCombinedGreen);
+        clampChannel(2, rowSum(nightLight, 2), kMinCombinedBlue);
 
         if (modified)
             composed = render::ColorTransform::fromMatrix(adjusted).normalizedForCtm();

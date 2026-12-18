@@ -259,7 +259,10 @@ void DisplayConfigService::addMethods()
     m_object->addMethod("SetTrueToneMatrix", "adb", "", [this](dbus::MethodCall& call) {
         std::vector<double> matrix;
         bool enabled = false;
-        call.read(matrix, enabled);
+        if (!call.read(matrix, enabled)) {
+            call.replyError("org.freedesktop.DBus.Error.InvalidArgs", "Unexpected arguments");
+            return;
+        }
         // Like Night Light, a display tint persists across inactive sessions.
         if (!authorizeCaller(call))
             return;
@@ -288,16 +291,16 @@ void DisplayConfigService::addMethods()
             }
             values[i] = static_cast<float>(matrix[i]);
         }
-        double maxRowSum = 0.0;
         for (int r = 0; r < 3; ++r) {
-            const double sum = matrix[r * 3 + 0] + matrix[r * 3 + 1] + matrix[r * 3 + 2];
-            if (sum > maxRowSum)
-                maxRowSum = sum;
-        }
-        if (maxRowSum <= 0.01) {
-            call.replyError("org.freedesktop.DBus.Error.InvalidArgs",
-                            "True Tone matrix max row sum must exceed 0.01");
-            return;
+            const double rowSum = matrix[r * 3 + 0] + matrix[r * 3 + 1] + matrix[r * 3 + 2];
+            const double posSum = std::max(matrix[r * 3 + 0], 0.0)
+                                + std::max(matrix[r * 3 + 1], 0.0)
+                                + std::max(matrix[r * 3 + 2], 0.0);
+            if (rowSum < 0.05 || posSum < 0.05) {
+                call.replyError("org.freedesktop.DBus.Error.InvalidArgs",
+                                "Each True Tone matrix row must have row sum >= 0.05 and positive sum >= 0.05");
+                return;
+            }
         }
         if (m_trueTone)
             m_trueTone(values, true);

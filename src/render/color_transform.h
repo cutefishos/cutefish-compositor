@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace cutefish::render {
 
@@ -13,9 +14,6 @@ namespace cutefish::render {
 // Supports both diagonal RGB gains (Night Light, software/LUT fallback) and
 // full row-major 3x3 chromatic adaptation matrices (True Tone via DRM CTM).
 struct ColorTransform {
-    float red = 1.0f;
-    float green = 1.0f;
-    float blue = 1.0f;
     std::array<float, 9> matrix = {
         1.0f, 0.0f, 0.0f,
         0.0f, 1.0f, 0.0f,
@@ -25,10 +23,7 @@ struct ColorTransform {
     constexpr ColorTransform() = default;
 
     constexpr ColorTransform(float r, float g, float b)
-        : red(r)
-        , green(g)
-        , blue(b)
-        , matrix{r, 0.0f, 0.0f, 0.0f, g, 0.0f, 0.0f, 0.0f, b}
+        : matrix{r, 0.0f, 0.0f, 0.0f, g, 0.0f, 0.0f, 0.0f, b}
     {
     }
 
@@ -41,10 +36,23 @@ struct ColorTransform {
     {
         ColorTransform t;
         t.matrix = m;
-        t.red = m[0];
-        t.green = m[4];
-        t.blue = m[8];
         return t;
+    }
+
+    constexpr float red() const { return matrix[0]; }
+    constexpr float green() const { return matrix[4]; }
+    constexpr float blue() const { return matrix[8]; }
+
+    constexpr float rowSum(int row) const
+    {
+        return matrix[row * 3 + 0] + matrix[row * 3 + 1] + matrix[row * 3 + 2];
+    }
+
+    constexpr float positiveRowSum(int row) const
+    {
+        return std::max(matrix[row * 3 + 0], 0.0f)
+             + std::max(matrix[row * 3 + 1], 0.0f)
+             + std::max(matrix[row * 3 + 2], 0.0f);
     }
 
     constexpr bool isDiagonal() const
@@ -75,13 +83,16 @@ struct ColorTransform {
 
     // Scales the matrix by 1/s where s = max(1.0, max_i sum_j max(M_ij, 0.0))
     // so no channel exceeds 1.0 for any in-gamut [0, 1]^3 input.
+    // Any non-finite entry falls back to identity.
     ColorTransform normalizedForCtm() const
     {
+        for (float v : matrix) {
+            if (!std::isfinite(v))
+                return ColorTransform();
+        }
         float maxPositiveRowSum = 1.0f;
         for (int r = 0; r < 3; ++r) {
-            const float sum = std::max(matrix[r * 3 + 0], 0.0f)
-                            + std::max(matrix[r * 3 + 1], 0.0f)
-                            + std::max(matrix[r * 3 + 2], 0.0f);
+            const float sum = positiveRowSum(r);
             if (sum > maxPositiveRowSum)
                 maxPositiveRowSum = sum;
         }

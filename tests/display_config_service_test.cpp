@@ -234,9 +234,23 @@ TEST_F(DisplayConfigServiceTest, TrueToneMatrixRejectsInvalidInputs)
     EXPECT_EQ(reply.error().name, "org.freedesktop.DBus.Error.InvalidArgs");
     EXPECT_FALSE(service.trueTone);
 
-    // Max row sum <= 0.01
+    // All rows dark
     std::vector<double> tooDark = {0.005, 0, 0, 0, 0.005, 0, 0, 0, 0.005};
     reply = call("SetTrueToneMatrix", tooDark, true);
+    EXPECT_TRUE(reply.isError());
+    EXPECT_EQ(reply.error().name, "org.freedesktop.DBus.Error.InvalidArgs");
+    EXPECT_FALSE(service.trueTone);
+
+    // Single collapsed channel row (< 0.05) must also be rejected
+    std::vector<double> collapsedBlue = {1.0, 0, 0, 0, 1.0, 0, 0, 0, 0.01};
+    reply = call("SetTrueToneMatrix", collapsedBlue, true);
+    EXPECT_TRUE(reply.isError());
+    EXPECT_EQ(reply.error().name, "org.freedesktop.DBus.Error.InvalidArgs");
+    EXPECT_FALSE(service.trueTone);
+
+    // Negative row sum with positive elements must be rejected
+    std::vector<double> negativeRow = {1.0, 0, 0, 0, 1.0, 0, -0.5, 0, 0.4};
+    reply = call("SetTrueToneMatrix", negativeRow, true);
     EXPECT_TRUE(reply.isError());
     EXPECT_EQ(reply.error().name, "org.freedesktop.DBus.Error.InvalidArgs");
     EXPECT_FALSE(service.trueTone);

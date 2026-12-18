@@ -611,7 +611,7 @@ TEST_F(ScanoutTest, ATintRidesTheNextPageFlipAsACtm)
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(true, 4096));
     ASSERT_TRUE(m_controller->supportsColorTransform());
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
 
     ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
     const backend::AtomicRequest &flip = m_device->commits.back().request;
@@ -634,14 +634,14 @@ TEST_F(ScanoutTest, ATintRidesTheNextPageFlipAsACtm)
     ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
     propertyValue(m_device->commits.back().request, kCrtcId, kCtm, &found);
     EXPECT_FALSE(found);
-    EXPECT_FALSE(m_controller->setColorTransform(kWarm));
+    EXPECT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Unchanged);
 }
 
 TEST_F(ScanoutTest, AModesetKeepsTheTint)
 {
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(true, 4096));
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
     ASSERT_TRUE(m_controller->commit({compositedContent()}, true, nullptr, 42, nullptr));
 
     const backend::AtomicRequest &modeset = m_device->commits.back().request;
@@ -660,7 +660,7 @@ TEST_F(ScanoutTest, WithoutACtmTheTintGoesIntoTheGammaLut)
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(false, 5));
     ASSERT_TRUE(m_controller->supportsColorTransform());
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
     ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
 
     const uint64_t blob = propertyValue(m_device->commits.back().request, kCrtcId, kGammaLut);
@@ -677,7 +677,7 @@ TEST_F(ScanoutTest, WithoutACtmTheTintGoesIntoTheGammaLut)
 TEST_F(ScanoutTest, WithoutColourPropertiesNothingIsTinted)
 {
     EXPECT_FALSE(m_controller->supportsColorTransform());
-    EXPECT_FALSE(m_controller->setColorTransform(kWarm));
+    EXPECT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Unchanged);
 
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(false, 1));
@@ -688,11 +688,11 @@ TEST_F(ScanoutTest, TheIdentityUnsetsTheCtmAndFreesTheOldBlob)
 {
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(true, 0));
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
     ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
     const uint32_t blob = uint32_t(propertyValue(m_device->commits.back().request, kCrtcId, kCtm));
 
-    ASSERT_TRUE(m_controller->setColorTransform({}));
+    ASSERT_EQ(m_controller->setColorTransform({}), backend::ScanoutController::ColorTransformResult::Updated);
     EXPECT_NE(std::find(m_device->destroyedBlobs.begin(), m_device->destroyedBlobs.end(), blob),
               m_device->destroyedBlobs.end());
     ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
@@ -705,7 +705,7 @@ TEST_F(ScanoutTest, APlaneTestCarriesThePendingTint)
 {
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(true, 0));
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
     auto buffer = std::make_shared<TestBuffer>(kOutputSize);
     scene::OverlayPlan plan;
     plan.primary = makeCandidate(buffer, base::Rect(base::Point(0, 0), kOutputSize), 0);
@@ -720,7 +720,7 @@ TEST_F(ScanoutTest, AFailedFlipKeepsTheTintForTheNextOne)
 {
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(true, 0));
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
     m_device->commitFilter = [](const testing::FakeDrmDevice::Commit &) {
         return false;
     };
@@ -736,7 +736,7 @@ TEST_F(ScanoutTest, ATintTheDriverRefusesIsDroppedRatherThanTheFrame)
 {
     m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
                                                                 colorConfig(true, 0));
-    ASSERT_TRUE(m_controller->setColorTransform(kWarm));
+    ASSERT_EQ(m_controller->setColorTransform(kWarm), backend::ScanoutController::ColorTransformResult::Updated);
     m_device->commitFilter = [](const testing::FakeDrmDevice::Commit &commit) {
         return std::none_of(commit.request.properties.begin(), commit.request.properties.end(),
                             [](const backend::AtomicProperty &property) {
@@ -750,7 +750,7 @@ TEST_F(ScanoutTest, ATintTheDriverRefusesIsDroppedRatherThanTheFrame)
     EXPECT_EQ(propertyValue(m_device->commits.back().request, kCrtcId, kCtm, &found), 0u);
     EXPECT_TRUE(found);
     EXPECT_FALSE(m_controller->supportsColorTransform());
-    EXPECT_FALSE(m_controller->setColorTransform({1.0f, 0.5f, 0.0f}));
+    EXPECT_EQ(m_controller->setColorTransform({1.0f, 0.5f, 0.0f}), backend::ScanoutController::ColorTransformResult::Unchanged);
 }
 
 TEST_F(ScanoutTest, APageFlipCarriesItsCompletionToken)
@@ -1047,6 +1047,38 @@ TEST_F(ScanoutTest, AClientDestroyedMidScanoutLeavesItsBufferOnTheScreen)
     queue.releaseAll();
     EXPECT_TRUE(m_device->liveFramebuffers.empty());
     EXPECT_TRUE(m_device->openHandles.empty());
+}
+
+TEST_F(ScanoutTest, RejectedNonDiagonalCtmStillAllowsDiagonalNightLight)
+{
+    m_controller = std::make_unique<backend::ScanoutController>(m_device.get(),
+                                                                colorConfig(true, 0));
+    const auto bradford = render::ColorTransform::fromMatrix({
+        1.0f, -0.025f, 0.0125f,
+        0.0f,  0.875f, -0.05f,
+        0.005f, 0.0f,  0.625f,
+    });
+    ASSERT_EQ(m_controller->setColorTransform(bradford), backend::ScanoutController::ColorTransformResult::Updated);
+
+    // Reject only the commit carrying a non-zero CTM blob, allowing the CTM-less retry.
+    m_device->commitFilter = [&](const testing::FakeDrmDevice::Commit &commit) {
+        bool found = false;
+        const uint64_t blob = propertyValue(commit.request, kCrtcId, kCtm, &found);
+        return !(found && blob != 0);
+    };
+    ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
+    EXPECT_FALSE(m_controller->supportsColorTransform(bradford));
+
+    // Diagonal Night Light should still be accepted in hardware.
+    const auto nightLight = render::ColorTransform::fromDiagonal(1.0f, 0.8f, 0.6f);
+    EXPECT_TRUE(m_controller->supportsColorTransform(nightLight));
+    m_device->commitFilter = {};
+    ASSERT_EQ(m_controller->setColorTransform(nightLight), backend::ScanoutController::ColorTransformResult::Updated);
+    ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
+    bool found = false;
+    const uint64_t blob = propertyValue(m_device->commits.back().request, kCrtcId, kCtm, &found);
+    ASSERT_TRUE(found);
+    EXPECT_NE(blob, 0u);
 }
 
 } // namespace cutefish
@@ -1378,7 +1410,7 @@ TEST_F(ScanoutTest, FullThreeByThreeBradfordCtmEncodesSignedS3132)
     });
     ASSERT_FALSE(bradford.isDiagonal());
     ASSERT_FALSE(bradford.isIdentity());
-    ASSERT_TRUE(m_controller->setColorTransform(bradford));
+    ASSERT_EQ(m_controller->setColorTransform(bradford), backend::ScanoutController::ColorTransformResult::Updated);
 
     ASSERT_TRUE(m_controller->commit({compositedContent()}, false, nullptr, 0, nullptr));
     bool found = false;
