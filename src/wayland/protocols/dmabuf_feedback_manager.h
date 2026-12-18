@@ -76,13 +76,29 @@ public:
         return m_formatsAndModifiers;
     }
 
-    // What the outputs' primary planes can scan out. Absent, or returning
-    // nothing, no scanout tranche is ever sent.
+    enum class ScanoutRole {
+        None,
+        Overlay,
+        Fullscreen,
+    };
+
+    // What the outputs' primary planes can scan out (fullscreen direct
+    // scanout). Absent, or returning nothing, no fullscreen tranche is sent.
     void setScanoutFormats(std::function<ScanoutFormats()> provider);
+
+    // What the outputs' overlay planes can scan out.
+    void setOverlayFormats(std::function<ScanoutFormats()> provider);
+
+    // Atomically updates a surface's scanout role, sending feedback at most
+    // once per transition.
+    void setScanoutRole(compositor::Surface* surface, ScanoutRole role);
 
     // Every change is re-sent to the surface's feedback objects.
     void setScanoutCandidate(compositor::Surface* surface, bool candidate);
     bool isScanoutCandidate(const compositor::Surface* surface) const;
+
+    void setOverlayCandidate(compositor::Surface* surface, bool candidate);
+    bool isOverlayCandidate(const compositor::Surface* surface) const;
 
     void refreshScanoutTranches();
 
@@ -100,7 +116,11 @@ private:
     void sendSurfaceFeedback(DmaBufSurfaceFeedback* surfaceFeedback) const;
     void removeSurfaceFeedback(compositor::Surface* surface);
     // Null when none of the default tranche can be scanned out.
-    std::unique_ptr<DmaBufFeedbackTranche> makeScanoutTranche() const;
+    std::unique_ptr<DmaBufFeedbackTranche> makeTranche(
+        const std::function<ScanoutFormats()>& provider) const;
+    std::unique_ptr<DmaBufFeedbackTranche> trancheForSurface(
+        const compositor::Surface* surface) const;
+    void updateSurfaceTranche(compositor::Surface* surface);
 
     compositor::Compositor* const m_compositor;
     uint32_t m_version = 0;
@@ -111,7 +131,9 @@ private:
     // The KMS device; the main device may be a separate render node.
     dev_t m_scanoutDevice = 0;
     std::function<ScanoutFormats()> m_scanoutFormats;
+    std::function<ScanoutFormats()> m_overlayFormats;
     std::set<compositor::Surface*> m_scanoutCandidates;
+    std::set<compositor::Surface*> m_overlayCandidates;
     std::map<compositor::Surface*, std::unique_ptr<DmaBufSurfaceFeedback>> m_surfaceFeedbacks;
 };
 

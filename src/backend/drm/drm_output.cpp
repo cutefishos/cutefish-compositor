@@ -1370,6 +1370,35 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
     return true;
 }
 
+namespace {
+
+bool isPlaneStaticallyCompatible(const DrmPlane &plane)
+{
+    return plane.properties.value("rotation", DRM_MODE_ROTATE_0) == DRM_MODE_ROTATE_0
+            && plane.properties.value("alpha", 0xffff) == 0xffff;
+}
+
+void mergeValidatedPlaneFormats(std::map<uint32_t, std::vector<uint64_t>> &target,
+                                const DrmPlane &plane)
+{
+    if (!isPlaneStaticallyCompatible(plane))
+        return;
+    const bool yuvOk = ScanoutController::planeSupportsYuvColor(plane.properties);
+    for (const auto &[format, modifiers] : plane.formats) {
+        if (!ScanoutController::isSupportedScanoutFormat(format))
+            continue;
+        if (ScanoutController::isYuvFormat(format) && !yuvOk)
+            continue;
+        auto &dest = target[format];
+        for (uint64_t modifier : modifiers) {
+            if (std::find(dest.begin(), dest.end(), modifier) == dest.end())
+                dest.push_back(modifier);
+        }
+    }
+}
+
+} // namespace
+
 std::map<uint32_t, std::vector<uint64_t>> DrmOutput::primaryPlaneFormats() const
 {
     for (const DrmPlane &plane : m_config.planes) {
@@ -1377,6 +1406,42 @@ std::map<uint32_t, std::vector<uint64_t>> DrmOutput::primaryPlaneFormats() const
             return plane.formats;
     }
     return {};
+}
+
+std::map<uint32_t, std::vector<uint64_t>> DrmOutput::validatedPrimaryPlaneFormats() const
+{
+    std::map<uint32_t, std::vector<uint64_t>> result;
+    for (const DrmPlane &plane : m_config.planes) {
+        if (plane.id == m_config.planeId) {
+            mergeValidatedPlaneFormats(result, plane);
+            break;
+        }
+    }
+    return result;
+}
+
+std::map<uint32_t, std::vector<uint64_t>> DrmOutput::overlayPlaneFormats() const
+{
+    std::optional<uint64_t> primaryZ;
+    for (const DrmPlane &plane : m_config.planes) {
+        if (plane.id == m_config.planeId) {
+            if (const auto z = plane.properties.find("zpos"))
+                primaryZ = z->value;
+            break;
+        }
+    }
+    if (!primaryZ)
+        return {};
+    std::map<uint32_t, std::vector<uint64_t>> result;
+    for (const DrmPlane &plane : m_config.planes) {
+        if (plane.type != DRM_PLANE_TYPE_OVERLAY || !plane.canUseForCrtc(m_config.crtcIndex))
+            continue;
+        const auto z = plane.properties.find("zpos");
+        if (!z || z->value <= *primaryZ)
+            continue;
+        mergeValidatedPlaneFormats(result, plane);
+    }
+    return result;
 }
 
 std::optional<base::Point> DrmOutput::probedCursor() const
