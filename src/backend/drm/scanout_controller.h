@@ -49,6 +49,14 @@ struct PlaneContent {
     int acquireFenceFd() const { return acquireFence ? acquireFence->get() : -1; }
 };
 
+struct CursorPlaneState {
+    bool active = false;
+    uint32_t planeId = 0;
+    uint32_t fbId = 0;
+    base::Rect source;
+    base::Rect destination;
+};
+
 class ScanoutController
 {
 public:
@@ -57,6 +65,7 @@ public:
         // Index into drmModeRes, which possible_crtcs bits refer to.
         int crtcIndex = -1;
         uint32_t connectorId = 0;
+        uint32_t cursorPlaneId = 0;
         DrmPropertyMap crtcProperties;
         DrmPropertyMap connectorProperties;
         std::vector<DrmPlane> planes;
@@ -86,9 +95,19 @@ public:
 
     bool disable();
 
-    // Our hardware cursor uses the legacy cursor calls, so a modeset leaves
-    // that plane alone.
+    // Reserved (or first compatible) DRM_PLANE_TYPE_CURSOR plane (ARGB8888 +
+    // linear), or null.
+    const DrmPlane *cursorPlane() const;
+
+    // Marks the hardware cursor plane as owned by the compositor (either legacy
+    // cursor ioctls or atomic cursor plane programming) so modesets and secure
+    // commits do not blindly clear it.
     void setHardwareCursor(bool owned) { m_hardwareCursor = owned; }
+
+    void setAtomicCursor(const CursorPlaneState &state) { m_atomicCursor = state; }
+    void clearAtomicCursor() { m_atomicCursor.reset(); }
+    bool testAtomicCursor(const CursorPlaneState &state) const;
+    bool commitAtomicCursor(const CursorPlaneState &state, void *userData);
 
     // Through its CTM, or a gamma LUT where it has no CTM; cursor plane
     // included.
@@ -116,11 +135,14 @@ private:
     };
 
     AtomicRequest buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                               uint32_t modeBlobId, bool off, bool secure = false) const;
+                               uint32_t modeBlobId, bool off, bool secure = false,
+                               const CursorPlaneState *cursorOverride = nullptr) const;
     void destroyBlobs(const ColorPipeline &color);
     std::vector<const DrmPlane *> allPlanes() const;
     void addPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
                             const PlaneContent &content, bool off) const;
+    void addCursorPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
+                                  const CursorPlaneState &state, bool off) const;
     const DrmPlane *planeById(uint32_t id) const;
 
     DrmDeviceApi *m_device = nullptr;
@@ -129,6 +151,7 @@ private:
     std::vector<const DrmPlane *> m_overlayPlanes;
     std::vector<const DrmPlane *> m_cursorPlanes;
     bool m_hardwareCursor = false;
+    std::optional<CursorPlaneState> m_atomicCursor;
     // Planes left out of the next commit are disabled explicitly.
     std::vector<uint32_t> m_activePlanes;
     ColorPipeline m_color;

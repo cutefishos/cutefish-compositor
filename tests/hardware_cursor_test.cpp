@@ -12,7 +12,11 @@
 #include <vector>
 
 #include "base/geometry.h"
+#include <drm_fourcc.h>
+#include <xf86drmMode.h>
+
 #include "backend/drm/drm_cursor.h"
+#include "backend/drm/drm_plane.h"
 #include "compositor/compositor.h"
 #include "compositor/shm_pool.h"
 #include "compositor/surface.h"
@@ -692,6 +696,123 @@ TEST(SessionLockCursor, WakingWithARefusingPlaneStillLeavesNoSessionCursor)
     EXPECT_FALSE(fixture.cursor->isHardware());
     EXPECT_FALSE(fixture.sink.visible);
     EXPECT_TRUE(fixture.node->isVisible());
+}
+
+
+TEST_F(DrmCursorTest, AtomicCursorCreatesAndDestroysArgbLinearFramebuffers)
+{
+    backend::DrmPlane plane;
+    plane.id = 41;
+    plane.type = DRM_PLANE_TYPE_CURSOR;
+    plane.possibleCrtcs = 1;
+    plane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+
+    {
+        auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId, &plane);
+        ASSERT_TRUE(cursor);
+        EXPECT_TRUE(cursor->isAtomic());
+        EXPECT_EQ(cursor->planeId(), 41u);
+        ASSERT_EQ(m_device->addFramebufferCalls.size(), 2u);
+        for (const auto &params : m_device->addFramebufferCalls) {
+            EXPECT_EQ(params.format, DRM_FORMAT_ARGB8888);
+            EXPECT_EQ(params.modifier, DRM_FORMAT_MOD_LINEAR);
+            EXPECT_EQ(params.planeCount, 1u);
+            EXPECT_EQ(params.width, 64u);
+            EXPECT_EQ(params.height, 64u);
+        }
+        EXPECT_EQ(m_device->liveFramebuffers.size(), 2u);
+
+        const auto pixels = opaquePixels({16, 16});
+        ASSERT_TRUE(cursor->setImage(pixels.data(), {16, 16}, 16 * 4, {10, 12}));
+        EXPECT_EQ(m_device->setCursorCalls, 0);
+        EXPECT_EQ(m_device->moveCursorCalls, 0);
+        EXPECT_TRUE(cursor->hasPendingAtomicUpdate());
+
+        cursor->move({2, 3});
+        const auto state = cursor->atomicState();
+        EXPECT_TRUE(state.visible);
+        EXPECT_NE(state.fbId, 0u);
+        EXPECT_EQ(state.source, base::Rect(0, 0, 64, 64));
+        EXPECT_EQ(state.destination, base::Rect(-8, -9, 64, 64));
+
+        cursor->markAtomicCommitted();
+        EXPECT_FALSE(cursor->hasPendingAtomicUpdate());
+
+        cursor->hide();
+        EXPECT_TRUE(cursor->hasPendingAtomicUpdate());
+        EXPECT_FALSE(cursor->atomicState().visible);
+        EXPECT_EQ(cursor->atomicState().fbId, 0u);
+        EXPECT_EQ(m_device->setCursorCalls, 0);
+    }
+
+    EXPECT_TRUE(m_device->liveFramebuffers.empty());
+    EXPECT_EQ(m_device->liveDumbBuffers, 0);
+    EXPECT_EQ(m_device->liveMappings, 0);
+}
+
+TEST_F(DrmCursorTest, AtomicCursorHoldsImageUploadWhileFlipPending)
+{
+    backend::DrmPlane plane;
+    plane.id = 41;
+    plane.type = DRM_PLANE_TYPE_CURSOR;
+    plane.possibleCrtcs = 1;
+    plane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId, &plane);
+    ASSERT_TRUE(cursor);
+
+    const auto first = opaquePixels({16, 16});
+    ASSERT_TRUE(cursor->setImage(first.data(), {16, 16}, 16 * 4, {0, 0}));
+    const uint32_t firstFb = cursor->atomicState().fbId;
+    ASSERT_NE(firstFb, 0u);
+    cursor->markAtomicCommitted();
+
+    cursor->setFlipPending(true);
+    std::vector<uint8_t> second(16 * 16 * 4, 0x80);
+    ASSERT_TRUE(cursor->setImage(second.data(), {16, 16}, 16 * 4, {4, 5}));
+    EXPECT_EQ(cursor->atomicState().fbId, firstFb);
+    EXPECT_FALSE(cursor->hasPendingAtomicUpdate());
+
+    cursor->setFlipPending(false);
+    EXPECT_TRUE(cursor->hasPendingAtomicUpdate());
+    EXPECT_NE(cursor->atomicState().fbId, firstFb);
+    EXPECT_EQ(cursor->atomicState().destination, base::Rect(-4, -5, 64, 64));
+}
+
+TEST_F(DrmCursorTest, AtomicCursorDefersUploadAfterHideWhileFlipPending)
+{
+    backend::DrmPlane plane;
+    plane.id = 41;
+    plane.type = DRM_PLANE_TYPE_CURSOR;
+    plane.possibleCrtcs = 1;
+    plane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId, &plane);
+    ASSERT_TRUE(cursor);
+
+    cursor->setFlipPending(true);
+    const auto first = opaquePixels({16, 16});
+    ASSERT_TRUE(cursor->setImage(first.data(), {16, 16}, 16 * 4, {0, 0}));
+    const uint32_t firstFb = cursor->atomicState().fbId;
+    ASSERT_NE(firstFb, 0u);
+    cursor->markAtomicCommitted();
+
+    cursor->hide();
+    EXPECT_FALSE(cursor->atomicState().visible);
+    cursor->markAtomicCommitted();
+
+    std::vector<uint8_t> second(16 * 16 * 4, 0x80);
+    ASSERT_TRUE(cursor->setImage(second.data(), {16, 16}, 16 * 4, {3, 4}));
+    EXPECT_FALSE(cursor->atomicState().visible);
+    EXPECT_EQ(cursor->atomicState().fbId, 0u);
+    EXPECT_FALSE(cursor->hasPendingAtomicUpdate());
+
+    cursor->setFlipPending(false);
+    EXPECT_TRUE(cursor->hasPendingAtomicUpdate());
+    EXPECT_TRUE(cursor->atomicState().visible);
+    EXPECT_NE(cursor->atomicState().fbId, 0u);
+    EXPECT_NE(cursor->atomicState().fbId, firstFb);
+    EXPECT_EQ(cursor->atomicState().destination, base::Rect(-3, -4, 64, 64));
 }
 
 } // namespace cutefish

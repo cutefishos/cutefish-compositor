@@ -26,6 +26,8 @@
 
 namespace cutefish::backend {
 
+struct DrmPlane;
+
 class DrmCursor
 {
 public:
@@ -33,9 +35,18 @@ public:
     DrmCursor& operator=(const DrmCursor&) = delete;
     ~DrmCursor();
 
+    struct AtomicState {
+        bool visible = false;
+        uint32_t fbId = 0;
+        base::Rect source;
+        base::Rect destination;
+    };
+
     // Null when the device has no cursor plane or its buffers cannot be
-    // allocated.
-    static std::unique_ptr<DrmCursor> create(DrmDeviceApi* device, uint32_t crtcId);
+    // allocated. When `cursorPlane` supports ARGB8888 + linear, cursor updates
+    // are staged as atomic plane state instead of legacy cursor ioctls.
+    static std::unique_ptr<DrmCursor> create(DrmDeviceApi* device, uint32_t crtcId,
+                                             const DrmPlane* cursorPlane = nullptr);
 
     // `pixels` is premultiplied ARGB32; false when the image is larger than the
     // plane can show.
@@ -55,15 +66,24 @@ public:
 
     bool isVisible() const { return m_visible; }
     bool hasFailed() const { return m_failed; }
+    bool isPositioned() const { return m_positioned; }
+    bool hasImage() const { return !m_image.empty(); }
+    bool restore();
+    bool isAtomic() const { return m_atomic; }
+    uint32_t planeId() const { return m_planeId; }
+    AtomicState atomicState() const;
+    bool hasPendingAtomicUpdate() const { return m_atomic && m_atomicDirty; }
+    void markAtomicCommitted() { m_atomicDirty = false; }
 
 private:
     struct Buffer {
         DumbBufferInfo info;
         void* data = nullptr;
+        uint32_t fbId = 0;
     };
 
     DrmCursor(DrmDeviceApi* device, uint32_t crtcId, const base::Size& size,
-              std::array<Buffer, 2> buffers);
+              std::array<Buffer, 2> buffers, bool atomic, uint32_t planeId);
     bool holdsForFlip() const;
     bool upload();
 
@@ -85,6 +105,10 @@ private:
     bool m_uploadDeferred = false;
     bool m_moveDeferred = false;
     bool m_failed = false;
+    bool m_atomic = false;
+    uint32_t m_planeId = 0;
+    bool m_atomicDirty = false;
+    bool m_hasUploaded = false;
 };
 
 } // namespace cutefish::backend

@@ -9,19 +9,24 @@
 
 #include "backend/drm/drm_cursor.h"
 
+#include <drm_fourcc.h>
+
 #include <algorithm>
 #include <cstring>
 
+#include "backend/drm/drm_plane.h"
 #include "core/logging.h"
 
 namespace cutefish::backend {
 
 DrmCursor::DrmCursor(DrmDeviceApi* device, uint32_t crtcId, const base::Size& size,
-                     std::array<Buffer, 2> buffers)
+                     std::array<Buffer, 2> buffers, bool atomic, uint32_t planeId)
     : m_device(device)
     , m_crtcId(crtcId)
     , m_size(size)
     , m_buffers(buffers)
+    , m_atomic(atomic)
+    , m_planeId(planeId)
 {
 }
 
@@ -29,13 +34,16 @@ DrmCursor::~DrmCursor()
 {
     hide();
     for (Buffer& buffer : m_buffers) {
+        if (buffer.fbId)
+            m_device->removeFramebuffer(buffer.fbId);
         m_device->unmapDumbBuffer(buffer.data, buffer.info.size);
         if (buffer.info.handle)
             m_device->destroyDumbBuffer(buffer.info.handle);
     }
 }
 
-std::unique_ptr<DrmCursor> DrmCursor::create(DrmDeviceApi* device, uint32_t crtcId)
+std::unique_ptr<DrmCursor> DrmCursor::create(DrmDeviceApi* device, uint32_t crtcId,
+                                             const DrmPlane* cursorPlane)
 {
     if (!device || !crtcId)
         return nullptr;
@@ -65,7 +73,65 @@ std::unique_ptr<DrmCursor> DrmCursor::create(DrmDeviceApi* device, uint32_t crtc
         return nullptr;
     }
 
-    return std::unique_ptr<DrmCursor>(new DrmCursor(device, crtcId, size, buffers));
+    bool atomic = false;
+    uint32_t planeId = 0;
+    if (cursorPlane && cursorPlane->supportsFormat(DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR)) {
+        bool fbsOk = true;
+        for (Buffer& buffer : buffers) {
+            FramebufferParams params;
+            params.width = static_cast<uint32_t>(size.width());
+            params.height = static_cast<uint32_t>(size.height());
+            params.format = DRM_FORMAT_ARGB8888;
+            params.modifier = DRM_FORMAT_MOD_LINEAR;
+            params.planeCount = 1;
+            params.handles[0] = buffer.info.handle;
+            params.strides[0] = buffer.info.stride;
+            params.offsets[0] = 0;
+            if (!device->addFramebuffer(params, &buffer.fbId)) {
+                fbsOk = false;
+                break;
+            }
+        }
+        if (fbsOk) {
+            atomic = true;
+            planeId = cursorPlane->id;
+        } else {
+            for (Buffer& buffer : buffers) {
+                if (buffer.fbId) {
+                    device->removeFramebuffer(buffer.fbId);
+                    buffer.fbId = 0;
+                }
+            }
+            CF_INFO(cfDrm) << "Failed to register atomic cursor framebuffers; falling back to legacy cursor";
+        }
+    }
+
+    return std::unique_ptr<DrmCursor>(new DrmCursor(device, crtcId, size, buffers, atomic, planeId));
+}
+
+DrmCursor::AtomicState DrmCursor::atomicState() const
+{
+    if (!m_atomic || !m_visible || m_failed)
+        return {};
+    return AtomicState {
+        true,
+        m_buffers[m_front].fbId,
+        base::Rect(0, 0, m_size.width(), m_size.height()),
+        base::Rect(m_position - m_hotspot, m_size),
+    };
+}
+
+bool DrmCursor::restore()
+{
+    if (m_failed || m_image.empty())
+        return false;
+    if (m_visible)
+        return true;
+    if (holdsForFlip()) {
+        m_uploadDeferred = true;
+        return true;
+    }
+    return upload();
 }
 
 bool DrmCursor::setImage(const uint8_t* pixels, const base::Size& size, int stride,
@@ -86,7 +152,7 @@ bool DrmCursor::setImage(const uint8_t* pixels, const base::Size& size, int stri
     m_imageSize = size;
     m_imageStride = stride;
     m_hotspot = hotspot;
-    if (m_visible && holdsForFlip()) {
+    if (holdsForFlip() && (m_visible || (m_atomic && m_hasUploaded))) {
         m_uploadDeferred = true;
         return true;
     }
@@ -108,14 +174,14 @@ void DrmCursor::setTint(const render::ColorTransform& tint)
 
 bool DrmCursor::holdsForFlip() const
 {
-    return m_flipPending && m_device->cursorWaitsForFlips();
+    return m_flipPending && (m_atomic || m_device->cursorWaitsForFlips());
 }
 
 bool DrmCursor::upload()
 {
     m_uploadDeferred = false;
     // Never write into the buffer the display is scanning out.
-    const size_t back = m_visible ? (m_front ^ 1) : m_front;
+    const size_t back = (m_visible || m_atomic) ? (m_front ^ 1) : m_front;
     Buffer& buffer = m_buffers[back];
 
     std::memset(buffer.data, 0, buffer.info.size);
@@ -137,6 +203,15 @@ bool DrmCursor::upload()
             row[x + 1] = scaled(row[x + 1], m_tint.green);
             row[x + 2] = scaled(row[x + 2], m_tint.red);
         }
+    }
+
+    if (m_atomic) {
+        m_front = back;
+        m_visible = true;
+        m_hasUploaded = true;
+        m_moveDeferred = false;
+        m_atomicDirty = true;
+        return true;
     }
 
     if (!m_device->setCursor(m_crtcId, buffer.info.handle, m_size, m_hotspot)) {
@@ -162,15 +237,25 @@ void DrmCursor::hide()
     if (!m_visible)
         return;
     m_visible = false;
+    if (m_atomic) {
+        m_atomicDirty = true;
+        return;
+    }
     m_device->setCursor(m_crtcId, 0, base::Size(-1, -1), base::Point());
 }
 
 void DrmCursor::move(const base::Point& position)
 {
+    const bool changed = !m_positioned || m_position != position;
     m_position = position;
     m_positioned = true;
     if (!m_visible)
         return;
+    if (m_atomic) {
+        if (changed)
+            m_atomicDirty = true;
+        return;
+    }
     if (holdsForFlip()) {
         m_moveDeferred = true;
         return;
@@ -190,7 +275,7 @@ void DrmCursor::setFlipPending(bool pending)
     if (!m_moveDeferred)
         return;
     m_moveDeferred = false;
-    if (m_visible)
+    if (m_visible && !m_atomic)
         m_device->moveCursor(m_crtcId, m_position - m_hotspot);
 }
 
