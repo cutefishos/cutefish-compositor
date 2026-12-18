@@ -80,6 +80,7 @@ private:
     base::ElapsedTimer m_uptime;
     int m_restartDelay = 1000;
     int m_failures = 0;
+    bool m_pendingRestart = false;
 };
 
 } // namespace cutefish::wayland
