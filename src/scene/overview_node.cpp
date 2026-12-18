@@ -17,6 +17,7 @@
 #include "ui/theme.h"
 #include "scene/wallpaper_node.h"
 #include "scene/window_animation.h"
+#include "toolkit/close_button_style.h"
 
 namespace cutefish::scene {
 
@@ -161,7 +162,7 @@ render::GlassParams popupGlass(bool dark)
     glass.tintRed = dark ? 0.17f : 1;
     glass.tintGreen = dark ? 0.17f : 1;
     glass.tintBlue = dark ? 0.19f : 1;
-    glass.tintAlpha = 0.6f;
+    glass.tintAlpha = float(toolkit::kCloseButtonGlassAlpha);
     return glass;
 }
 
@@ -305,17 +306,13 @@ render::Texture *OverviewChromeCache::closeButton(render::Renderer &renderer, in
         painter.setAntialiasing(true);
         const base::RectF circle(pad, pad, diameter, diameter);
         // The glass behind supplies the base colour and the blur.
-        const ui::Color fill = dark
-                ? (state == ButtonState::Pressed  ? rgba(0, 0, 0, 0.18)
-                           : state == ButtonState::Hovered ? rgba(1, 1, 1, 0.20)
-                                                           : rgba(1, 1, 1, 0.10))
-                : (state == ButtonState::Pressed  ? rgba(0, 0, 0, 0.10)
-                           : state == ButtonState::Hovered ? rgba(1, 1, 1, 0.55)
-                                                           : rgba(1, 1, 1, 0.30));
-        painter.fillEllipse(circle, fill);
+        const toolkit::CloseButtonColor fill = toolkit::closeButtonFill(
+                dark, state == ButtonState::Pressed, state == ButtonState::Hovered);
+        painter.fillEllipse(circle, rgba(fill.red, fill.green, fill.blue, fill.alpha));
         ui::Path border;
         border.addEllipse({pad + 0.5, pad + 0.5, diameter - 1.0, diameter - 1.0});
-        painter.strokePath(border, dark ? rgba(1, 1, 1, 0.12) : rgba(0, 0, 0, 0.07), 1.0);
+        const toolkit::CloseButtonColor edge = toolkit::closeButtonBorder(dark);
+        painter.strokePath(border, rgba(edge.red, edge.green, edge.blue, edge.alpha), 1.0);
 
         const double half = diameter * 0.45 / 2;
         const double thickness = 0.5 * density;
@@ -1022,7 +1019,7 @@ void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &des
         const bool dark = ui::Theme::current().darkMode;
         const render::GlassParams glass = popupGlass(dark);
         render::GlassParams lens = popupGlass(dark);
-        lens.blurSigma = 14;
+        lens.blurSigma = float(toolkit::kCloseButtonBlurSigma);
         renderer.drawBackgroundBlurItems(
                 button.toEnclosingRect(),
                 {{button, button.height() / 2, opacity, true, {}, lens}},

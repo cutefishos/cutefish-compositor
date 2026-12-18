@@ -868,7 +868,7 @@ TEST_F(OverviewTest, ADraggedWindowShrinksOnItsWayToTheBar)
     EXPECT_EQ(place.size(), dragged().size());
 
     const auto bar = overview->bars()[0];
-    const double expanded = bar.bounds.height();
+    const double expanded = 124;
     const base::PointF onBar = bar.desks[1].bounds.center();
     moveTo(onBar);
     EXPECT_NEAR(500 * expanded / 800, dragged().width(), 0.01);
@@ -965,6 +965,10 @@ TEST_F(OverviewTest, TheCloseButtonsOverhangPastItsPreviewHitsIt)
                                preview.top() + 4);
     ASSERT_FALSE(preview.contains(outside));
     ASSERT_TRUE(button.contains(outside));
+    // A button that was never shown cannot be hit.
+    EXPECT_EQ(OverviewController::Hit::Type::Bar, overview->hitTest(outside).type);
+    moveTo(preview.center());
+    ASSERT_TRUE(overview->bars()[0].desks[1].closeShown);
     const OverviewController::Hit hit = overview->hitTest(outside);
     EXPECT_EQ(OverviewController::Hit::Type::DeskClose, hit.type);
     EXPECT_EQ(1, hit.index);

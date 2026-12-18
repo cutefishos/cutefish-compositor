@@ -10,6 +10,7 @@
 #include "base/i18n.h"
 #include "shell/notification/notification_motion.h"
 #include "shell/shell_data.h"
+#include "toolkit/close_button_style.h"
 #include "ui/application.h"
 #include "ui/label.h"
 #include "ui/painter.h"
@@ -53,9 +54,10 @@ ui::Color pillFill(ui::Color surface, bool hovered, bool pressed)
 
 render::GlassParams closeButtonGlass()
 {
-    render::GlassParams glass = ui::Theme::current().darkMode ? popupGlass(0.17, 0.17, 0.19, 0.6)
-                                                              : popupGlass(1, 1, 1, 0.6);
-    glass.blurSigma = glassFixed(14.0);
+    render::GlassParams glass = ui::Theme::current().darkMode
+            ? popupGlass(0.17, 0.17, 0.19, toolkit::kCloseButtonGlassAlpha)
+            : popupGlass(1, 1, 1, toolkit::kCloseButtonGlassAlpha);
+    glass.blurSigma = glassFixed(toolkit::kCloseButtonBlurSigma);
     return glass;
 }
 
@@ -290,13 +292,13 @@ void ClearButton::paint(ui::Painter &painter)
     } else {
         const bool raised = m_pressed || m_hovered || progress() > 0;
         paintFloatingGlassChrome(painter, rect, radius, ui::Corners::Circular, kCloseShadowScale);
-        const ui::Color fill = theme.darkMode
-                ? (m_pressed ? rgba(0, 0, 0, 0.18) : raised ? rgba(1, 1, 1, 0.20) : rgba(1, 1, 1, 0.10))
-                : (m_pressed ? rgba(0, 0, 0, 0.10) : raised ? rgba(1, 1, 1, 0.55) : rgba(1, 1, 1, 0.30));
-        painter.fillRoundedRect(rect, radius, fill, ui::Corners::Circular);
+        const toolkit::CloseButtonColor fill = toolkit::closeButtonFill(theme.darkMode, m_pressed, raised);
+        painter.fillRoundedRect(rect, radius, rgba(fill.red, fill.green, fill.blue, fill.alpha),
+                                ui::Corners::Circular);
+        const toolkit::CloseButtonColor border = toolkit::closeButtonBorder(theme.darkMode);
         const ui::Rect device = painter.deviceRect(rect);
         painter.strokeDeviceRoundedRect(device, device.height / 2.0,
-                                        theme.darkMode ? rgba(1, 1, 1, 0.12) : rgba(0, 0, 0, 0.07), 1.0);
+                                        rgba(border.red, border.green, border.blue, border.alpha), 1.0);
     }
 
     const double glyphOpacity = 1 - std::min(1.0, progress() / 0.5);

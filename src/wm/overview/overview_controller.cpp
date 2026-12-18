@@ -742,7 +742,8 @@ OverviewController::Hit OverviewController::hitTest(const base::PointF &location
         const bool closable = m_dragged < 0 && canCloseDesks();
         for (size_t desk = 0; desk < candidate.desks.size(); ++desk) {
             const base::RectF &bounds = candidate.desks[desk].bounds;
-            const bool close = closable
+            // Only a button that is on screen can be hit, so a tap that never hovered cannot close a desk.
+            const bool close = closable && candidate.desks[desk].closeShown
                     && containsWithEdges(scene::OverviewDeskBarNode::closeButtonRect(bounds), onBar);
             if (close || containsWithEdges(bounds, onBar)) {
                 hit.type = close ? Hit::Type::DeskClose : Hit::Type::Desk;
