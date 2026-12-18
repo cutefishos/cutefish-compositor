@@ -42,6 +42,11 @@ esac
 
 step() { printf '\n==> %s\n' "$*"; }
 
+portal_note() {
+    printf '\nNote: if screen recording (OBS, portal screencast) stops working after\nthis install, the portal backend is still connected to the previous\ncompositor. Restart it (or log out and back in):\n'
+    printf '  systemctl --user restart xdg-desktop-portal-cutefish\n'
+}
+
 # --- Prebuilt fast path ---------------------------------------------------------
 # Downloads the published release tree instead of compiling. Any failure
 # falls through to the source build below.
@@ -74,6 +79,7 @@ if [ "$SKIP_INSTALL" = "0" ] && [ "$(uname -m)" = "x86_64" ] \
             -xzf "$PREBUILT_DIR/$PREBUILT_ASSET" -C /
         sudo apt-mark hold cutefish-compositor >/dev/null 2>&1 || true
         step "Installed prebuilt $PREBUILT_TAG. Log out and back in for the new compositor to start."
+        portal_note
         exit 0
     fi
     step "Prebuilt unavailable; falling back to building from source"
@@ -227,3 +233,4 @@ fi
 sudo apt-mark hold cutefish-compositor >/dev/null 2>&1 || true
 
 step "Installed. Log out and back in for the new compositor to start."
+portal_note
