@@ -241,6 +241,7 @@ void WindowManager::followDisplays()
             std::exchange(m_previousDisplays, displays);
     if (previous.empty())
         return;
+    returnStrandedWindows(displays);
     const auto primary = std::find_if(displays.begin(), displays.end(),
                                       [](const auto &logical) { return logical.primary; });
     const display::LogicalDisplay &fallback =
@@ -265,13 +266,51 @@ void WindowManager::followDisplays()
                          zonedWorkArea(fallback.workArea, fallback.bounds, fallback.waylandName,
                                        fallback.primary));
     };
+    std::map<const Window *, base::Rect> restoreBefore;
+    for (Window *window : m_stackingOrder) {
+        if (window->state() && window->state()->hasRestoreBounds())
+            restoreBefore.emplace(window, window->state()->restoreBounds());
+    }
     for (Window *window : std::vector<Window *>(m_stackingOrder)) {
         if (!hasWindow(window) || window->isShellWindow() || window->isPopup()
             || !window->state())
             continue;
-        window->setBounds(follow(window->bounds()));
+        const base::Rect original = window->bounds();
+        const display::LogicalDisplay *from = displayAround(previous, original);
+        const bool stranded = from && !from->bounds.isEmpty() && !successorOf(displays, *from);
+        window->setBounds(follow(original));
         if (window->state()->hasRestoreBounds())
             window->state()->setRestoreBounds(follow(window->state()->restoreBounds()));
+        if (stranded && !m_strandedWindows.contains(window)) {
+            StrandedWindow entry{*from, original, window->bounds(), std::nullopt};
+            // The pre-move value, which follow() has already replaced.
+            if (const auto saved = restoreBefore.find(window); saved != restoreBefore.end())
+                entry.restoreBounds = saved->second;
+            m_strandedWindows.emplace(window, std::move(entry));
+        }
+    }
+}
+
+void WindowManager::returnStrandedWindows(const std::vector<display::LogicalDisplay> &displays)
+{
+    for (auto it = m_strandedWindows.begin(); it != m_strandedWindows.end();) {
+        Window *window = const_cast<Window *>(it->first);
+        const StrandedWindow &entry = it->second;
+        if (!hasWindow(window) || !window->state()) {
+            it = m_strandedWindows.erase(it);
+            continue;
+        }
+        const display::LogicalDisplay *back = successorOf(displays, entry.display);
+        if (!back) {
+            ++it;
+            continue;
+        }
+        // The user moved it while the display was gone: leave it there.
+        if (window->bounds() == entry.moved && window->stateType() == WindowStateType::Normal)
+            window->setBounds(entry.original);
+        if (entry.restoreBounds && window->state()->hasRestoreBounds())
+            window->state()->setRestoreBounds(*entry.restoreBounds);
+        it = m_strandedWindows.erase(it);
     }
 }
 
@@ -781,6 +820,7 @@ void WindowManager::destroyWindow(Window *window)
     rememberPlacement(window);
     m_windows.erase(it);
     m_windowOutputs.erase(window);
+    m_strandedWindows.erase(window);
     m_stackingOrder.erase(std::remove(m_stackingOrder.begin(), m_stackingOrder.end(), window),
                           m_stackingOrder.end());
 
