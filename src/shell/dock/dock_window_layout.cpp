@@ -61,7 +61,7 @@ void DockWindow::rebuild()
         else if (item.missing)
             icon->setIcon(shellDataFile("application-missing.svg"));
         else
-            icon->setIcon(item.iconName.empty() ? "application-x-desktop" : item.iconName);
+            icon->setIcon(item.iconName);
         icon->setToolTip(item.visibleName);
         icon->setRunning(item.running);
         icon->setCount(m_shell->badges().count(item.id));
@@ -88,8 +88,7 @@ void DockWindow::rebuild()
             icon->setDraggable(true);
         }
         if (m_shell->taskWindows().window(entry.id)) {
-            const std::string iconName = minimized.iconName(row);
-            icon->setIcon(iconName.empty() ? "application-x-desktop" : iconName);
+            icon->setIcon(minimized.iconName(row));
             icon->setToolTip(minimized.title(row));
             icon->setThumbnail(minimized.thumbnail(row), minimized.aspect(row));
             icon->setBadgeOpacity(entry.landed ? 1 : 0);

@@ -17,6 +17,7 @@ namespace {
 
 struct FileIcons
 {
+    std::size_t generation = 0;
     std::set<std::string> loaded;
     std::map<std::string, std::vector<std::function<void()>>> loading;
 };
@@ -63,12 +64,24 @@ bool load(const std::string &name, int size, double scale, std::function<void()>
 
 } // namespace
 
-FileThemeIcon::FileThemeIcon(std::string name, double size)
+FileThemeIcon::FileThemeIcon(std::string name, double size, std::string fallback, std::optional<ui::Color> tint)
     : ui::ThemeIcon(std::move(name), size)
+    , m_fallback(std::move(fallback))
+    , m_tint(tint)
 {
+    if (m_tint)
+        setColor(*m_tint);
 }
 
 FileThemeIcon::~FileThemeIcon() = default;
+
+void FileThemeIcon::reloadThemeIcons()
+{
+    ui::reloadThemeIcons();
+    FileIcons &icons = fileIcons();
+    ++icons.generation;
+    icons.loaded.clear();
+}
 
 void FileThemeIcon::preload(std::vector<std::string> names, int size, double scale, std::function<void()> done)
 {
@@ -96,12 +109,31 @@ bool FileThemeIcon::isReady(const std::string &name, int size, double scale, std
 void FileThemeIcon::paint(ui::Painter &painter)
 {
     std::weak_ptr<bool> alive = m_alive;
-    if (!isReady(iconName(), int(sizeHint().width), painter.scale(), [this, alive] {
-            if (!alive.expired())
-                requestPaint();
-        }))
+    const int size = int(sizeHint().width);
+    const double scale = painter.scale();
+    const bool ready = isReady(iconName(), size, scale, [this, alive] {
+        if (!alive.expired())
+            requestPaint();
+    });
+    if (m_fallback.empty()) {
+        if (ready)
+            ui::ThemeIcon::paint(painter);
         return;
-    ui::ThemeIcon::paint(painter);
+    }
+    if (ready && !iconName().empty()) {
+        const std::string &theme = ui::Theme::current().iconTheme;
+        const std::size_t generation = fileIcons().generation;
+        if (!m_iconCheck || m_iconCheck->name != iconName() || m_iconCheck->theme != theme
+                || m_iconCheck->size != size || m_iconCheck->scale != scale || m_iconCheck->generation != generation) {
+            m_iconCheck = IconCheck {iconName(), theme, size, scale, generation,
+                                     !ui::themeIconBitmap(iconName(), size, scale).isNull()};
+        }
+        if (m_iconCheck->available) {
+            ui::ThemeIcon::paint(painter);
+            return;
+        }
+    }
+    painter.drawSvg(m_fallback, localRect(), m_tint);
 }
 
 } // namespace cutefish::shell
