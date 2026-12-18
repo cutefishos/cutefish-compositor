@@ -1,5 +1,10 @@
 # Changelog
 
+## fork-2026.12.18b — 2026-12-18
+
+- No changes since the previous release.
+
+
 ## fork-2026.12.18 — 2026-12-18
 
 - Simplify custom modes explanation in README (d95efbe)
