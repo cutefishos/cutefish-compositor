@@ -58,6 +58,7 @@ public:
         // Index into drmModeRes, which is what possible_crtcs refers to.
         int crtcIndex = -1;
         uint32_t planeId = 0;
+        uint32_t cursorPlaneId = 0;
         drmModeModeInfo mode = {};
         std::vector<drmModeModeInfo> modes;
         std::string name;
@@ -247,6 +248,8 @@ public:
         base::WeakPtr<DrmOutput> output;
         uint64_t frame;
         bool delivered = false;
+        bool cursorOnly = false;
+        uint64_t submitSeq = 0;
     };
 
     void setEventRetirementHandler(std::function<void(std::unique_ptr<FlipEvent>)> handler)
@@ -310,6 +313,12 @@ private:
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
     uint64_t aimedNs() const;
+    bool isFlipInFlight() const { return m_bufferFrame != 0 || m_cursorFlipPending; }
+    CursorPlaneState currentCursorPlaneState() const;
+    void clearCursorFlipState();
+    void flushAtomicCursor();
+    void finishCursorFlip();
+    void fallbackToSoftwareCursor();
     void finishFlip(uint64_t frame, uint32_t timeMs,
                     std::optional<render::OutputScheduler::Time> presented);
     void onFlipTimeout();
@@ -391,8 +400,19 @@ private:
     base::Timer m_wakeup {core::mainLoop()};
     render::OutputScheduler::Time m_armedDeadline {};
     base::Timer m_flipTimeout {core::mainLoop()};
+    base::Timer m_cursorRetry {core::mainLoop()};
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;
+    static constexpr uint64_t kCursorFlipTag = (1ull << 63);
+    static constexpr uint32_t kMaxCursorRetries = 8;
+    bool m_atomicCursorVerified = false;
+    bool m_committedCursorActive = false;
+    bool m_cursorHiddenByBlank = false;
+    bool m_cursorFlipPending = false;
+    uint32_t m_cursorRetryCount = 0;
+    int m_lastCommitError = 0;
+    uint64_t m_cursorFlipSeq = 0;
+    uint64_t m_flipSubmitSeq = 0;
     uint64_t m_bufferFrame = 0;
     // Frames whose wl_surface.frame callbacks are still owed, oldest first:
     // committed, queued, or a modeset's; gone once presented or discarded.
