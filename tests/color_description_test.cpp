@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 
 #include "core/color_description.h"
 
@@ -93,4 +94,77 @@ TEST(ColorDescription, BradfordChromaticAdaptationPreservesWhite)
     EXPECT_NEAR(white[0], 1.0f, 1e-3f);
     EXPECT_NEAR(white[1], 1.0f, 1e-3f);
     EXPECT_NEAR(white[2], 1.0f, 1e-3f);
+}
+
+TEST(ColorDescription, ExtLinearPreservesNegativeWideGamutValuesAcrossMatrix)
+{
+    // Pure Display P3 red (1, 0, 0) in linear sRGB primaries has negative G/B components.
+    ColorDescription p3Linear = ColorDescription::displayP3();
+    p3Linear.transferFunction = TransferFunction::Linear;
+    ColorDescription srgbLinear = ColorDescription::srgb();
+    srgbLinear.transferFunction = TransferFunction::Linear;
+
+    const auto p3ToSrgb = ColorConversion::between(p3Linear, srgbLinear);
+    // Compute exact unclamped linear sRGB triplet for Display P3 red via the matrix.
+    const auto p3RedInSrgb = p3ToSrgb.matrix.multiply(1.0f, 0.0f, 0.0f);
+    ASSERT_GT(p3RedInSrgb[0], 1.0f);
+    ASSERT_LT(p3RedInSrgb[1], 0.0f);
+    ASSERT_LT(p3RedInSrgb[2], 0.0f);
+
+    // Converting that ext_linear sRGB triplet back to Display P3 must preserve negative
+    // channels through the matrix and recover pure P3 red (1, 0, 0), not clipped sRGB red.
+    const auto srgbToP3 = ColorConversion::between(srgbLinear, p3Linear);
+    const auto recovered = srgbToP3.apply(p3RedInSrgb[0], p3RedInSrgb[1], p3RedInSrgb[2]);
+    EXPECT_NEAR(recovered[0], 1.0f, 1e-3f);
+    EXPECT_NEAR(recovered[1], 0.0f, 1e-3f);
+    EXPECT_NEAR(recovered[2], 0.0f, 1e-3f);
+}
+
+TEST(ColorDescription, ZeroOrNanPrimariesRejectAndFallBackToFiniteNoop)
+{
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+
+    ColorDescription zeroWhite = ColorDescription::srgb();
+    zeroWhite.primaries.white = {0.3127f, 0.0f};
+    EXPECT_FALSE(zeroWhite.primaries.isValid());
+    const auto convZeroWhite = ColorConversion::between(zeroWhite, ColorDescription::displayP3());
+    EXPECT_TRUE(convZeroWhite.isNoop);
+    for (float v : convZeroWhite.matrix.m)
+        EXPECT_TRUE(std::isfinite(v));
+
+    ColorDescription nanRed = ColorDescription::srgb();
+    nanRed.primaries.red = {kNan, 0.33f};
+    EXPECT_FALSE(nanRed.primaries.isValid());
+    const auto convNan = ColorConversion::between(nanRed, ColorDescription::displayP3());
+    EXPECT_TRUE(convNan.isNoop);
+    for (float v : convNan.matrix.m)
+        EXPECT_TRUE(std::isfinite(v));
+}
+
+TEST(ColorDescription, NanInputAndInvalidPowerProduceFiniteOutput)
+{
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    const float kInf = std::numeric_limits<float>::infinity();
+
+    ColorDescription badPower = ColorDescription::displayP3();
+    badPower.transferFunction = TransferFunction::Power;
+    badPower.transferPower = 0.0f;
+
+    const auto conv = ColorConversion::between(badPower, ColorDescription::srgb());
+    ASSERT_FALSE(conv.isNoop);
+    const auto outNan = conv.apply(kNan, kInf, -kInf);
+    for (float v : outNan) {
+        EXPECT_TRUE(std::isfinite(v));
+        EXPECT_GE(v, 0.0f);
+        EXPECT_LE(v, 1.0f);
+    }
+
+    const auto convInv = ColorConversion::between(ColorDescription::srgb(), badPower);
+    ASSERT_FALSE(convInv.isNoop);
+    const auto outZeroPow = convInv.apply(0.5f, 0.5f, 0.5f);
+    for (float v : outZeroPow) {
+        EXPECT_TRUE(std::isfinite(v));
+        EXPECT_GE(v, 0.0f);
+        EXPECT_LE(v, 1.0f);
+    }
 }

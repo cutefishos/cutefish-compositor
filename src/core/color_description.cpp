@@ -22,6 +22,12 @@ struct Mat3d {
     double v[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 };
 
+bool validChromaticity(const CieXy &xy)
+{
+    return std::isfinite(xy.x) && std::isfinite(xy.y) && xy.x > 1e-4f && xy.y > 1e-4f
+            && (xy.x + xy.y) <= 1.0f + 1e-5f;
+}
+
 Vec3 xyToXyz(const CieXy &xy)
 {
     const double x = xy.x;
@@ -71,6 +77,9 @@ bool invert(const Mat3d &m, Mat3d &out)
 
 bool rgbToXyzMatrix(const ColorPrimaries &p, Mat3d &out)
 {
+    if (!validChromaticity(p.red) || !validChromaticity(p.green) || !validChromaticity(p.blue)
+        || !validChromaticity(p.white))
+        return false;
     const Vec3 r = xyToXyz(p.red);
     const Vec3 g = xyToXyz(p.green);
     const Vec3 b = xyToXyz(p.blue);
@@ -80,7 +89,8 @@ bool rgbToXyzMatrix(const ColorPrimaries &p, Mat3d &out)
     if (!invert(raw, rawInv))
         return false;
     const Vec3 s = mul(rawInv, w);
-    if (s.x <= 0.0 || s.y <= 0.0 || s.z <= 0.0)
+    if (!std::isfinite(s.x) || !std::isfinite(s.y) || !std::isfinite(s.z) || !(s.x > 0.0)
+        || !(s.y > 0.0) || !(s.z > 0.0))
         return false;
     out.v[0][0] = r.x * s.x;
     out.v[0][1] = g.x * s.y;
@@ -96,6 +106,8 @@ bool rgbToXyzMatrix(const ColorPrimaries &p, Mat3d &out)
 
 Mat3d bradfordAdaptation(const CieXy &srcWhite, const CieXy &dstWhite)
 {
+    if (!validChromaticity(srcWhite) || !validChromaticity(dstWhite))
+        return {};
     if (std::abs(srcWhite.x - dstWhite.x) < 1e-5f && std::abs(srcWhite.y - dstWhite.y) < 1e-5f)
         return {};
     static constexpr Mat3d kBradford {{
@@ -110,7 +122,10 @@ Mat3d bradfordAdaptation(const CieXy &srcWhite, const CieXy &dstWhite)
     }};
     const Vec3 srcCone = mul(kBradford, xyToXyz(srcWhite));
     const Vec3 dstCone = mul(kBradford, xyToXyz(dstWhite));
-    if (std::abs(srcCone.x) < 1e-9 || std::abs(srcCone.y) < 1e-9 || std::abs(srcCone.z) < 1e-9)
+    if (!std::isfinite(srcCone.x) || !std::isfinite(srcCone.y) || !std::isfinite(srcCone.z)
+        || !std::isfinite(dstCone.x) || !std::isfinite(dstCone.y) || !std::isfinite(dstCone.z)
+        || !(std::abs(srcCone.x) >= 1e-9) || !(std::abs(srcCone.y) >= 1e-9)
+        || !(std::abs(srcCone.z) >= 1e-9))
         return {};
     const Mat3d scale {{
             {dstCone.x / srcCone.x, 0.0, 0.0},
@@ -118,12 +133,6 @@ Mat3d bradfordAdaptation(const CieXy &srcWhite, const CieXy &dstWhite)
             {0.0, 0.0, dstCone.z / srcCone.z},
     }};
     return mul(kBradfordInv, mul(scale, kBradford));
-}
-
-bool validChromaticity(const CieXy &xy)
-{
-    return std::isfinite(xy.x) && std::isfinite(xy.y) && xy.x > 1e-4f && xy.y > 1e-4f
-            && (xy.x + xy.y) <= 1.0f + 1e-5f;
 }
 
 float srgbToLinear(float c)
@@ -138,8 +147,19 @@ float linearToSrgb(float c)
     return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
 }
 
+float sanitizePower(float power)
+{
+    return (std::isfinite(power) && power >= 1e-4f) ? power : 1.0f;
+}
+
 float applyEotf(float c, TransferFunction tf, float power)
 {
+    if (!std::isfinite(c))
+        return 0.0f;
+    // ext_linear is defined over all real numbers; preserve negative values
+    // through the gamut matrix so out-of-gamut colors convert accurately.
+    if (tf == TransferFunction::Linear)
+        return c;
     c = std::max(c, 0.0f);
     switch (tf) {
     case TransferFunction::Srgb:
@@ -149,13 +169,15 @@ float applyEotf(float c, TransferFunction tf, float power)
     case TransferFunction::Linear:
         return c;
     case TransferFunction::Power:
-        return std::pow(c, power);
+        return std::pow(c, sanitizePower(power));
     }
     return srgbToLinear(c);
 }
 
 float applyInvEotf(float c, TransferFunction tf, float power)
 {
+    if (!std::isfinite(c))
+        return 0.0f;
     c = std::clamp(c, 0.0f, 1.0f);
     switch (tf) {
     case TransferFunction::Srgb:
@@ -165,7 +187,7 @@ float applyInvEotf(float c, TransferFunction tf, float power)
     case TransferFunction::Linear:
         return c;
     case TransferFunction::Power:
-        return std::pow(c, 1.0f / power);
+        return std::pow(c, 1.0f / sanitizePower(power));
     }
     return linearToSrgb(c);
 }

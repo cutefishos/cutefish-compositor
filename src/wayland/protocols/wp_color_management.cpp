@@ -6,6 +6,7 @@
 
 #include <color-management-v1-server-protocol.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -44,6 +45,19 @@ struct ManagerState {
     uint32_t nextIdentity = 1;
     std::vector<std::pair<ColorDescription, uint32_t>> identities;
 
+    bool isPinned(const ColorDescription &desc) const
+    {
+        if (desc == ColorDescription::srgb())
+            return true;
+        if (!compositor)
+            return false;
+        for (const auto &output : compositor->outputViews()) {
+            if (output.colorDescription == desc)
+                return true;
+        }
+        return false;
+    }
+
     uint32_t identityFor(const ColorDescription &desc)
     {
         for (const auto &entry : identities) {
@@ -53,11 +67,21 @@ struct ManagerState {
         uint32_t id = nextIdentity++;
         if (id == 0)
             id = nextIdentity++;
-        if (identities.size() >= kMaxCachedIdentities)
-            identities.erase(identities.begin());
+        if (identities.size() >= kMaxCachedIdentities) {
+            const auto evict = std::find_if(identities.begin(), identities.end(),
+                                            [this](const auto &entry) {
+                                                return !isPinned(entry.first);
+                                            });
+            if (evict != identities.end())
+                identities.erase(evict);
+        }
         identities.emplace_back(desc, id);
         return id;
     }
+};
+
+struct ManagerBinding {
+    std::shared_ptr<ManagerState> state;
 };
 
 struct ImageDescription {
@@ -215,16 +239,31 @@ void createFailedImageDescription(wl_client *client, uint32_t version, uint32_t 
 class ColorManagementOutput
 {
 public:
-    ColorManagementOutput(ManagerState *manager, std::optional<std::string> outputName,
-                          wl_resource *resource)
-        : m_manager(manager)
+    ColorManagementOutput(std::shared_ptr<ManagerState> manager,
+                          std::optional<std::string> outputName, wl_resource *resource)
+        : m_manager(std::move(manager))
         , m_outputName(std::move(outputName))
         , m_resource(resource)
     {
         m_lastDescription = currentDescription();
-        if (m_manager->compositor) {
+        if (!m_lastDescription)
+            m_outputName.reset();
+        if (m_manager && m_manager->compositor && m_outputName) {
             m_viewsSubscription = m_manager->compositor->outputViewsChanged.connect([this] {
+                if (!m_outputName)
+                    return;
                 const auto updated = currentDescription();
+                if (!updated) {
+                    // Once the bound wl_output disappears, stay permanently inert even if
+                    // another monitor is later hotplugged onto the same connector name.
+                    m_outputName.reset();
+                    m_viewsSubscription.reset();
+                    if (m_lastDescription) {
+                        m_lastDescription.reset();
+                        wp_color_management_output_v1_send_image_description_changed(m_resource);
+                    }
+                    return;
+                }
                 if (updated != m_lastDescription) {
                     m_lastDescription = updated;
                     wp_color_management_output_v1_send_image_description_changed(m_resource);
@@ -235,15 +274,15 @@ public:
 
     std::optional<ColorDescription> currentDescription() const
     {
-        if (!m_manager->compositor || !m_outputName)
+        if (!m_manager || !m_manager->compositor || !m_outputName)
             return std::nullopt;
         return m_manager->compositor->outputColorDescription(*m_outputName);
     }
 
-    ManagerState *manager() const { return m_manager; }
+    ManagerState *manager() const { return m_manager.get(); }
 
 private:
-    ManagerState *m_manager = nullptr;
+    std::shared_ptr<ManagerState> m_manager;
     std::optional<std::string> m_outputName;
     wl_resource *m_resource = nullptr;
     std::optional<ColorDescription> m_lastDescription;
@@ -357,14 +396,15 @@ const struct wp_color_management_surface_v1_interface surfaceImplementation = {
 class ColorManagementSurfaceFeedback : public compositor::SurfaceObserver
 {
 public:
-    ColorManagementSurfaceFeedback(ManagerState *manager, Surface *surface, wl_resource *resource)
-        : m_manager(manager)
+    ColorManagementSurfaceFeedback(std::shared_ptr<ManagerState> manager, Surface *surface,
+                                   wl_resource *resource)
+        : m_manager(std::move(manager))
         , m_surface(surface)
         , m_resource(resource)
     {
         surface->addSurfaceObserver(this);
         m_lastIdentity = m_manager->identityFor(preferredDescription());
-        if (m_manager->compositor) {
+        if (m_manager && m_manager->compositor) {
             m_viewsSubscription = m_manager->compositor->outputViewsChanged.connect(
                     [this] { notifyIfChanged(); });
         }
@@ -388,12 +428,12 @@ public:
 
     ColorDescription preferredDescription() const
     {
-        if (!m_manager->compositor || !m_surface)
+        if (!m_manager || !m_manager->compositor || !m_surface)
             return ColorDescription::srgb();
         return m_manager->compositor->preferredColorDescriptionFor(m_surface);
     }
 
-    ManagerState *manager() const { return m_manager; }
+    ManagerState *manager() const { return m_manager.get(); }
 
     void onSurfaceDestroying(Surface *surface) override
     {
@@ -405,10 +445,12 @@ public:
 
     void onScaleFactorChanged(Surface *) override { notifyIfChanged(); }
 
+    void onOutputPlacementChanged(Surface *) override { notifyIfChanged(); }
+
 private:
     void notifyIfChanged()
     {
-        if (!m_surface)
+        if (!m_surface || !m_manager)
             return;
         const uint32_t id = m_manager->identityFor(preferredDescription());
         if (id != m_lastIdentity) {
@@ -417,7 +459,7 @@ private:
         }
     }
 
-    ManagerState *m_manager = nullptr;
+    std::shared_ptr<ManagerState> m_manager;
     Surface *m_surface = nullptr;
     wl_resource *m_resource = nullptr;
     uint32_t m_lastIdentity = 0;
@@ -443,11 +485,10 @@ const struct wp_color_management_surface_feedback_v1_interface surfaceFeedbackIm
 // --- wp_image_description_creator_params_v1 ---
 
 struct ParamsCreator {
-    ManagerState *manager = nullptr;
+    std::shared_ptr<ManagerState> manager;
     ColorDescription description = ColorDescription::srgb();
     bool hasTf = false;
     bool hasPrimaries = false;
-    bool hasLuminances = false;
 };
 
 void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
@@ -464,10 +505,6 @@ void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
         createFailedImageDescription(client, version, id,
                                      WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED,
                                      "invalid color primaries");
-    } else if (creator->description.referenceLuminance > creator->description.maxLuminance) {
-        createFailedImageDescription(client, version, id,
-                                     WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED,
-                                     "extended target volume is not supported");
     } else {
         const uint32_t identity = creator->manager->identityFor(creator->description);
         createReadyImageDescription(client, version, id, creator->description, identity, false);
@@ -570,26 +607,11 @@ void paramsSetPrimaries(wl_client *, wl_resource *resource, int32_t rx, int32_t 
     creator->hasPrimaries = true;
 }
 
-void paramsSetLuminances(wl_client *, wl_resource *resource, uint32_t minLum, uint32_t maxLum,
-                         uint32_t refLum)
+void paramsSetLuminances(wl_client *, wl_resource *resource, uint32_t, uint32_t, uint32_t)
 {
-    auto *creator = getUserDataAs<ParamsCreator>(resource);
-    if (creator->hasLuminances) {
-        wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET,
-                               "luminances were already set");
-        return;
-    }
-    const double minCd = minLum / kLuminanceScale;
-    if (static_cast<double>(maxLum) <= minCd || static_cast<double>(refLum) <= minCd) {
-        wl_resource_post_error(resource,
-                               WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
-                               "invalid luminance range");
-        return;
-    }
-    creator->description.minLuminance = static_cast<float>(minCd);
-    creator->description.maxLuminance = static_cast<float>(maxLum);
-    creator->description.referenceLuminance = static_cast<float>(refLum);
-    creator->hasLuminances = true;
+    wl_resource_post_error(resource,
+                           WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE,
+                           "set_luminances is not supported");
 }
 
 void paramsUnsupportedMasteringPrimaries(wl_client *, wl_resource *resource, int32_t, int32_t,
@@ -632,7 +654,7 @@ const struct wp_image_description_creator_params_v1_interface paramsCreatorImple
 void managerGetOutput(wl_client *client, wl_resource *resource, uint32_t id,
                       wl_resource *outputResource)
 {
-    auto *state = static_cast<ManagerState *>(wl_resource_get_user_data(resource));
+    auto *binding = getUserDataAs<ManagerBinding>(resource);
     wl_resource *outRes = wl_resource_create(client, &wp_color_management_output_v1_interface,
                                              wl_resource_get_version(resource), id);
     if (!outRes) {
@@ -642,7 +664,7 @@ void managerGetOutput(wl_client *client, wl_resource *resource, uint32_t id,
     try {
         setImplementation(outRes, &outputImplementation,
                           std::make_unique<ColorManagementOutput>(
-                                  state, outputNameFromResource(outputResource), outRes));
+                                  binding->state, outputNameFromResource(outputResource), outRes));
     } catch (const std::bad_alloc &) {
         wl_resource_destroy(outRes);
         wl_client_post_no_memory(client);
@@ -676,7 +698,7 @@ void managerGetSurface(wl_client *client, wl_resource *resource, uint32_t id,
 void managerGetSurfaceFeedback(wl_client *client, wl_resource *resource, uint32_t id,
                                wl_resource *surfaceResource)
 {
-    auto *state = static_cast<ManagerState *>(wl_resource_get_user_data(resource));
+    auto *binding = getUserDataAs<ManagerBinding>(resource);
     auto *surface = getUserDataAs<Surface>(surfaceResource);
     wl_resource *fbRes =
             wl_resource_create(client, &wp_color_management_surface_feedback_v1_interface,
@@ -687,7 +709,8 @@ void managerGetSurfaceFeedback(wl_client *client, wl_resource *resource, uint32_
     }
     try {
         setImplementation(fbRes, &surfaceFeedbackImplementation,
-                          std::make_unique<ColorManagementSurfaceFeedback>(state, surface, fbRes));
+                          std::make_unique<ColorManagementSurfaceFeedback>(binding->state, surface,
+                                                                           fbRes));
     } catch (const std::bad_alloc &) {
         wl_resource_destroy(fbRes);
         wl_client_post_no_memory(client);
@@ -702,7 +725,7 @@ void managerCreateUnsupportedFeature(wl_client *, wl_resource *resource, uint32_
 
 void managerCreateParametricCreator(wl_client *client, wl_resource *resource, uint32_t id)
 {
-    auto *state = static_cast<ManagerState *>(wl_resource_get_user_data(resource));
+    auto *binding = getUserDataAs<ManagerBinding>(resource);
     wl_resource *creatorRes =
             wl_resource_create(client, &wp_image_description_creator_params_v1_interface,
                                wl_resource_get_version(resource), id);
@@ -712,7 +735,7 @@ void managerCreateParametricCreator(wl_client *client, wl_resource *resource, ui
     }
     try {
         auto creator = std::make_unique<ParamsCreator>();
-        creator->manager = state;
+        creator->manager = binding->state;
         setImplementation(creatorRes, &paramsCreatorImplementation, std::move(creator));
     } catch (const std::bad_alloc &) {
         wl_resource_destroy(creatorRes);
@@ -731,15 +754,28 @@ const struct wp_color_manager_v1_interface managerImplementation = {
         managerCreateUnsupportedFeature,
 };
 
+struct StateOwner {
+    wl_listener displayDestroy {};
+    std::shared_ptr<ManagerState> state;
+};
+
 void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
 {
+    auto *owner = static_cast<StateOwner *>(data);
     wl_resource *resource = wl_resource_create(client, &wp_color_manager_v1_interface,
                                                std::min(version, kManagerVersion), id);
     if (!resource) {
         wl_client_post_no_memory(client);
         return;
     }
-    wl_resource_set_implementation(resource, &managerImplementation, data, nullptr);
+    try {
+        setImplementation(resource, &managerImplementation,
+                          std::make_unique<ManagerBinding>(ManagerBinding {owner->state}));
+    } catch (const std::bad_alloc &) {
+        wl_resource_destroy(resource);
+        wl_client_post_no_memory(client);
+        return;
+    }
 
     wp_color_manager_v1_send_supported_intent(resource, WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
     wp_color_manager_v1_send_supported_intent(resource, WP_COLOR_MANAGER_V1_RENDER_INTENT_RELATIVE);
@@ -747,7 +783,6 @@ void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
     wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC);
     wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_SET_PRIMARIES);
     wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_SET_TF_POWER);
-    wp_color_manager_v1_send_supported_feature(resource, WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES);
 
     wp_color_manager_v1_send_supported_tf_named(resource,
                                                 WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22);
@@ -766,14 +801,11 @@ void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
     wp_color_manager_v1_send_done(resource);
 }
 
-struct StateOwner {
-    wl_listener displayDestroy {};
-    std::unique_ptr<ManagerState> state;
-};
-
 void onDisplayDestroy(wl_listener *listener, void *)
 {
     StateOwner *owner = wl_container_of(listener, owner, displayDestroy);
+    if (owner->state)
+        owner->state->compositor = nullptr;
     delete owner;
 }
 
@@ -782,12 +814,12 @@ void onDisplayDestroy(wl_listener *listener, void *)
 wl_global *createColorManagerGlobal(wl_display *display, compositor::Compositor *compositor)
 {
     auto *owner = new StateOwner;
-    owner->state = std::make_unique<ManagerState>();
+    owner->state = std::make_shared<ManagerState>();
     owner->state->compositor = compositor;
     owner->displayDestroy.notify = onDisplayDestroy;
     wl_display_add_destroy_listener(display, &owner->displayDestroy);
     wl_global *global = wl_global_create(display, &wp_color_manager_v1_interface, kManagerVersion,
-                                         owner->state.get(), bind);
+                                         owner, bind);
     if (!global) {
         wl_list_remove(&owner->displayDestroy.link);
         delete owner;

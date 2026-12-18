@@ -260,6 +260,7 @@ public:
 
     uint32_t preferredScale() const;
     void notifyOutputScaleChanged();
+    void notifyOutputPlacementChanged();
 
     bool hasFractionalScale() const { return m_hasFractionalScale; }
 
