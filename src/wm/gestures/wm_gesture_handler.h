@@ -65,9 +65,14 @@ private:
     double catchUp(double delta);
 
     struct ScrollData {
-        // In millimetres.
+        // Scaled travel in millimetres.
         double scrollX = 0;
         double scrollY = 0;
+        // Unscaled physical travel in millimetres for deadzone and axis lock.
+        double rawScrollX = 0;
+        double rawScrollY = 0;
+        double horizontalDirection = 1.0;
+        double speedScale = 1.0;
         bool horizontalContinuousGestureStarted = false;
         bool verticalContinuousGestureStarted = false;
         double owed = 0;

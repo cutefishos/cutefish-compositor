@@ -1275,3 +1275,84 @@ TEST_F(DeskAnimationTest, FourFingerSwipeRespectsNaturalScrollAndScrollSpeed)
 
     input.setGestureFilter(nullptr);
 }
+
+TEST_F(DeskAnimationTest, CancelledSwipeRevertsToStartingDesk)
+{
+    addDesks(2);
+    WmGestureHandler gestures(desks);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // Pull well past the halfway mark toward desk 1, then cancel: must revert to desk 0.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, true);
+    finish();
+    EXPECT_EQ(desk(0), desks->activeDesk());
+
+    input.setGestureFilter(nullptr);
+}
+
+TEST_F(DeskAnimationTest, ReentrantClaimCancelsInFlightSwipeAndPhysicalDeadzoneIgnoresSpeedScale)
+{
+    addDesks(2);
+    WmGestureHandler gestures(desks);
+    double speed = 2.0; // 4x default speedScale
+    bool natural = true;
+    gestures.setScrollSpeed([&]() { return speed; });
+    gestures.setNaturalScroll([&]() { return natural; });
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // Movement of 1.5 mm physical (< 2 mm deadzone) must NOT start a swipe even at 4x speedScale.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    now += 8;
+    swipe(-1.5);
+    EXPECT_FALSE(desks->areDesksBeingModified());
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+
+    // Latched settings: changing naturalScroll/scrollSpeed mid-swipe must not flip direction.
+    speed = 0.5;
+    natural = true;
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 3; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm / 6);
+    }
+    natural = false;
+    speed = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < 3; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm / 6);
+    }
+    now += 200;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    finish();
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
+    // Re-entrant claimGesture without an intervening end cancels the in-flight swipe back to desk 1.
+    speed = 0.5;
+    natural = true;
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    EXPECT_TRUE(gestures.claimGesture(at(now), input::GestureType::Swipe, 3));
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    finish();
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
+    input.setGestureFilter(nullptr);
+}

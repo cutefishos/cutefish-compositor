@@ -78,7 +78,7 @@ public:
     std::optional<int> updateSwipeAnimation(double deskDelta, double timeMs);
 
     // Returns the desk the strip settles on.
-    int endSwipeAnimation(double timeMs);
+    int endSwipeAnimation(double timeMs, std::optional<int> forcedTarget = std::nullopt);
 
     int mostVisibleDesk() const;
     bool reachedEdge() const { return m_reachedEdge; }

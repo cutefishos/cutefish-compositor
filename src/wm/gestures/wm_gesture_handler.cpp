@@ -51,7 +51,10 @@ double WmGestureHandler::scrollSpeedScale() const
 {
     if (!m_scrollSpeed)
         return 1.0;
-    const double speed = std::clamp(m_scrollSpeed(), 0.1, 2.0);
+    const double raw = m_scrollSpeed();
+    if (!std::isfinite(raw))
+        return 1.0;
+    const double speed = std::clamp(raw, 0.1, 2.0);
     return speed / kDefaultScrollSpeed;
 }
 
@@ -60,8 +63,12 @@ bool WmGestureHandler::claimGesture(input::Timestamp timestamp, input::GestureTy
 {
     if (type != input::GestureType::Swipe || !acceptsFingers(fingers))
         return false;
+    if (m_scroll.horizontalContinuousGestureStarted || m_scroll.verticalContinuousGestureStarted)
+        onGestureEnd(timestamp, true);
     m_scroll = {};
     m_scroll.timeMs = milliseconds(timestamp);
+    m_scroll.horizontalDirection = naturalScrollEnabled() ? 1.0 : -1.0;
+    m_scroll.speedScale = scrollSpeedScale();
     // Still claimed, so the client under the pointer does not get it either.
     m_scroll.ignored = m_dragging && m_dragging();
     if (!m_scroll.ignored && m_warmUp)
@@ -74,41 +81,48 @@ void WmGestureHandler::onGestureUpdate(input::Timestamp timestamp,
 {
     if (m_scroll.ignored)
         return;
+    if (!std::isfinite(update.unacceleratedDelta.x())
+        || !std::isfinite(update.unacceleratedDelta.y()))
+        return;
     const double previousTimeMs = std::exchange(m_scroll.timeMs, milliseconds(timestamp));
-    const double speedScale = scrollSpeedScale();
-    const double direction = naturalScrollEnabled() ? 1.0 : -1.0;
-    const base::PointF delta =
-            update.unacceleratedDelta * (kMmPerUnacceleratedUnit * speedScale * direction);
-    m_scroll.scrollX += delta.x();
-    m_scroll.scrollY += delta.y();
+    const base::PointF physicalDelta = update.unacceleratedDelta * kMmPerUnacceleratedUnit;
+    m_scroll.rawScrollX += physicalDelta.x();
+    m_scroll.rawScrollY += physicalDelta.y();
+
+    // Natural scroll applies only to horizontal desk switching; vertical
+    // Overview gestures always follow physical finger direction.
+    const double dx = physicalDelta.x() * m_scroll.speedScale * m_scroll.horizontalDirection;
+    const double dy = physicalDelta.y() * m_scroll.speedScale;
+    m_scroll.scrollX += dx;
+    m_scroll.scrollY += dy;
 
     if (m_scroll.horizontalContinuousGestureStarted) {
-        m_desks->updateSwipeAnimation(catchUp(delta.x()) / kSwipeLengthPerDeskMm,
+        m_desks->updateSwipeAnimation(catchUp(dx) / kSwipeLengthPerDeskMm,
                                       milliseconds(timestamp));
         return;
     }
     if (m_scroll.verticalContinuousGestureStarted) {
-        m_overview->updateSwipe(-catchUp(delta.y()) / kOverviewSwipeLengthMm,
+        m_overview->updateSwipe(-catchUp(dy) / kOverviewSwipeLengthMm,
                                 milliseconds(timestamp));
         return;
     }
-    const double x = std::abs(m_scroll.scrollX);
-    const double y = std::abs(m_scroll.scrollY);
-    if (std::max(x, y) <= kContinuousGestureMoveThresholdMm)
+    const double rawX = std::abs(m_scroll.rawScrollX);
+    const double rawY = std::abs(m_scroll.rawScrollY);
+    if (std::max(rawX, rawY) <= kContinuousGestureMoveThresholdMm)
         return;
     if (m_dragging && m_dragging()) {
         m_scroll.ignored = true;
         return;
     }
-    if (y > x) {
-        if (!m_overview || !m_overview->startSwipe(/*upward=*/m_scroll.scrollY < 0)) {
+    if (rawY > rawX) {
+        if (!m_overview || !m_overview->startSwipe(/*upward=*/m_scroll.rawScrollY < 0)) {
             m_scroll.ignored = true;
             return;
         }
         m_scroll.verticalContinuousGestureStarted = true;
-        m_scroll.owed = m_scroll.scrollY - delta.y();
+        m_scroll.owed = m_scroll.scrollY - dy;
         m_overview->updateSwipe(0, previousTimeMs);
-        m_overview->updateSwipe(-catchUp(delta.y()) / kOverviewSwipeLengthMm,
+        m_overview->updateSwipe(-catchUp(dy) / kOverviewSwipeLengthMm,
                                 milliseconds(timestamp));
         return;
     }
@@ -119,9 +133,9 @@ void WmGestureHandler::onGestureUpdate(input::Timestamp timestamp,
         return;
     }
     m_scroll.horizontalContinuousGestureStarted = true;
-    m_scroll.owed = m_scroll.scrollX - delta.x();
+    m_scroll.owed = m_scroll.scrollX - dx;
     m_desks->updateSwipeAnimation(0, previousTimeMs);
-    m_desks->updateSwipeAnimation(catchUp(delta.x()) / kSwipeLengthPerDeskMm,
+    m_desks->updateSwipeAnimation(catchUp(dx) / kSwipeLengthPerDeskMm,
                                   milliseconds(timestamp));
 }
 
@@ -140,15 +154,15 @@ double WmGestureHandler::catchUp(double delta)
     return delta + madeUp(m_scroll.owedTravel) - before;
 }
 
-void WmGestureHandler::onGestureEnd(input::Timestamp timestamp, bool)
+void WmGestureHandler::onGestureEnd(input::Timestamp timestamp, bool cancelled)
 {
     const bool horizontal = m_scroll.horizontalContinuousGestureStarted;
     const bool vertical = m_scroll.verticalContinuousGestureStarted;
     m_scroll = {};
     if (horizontal)
-        m_desks->endSwipeAnimation(milliseconds(timestamp));
+        m_desks->endSwipeAnimation(milliseconds(timestamp), cancelled);
     if (vertical)
-        m_overview->endSwipe(milliseconds(timestamp));
+        m_overview->endSwipe(milliseconds(timestamp), cancelled);
 }
 
 } // namespace cutefish::wm

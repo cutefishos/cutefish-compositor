@@ -787,6 +787,52 @@ TEST_F(OverviewTest, ThreeFingersUpFollowAndDownLeave)
     input.setGestureFilter(nullptr);
 }
 
+TEST_F(OverviewTest, CancelledSwipeRevertsToStartingState)
+{
+    makeWindow(base::Rect(0, 30, 1000, 740));
+    WmGestureHandler gestures(desks, {}, overview);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(0, mm / WmGestureHandler::kMmPerUnacceleratedUnit);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // Upward swipe past 50% from Hidden must revert to Hidden when cancelled.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int step = 0; step < 6; ++step) {
+        now += 10;
+        swipe(-WmGestureHandler::kOverviewSwipeLengthMm * 0.1);
+    }
+    EXPECT_EQ(State::Entering, overview->state());
+    now += 10;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, true);
+    settle();
+    EXPECT_EQ(State::Hidden, overview->state());
+
+    // Enter Overview via a normal upward swipe, then cancel a downward swipe past 50%;
+    // it must revert to Shown rather than collapsing to Hidden.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int step = 0; step < 6; ++step) {
+        now += 10;
+        swipe(-WmGestureHandler::kOverviewSwipeLengthMm * 0.1);
+    }
+    now += 200;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    settle();
+    ASSERT_EQ(State::Shown, overview->state());
+
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int step = 0; step < 6; ++step) {
+        now += 10;
+        swipe(WmGestureHandler::kOverviewSwipeLengthMm * 0.1);
+    }
+    now += 10;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, true);
+    settle();
+    EXPECT_EQ(State::Shown, overview->state());
+    input.setGestureFilter(nullptr);
+}
+
 TEST_F(OverviewTest, AFlickInOneEventBringsItIn)
 {
     makeWindow(base::Rect(100, 100, 500, 400));
