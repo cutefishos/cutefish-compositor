@@ -48,6 +48,13 @@ void DmaBufScanoutPolicy::onSurfaceCommit(compositor::Surface* surface)
         apply(it->second, false);
 }
 
+void DmaBufScanoutPolicy::onOutputPlacementChanged(compositor::Surface* surface)
+{
+    const auto it = m_surfaces.find(surface);
+    if (it != m_surfaces.end())
+        apply(it->second, false);
+}
+
 void DmaBufScanoutPolicy::onSurfaceDestroying(compositor::Surface* surface)
 {
     surface->removeSurfaceObserver(this);

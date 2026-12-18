@@ -32,6 +32,7 @@ public:
 
     void onWindowStateTypeChanged(wm::Window* window, wm::WindowStateType oldType) override;
     void onSurfaceCommit(compositor::Surface* surface) override;
+    void onOutputPlacementChanged(compositor::Surface* surface) override;
     void onSurfaceDestroying(compositor::Surface* surface) override;
 
 private:

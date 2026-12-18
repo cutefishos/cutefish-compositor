@@ -25,26 +25,35 @@ vec3 safePow(vec3 c, float p) {
     return pow(max(c, vec3(1e-7)), vec3(p)) * step(vec3(1e-7), c);
 }
 
+vec3 sanitizeFinite(vec3 c) {
+    return vec3(
+        (c.r >= -1e30 && c.r <= 1e30) ? c.r : 0.0,
+        (c.g >= -1e30 && c.g <= 1e30) ? c.g : 0.0,
+        (c.b >= -1e30 && c.b <= 1e30) ? c.b : 0.0
+    );
+}
+
 vec3 applyEotf(vec3 c, int tf, float power) {
+    c = sanitizeFinite(c);
+    if (tf == 2)
+        return c;
     c = max(c, vec3(0.0));
     if (tf == 0)
         return srgbToLinear(c);
     if (tf == 1)
         return safePow(c, 2.2);
-    if (tf == 2)
-        return c;
-    return safePow(c, power);
+    return safePow(c, max(power, 1e-4));
 }
 
 vec3 applyInvEotf(vec3 c, int tf, float power) {
-    c = clamp(c, 0.0, 1.0);
+    c = clamp(sanitizeFinite(c), 0.0, 1.0);
     if (tf == 0)
         return linearToSrgb(c);
     if (tf == 1)
         return safePow(c, 1.0 / 2.2);
     if (tf == 2)
         return c;
-    return safePow(c, 1.0 / power);
+    return safePow(c, 1.0 / max(power, 1e-4));
 }
 
 void shade() {

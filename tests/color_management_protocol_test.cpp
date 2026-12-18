@@ -231,6 +231,9 @@ TEST_F(ColorManagementProtocolTest, AdvertisesSupportedCapabilitiesOnBind)
     EXPECT_NE(std::find(caps.features.begin(), caps.features.end(),
                         WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC),
               caps.features.end());
+    EXPECT_EQ(std::find(caps.features.begin(), caps.features.end(),
+                        WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES),
+              caps.features.end());
     EXPECT_NE(std::find(caps.primaries.begin(), caps.primaries.end(),
                         WP_COLOR_MANAGER_V1_PRIMARIES_DISPLAY_P3),
               caps.primaries.end());
@@ -404,7 +407,6 @@ TEST_F(ColorManagementProtocolTest, CustomPrimariesAndPowerTransferFunctionApply
     wp_image_description_creator_params_v1_set_tf_power(creator, 24000);
     wp_image_description_creator_params_v1_set_primaries(
             creator, 708000, 292000, 170000, 797000, 131000, 46000, 312700, 329000);
-    wp_image_description_creator_params_v1_set_luminances(creator, 2000, 100, 80);
     auto *desc = wp_image_description_creator_params_v1_create(creator);
     ImageDescState descState;
     wp_image_description_v1_add_listener(desc, &kDescListener, &descState);
@@ -418,7 +420,6 @@ TEST_F(ColorManagementProtocolTest, CustomPrimariesAndPowerTransferFunctionApply
     EXPECT_EQ(model->colorDescription().transferFunction, core::TransferFunction::Power);
     EXPECT_NEAR(model->colorDescription().transferPower, 2.4f, 1e-4f);
     EXPECT_NEAR(model->colorDescription().primaries.red.x, 0.708f, 1e-4f);
-    EXPECT_NEAR(model->colorDescription().maxLuminance, 100.0f, 1e-4f);
 
     wp_image_description_v1_destroy(desc);
     wp_color_management_surface_v1_destroy(cmSurf);
@@ -453,35 +454,137 @@ TEST_F(ColorManagementProtocolTest, IncompleteParamsRaisesProtocolError)
     wp_image_description_v1_destroy(desc);
 }
 
-TEST_F(ColorManagementProtocolTest, ReferenceAboveMaxLuminanceFailsUnsupported)
+TEST_F(ColorManagementProtocolTest, SetLuminancesRaisesUnsupportedFeature)
 {
     auto *creator = wp_color_manager_v1_create_parametric_creator(colorManager);
-    wp_image_description_creator_params_v1_set_tf_named(
-            creator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB);
-    wp_image_description_creator_params_v1_set_primaries_named(
-            creator, WP_COLOR_MANAGER_V1_PRIMARIES_SRGB);
-    // Spec allows reference_lum > max_lum on set_luminances; without extended_target_volume,
-    // create() delivers failed(unsupported) rather than a protocol error.
-    wp_image_description_creator_params_v1_set_luminances(creator, 2000, 80, 120);
-    auto *desc = wp_image_description_creator_params_v1_create(creator);
-    ImageDescState descState;
-    wp_image_description_v1_add_listener(desc, &kDescListener, &descState);
-    ASSERT_GE(pumpRoundtrip(), 0);
-    EXPECT_TRUE(descState.failed);
-    EXPECT_EQ(descState.failCause, uint32_t(WP_IMAGE_DESCRIPTION_V1_CAUSE_UNSUPPORTED));
-    wp_image_description_v1_destroy(desc);
-}
-
-TEST_F(ColorManagementProtocolTest, InvalidLuminanceRaisesProtocolError)
-{
-    auto *creator = wp_color_manager_v1_create_parametric_creator(colorManager);
-    wp_image_description_creator_params_v1_set_luminances(creator, 1000000, 80, 80);
+    wp_image_description_creator_params_v1_set_luminances(creator, 2000, 100, 80);
     EXPECT_LT(pumpRoundtrip(), 0);
     uint32_t id = 0;
     const wl_interface *iface = nullptr;
     EXPECT_EQ(wl_display_get_protocol_error(client, &iface, &id),
-              uint32_t(WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE));
+              uint32_t(WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE));
     wp_image_description_creator_params_v1_destroy(creator);
+}
+
+TEST_F(ColorManagementProtocolTest, FeedbackNotifiesOnSameScaleCrossOutputMove)
+{
+    compositor.setOutputViews({
+            {"disp-1", {0, 0, 1920, 1080}, output.scale, "DP-1", core::ColorDescription::srgb()},
+            {"disp-2", {1920, 0, 1920, 1080}, output.scale, "DP-2",
+             core::ColorDescription::displayP3()},
+    });
+
+    auto *wlSurf = wl_compositor_create_surface(clientCompositor);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    ASSERT_EQ(compositor.surfaces().size(), 1u);
+    auto *model = compositor.surfaces().front();
+    ASSERT_TRUE(model->node());
+    model->node()->setGeometry({100, 100, 400, 300});
+
+    auto *fb = wp_color_manager_v1_get_surface_feedback(colorManager, wlSurf);
+    int changedCount = 0;
+    uint32_t lastIdentity = 0;
+    static const wp_color_management_surface_feedback_v1_listener fbListener = {
+            [](void *d, wp_color_management_surface_feedback_v1 *, uint32_t id) {
+                auto *pair = static_cast<std::pair<int *, uint32_t *> *>(d);
+                ++(*pair->first);
+                *pair->second = id;
+            },
+            nullptr,
+    };
+    std::pair<int *, uint32_t *> cbData {&changedCount, &lastIdentity};
+    wp_color_management_surface_feedback_v1_add_listener(fb, &fbListener, &cbData);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_EQ(changedCount, 0);
+
+    // Move the surface onto the Display P3 output (same scale) without committing.
+    model->node()->setGeometry({2020, 100, 400, 300});
+    model->notifyOutputPlacementChanged();
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_EQ(changedCount, 1);
+    EXPECT_NE(lastIdentity, 0u);
+
+    wp_color_management_surface_feedback_v1_destroy(fb);
+    wl_surface_destroy(wlSurf);
+}
+
+TEST_F(ColorManagementProtocolTest, PinnedOutputAndSrgbIdentitiesSurviveCacheChurn)
+{
+    auto *wlSurf = wl_compositor_create_surface(clientCompositor);
+    auto *fb = wp_color_manager_v1_get_surface_feedback(colorManager, wlSurf);
+    int changedCount = 0;
+    static const wp_color_management_surface_feedback_v1_listener fbListener = {
+            [](void *d, wp_color_management_surface_feedback_v1 *, uint32_t) {
+                ++(*static_cast<int *>(d));
+            },
+            nullptr,
+    };
+    wp_color_management_surface_feedback_v1_add_listener(fb, &fbListener, &changedCount);
+
+    auto *initialPref = wp_color_management_surface_feedback_v1_get_preferred(fb);
+    ImageDescState initialState;
+    wp_image_description_v1_add_listener(initialPref, &kDescListener, &initialState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    ASSERT_TRUE(initialState.ready);
+    wp_image_description_v1_destroy(initialPref);
+
+    // Flood >256 unique custom parametric image descriptions to trigger cache eviction.
+    for (int i = 0; i < 270; ++i) {
+        auto *creator = wp_color_manager_v1_create_parametric_creator(colorManager);
+        wp_image_description_creator_params_v1_set_tf_power(creator, 10000 + i * 10);
+        wp_image_description_creator_params_v1_set_primaries_named(
+                creator, WP_COLOR_MANAGER_V1_PRIMARIES_SRGB);
+        auto *desc = wp_image_description_creator_params_v1_create(creator);
+        wp_image_description_v1_destroy(desc);
+    }
+    wl_surface_commit(wlSurf);
+    ASSERT_GE(pumpRoundtrip(), 0);
+
+    // Active output identity must stay pinned: no spurious preferred_changed, same ID.
+    EXPECT_EQ(changedCount, 0);
+    auto *afterPref = wp_color_management_surface_feedback_v1_get_preferred(fb);
+    ImageDescState afterState;
+    wp_image_description_v1_add_listener(afterPref, &kDescListener, &afterState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    ASSERT_TRUE(afterState.ready);
+    EXPECT_EQ(afterState.identity, initialState.identity);
+
+    wp_image_description_v1_destroy(afterPref);
+    wp_color_management_surface_feedback_v1_destroy(fb);
+    wl_surface_destroy(wlSurf);
+}
+
+TEST_F(ColorManagementProtocolTest, RemovedOutputStaysPermanentlyInertAfterConnectorReuse)
+{
+    auto *cmOut = wp_color_manager_v1_get_output(colorManager, clientOutput);
+    int changedCount = 0;
+    static const wp_color_management_output_v1_listener outListener = {
+            [](void *d, wp_color_management_output_v1 *) { ++(*static_cast<int *>(d)); },
+    };
+    wp_color_management_output_v1_add_listener(cmOut, &outListener, &changedCount);
+    ASSERT_GE(pumpRoundtrip(), 0);
+
+    // Unplug eDP-1.
+    compositor.setOutputViews({});
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_EQ(changedCount, 1);
+
+    // Hotplug a new monitor onto the same connector name "eDP-1".
+    compositor.setOutputViews(
+            {{"disp-2", {0, 0, 2560, 1600}, output.scale, "eDP-1", core::ColorDescription::bt2020()}});
+    ASSERT_GE(pumpRoundtrip(), 0);
+    // Must stay permanently inert: no resurrection event and get_image_description fails NO_OUTPUT.
+    EXPECT_EQ(changedCount, 1);
+
+    auto *desc = wp_color_management_output_v1_get_image_description(cmOut);
+    ImageDescState descState;
+    wp_image_description_v1_add_listener(desc, &kDescListener, &descState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_TRUE(descState.failed);
+    EXPECT_EQ(descState.failCause, uint32_t(WP_IMAGE_DESCRIPTION_V1_CAUSE_NO_OUTPUT));
+
+    wp_image_description_v1_destroy(desc);
+    wp_color_management_output_v1_destroy(cmOut);
 }
 
 TEST_F(ColorManagementProtocolTest, OutOfRangeTfPowerRaisesProtocolError)

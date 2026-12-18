@@ -1147,6 +1147,8 @@ void CompositorShell::syncSceneToClients()
     for (const auto &token : moved) {
         if (*token)
             (*token)->notifyOutputScaleChanged();
+        if (*token)
+            (*token)->notifyOutputPlacementChanged();
     }
     if (!m_updatingOutput && !moved.empty()) {
         for (auto *global : m_outputGlobals)

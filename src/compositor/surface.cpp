@@ -185,6 +185,18 @@ void Surface::notifyOutputScaleChanged()
     }
 }
 
+void Surface::notifyOutputPlacementChanged()
+{
+    const auto observers = m_observers;
+    const auto alive = lifetimeToken();
+    for (auto *observer : observers) {
+        if (!*alive)
+            return;
+        if (hasSurfaceObserver(observer))
+            observer->onOutputPlacementChanged(this);
+    }
+}
+
 Surface::Surface(Compositor *compositor)
     : m_compositor(compositor)
 {
