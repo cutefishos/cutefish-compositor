@@ -110,6 +110,9 @@ public:
     base::Signal<> authenticationFailed;
     // Emitted once.
     base::Signal<> authenticationSucceeded;
+    // The machine woke from sleep. Timers run on the monotonic clock, which
+    // stood still while it slept, so anything showing the wall clock is stale.
+    base::Signal<> systemWoke;
 
 private:
     void startFingerprint();

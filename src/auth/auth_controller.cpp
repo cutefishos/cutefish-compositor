@@ -117,7 +117,10 @@ AuthController::AuthController(Mode mode, AuthBackend *backend)
         else
             m_backend->stopFingerprint();
     }));
-    m_backendSubscriptions.push_back(m_backend->systemWoke.connect([this] { startFingerprint(); }));
+    m_backendSubscriptions.push_back(m_backend->systemWoke.connect([this] {
+        startFingerprint();
+        systemWoke();
+    }));
     resolveUser();
     if (m_mode == Login) {
         setUsers(findLoginUsers());
