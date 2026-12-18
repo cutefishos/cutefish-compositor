@@ -390,6 +390,29 @@ TEST_F(LaunchpadWindowTest, ClicksOutsideTheIconsHideAndRightClicksOpenTheMenu)
     EXPECT_FALSE(launchpad().isShown());
 }
 
+TEST_F(LaunchpadWindowTest, HoveringAnIconPopsItAndLeavingPutsItBack)
+{
+    open();
+    launchpad().show();
+    frame();
+    shell::LaunchpadCell *cell = view()->cellAt(0);
+    ASSERT_NE(nullptr, cell);
+    EXPECT_DOUBLE_EQ(1, cell->hoverScale());
+
+    const ui::PointF icon = iconCentre(0);
+    move(icon.x, icon.y);
+    frames(shell::LaunchpadCell::kHoverInDuration + std::chrono::milliseconds(100));
+    EXPECT_GT(cell->hoverScale(), 1.05);
+    EXPECT_LE(cell->hoverScale(), shell::LaunchpadCell::kHoverScale);
+
+    // Onto its neighbour: the first icon goes back as the second pops.
+    const ui::PointF neighbour = iconCentre(1);
+    move(neighbour.x, neighbour.y);
+    frames(shell::LaunchpadCell::kHoverOutDuration + std::chrono::milliseconds(100));
+    EXPECT_NEAR(1, cell->hoverScale(), 0.01);
+    EXPECT_GT(view()->cellAt(1)->hoverScale(), 1.05);
+}
+
 TEST_F(LaunchpadWindowTest, TheWheelTurnsAPagePerNotchAndTheDotsPage)
 {
     open();
