@@ -1,5 +1,12 @@
 # Changelog
 
+## fork-2026.12.18 — 2026-12-18
+
+- Simplify custom modes explanation in README (d95efbe)
+- fix(wm): end bounds cross-fades whose resized content never arrives (57c8d32)
+- fix(input,desks): resend locked modifiers on focus enter, outline the target desk at once, warm incoming desk textures (526d382)
+
+
 ## fork-2026.12.17c — 2026-12-17
 
 - fix(release): pass --repo to gh so push.sh works with multiple remotes (fd21470)
