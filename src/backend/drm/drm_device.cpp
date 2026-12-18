@@ -9,7 +9,12 @@
 
 #include <drm_fourcc.h>
 #include <fcntl.h>
+#include <gbm.h>
+#include <linux/kcmp.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
@@ -49,6 +54,36 @@ DrmDevice::DrmDevice(int fd, gbm_device *gbm)
         m_cursorWaitsForFlips = name == "nvidia-drm";
         m_flipTimesMarkRefresh = name == "nvidia-drm";
         drmFreeVersion(version);
+    }
+
+    m_canPrimeFallback = false;
+    if (!m_gbm) {
+        m_canPrimeFallback = true;
+    } else {
+        const int gbmFd = gbm_device_get_fd(m_gbm);
+        bool separateDrmFile = false;
+        if (m_fd >= 0 && gbmFd >= 0) {
+            struct stat kmsStat = {};
+            struct stat gbmStat = {};
+            if (fstat(m_fd, &kmsStat) == 0 && fstat(gbmFd, &gbmStat) == 0
+                && kmsStat.st_rdev != gbmStat.st_rdev) {
+                separateDrmFile = true;
+            } else if (gbmFd != m_fd
+                       && syscall(SYS_kcmp, getpid(), getpid(), KCMP_FILE, m_fd, gbmFd) > 0) {
+                separateDrmFile = true;
+            }
+        }
+        if (separateDrmFile) {
+            m_canPrimeFallback = true;
+        } else if (m_fd >= 0) {
+            // On split kmsro setups, the KMS fd is a display-only node with no
+            // render node of its own; EGL/GBM renders on a separate GPU drm_file.
+            drmDevicePtr dev = nullptr;
+            if (drmGetDevice2(m_fd, 0, &dev) == 0 && dev) {
+                m_canPrimeFallback = (dev->available_nodes & (1 << DRM_NODE_RENDER)) == 0;
+                drmFreeDevice(&dev);
+            }
+        }
     }
 }
 
