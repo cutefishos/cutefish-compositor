@@ -48,7 +48,64 @@ uint16_t lutValue(double value)
     return static_cast<uint16_t>(std::lround(std::clamp(value, 0.0, 1.0) * 65535.0));
 }
 
+std::optional<uint64_t> yuvColorEncoding(const DrmPropertyMap &properties)
+{
+    // Require explicit BT.709 support; do not silently downgrade HD/video YUV
+    // to BT.601 when BT.709 is unavailable.
+    return properties.enumValue("COLOR_ENCODING", "ITU-R BT.709 YCbCr");
+}
+
+std::optional<uint64_t> yuvColorRange(const DrmPropertyMap &properties)
+{
+    return properties.enumValue("COLOR_RANGE", "YCbCr limited range");
+}
+
 } // namespace
+
+bool ScanoutController::isYuvFormat(uint32_t format)
+{
+    // Only 8-bit SDR YUV formats are allowed without explicit color-representation
+    // metadata; 10/12/16-bit HDR YUV (P010/P012/P016/P030) requires BT.2020/EOTF
+    // plumbing.
+    switch (format) {
+    case DRM_FORMAT_NV12:
+    case DRM_FORMAT_NV21:
+    case DRM_FORMAT_NV16:
+    case DRM_FORMAT_YUV420:
+    case DRM_FORMAT_YVU420:
+    case DRM_FORMAT_YUYV:
+    case DRM_FORMAT_UYVY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ScanoutController::isSupportedScanoutFormat(uint32_t format)
+{
+    if (isYuvFormat(format))
+        return true;
+    // FP16 (*16161616F) buffers are typically linear-light scRGB/HDR and are
+    // excluded until EOTF / color-management scanout plumbing is present.
+    switch (format) {
+    case DRM_FORMAT_XRGB8888:
+    case DRM_FORMAT_ARGB8888:
+    case DRM_FORMAT_XBGR8888:
+    case DRM_FORMAT_ABGR8888:
+    case DRM_FORMAT_XRGB2101010:
+    case DRM_FORMAT_ARGB2101010:
+    case DRM_FORMAT_XBGR2101010:
+    case DRM_FORMAT_ABGR2101010:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ScanoutController::planeSupportsYuvColor(const DrmPropertyMap &properties)
+{
+    return yuvColorEncoding(properties).has_value() && yuvColorRange(properties).has_value();
+}
 
 ScanoutController::ScanoutController(DrmDeviceApi *device, Config config)
     : m_device(device)
@@ -181,16 +238,8 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
     const auto resolve = [&](const scene::OverlayCandidate &candidate) {
         if (!candidate.buffer || !candidate.opaque)
             return false;
-        // YUV and higher-depth formats need an explicit color-conversion contract.
-        switch (candidate.buffer->scanoutAttributes().format) {
-        case DRM_FORMAT_XRGB8888:
-        case DRM_FORMAT_ARGB8888:
-        case DRM_FORMAT_XBGR8888:
-        case DRM_FORMAT_ABGR8888:
-            break;
-        default:
+        if (!isSupportedScanoutFormat(candidate.buffer->scanoutAttributes().format))
             return false;
-        }
         PlaneContent content;
         uint32_t format = 0;
         uint64_t modifier = 0;
@@ -247,6 +296,9 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
                 if (properties.value("rotation", DRM_MODE_ROTATE_0) != DRM_MODE_ROTATE_0
                     || properties.value("alpha", 0xffff) != 0xffff)
                     compatible = false;
+                // YUV planes require explicit BT.709 COLOR_ENCODING and limited COLOR_RANGE.
+                if (isYuvFormat(contents[i].format) && !planeSupportsYuvColor(properties))
+                    compatible = false;
                 // Plane IDs do not establish stacking; require a known current z position.
                 if (contents.size() > 1) {
                     const auto z = properties.find("zpos");
@@ -294,6 +346,13 @@ void ScanoutController::addPlaneProperties(AtomicRequest &request, const DrmPlan
     if (!off && content.acquireFenceFd() >= 0)
         request.add(id, properties.id("IN_FENCE_FD"),
                     static_cast<uint64_t>(content.acquireFenceFd()));
+
+    if (!off && isYuvFormat(content.format)) {
+        if (const auto encoding = yuvColorEncoding(properties))
+            request.add(id, properties.id("COLOR_ENCODING"), *encoding);
+        if (const auto range = yuvColorRange(properties))
+            request.add(id, properties.id("COLOR_RANGE"), *range);
+    }
 }
 
 std::vector<const DrmPlane *> ScanoutController::allPlanes() const
