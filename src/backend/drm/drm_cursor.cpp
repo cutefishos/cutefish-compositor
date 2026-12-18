@@ -10,6 +10,7 @@
 #include "backend/drm/drm_cursor.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "core/logging.h"
@@ -129,9 +130,8 @@ bool DrmCursor::upload()
         if (m_tint.isIdentity())
             continue;
         const auto rowGain = [&](int r) {
-            return std::clamp(m_tint.matrix[r * 3 + 0] + m_tint.matrix[r * 3 + 1]
-                                      + m_tint.matrix[r * 3 + 2],
-                              0.0f, 1.0f);
+            const float sum = m_tint.rowSum(r);
+            return std::isfinite(sum) ? std::clamp(sum, 0.0f, 1.0f) : 1.0f;
         };
         const float redGain = rowGain(0);
         const float greenGain = rowGain(1);

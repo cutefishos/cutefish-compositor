@@ -90,10 +90,29 @@ bool ScanoutController::supportsColorTransform() const
                 || (properties.id("GAMMA_LUT") && properties.value("GAMMA_LUT_SIZE") > 1));
 }
 
-bool ScanoutController::setColorTransform(const render::ColorTransform &transform)
+bool ScanoutController::supportsColorTransform(const render::ColorTransform &transform) const
 {
-    if (transform == m_color.transform || !supportsColorTransform())
+    if (!supportsColorTransform())
         return false;
+    if (m_nonDiagonalCtmRejected && !transform.isDiagonal())
+        return false;
+    return true;
+}
+
+ScanoutController::ColorTransformResult
+ScanoutController::setColorTransform(const render::ColorTransform &transform)
+{
+    if (!supportsColorTransform(transform)) {
+        if (!m_color.transform.isIdentity()) {
+            destroyBlobs(m_color);
+            m_color = ColorPipeline();
+            m_colorPending = true;
+            return ColorTransformResult::Updated;
+        }
+        return ColorTransformResult::Unchanged;
+    }
+    if (transform == m_color.transform)
+        return ColorTransformResult::Unchanged;
 
     ColorPipeline color {transform, 0, 0};
     if (!transform.isIdentity()) {
@@ -109,15 +128,15 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
             // straight line using the CTM row sums (white-point gain).
             const size_t size = properties.value("GAMMA_LUT_SIZE");
             std::vector<drm_color_lut> lut(size);
-            const double red = std::clamp(static_cast<double>(transform.matrix[0])
-                                                  + transform.matrix[1] + transform.matrix[2],
-                                          0.0, 1.0);
-            const double green = std::clamp(static_cast<double>(transform.matrix[3])
-                                                    + transform.matrix[4] + transform.matrix[5],
-                                            0.0, 1.0);
-            const double blue = std::clamp(static_cast<double>(transform.matrix[6])
-                                                   + transform.matrix[7] + transform.matrix[8],
-                                           0.0, 1.0);
+            const auto finiteRowGain = [&](int r) {
+                const double sum = static_cast<double>(transform.matrix[r * 3 + 0])
+                                 + transform.matrix[r * 3 + 1]
+                                 + transform.matrix[r * 3 + 2];
+                return std::isfinite(sum) ? std::clamp(sum, 0.0, 1.0) : 1.0;
+            };
+            const double red = finiteRowGain(0);
+            const double green = finiteRowGain(1);
+            const double blue = finiteRowGain(2);
             for (size_t i = 0; i < size; ++i) {
                 const double x = double(i) / double(size - 1);
                 lut[i].red = lutValue(x * red);
@@ -130,7 +149,7 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
         if (!created) {
             CF_WARNING(cfDrm).printf("Failed to create the colour transform blob for CRTC %u",
                                      m_config.crtcId);
-            return false;
+            return ColorTransformResult::Failed;
         }
     }
 
@@ -138,7 +157,7 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
     destroyBlobs(m_color);
     m_color = color;
     m_colorPending = true;
-    return true;
+    return ColorTransformResult::Updated;
 }
 
 void ScanoutController::destroyBlobs(const ColorPipeline &color)
@@ -324,7 +343,8 @@ std::vector<const DrmPlane *> ScanoutController::allPlanes() const
 }
 
 AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                                              uint32_t modeBlobId, bool off, bool secure) const
+                                              uint32_t modeBlobId, bool off, bool secure,
+                                              bool includeColor) const
 {
     AtomicRequest request;
 
@@ -337,8 +357,10 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
     // A modeset replaces the colour pipeline a previous DRM master left; a flip
     // carries ours only when it changed.
     if (!off && (modeset || m_colorPending)) {
-        request.add(m_config.crtcId, m_config.crtcProperties.id("CTM"), m_color.ctmBlob);
-        request.add(m_config.crtcId, m_config.crtcProperties.id("GAMMA_LUT"), m_color.gammaBlob);
+        request.add(m_config.crtcId, m_config.crtcProperties.id("CTM"),
+                    includeColor ? m_color.ctmBlob : 0);
+        request.add(m_config.crtcId, m_config.crtcProperties.id("GAMMA_LUT"),
+                    includeColor ? m_color.gammaBlob : 0);
     }
     if (modeset && !off)
         request.add(m_config.crtcId, m_config.crtcProperties.id("DEGAMMA_LUT"), 0);
@@ -423,7 +445,10 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
                 "The driver refused the colour transform for CRTC %u; blending it instead",
                 m_config.crtcId);
         destroyBlobs(color);
-        m_colorRejected = true;
+        if (!color.transform.isDiagonal() && m_config.crtcProperties.id("CTM"))
+            m_nonDiagonalCtmRejected = true;
+        else
+            m_colorRejected = true;
     }
     m_colorPending = false;
 
