@@ -10,6 +10,7 @@
 #include <string>
 
 #include "base/signal.h"
+#include "render/glass.h"
 #include "ui/geometry.h"
 #include "ui/painter.h"
 #include "ui/view.h"
@@ -42,8 +43,6 @@ public:
     ClearButton(ui::Window *window, Kind kind);
     ~ClearButton() override;
 
-    // The plate's fill for hover (1) and press (2).
-    void setTint(std::function<ui::Color(int state)> tint) { m_tint = std::move(tint); }
     // Renders chrome over compositor glass instead of a flat tinted pill.
     void setFloatingGlass(bool floating);
     bool isFloatingGlass() const { return m_floatingGlass; }
@@ -62,11 +61,13 @@ public:
     std::function<void()> onClicked;
     std::function<void()> onWidthChanged;
     std::function<void()> onArmedChanged;
+    std::function<void()> onHoverChanged;
 
     bool acceptsPointer() const override { return true; }
     ui::RectF visualRect() const override;
 
 protected:
+    void hoverChanged() override;
     void pointerEnter() override;
     void pointerLeave() override;
     void pointerPress(const ui::PointerEvent &event) override;
@@ -79,7 +80,6 @@ private:
     void updateLabel();
 
     Kind m_kind;
-    std::function<ui::Color(int)> m_tint;
     bool m_floatingGlass = false;
     bool m_confirm = false;
     bool m_armed = false;
@@ -139,6 +139,9 @@ private:
 };
 
 ui::Color pillFill(ui::Color surface, bool hovered, bool pressed);
+
+// Glass for the card close button, blurrier than the card's.
+render::GlassParams closeButtonGlass();
 
 } // namespace cutefish::shell
 

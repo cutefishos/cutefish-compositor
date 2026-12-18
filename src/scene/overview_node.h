@@ -48,12 +48,20 @@ public:
                            const std::string &text, int pixelSize, const render::Color &color,
                            int maxWidth, base::SizeF *size);
     enum class Glyph {
-        Close,
         Plus,
     };
     // `size` is in logical pixels.
     render::Texture *glyph(render::Renderer &renderer, Glyph glyph, const base::SizeF &size,
                            const render::Color &color);
+    enum class ButtonState {
+        Rest,
+        Hovered,
+        Pressed,
+    };
+    // A round close button `diameter` device pixels across, its drop shadow
+    // `*padding` device pixels past it on every side.
+    render::Texture *closeButton(render::Renderer &renderer, int diameter, ButtonState state,
+                                 int *padding);
     void clear() { m_entries.clear(); }
 
 private:
@@ -220,6 +228,7 @@ public:
         bool dragged = false;
         bool closeShown = false;
         bool closeHovered = false;
+        bool closePressed = false;
         uintptr_t id = 0;
     };
 
@@ -236,8 +245,10 @@ public:
         std::vector<const WindowAnimation *> windows;
     };
 
-    static constexpr double kCloseButtonSize = 24;
-    static constexpr double kCloseButtonMargin = 4;
+    static constexpr double kCloseButtonSize = 20;
+    // How far the close button sticks out past the preview's left and top edges.
+    static constexpr double kCloseOverhangX = 11;
+    static constexpr double kCloseOverhangY = 5;
     static base::RectF closeButtonRect(const base::RectF &preview);
 
     static constexpr double kPreviewRadius = 8;

@@ -40,8 +40,9 @@ public:
     static constexpr int kMargin = 24;
     static constexpr double kDragThreshold = 8;
 
-    static constexpr int kBarPadding = 12;
-    static constexpr int kBarSpacing = 12;
+    // Room for the close button sticking out past each preview's top left.
+    static constexpr int kBarPadding = 20;
+    static constexpr int kBarSpacing = 26;
     static constexpr int kLabelHeight = 24;
     static constexpr double kMinimumSideOnBar = 0.5;
 
