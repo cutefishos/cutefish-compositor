@@ -70,15 +70,7 @@ exec /usr/bin/cutefish-session "$@"
 Then start a new session for the modes to be offered.
 
 They appear in the display settings and in `displayctl list` like native
-modes. Applying one is first tested against the hardware with an atomic
-`TEST_ONLY` commit: a timing the GPU or panel rejects fails the operation
-and keeps the previous mode, rather than leaving a black screen. A mode
-applied this way is saved in `display.json` and restored (and re-tested) at
-the next boot, falling back to a native mode if it no longer scans out.
-`displayctl custom 1920x1200@60` prints the generated timing as JSON for
-hand-written apply files. Custom modes can be offered on hardware that
-cannot scan them out; the test commit is what decides.
-
+modes.
 ## Shortcuts and gestures
 
 - **Three- or four-finger swipe** left/right switches desks; swipe up
