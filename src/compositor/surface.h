@@ -395,6 +395,12 @@ public:
 
     void setPosition(const base::Point &position);
 
+    // Stretches the surface node to this size instead of its content size
+    // while an interactive resize outruns the client's next frame, so the
+    // window's edges stay flush with its neighbours.
+    void setForcedSize(std::optional<base::Size> size);
+    std::optional<base::Size> forcedSize() const { return m_forcedSize; }
+
     // A null `newParent` detaches the node from the scene.
     void reparentNode(scene::Node *newParent);
 
@@ -502,6 +508,7 @@ private:
     };
 
     static base::Size contentSizeOf(const ExtendedState &state);
+    base::Size nodeSize() const { return m_forcedSize.value_or(contentSize()); }
     base::Rect bufferRectToSurface(const base::Rect &rect) const;
     base::Rect surfaceRectToBuffer(const base::Rect &rect) const;
 
@@ -510,6 +517,7 @@ private:
     scene::SurfaceNode *m_node = nullptr;
     std::optional<base::Region> m_externalInputRegion;
     base::Point m_position;
+    std::optional<base::Size> m_forcedSize;
     bool m_hidden = false;
 
     std::shared_ptr<render::PresentationContent> m_pendingPresentation;

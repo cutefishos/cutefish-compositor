@@ -247,6 +247,10 @@ private:
     };
 
     void configure();
+    // While the window is being resized interactively its surface is
+    // stretched to the window's content size, until the client's own
+    // frame at that size lands.
+    void updateForcedSurfaceSize();
     void markBoundsContentReady();
     void awaitSizeChoice();
     void finishAwaitingContent();

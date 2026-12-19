@@ -548,6 +548,7 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
         markBoundsContentReady();
     else if (acknowledged && ack && ack->size.isEmpty())
         awaitSizeChoice();
+    updateForcedSurfaceSize();
     updateChildPopupPositions();
 }
 
@@ -635,8 +636,20 @@ void ShellSurface::onWindowBoundsChanged(Window *window, const base::Rect &)
         configure();
     }
 
+    updateForcedSurfaceSize();
     updateFromWindowGeometry();
     updateChildPopupPositions();
+}
+
+void ShellSurface::updateForcedSurfaceSize()
+{
+    if (!m_window || !m_surface)
+        return;
+    const base::Size content = m_window->contentBounds().size();
+    const base::Size current = m_surface->contentSize();
+    const bool stretch = m_window->isResizing() && !content.isEmpty() && !current.isEmpty()
+            && current != content;
+    m_surface->setForcedSize(stretch ? std::optional<base::Size>(content) : std::nullopt);
 }
 
 void ShellSurface::onWindowFrameChanged(Window *window)
@@ -712,6 +725,7 @@ void ShellSurface::onWindowResizingChanged(Window *window, bool)
 {
     if (window != m_window)
         return;
+    updateForcedSurfaceSize();
     configure();
 }
 
