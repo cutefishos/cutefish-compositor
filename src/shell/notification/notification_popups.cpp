@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "core/main_loop.h"
+#include "shell/common/app_launcher.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
 #include "shell/notification/notification_models.h"
@@ -73,6 +74,7 @@ NotificationPopups::Banner::Banner(NotificationPopups *popups, const Notificatio
     ui::Window *window = m_window->window();
     auto content = std::make_unique<Content>(this);
     m_card = content->addChild<NotificationCard>(window);
+    m_card->onLinkClicked = [shell](const std::string &uri) { shell->launcher().openUri(uri); };
     m_card->setSurfaceColor(bannerSurface());
     m_card->setCloseHost(content.get(), {kPadX, kPadY});
     m_window->setContentView(std::move(content));

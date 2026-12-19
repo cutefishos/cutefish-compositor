@@ -34,6 +34,7 @@ public:
                 Done done = {});
     void launchCommand(const std::vector<std::string> &command, const std::string &workingDirectory,
                        const std::string &appId, Done done = {});
+    void openUri(const std::string &uri);
     void quitApplication(const std::string &appId);
     // For a bundle while nothing runs bundles: the file manager offers to
     // install what does.
