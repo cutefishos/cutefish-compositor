@@ -58,6 +58,10 @@ InputMethodLauncher::InputMethodLauncher(wl_display *display, base::EventLoop *l
 {
     m_restartTimer.setSingleShot(true);
     m_restartTimer.onTimeout = [this] {
+        if (!m_children.empty()) {
+            m_pendingRestart = true;
+            return;
+        }
         start();
     };
 }
@@ -75,11 +79,17 @@ InputMethodLauncher::~InputMethodLauncher()
 
 void InputMethodLauncher::setCommand(const std::vector<std::string> &command)
 {
-    if (command == m_command && (m_client || m_restartTimer.isActive()))
+    if (command == m_command && (m_client || m_restartTimer.isActive() || m_pendingRestart))
         return;
     stop();
     m_command = command;
     m_failures = 0;
+    if (m_command.empty())
+        return;
+    if (!m_children.empty()) {
+        m_pendingRestart = true;
+        return;
+    }
     start();
 }
 
@@ -94,6 +104,10 @@ void InputMethodLauncher::restart()
         return;
     stop();
     m_failures = 0;
+    if (!m_children.empty()) {
+        m_pendingRestart = true;
+        return;
+    }
     start();
 }
 
@@ -134,7 +148,8 @@ void InputMethodLauncher::start()
         const auto it = std::find_if(m_children.begin(), m_children.end(), [&](const auto &c) {
             return &c->process == process;
         });
-        CF_INFO(cfWayland) << "Input method process" << (*it)->program << "exited with" << code;
+        const std::string program = it != m_children.end() ? (*it)->program : std::string("unknown");
+        CF_INFO(cfWayland) << "Input method process" << program << "exited with" << code;
         forget(process);
     };
     m_process = process;
@@ -143,18 +158,23 @@ void InputMethodLauncher::start()
             m_command.front(), std::vector<std::string>(m_command.begin() + 1, m_command.end()));
     // The child holds the only other end, so its exit closes the connection.
     close(fds[1]);
-    if (started) {
-        m_children.push_back(std::move(child));
-    } else {
+    if (!started) {
         CF_WARNING(cfWayland) << "Cannot start input method" << m_command.front();
         m_process = nullptr;
+        if (auto *client = std::exchange(m_client, nullptr)) {
+            wl_list_remove(&m_destroy.listener.link);
+            wl_client_destroy(client);
+        }
+        return;
     }
+    m_children.push_back(std::move(child));
     CF_INFO(cfWayland) << "Started input method" << joined(m_command);
     runningChanged();
 }
 
 void InputMethodLauncher::stop()
 {
+    m_pendingRestart = false;
     m_restartTimer.stop();
     if (auto *client = m_client) {
         wl_list_remove(&m_destroy.listener.link);
@@ -193,8 +213,11 @@ void InputMethodLauncher::forget(base::Process *process)
     if (it == m_children.end())
         return;
     std::shared_ptr<Child> doomed(std::move(*it));
+    doomed->kill.stop();
     m_children.erase(it);
     m_loop.post([doomed] {});
+    if (m_children.empty() && std::exchange(m_pendingRestart, false) && !m_command.empty())
+        start();
 }
 
 void InputMethodLauncher::connectionLost()
