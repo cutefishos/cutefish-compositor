@@ -23,6 +23,7 @@
 #include "compositor/surface.h"
 #include "core/main_loop.h"
 #include "scene/surface_node.h"
+#include "wayland/server.h"
 #include "wayland/server_util.h"
 
 namespace cutefish::wayland {
@@ -149,6 +150,14 @@ void updateMembership(Binding *binding)
             wl_surface_send_leave(member.resource, binding->resource);
 }
 
+base::Point outputPosition(wl_resource *resource, const compositor::Output &metrics)
+{
+    auto *client = wl_resource_get_client(resource);
+    auto *server = Server::serverForDisplay(wl_client_get_display(client));
+    const auto origin = server ? server->outputOrigin(client) : base::Point();
+    return (base::PointF(metrics.position - origin) * clientScale(client)).toPoint();
+}
+
 void sendXdg(Binding *binding, wl_resource *resource, bool initial)
 {
     if (!binding->output->active)
@@ -158,7 +167,7 @@ void sendXdg(Binding *binding, wl_resource *resource, bool initial)
     // A scaled client lays its outputs out in its own units: Xwayland sizes
     // its X11 screen from these.
     const double scale = clientScale(wl_resource_get_client(resource));
-    const base::Point position = (base::PointF(metrics.position) * scale).toPoint();
+    const base::Point position = outputPosition(resource, metrics);
     zxdg_output_v1_send_logical_position(resource, position.x(), position.y());
     const base::Size size = (base::SizeF(metrics.logicalSize()) * scale).toSize();
     zxdg_output_v1_send_logical_size(resource, size.width(), size.height());
@@ -183,9 +192,7 @@ void sendMetrics(Binding *binding, bool initial)
         return;
     const auto &metrics = binding->output->metrics;
     auto *resource = binding->resource;
-    const base::Point position =
-            (base::PointF(metrics.position) * clientScale(wl_resource_get_client(resource)))
-                    .toPoint();
+    const base::Point position = outputPosition(resource, metrics);
     wl_output_send_geometry(resource, position.x(), position.y(),
                             metrics.physicalSizeMm.width(), metrics.physicalSizeMm.height(),
                             subpixel(metrics.subpixel), metrics.make.c_str(),
