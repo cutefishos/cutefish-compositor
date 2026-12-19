@@ -50,7 +50,7 @@ portal_note() {
 # --- Prebuilt fast path ---------------------------------------------------------
 # Downloads the published release tree instead of compiling. Any failure
 # falls through to the source build below.
-PREBUILT_TAG="${CUTEFISH_FORK_TAG:-fork-2026.12.19b}"
+PREBUILT_TAG="${CUTEFISH_FORK_TAG:-fork-2026.12.19c}"
 PREBUILT_ASSET="cutefish-compositor-$PREBUILT_TAG-linux-x86_64.tar.gz"
 if [ "$SKIP_INSTALL" = "0" ] && [ "$(uname -m)" = "x86_64" ] \
         && [ "${CUTEFISH_FORK_NO_PREBUILD:-0}" != "1" ]; then

@@ -1,5 +1,11 @@
 # Changelog
 
+## fork-2026.12.19c — 2026-12-19
+
+- fix(capture): derive the portal backend path from this binary's location (b7db334)
+- fix(overview): restore faded windows' opacity when the overview ends early (a570f52)
+
+
 ## fork-2026.12.19b — 2026-12-19
 
 - fix(auth): do not start fingerprint verification while preparing for sleep (214020c)
