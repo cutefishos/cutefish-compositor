@@ -703,6 +703,12 @@ void OverviewController::begin()
 
 void OverviewController::finish()
 {
+    // Restore faded windows now, not on the next frame's advance(): when
+    // the overview ends early (a desk switch right after the exit key) no
+    // further frame may be drawn for a while, and they would stay dimmed.
+    for (Window *window : m_faded)
+        window->setOpacity(1);
+    m_faded.clear();
     m_state = State::Hidden;
     m_items.clear();
     m_bars.clear();

@@ -692,6 +692,27 @@ TEST_F(OverviewTest, TheDeskBarScrollsInsteadOfShrinkingItsThumbnails)
     EXPECT_TRUE(last.active);
 }
 
+TEST_F(OverviewTest, LeavingTheOverviewEarlyRestoresFadedWindowOpacity)
+{
+    Window *floating = makeWindow(base::Rect(100, 100, 500, 400));
+    floating->setAlwaysOnTop(true);
+    auto *animation = static_cast<scene::WindowAnimation *>(floating->node());
+    ASSERT_NE(nullptr, animation);
+    show();
+    overview->advance(double(now));
+    ASSERT_FLOAT_EQ(0, animation->opacity());
+
+    overview->exit();
+    now += 100;
+    overview->advance(double(now));
+    ASSERT_LT(animation->opacity(), 1);
+
+    // Ending the exit right here (as a desk switch immediately after the
+    // exit key does) restores the opacity at once, not on some later frame.
+    overview->exitImmediately();
+    EXPECT_FLOAT_EQ(1, animation->opacity());
+}
+
 TEST_F(OverviewTest, ClickingTheDeskItIsOnTakesItAway)
 {
     Window *window = makeWindow(base::Rect(100, 100, 500, 400));
