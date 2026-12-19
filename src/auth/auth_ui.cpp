@@ -167,6 +167,11 @@ AuthUi::AuthUi(session::SessionController *session, const input::XkbTracker *xkb
     if (base::dbus::Connection *bus = base::dbus::Connection::system(core::mainLoop())) {
         const base::dbus::Proxy manager(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
                                         "org.freedesktop.login1.Manager");
+        m_prepareForSleep = manager.onSignal("PrepareForSleep", [this](const base::dbus::Message &message) {
+            bool sleeping = false;
+            if (message.read(sleeping) && !sleeping && m_screen && m_session->isBlocked())
+                m_screen->tick();
+        });
         const std::optional<base::dbus::ObjectPath> path =
                 manager.call("GetSessionByPID", uint32_t(getpid())).value<base::dbus::ObjectPath>();
         if (path) {
