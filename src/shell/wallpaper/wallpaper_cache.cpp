@@ -329,8 +329,7 @@ void WallpaperCache::finish(const Key &key, const Decoded &decoded)
     if (!picture && !decoded.image.isNull()) {
         picture = std::make_shared<scene::WallpaperPicture>(decoded.image, barStrip, barRows);
         m_pictures.emplace_front(key, picture);
-        while (int(m_pictures.size()) > kMaxCachedImages)
-            m_pictures.pop_back();
+        trimPictures();
         scheduleExpiry(true);
     }
     for (const std::weak_ptr<Request> &weak : requests) {
@@ -362,12 +361,21 @@ void WallpaperCache::setShown(const std::vector<std::pair<std::string, base::Siz
     m_shown.clear();
     for (const auto &[path, size] : pictures)
         m_shown.push_back({path, size.width(), size.height()});
+    trimPictures();
     scheduleExpiry(false);
 }
 
 bool WallpaperCache::isShown(const Key &key) const
 {
     return std::find(m_shown.begin(), m_shown.end(), key) != m_shown.end();
+}
+
+void WallpaperCache::trimPictures()
+{
+    int remaining = m_shown.empty() ? kMaxCachedImages : 1;
+    m_pictures.remove_if([&](const auto &entry) {
+        return !isShown(entry.first) && remaining-- <= 0;
+    });
 }
 
 void WallpaperCache::scheduleExpiry(bool restart)

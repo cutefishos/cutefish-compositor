@@ -104,6 +104,7 @@ private:
     std::shared_ptr<void> request(const Key &key, int barRows, Request request);
     void finish(const Key &key, const Decoded &decoded);
     bool isShown(const Key &key) const;
+    void trimPictures();
     // With `restart` false, only when it is not counting already.
     void scheduleExpiry(bool restart);
 
