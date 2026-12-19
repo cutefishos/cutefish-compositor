@@ -667,8 +667,12 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
             ? m_surface->contentSize()
             : base::Size();
     stopAwaitingContent();
-    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node()))
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node())) {
         animation->setBoundsContentReady(!m_configureCallback);
+        // A client may coalesce the last drag configure without attaching another frame.
+        if (window->state()->isSnapped() && animation->isWaitingForBoundsContent())
+            m_contentAwaitTimer.start();
+    }
     configure();
 }
 

@@ -98,6 +98,11 @@ TEST_F(ShellSurfaceTest, DraggingOutOfMaximizedHoldsTheCrossFadeUntilTheClientRe
     EXPECT_TRUE(animation->isWaitingForBoundsContent());
 
     ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    shell->rootSurface()->commit();
+    test::runFor(std::chrono::milliseconds(150));
+    EXPECT_TRUE(animation->isWaitingForBoundsContent());
+    EXPECT_LT(window->bounds().width(), kOutput.width());
+
     shell->setGeometry({0, 0, 400, 300});
     auto restoredBuffer =
             pool->createBuffer({400, 300}, 0, 400 * 4, render::PixelFormat::Bgrx8888, nullptr);
@@ -229,6 +234,27 @@ TEST_F(ShellSurfaceTest, ACrossFadeStopsWaitingForASubsurfaceThatNeverRedraws)
     shell->rootSurface()->commit();
     ASSERT_TRUE(animation->isWaitingForBoundsContent());
 
+    EXPECT_TRUE(test::runUntil([animation] {
+        return !animation->isWaitingForBoundsContent();
+    }));
+}
+
+TEST_F(ShellSurfaceTest, SnappingWithoutAnotherClientFrameReleasesTheSnapshot)
+{
+    Recorder *recorder = nullptr;
+    auto *shell = makeMappedToplevel({400, 300}, &recorder);
+    auto *animation = static_cast<scene::WindowAnimation *>(shell->window()->node());
+    shell->maximize();
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), kOutput.size());
+    shell->rootSurface()->commit();
+
+    auto *handler = manager.eventHandler();
+    ASSERT_TRUE(handler->beginMove(shell->window(), base::PointF(kOutput.width() / 2, 10)));
+    handler->onPointerMotion(base::PointF(20, 300));
+    handler->onPointerButtonReleased();
+    ASSERT_EQ(WindowStateType::PrimarySnapped, shell->window()->stateType());
+    ASSERT_TRUE(animation->isWaitingForBoundsContent());
     EXPECT_TRUE(test::runUntil([animation] {
         return !animation->isWaitingForBoundsContent();
     }));
