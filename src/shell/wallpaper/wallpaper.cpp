@@ -386,6 +386,7 @@ void Wallpaper::tryCommit(Screen &screen)
         screen.shownPath = screen.pendingPath;
         screen.shownSize = screen.pendingSize;
         screen.pendingPicture.reset();
+        m_shell->releaseFreedMemorySoon();
     }
     screen.showingImage = true;
     screen.showingColor = false;
