@@ -4,12 +4,19 @@
 
 #include <gtest/gtest.h>
 
+#include "compositor/compositor.h"
+#include "compositor/surface.h"
 #include "decoration/decoration.h"
 #include "decoration/decoration_theme.h"
+#include "decoration/shadow_node.h"
+#include "scene/scene.h"
 #include "scene/window_visual_node.h"
+#include "wm/shadow_controller.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
+#include "wm/window_shadow.h"
 #include "wm/window_visual_controller.h"
+#include "wm/wm_shadow_controller_delegate.h"
 
 using namespace cutefish;
 using Mode = scene::WindowVisualMode;
@@ -223,5 +230,51 @@ TEST(WindowVisualPolicy, ReapplyingTheSameStateLeavesTheNodeUnchanged)
     moved.shape.bounds.translate(10, 0);
     node.setState(moved);
     EXPECT_NE(revision, node.revision());
+    manager.destroyWindow(window);
+}
+
+TEST(WindowVisualPolicy, PreservedClientExteriorSkipsServerOutlineAndShadow)
+{
+    scene::Scene scene;
+    compositor::Compositor compositor(scene.root());
+    decoration::Theme theme;
+    decoration::DecorationProvider frames(&theme);
+    decoration::ShadowProvider shadowProvider(&theme);
+    wm::WmShadowControllerDelegate shadowDelegate;
+    wm::WindowManager manager(&compositor, nullptr);
+    manager.setFrameProvider(&frames);
+    manager.setOutputBounds({0, 0, 1200, 900});
+    wm::ShadowController shadows(&manager, &shadowProvider, &shadowDelegate);
+
+    auto surface = compositor.createSurface();
+    auto *window = manager.createWindow(surface.get(), {.requestedSize = {240, 160},
+                                                          .preserveClientExterior = true});
+    window->activate();
+    auto *shadow = shadows.shadowForWindow(window);
+    ASSERT_NE(shadow, nullptr);
+
+    auto state = wm::WindowVisualController::evaluate(*window, theme.visualStyle());
+    EXPECT_EQ(state.mode, Mode::PreserveClient);
+    EXPECT_FALSE(state.clipContent);
+    EXPECT_FALSE(state.drawOutline);
+    EXPECT_EQ(shadow->elevation(), wm::ShadowElevation::None);
+    EXPECT_TRUE(shadow->shadowBounds().isEmpty());
+
+    window->setDecorated(true);
+    state = wm::WindowVisualController::evaluate(*window, theme.visualStyle());
+    EXPECT_EQ(state.mode, Mode::ServerFrame);
+    EXPECT_EQ(shadow->elevation(), wm::ShadowElevation::Active);
+    EXPECT_FALSE(shadow->shadowBounds().isEmpty());
+
+    window->setDecorated(false);
+    state = wm::WindowVisualController::evaluate(*window, theme.visualStyle());
+    EXPECT_EQ(state.mode, Mode::PreserveClient);
+    EXPECT_EQ(shadow->elevation(), wm::ShadowElevation::None);
+
+    window->setPreserveClientExterior(false);
+    state = wm::WindowVisualController::evaluate(*window, theme.visualStyle());
+    EXPECT_EQ(state.mode, Mode::ServerExterior);
+    EXPECT_TRUE(state.drawOutline);
+    EXPECT_EQ(shadow->elevation(), wm::ShadowElevation::Active);
     manager.destroyWindow(window);
 }

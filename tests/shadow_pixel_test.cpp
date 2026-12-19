@@ -1277,3 +1277,44 @@ TEST_F(ShadowPixelTest, TheAuraOwnSigmaFrostsFartherThanTheGlassAndTheGlassReads
     EXPECT_GT(frostAura, sharpAura + 40);
     EXPECT_GT(frostGlass, sharpGlass + 25);
 }
+
+TEST_F(ShadowPixelTest, PreservedClientExteriorCastsNoServerShadowOrOutline)
+{
+    scene::Scene scene;
+    scene.setSize({width, height});
+    scene.setBackground({1, 1, 1, 1});
+    compositor::Compositor compositor(scene.root());
+    decoration::Theme theme;
+    wm::WindowManager manager(&compositor, nullptr);
+    manager.setOutputBounds({0, 0, width, height});
+    decoration::ShadowProvider shadowProvider(&theme);
+    wm::WmShadowControllerDelegate shadowDelegate;
+    wm::ShadowController shadowController(&manager, &shadowProvider, &shadowDelegate);
+
+    auto surface = compositor.createSurface();
+    auto *window = manager.createWindow(
+            surface.get(), {.requestedSize = {240, 160}, .preserveClientExterior = true});
+    window->setBounds({200, 150, 240, 160});
+    window->setVisible(true);
+    window->activate();
+    auto clientCard = std::make_unique<scene::ColorNode>(render::Color {0.2f, 0.4f, 0.8f, 1});
+    clientCard->setGeometry({20, 20, 200, 120});
+    window->visualNode()->addChild(std::move(clientCard));
+    for (auto *node : compositor.surfaceContainer()->children()) {
+        if (auto *animation = dynamic_cast<scene::WindowAnimation *>(node))
+            animation->finish();
+    }
+    scene.render(*renderer);
+    const auto image = pixels();
+
+    EXPECT_EQ(shadowController.shadowForWindow(window)->elevation(), wm::ShadowElevation::None);
+    // Outside the window bounds and in the transparent client margin stay pure white: no server shadow or outline.
+    EXPECT_EQ(channel(image, 320, 320), 255);
+    EXPECT_EQ(channel(image, 200, 150), 255);
+    EXPECT_EQ(channel(image, 210, 230), 255);
+    // Client-drawn inner card pixels are preserved without server corner clipping.
+    EXPECT_EQ(channel(image, 221, 171, 2), 204);
+    EXPECT_EQ(channel(image, 320, 230, 0), 51);
+    manager.destroyWindow(window);
+    theme.clearTextures();
+}

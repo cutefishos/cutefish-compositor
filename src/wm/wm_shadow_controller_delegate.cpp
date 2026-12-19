@@ -21,12 +21,15 @@ bool WmShadowControllerDelegate::shouldShowShadowForWindow(const Window *window)
     if (const auto *surface = window->rootSurface(); surface && !surface->castsShadow())
         return false;
 
-    if ((window->isPopup() || window->role() != WindowRole::Normal) && !window->isDecorated()
-        && window->hasClientExteriorDecoration())
-        return false;
-
-    if (window->isPopup() && !window->isDecorated() && window->hasClientInputMargin())
-        return false;
+    if (!window->isDecorated()) {
+        if (window->preservesClientExterior())
+            return false;
+        if ((window->isPopup() || window->role() != WindowRole::Normal)
+            && window->hasClientExteriorDecoration())
+            return false;
+        if (window->isPopup() && window->hasClientInputMargin())
+            return false;
+    }
 
     if (window->isPopup()) {
         const auto *surface = window->rootSurface();
