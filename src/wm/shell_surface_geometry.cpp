@@ -108,7 +108,9 @@ base::Point ShellSurface::surfaceOriginForWindow() const
     base::Point anchor;
     switch (m_resizeEdge) {
     case ResizeEdge::None:
-        anchor = m_originOffset;
+        // A snap can finish before the client commits the configure that cancels the drag offset.
+        if (!isSnappedStateType(m_window->presentedStateType()) || m_window->isResizing())
+            anchor = m_originOffset;
         break;
     case ResizeEdge::Bottom:
     case ResizeEdge::Right:
