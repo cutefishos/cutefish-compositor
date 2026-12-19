@@ -256,6 +256,62 @@ void DisplayConfigService::addMethods()
         call.reply();
     }, dbus::ArgumentNames {{"strength", "durationMs"}, {}});
 
+    m_object->addMethod("SetTrueToneMatrix", "adb", "", [this](dbus::MethodCall& call) {
+        std::vector<double> matrix;
+        bool enabled = false;
+        if (!call.read(matrix, enabled)) {
+            call.replyError("org.freedesktop.DBus.Error.InvalidArgs", "Unexpected arguments");
+            return;
+        }
+        // Like Night Light, a display tint persists across inactive sessions.
+        if (!authorizeCaller(call))
+            return;
+        if (!enabled) {
+            constexpr std::array<float, 9> kIdentity = {
+                1.0f, 0.0f, 0.0f,
+                0.0f, 1.0f, 0.0f,
+                0.0f, 0.0f, 1.0f,
+            };
+            if (m_trueTone)
+                m_trueTone(kIdentity, false);
+            call.reply();
+            return;
+        }
+        if (matrix.size() != 9) {
+            call.replyError("org.freedesktop.DBus.Error.InvalidArgs",
+                            "The True Tone matrix must have exactly 9 elements");
+            return;
+        }
+        std::array<float, 9> values {};
+        for (size_t i = 0; i < 9; ++i) {
+            if (!std::isfinite(matrix[i]) || matrix[i] < -4.0 || matrix[i] > 4.0) {
+                call.replyError("org.freedesktop.DBus.Error.InvalidArgs",
+                                "True Tone matrix entries must be finite and within [-4.0, 4.0]");
+                return;
+            }
+            values[i] = static_cast<float>(matrix[i]);
+        }
+        for (int r = 0; r < 3; ++r) {
+            const double rowSum = matrix[r * 3 + 0] + matrix[r * 3 + 1] + matrix[r * 3 + 2];
+            const double posSum = std::max(matrix[r * 3 + 0], 0.0)
+                                + std::max(matrix[r * 3 + 1], 0.0)
+                                + std::max(matrix[r * 3 + 2], 0.0);
+            if (rowSum < 0.05 || posSum < 0.05) {
+                call.replyError("org.freedesktop.DBus.Error.InvalidArgs",
+                                "Each True Tone matrix row must have row sum >= 0.05 and positive sum >= 0.05");
+                return;
+            }
+        }
+        if (m_trueTone)
+            m_trueTone(values, true);
+        call.reply();
+    }, dbus::ArgumentNames {{"matrix", "enabled"}, {}});
+
+    m_object->addMethod("GetTrueToneEnabled", "", "b", [this](dbus::MethodCall& call) {
+        const bool enabled = m_trueToneEnabled ? m_trueToneEnabled() : false;
+        call.reply(enabled);
+    }, dbus::ArgumentNames {{}, {"enabled"}});
+
     m_object->addSignal("StateChanged", "tt", {"topologyGeneration", "appliedRevision"});
     m_object->addSignal("OperationFinished", "sbbusastt",
                         {"operationToken", "succeeded", "degraded", "errorCode", "errorMessage",
