@@ -192,6 +192,10 @@ private:
     State m_state = State::Hidden;
     std::vector<Item> m_items;
     std::map<int, std::vector<scene::OverviewNode::Item>> m_transitionCache;
+    // Per-bar scroll offsets, so a strip of desks wider than the output
+    // scrolls (wheel over the bar) instead of shrinking its thumbnails.
+    std::vector<double> m_barScrolls;
+    int m_barChosenDesk = -2;
     std::vector<scene::OverviewDeskBarNode::Bar> m_bars;
     std::vector<std::vector<Desk *>> m_barDesks;
 

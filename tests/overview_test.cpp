@@ -664,6 +664,34 @@ TEST_F(OverviewTest, ASwipeInTheOverviewFollowsTheFingersToTheNextDesk)
     EXPECT_GE(indexOf(second), 0);
 }
 
+TEST_F(OverviewTest, TheDeskBarScrollsInsteadOfShrinkingItsThumbnails)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int i = 0; i < 20; ++i)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    const auto &desksBar = overview->bars()[0].desks;
+    ASSERT_EQ(21u, desksBar.size());
+    // Full-size thumbnails (80 logical px tall, 100 wide at this output),
+    // the strip simply runs off the right edge.
+    EXPECT_DOUBLE_EQ(100, desksBar[0].bounds.width());
+    EXPECT_GT(desksBar[20].bounds.x(), 1000);
+
+    // Wheel over the bar scrolls the strip.
+    const double before = desksBar[0].bounds.x();
+    ASSERT_TRUE(overview->onPointerAxis(at(now), overview->bars()[0].bounds.center(),
+                                        base::PointF(0, 5), true));
+    EXPECT_LT(overview->bars()[0].desks[0].bounds.x(), before);
+
+    // Switching to the last desk scrolls it into view.
+    desks->activateDesk(desk(20), DesksSwitchSource::DeskRestored);
+    const auto &last = overview->bars()[0].desks[20];
+    EXPECT_GE(last.bounds.x(), 0);
+    EXPECT_LE(last.bounds.right(), 1000);
+    EXPECT_TRUE(last.active);
+}
+
 TEST_F(OverviewTest, ClickingTheDeskItIsOnTakesItAway)
 {
     Window *window = makeWindow(base::Rect(100, 100, 500, 400));

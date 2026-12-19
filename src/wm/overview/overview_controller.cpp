@@ -274,8 +274,12 @@ void OverviewController::buildBars()
     DesksController *desks = m_manager->desks();
     const int count = int(desks->desks().size());
     const bool canAdd = desks->canCreateDesks();
+    const int chosen = desks->deskIndex(desks->chosenDesk());
+    const bool revealChosen = chosen != m_barChosenDesk;
+    m_barChosenDesk = chosen;
     m_bars.clear();
     m_barDesks.clear();
+    size_t barIndex = 0;
     for (const auto &output : m_manager->outputAreas()) {
         const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
         const int top = output.bounds.top();
@@ -292,13 +296,26 @@ void OverviewController::buildBars()
                     + (canAdd ? kBarSpacing + newDesk : 0);
         };
         const double room = work.width() - 2 * kMargin;
-        if (total() > room && total() > 0) {
-            const double shrink = room / total();
-            height = std::floor(height * shrink);
-            width = std::floor(width * shrink);
-            newDesk = canAdd ? std::floor(width / 2) : 0;
+        const double leftEdge = work.left() + kMargin;
+        // Thumbnails keep their size; a strip wider than the output
+        // scrolls instead, kept clamped to reveal the chosen desk.
+        double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : 0;
+        const double maxScroll = std::max(0.0, total() - room);
+        scroll = std::clamp(scroll, 0.0, maxScroll);
+        if (revealChosen && chosen >= 0 && total() > room) {
+            const double deskStart = chosen * (width + kBarSpacing);
+            if (deskStart < scroll)
+                scroll = deskStart;
+            else if (deskStart + width > scroll + room)
+                scroll = deskStart + width - room;
+            scroll = std::clamp(scroll, 0.0, maxScroll);
         }
-        double x = std::round(centerPixel(work).x() + 0.5 - total() / 2);
+        if (barIndex >= m_barScrolls.size())
+            m_barScrolls.resize(barIndex + 1, 0);
+        m_barScrolls[barIndex] = scroll;
+        ++barIndex;
+        double x = total() > room ? leftEdge - scroll
+                                  : std::round(centerPixel(work).x() + 0.5 - total() / 2);
         const double y = top + margin;
         for (int index = 0; index < count; ++index) {
             scene::OverviewDeskBarNode::Desk desk;
@@ -1180,6 +1197,20 @@ bool OverviewController::onPointerAxis(input::Timestamp timestamp, const base::P
 {
     if (!capturesInput() || hitTest(location).type == Hit::Type::Panel)
         return m_next && m_next->onPointerAxis(timestamp, location, offset, discrete);
+    // Wheel or touchpad scrolling over a desk bar scrolls the strip.
+    const double delta = offset.y() != 0 ? offset.y() : offset.x();
+    if (delta != 0) {
+        for (size_t index = 0; index < m_bars.size(); ++index) {
+            if (!m_bars[index].bounds.contains(location))
+                continue;
+            if (index >= m_barScrolls.size())
+                m_barScrolls.resize(index + 1, 0);
+            m_barScrolls[index] += delta * 40;
+            buildBars();
+            updateChrome();
+            break;
+        }
+    }
     return true;
 }
 

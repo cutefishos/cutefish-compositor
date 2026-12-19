@@ -191,8 +191,10 @@ void DesksController::activateDesk(Desk *desk, DesksSwitchSource source)
 void DesksController::launchActivationAnimation(Desk *desk, DesksSwitchSource source)
 {
     Window *active = m_manager->activation()->activeWindow();
-    const bool updateWindowActivation =
-            source != DesksSwitchSource::WindowActivated && (!active || deskOf(active));
+    // A non-desk window holding focus (the desktop on an empty desk) must
+    // not stop the target desk's window from taking it on arrival.
+    const bool updateWindowActivation = source != DesksSwitchSource::WindowActivated
+            && (!active || deskOf(active) || !isDeskWindow(active));
 
     // Continuous and glide switches slide the real windows; a quick switch
     // cross-fades, which only a copied frame can do. Inside the overview

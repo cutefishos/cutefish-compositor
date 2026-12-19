@@ -211,6 +211,25 @@ TEST_F(DesksTest, ThereIsAlwaysOneActiveDeskAndAsManyMoreAsAnyoneMakes)
     EXPECT_EQ(desk(20), desks->deskById(desk(20)->id()));
 }
 
+TEST_F(DesksTest, LeavingTheDesktopWindowFocusesTheTargetDesksWindow)
+{
+    Window *desktop = makeWindow("desktop");
+    desktop->setRole(WindowRole::Desktop);
+    addDesks(1);
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    manager.activation()->activate(desktop);
+    ASSERT_EQ(desktop, active());
+    ASSERT_EQ(nullptr, desks->deskOf(desktop));
+
+    // Focus held by a non-desk window (the desktop on an empty desk) must
+    // not stop the target desk's window from taking focus on arrival.
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    EXPECT_EQ(second, active());
+    EXPECT_EQ(second->rootSurface(), seat.focusedSurface());
+}
+
 TEST_F(DesksTest, ADeskReorderedTakesItsWindowsAndActivationAlong)
 {
     struct Observer : DesksObserver {
