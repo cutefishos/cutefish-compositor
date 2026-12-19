@@ -316,7 +316,7 @@ private:
     bool isFlipInFlight() const { return m_bufferFrame != 0 || m_cursorFlipPending; }
     CursorPlaneState currentCursorPlaneState() const;
     void clearCursorFlipState();
-    void flushAtomicCursor();
+    void flushAtomicCursor(bool immediate = false);
     void finishCursorFlip();
     void fallbackToSoftwareCursor();
     void finishFlip(uint64_t frame, uint32_t timeMs,
@@ -401,6 +401,7 @@ private:
     render::OutputScheduler::Time m_armedDeadline {};
     base::Timer m_flipTimeout {core::mainLoop()};
     base::Timer m_cursorRetry {core::mainLoop()};
+    base::Timer m_cursorFlush {core::mainLoop()};
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;
     static constexpr uint64_t kCursorFlipTag = (1ull << 63);
@@ -421,6 +422,7 @@ private:
     std::clock_t m_cpuStart = std::clock();
     uint32_t m_lastSequence = 0, m_lastTimeMs = 0;
     bool m_unsynced = false;
+    std::optional<render::OutputScheduler::Time> m_lastVblank;
     std::chrono::steady_clock::time_point m_statsStart = std::chrono::steady_clock::now();
     // Last, so flip events lose this output before anything else of it goes.
     base::WeakPtrFactory<DrmOutput> m_weakFactory {this};

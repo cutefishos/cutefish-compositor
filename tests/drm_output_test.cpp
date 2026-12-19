@@ -2799,3 +2799,124 @@ TEST_F(DrmOutputTest, AtomicCursorPrimaryCommitEaccesDoesNotFallBack)
     accept = nullptr;
     EXPECT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
 }
+
+TEST_F(DrmOutputTest, AtomicCursorPiggybacksOnScheduledPrimaryFrame)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kCrtcXProp = cursorPlane.properties.id("CRTC_X");
+    const uint32_t kCrtcYProp = cursorPlane.properties.id("CRTC_Y");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // Schedule a primary frame, then move the cursor while the frame is scheduled.
+    // The cursor must NOT steal the vblank with a standalone cursor-only commit;
+    // it must piggyback onto the scheduled primary commit.
+    out->scheduleFrame();
+    const size_t commitsBeforeMove = device.commits.size();
+    const size_t eventsBeforeMove = events.size();
+    out->moveCursor({8, 9});
+    EXPECT_EQ(device.commits.size(), commitsBeforeMove);
+    EXPECT_EQ(events.size(), eventsBeforeMove);
+
+    ASSERT_TRUE(waitEvents(eventsBeforeMove + 1));
+    EXPECT_FALSE(events.back().cursorOnly);
+    const auto &primaryCommit = device.commits.back();
+    EXPECT_EQ(propertyValue(primaryCommit.request, 41, kCrtcXProp), 8u);
+    EXPECT_EQ(propertyValue(primaryCommit.request, 41, kCrtcYProp), 9u);
+    flip(events.size() - 1);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorPacesIdleFlushAfterRecentVblankSoClientAnimationPiggybacks)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kCrtcXProp = cursorPlane.properties.id("CRTC_X");
+    const uint32_t kCrtcYProp = cursorPlane.properties.id("CRTC_Y");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    auto flipAtNow = [&](size_t index, uint32_t seq) {
+        ASSERT_LT(index, events.size());
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch());
+        const uint32_t sec = uint32_t(ns.count() / 1000000000ll);
+        const uint32_t usec = uint32_t((ns.count() % 1000000000ll) / 1000ll);
+        Output::dispatchPageFlip(events[index], sec, usec, seq);
+        ASSERT_GE(roundtrip(), 0);
+    };
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    // Complete cursor flip with a fresh monotonic vblank timestamp so m_lastVblank is live.
+    flipAtNow(1, 43);
+
+    // Moving the cursor right after a vblank must defer instead of stealing the vblank.
+    const size_t commitsBeforeMove = device.commits.size();
+    const size_t eventsBeforeMove = events.size();
+    out->moveCursor({12, 14});
+    EXPECT_EQ(device.commits.size(), commitsBeforeMove);
+    EXPECT_EQ(events.size(), eventsBeforeMove);
+
+    // A client frame scheduled before the vblank latch window carries the cursor atomically.
+    out->scheduleFrame();
+    ASSERT_TRUE(waitEvents(eventsBeforeMove + 1));
+    EXPECT_FALSE(events.back().cursorOnly);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp), 12u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp), 14u);
+    flipAtNow(events.size() - 1, 44);
+
+    // When the desktop stays idle after a recent vblank, the paced timer flushes cursor-only.
+    const size_t eventsBeforeIdleMove = events.size();
+    out->moveCursor({20, 22});
+    EXPECT_EQ(events.size(), eventsBeforeIdleMove);
+    ASSERT_TRUE(waitEvents(eventsBeforeIdleMove + 1));
+    EXPECT_TRUE(events.back().cursorOnly);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp), 20u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp), 22u);
+    flipAtNow(events.size() - 1, 45);
+}

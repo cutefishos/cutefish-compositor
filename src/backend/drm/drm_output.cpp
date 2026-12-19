@@ -94,7 +94,9 @@ DrmOutput::DrmOutput(DrmDeviceApi *device, Config config, std::function<bool()> 
     m_flipTimeout.onTimeout = [this] { onFlipTimeout(); };
     m_cursorRetry.setSingleShot(true);
     m_cursorRetry.setInterval(std::chrono::milliseconds(4));
-    m_cursorRetry.onTimeout = [this] { flushAtomicCursor(); };
+    m_cursorRetry.onTimeout = [this] { flushAtomicCursor(/*immediate=*/true); };
+    m_cursorFlush.setSingleShot(true);
+    m_cursorFlush.onTimeout = [this] { flushAtomicCursor(/*immediate=*/true); };
     m_scheduler.setMaxPendingFrames(2);
 }
 
@@ -1043,6 +1045,8 @@ void DrmOutput::wakeup()
         }
     }
     armWakeup();
+    if (!isFlipInFlight() && m_scheduler.state() == render::OutputScheduler::State::Idle)
+        flushAtomicCursor();
 }
 
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
@@ -1251,6 +1255,10 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         return; // One unique kernel event per token.
     const bool cursorOnly = it->second->cursorOnly;
     m_events.erase(it);
+    if (m_monotonicClock && !m_unsynced && microseconds < 1000000 && (seconds != 0 || microseconds != 0)) {
+        m_lastVblank = render::OutputScheduler::Time(std::chrono::seconds(seconds)
+                                                     + std::chrono::microseconds(microseconds));
+    }
     if (cursorOnly) {
         finishCursorFlip();
         return;
@@ -1311,8 +1319,6 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         // drawn, and every microsecond it waits here is latency.
         commitQueued();
     }
-    if (!isFlipInFlight())
-        flushAtomicCursor();
     // A device without vblank stamps when the host finished, which is no
     // refresh to lay the slots on.
     if (m_scheduler.complete(frame, m_unsynced ? std::nullopt : presented)) {
@@ -1325,6 +1331,8 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         framePresented(timeMs, frame);
     }
     armWakeup();
+    if (!isFlipInFlight())
+        flushAtomicCursor();
 }
 
 void DrmOutput::onFlipTimeout()
@@ -1475,6 +1483,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         m_committedCursorActive = cursorState->active;
         m_cursor->markAtomicCommitted();
         m_cursorRetry.stop();
+        m_cursorFlush.stop();
         m_cursorRetryCount = 0;
     } else if (modeset) {
         m_committedCursorActive = false;
@@ -1549,6 +1558,7 @@ void DrmOutput::fallbackToSoftwareCursor()
 void DrmOutput::clearCursorFlipState()
 {
     m_cursorRetry.stop();
+    m_cursorFlush.stop();
     m_cursorRetryCount = 0;
     m_cursorFlipPending = false;
     for (auto it = m_events.begin(); it != m_events.end();) {
@@ -1565,16 +1575,55 @@ void DrmOutput::clearCursorFlipState()
         m_cursor->setFlipPending(!m_events.empty());
 }
 
-void DrmOutput::flushAtomicCursor()
+void DrmOutput::flushAtomicCursor(bool immediate)
 {
     if (!m_cursor || !m_cursor->isAtomic() || !m_atomicCursorVerified || !m_scanout)
         return;
     if (!m_enabled || m_blanked || m_retiring || m_needsModeset || isFlipInFlight())
         return;
+    const auto schedState = m_scheduler.state();
+    if (m_queuedFrame
+        || schedState == render::OutputScheduler::State::Scheduled
+        || schedState == render::OutputScheduler::State::Rendering
+        || schedState == render::OutputScheduler::State::FlipPending) {
+        m_cursorFlush.stop();
+        return;
+    }
     if (m_sessionActive && !m_sessionActive())
         return;
-    if (!m_cursor->hasPendingAtomicUpdate())
+    if (!m_cursor->hasPendingAtomicUpdate()) {
+        m_cursorFlush.stop();
         return;
+    }
+
+    // Drivers without async cursor plane updates (e.g. apple-drm) synchronize
+    // cursor-only atomic commits to the next vblank, locking out the CRTC until
+    // that vblank lands. Defer idle cursor commits until near the vblank latch
+    // window so Wayland clients (dock, browser, apps) can commit animation
+    // frames and carry the cursor update on the same vblank instead of halving
+    // their frame rate to 30 fps.
+    if (!immediate && !m_unsynced && m_lastVblank) {
+        const auto now = m_now();
+        const auto period = m_scheduler.period();
+        const auto elapsed = now - *m_lastVblank;
+        if (period > render::OutputScheduler::Duration::zero()
+            && elapsed >= render::OutputScheduler::Duration::zero()
+            && elapsed < std::chrono::seconds(1)) {
+            const auto nextVblank = *m_lastVblank + ((elapsed / period) + 1) * period;
+            const auto margin = std::min<render::OutputScheduler::Duration>(
+                    period / 4, std::chrono::milliseconds(4));
+            const auto deadline = nextVblank - margin;
+            if (now + render::OutputScheduler::kWakeupSlack < deadline) {
+                if (!m_cursorFlush.isActive()) {
+                    const auto ms = std::chrono::floor<std::chrono::milliseconds>(deadline - now).count();
+                    m_cursorFlush.setInterval(std::chrono::milliseconds(std::max<int64_t>(1, ms)));
+                    m_cursorFlush.start();
+                }
+                return;
+            }
+        }
+    }
+    m_cursorFlush.stop();
 
     const CursorPlaneState state = currentCursorPlaneState();
     m_scanout->setAtomicCursor(state);
