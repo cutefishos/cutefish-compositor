@@ -177,6 +177,11 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
     if (pressed || evdevCode == m_repeatAccelerator.evdevCode())
         stopRepeat();
 
+    if (pressed && onKeyPressed)
+        onKeyPressed(accelerator);
+    else if (!pressed && onKeyReleased)
+        onKeyReleased(accelerator);
+
     // Recorded first, so the history sees the key whatever happens to it afterwards.
     m_controller->history()->storeCurrentAccelerator(accelerator);
     m_controller->launchpadStateMachine()->onKey(accelerator.keysym(), pressed);

@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -81,6 +82,9 @@ public:
         above.hasSubmenu = true;
         above.childrenLoaded = true;
     }
+
+    void setShortcut(int32_t id, std::vector<std::string> keys) { m_items[id].shortcut = {std::move(keys)}; }
+    void setEnabled(int32_t id, bool enabled) { m_items[id].enabled = enabled; }
 
     void rename(int32_t id, const std::string &label)
     {
@@ -318,6 +322,17 @@ protected:
         input.setBounds(kOutput.size());
         input.setEventSink(&manager);
         shell::ShellEnvironment environment {&compositor, &manager, &seat};
+        // Controls stand for the Control key, in the accelerators' flags.
+        environment.shortcutPressed = [](const std::string &key, uint32_t modifiers, uint32_t keysym,
+                                         uint32_t pressedModifiers) {
+            uint32_t wanted = 0;
+            if (modifiers & ui::ShiftModifier)
+                wanted |= 1;
+            if (modifiers & ui::ControlModifier)
+                wanted |= 2;
+            return key.size() == 1 && std::tolower(key[0]) == int(std::tolower(int(keysym)))
+                    && wanted == pressedModifiers;
+        };
         environment.bus = dbus::Connection::session(core::mainLoop());
         environment.servicesSettings = directory.filePath("services.conf");
         shell = std::make_unique<shell::Shell>(environment);
@@ -542,6 +557,103 @@ TEST_F(AppMenusTest, TheDesktopShowsItsMainMenu)
     move(entryCentre(2).x(), 16);
     move(entryCentre(3).x(), 16);
     EXPECT_EQ(-1, view->currentIndex());
+}
+
+// A key press that asks for an enabled item's key equivalent, at any depth,
+// lights its top-level title for as long as that key is held.
+TEST_F(AppMenusTest, AKeyEquivalentLightsTheTitleOfItsMenuWhileHeld)
+{
+    const std::shared_ptr<FakeMainMenu> menu = desktopMenus();
+    menu->setShortcut(20, {"Control", "z"});
+    menu->setShortcut(21, {"Control", "a"});
+    menu->setEnabled(21, false);
+    menu->setShortcut(11, {"Control", "Shift", "N"});
+    menu->add(1, 14, "Open Recent");
+    menu->add(14, 140, "Reopen");
+    menu->setShortcut(140, {"Control", "o"});
+    const auto desktop = showDesktop(menu);
+    constexpr uint32_t kShift = 1;
+    constexpr uint32_t kControl = 2;
+    constexpr uint32_t kZ = KEY_Z;
+    constexpr uint32_t kN = KEY_N;
+    constexpr uint32_t kO = KEY_O;
+    const auto lit = [&](size_t index) { return view->entry(index)->isChecked(); };
+
+    shell->keyPressed('z', kControl, kZ);
+    EXPECT_TRUE(lit(3));
+    EXPECT_FALSE(lit(2));
+    // Held: it stays lit however long.
+    test::runFor(std::chrono::milliseconds(400));
+    EXPECT_TRUE(lit(3));
+    // Letting go of a modifier first clears nothing; the key's own release does.
+    shell->keyReleased(KEY_LEFTCTRL);
+    EXPECT_TRUE(lit(3));
+    shell->keyReleased(kZ);
+    EXPECT_FALSE(lit(3));
+
+    shell->keyPressed('n', kControl | kShift, kN);
+    EXPECT_TRUE(lit(2));
+    // Another matching key moves the light; the first key's release then
+    // changes nothing.
+    shell->keyPressed('z', kControl, kZ);
+    EXPECT_FALSE(lit(2));
+    EXPECT_TRUE(lit(3));
+    shell->keyReleased(kN);
+    EXPECT_TRUE(lit(3));
+    shell->keyReleased(kZ);
+    EXPECT_FALSE(lit(3));
+
+    shell->keyPressed('o', kControl, kO);
+    EXPECT_TRUE(lit(2));
+    shell->keyReleased(kO);
+    EXPECT_FALSE(lit(2));
+
+    shell->keyPressed('a', kControl, KEY_A);
+    shell->keyPressed('z', 0, kZ);
+    shell->keyPressed('z', kControl | kShift, kZ);
+    EXPECT_FALSE(lit(2));
+    EXPECT_FALSE(lit(3));
+    shell->keyReleased(kZ);
+
+    // A menu that opens clears it, and a key pressed under it lights nothing.
+    shell->keyPressed('z', kControl, kZ);
+    EXPECT_TRUE(lit(3));
+    click(entryCentre(2).x(), 16);
+    ASSERT_EQ(2, view->currentIndex());
+    EXPECT_FALSE(lit(3));
+    shell->keyReleased(kZ);
+    shell->keyPressed('z', kControl, kZ);
+    EXPECT_FALSE(lit(3));
+    shell->keyReleased(kZ);
+}
+
+// The light goes with the menu it was for.
+TEST_F(AppMenusTest, TheLightClearsWhenTheMenuChanges)
+{
+    const std::shared_ptr<FakeMainMenu> menu = desktopMenus();
+    menu->setShortcut(20, {"Control", "z"});
+    const auto desktop = showDesktop(menu);
+    const auto lit = [&](size_t index) { return view->entry(index)->isChecked(); };
+
+    shell->keyPressed('z', 2, KEY_Z);
+    ASSERT_TRUE(lit(3));
+    menu->insert(0, 3, "View");
+    ASSERT_TRUE(test::runUntil([&] { return view->model().count() == 5; }));
+    for (size_t i = 0; i < view->model().count(); ++i)
+        EXPECT_FALSE(lit(i));
+    shell->keyReleased(KEY_Z);
+
+    shell->keyPressed('z', 2, KEY_Z);
+    ASSERT_TRUE(lit(3));
+    // The desktop goes and another window takes the bar.
+    shell::TaskWindow other;
+    other.appId = "terminal";
+    other.title = "Terminal window";
+    other.pid = 4242;
+    windows->setActive(windows->add(other));
+    ASSERT_TRUE(test::runUntil([&] { return view->model().count() == 2; }));
+    for (size_t i = 0; i < view->model().count(); ++i)
+        EXPECT_FALSE(lit(i));
 }
 
 TEST_F(AppMenusTest, TheDesktopsProcessOtherWindowsDoNotShowItsMenus)

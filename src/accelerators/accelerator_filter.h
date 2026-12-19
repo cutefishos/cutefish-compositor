@@ -9,6 +9,8 @@
 #ifndef CUTEFISH_ACCELERATORS_ACCELERATOR_FILTER_H_
 #define CUTEFISH_ACCELERATORS_ACCELERATOR_FILTER_H_
 
+#include <functional>
+
 #include "accelerators/accelerator.h"
 #include "base/geometry.h"
 #include "base/timer.h"
@@ -43,6 +45,10 @@ public:
 
     // Under the current xkb state, which the seat has already advanced for this key.
     Accelerator acceleratorForKey(uint32_t evdevCode, bool pressed) const;
+
+    // Told of every key going down or up, whatever becomes of it.
+    std::function<void(const Accelerator &)> onKeyPressed;
+    std::function<void(const Accelerator &)> onKeyReleased;
 
     // libinput sends no repeats, so a held repeatable accelerator is performed
     // again at the keyboard's own rate, the way the seat repeats for clients.

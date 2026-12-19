@@ -15,16 +15,25 @@
 
 namespace cutefish::accelerators {
 
-std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention,
-                             bool terminal, bool bindsCommand, const AcceleratorConfiguration *configuration)
+namespace {
+
+struct Resolved {
+    uint32_t keysym = XKB_KEY_NoSymbol;
+    input::PressedShortcut pressed;
+};
+
+Resolved resolve(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention, bool terminal,
+                 bool bindsCommand, const AcceleratorConfiguration *configuration)
 {
+    Resolved result;
     uint32_t keysym = XKB_KEY_NoSymbol;
     if (key.size() == 1)
         keysym = xkb_utf32_to_keysym(uint32_t(static_cast<unsigned char>(base::strings::toAsciiLower(key[0]))));
     if (keysym == XKB_KEY_NoSymbol)
         keysym = xkb_keysym_from_name(key.c_str(), XKB_KEYSYM_NO_FLAGS);
     if (keysym == XKB_KEY_NoSymbol)
-        return {};
+        return result;
+    result.keysym = keysym;
 
     const bool ctrl = modifiers & ui::ControlModifier;
     const bool alt = modifiers & ui::AltModifier;
@@ -45,6 +54,19 @@ std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::
         if (action && *action != AcceleratorAction::QuitApplication)
             pressed = {false, ctrl, alt, shift};
     }
+    result.pressed = pressed;
+    return result;
+}
+
+} // namespace
+
+std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention,
+                             bool terminal, bool bindsCommand, const AcceleratorConfiguration *configuration)
+{
+    const Resolved resolved = resolve(key, modifiers, convention, terminal, bindsCommand, configuration);
+    if (resolved.keysym == XKB_KEY_NoSymbol)
+        return {};
+    const input::PressedShortcut &pressed = resolved.pressed;
 
     std::string text;
     if (pressed.control)
@@ -62,6 +84,25 @@ std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::
     else
         text += key;
     return text;
+}
+
+bool menuShortcutMatches(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention,
+                         bool terminal, bool bindsCommand, const AcceleratorConfiguration *configuration,
+                         uint32_t pressedKeysym, uint32_t pressedModifiers)
+{
+    const Resolved resolved = resolve(key, modifiers, convention, terminal, bindsCommand, configuration);
+    if (resolved.keysym == XKB_KEY_NoSymbol || xkb_keysym_to_lower(pressedKeysym) != resolved.keysym)
+        return false;
+    uint32_t wanted = NoModifier;
+    if (resolved.pressed.control)
+        wanted |= ControlDown;
+    if (resolved.pressed.command || (modifiers & ui::SuperModifier))
+        wanted |= MetaDown;
+    if (resolved.pressed.alt)
+        wanted |= AltDown;
+    if (resolved.pressed.shift)
+        wanted |= ShiftDown;
+    return (pressedModifiers & kModifierMask) == wanted;
 }
 
 } // namespace cutefish::accelerators

@@ -49,3 +49,36 @@ TEST(MenuShortcut, ProgramsBindingCommandKeepCommandForTheCompositorsShortcuts)
     EXPECT_EQ("Command+Q", menuShortcutText("q", kControl, command, false, true, &configuration));
     EXPECT_EQ("Command+N", menuShortcutText("n", kControl, command, false, true, &configuration));
 }
+
+TEST(MenuShortcut, APressMatchesTheKeysTheTextTells)
+{
+    input_test::TemporaryDirectory directory;
+    AcceleratorConfiguration configuration(directory.filePath("compositor.conf"));
+    configuration.setConvention(input::ShortcutConvention::Command);
+    const auto command = input::ShortcutConvention::Command;
+    const auto pc = input::ShortcutConvention::Pc;
+    constexpr uint32_t kShiftFlag = ui::ShiftModifier;
+
+    // Command is the Super key as the accelerators see it.
+    EXPECT_TRUE(menuShortcutMatches("n", kControl, command, false, false, &configuration, 'n', MetaDown));
+    EXPECT_FALSE(menuShortcutMatches("n", kControl, command, false, false, &configuration, 'n', ControlDown));
+    EXPECT_TRUE(menuShortcutMatches("n", kControl, pc, false, false, &configuration, 'n', ControlDown));
+    EXPECT_FALSE(menuShortcutMatches("n", kControl, pc, false, false, &configuration, 'n', MetaDown));
+    // A compositor shortcut is pressed with Control.
+    EXPECT_TRUE(menuShortcutMatches("h", kControl, command, false, false, &configuration, 'h', ControlDown));
+    EXPECT_FALSE(menuShortcutMatches("h", kControl, command, false, false, &configuration, 'h', MetaDown));
+    // Shift chords, an upper-case entry key and press.
+    EXPECT_TRUE(menuShortcutMatches("N", kControl | kShiftFlag, pc, false, false, &configuration, 'N',
+                                    ControlDown | ShiftDown));
+    EXPECT_TRUE(menuShortcutMatches("z", kControl | kShiftFlag, command, false, false, &configuration, 'z',
+                                    MetaDown | ShiftDown));
+    EXPECT_FALSE(menuShortcutMatches("z", kControl | kShiftFlag, command, false, false, &configuration, 'z',
+                                     MetaDown));
+    // Named keys and the other letter.
+    EXPECT_TRUE(menuShortcutMatches("Return", kControl, pc, false, false, &configuration, 0xff0d, ControlDown));
+    EXPECT_TRUE(menuShortcutMatches("F5", 0, pc, false, false, &configuration, 0xffc2, NoModifier));
+    EXPECT_FALSE(menuShortcutMatches("m", kControl, pc, false, false, &configuration, 'n', ControlDown));
+    EXPECT_FALSE(menuShortcutMatches("nosuchkey", 0, pc, false, false, &configuration, 'n', NoModifier));
+    // A terminal keeps Control for its control characters.
+    EXPECT_TRUE(menuShortcutMatches("c", kControl, command, true, false, &configuration, 'c', ControlDown));
+}

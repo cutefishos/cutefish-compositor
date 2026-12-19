@@ -77,6 +77,10 @@ struct ShellEnvironment {
     std::function<std::string()> createActivationToken;
     // Null where there is no keyboard.
     std::function<std::string(const std::string &key, uint32_t modifiers, bool activeWindow)> shortcutText;
+    // Whether a key press, a keysym and accelerator modifier flags, is what
+    // shortcutText tells for the entry. Null where there is no keyboard.
+    std::function<bool(const std::string &key, uint32_t modifiers, uint32_t keysym, uint32_t pressedModifiers)>
+            shortcutPressed;
 };
 
 // Created by CompositorShell outside the greeter.
@@ -109,6 +113,15 @@ public:
     {
         return m_environment.shortcutText ? m_environment.shortcutText(key, modifiers, activeWindow) : std::string();
     }
+    bool shortcutPressed(const std::string &key, uint32_t modifiers, uint32_t keysym, uint32_t pressedModifiers) const
+    {
+        return m_environment.shortcutPressed
+                && m_environment.shortcutPressed(key, modifiers, keysym, pressedModifiers);
+    }
+    // A key went down or up, before the compositor's shortcuts or the window
+    // see it: the keysym, the accelerator modifier flags and the evdev code.
+    base::Signal<uint32_t, uint32_t, uint32_t> keyPressed;
+    base::Signal<uint32_t> keyReleased;
     display::DisplayManager *displayManager() const;
 
     ShellInput *input() const { return m_input.get(); }

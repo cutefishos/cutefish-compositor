@@ -20,4 +20,10 @@ class AcceleratorConfiguration;
 std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention,
                              bool terminal, bool bindsCommand, const AcceleratorConfiguration *configuration);
 
+// Whether the key press, a keysym with Modifier flags as the accelerators see
+// it, is the keys menuShortcutText tells for the same entry.
+bool menuShortcutMatches(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention,
+                         bool terminal, bool bindsCommand, const AcceleratorConfiguration *configuration,
+                         uint32_t pressedKeysym, uint32_t pressedModifiers);
+
 } // namespace cutefish::accelerators

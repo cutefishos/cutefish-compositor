@@ -158,6 +158,7 @@ private:
     void initXwayland();
     void initShell();
     std::string shortcutText(const std::string &key, uint32_t modifiers, bool activeWindow);
+    bool shortcutPressed(const std::string &key, uint32_t modifiers, uint32_t keysym, uint32_t pressedModifiers);
     shell::ScreenCaptureServices screenCaptureServices(shell::DockWindow *dockWindow, shell::Wallpaper *wallpaper);
     std::vector<compositor::Output *> outputModels() const;
     void publishDisplayState();
