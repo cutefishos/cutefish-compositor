@@ -325,7 +325,10 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_minimized->setAnimationsEnabled(true);
     }));
     DockSettings &settings = m_dock->settings();
-    m_subscriptions.push_back(settings.ready.connect([this] { resize(false); }));
+    m_subscriptions.push_back(settings.ready.connect([this] {
+        resize(false);
+        m_window->show();
+    }));
     m_subscriptions.push_back(settings.iconSizeChanged.connect([this] {
         resize(false);
         m_strutSettle.start();
@@ -394,7 +397,8 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_applications->setAnimationsEnabled(true);
         m_minimized->setAnimationsEnabled(true);
     }
-    m_window->show();
+    if (settings.isReady())
+        m_window->show();
 }
 
 DockWindow::~DockWindow()
