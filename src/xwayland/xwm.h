@@ -89,6 +89,9 @@ private:
     // _NET_WM_ICON, read apart from the other properties for its size.
     void icon(X11Window &window);
     void present(X11Window &window);
+    // Stretches the surface to the window's content size while it is being
+    // resized interactively, until the client's frame at that size lands.
+    void updateForcedSize(X11Window &window);
     void detach(X11Window &window);
     // Follows a new child of the root, unless its client holds too many windows.
     X11Window *adopt(uint32_t window, const base::Rect &xGeometry, bool overrideRedirect);

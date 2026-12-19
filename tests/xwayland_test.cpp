@@ -43,6 +43,7 @@
 #include "input/hit_test.h"
 #include "input/input_manager.h"
 #include "input/pointer_constraint_delegate.h"
+#include "wm/toplevel_event_handler.h"
 #include "input/pointer_constraints.h"
 #include "input/seat.h"
 #include "loop_test_util.h"
@@ -1568,6 +1569,46 @@ TEST_F(XwaylandTest, NetWmSyncRequestHoldsResizesForTheClientCounter)
         poll();
         return !animation->isWaitingForBoundsContent();
     }));
+}
+
+TEST_F(XwaylandTest, AResizingWindowStretchesItsSurfaceToTheWindowSize)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const uint32_t id = xcb_generate_id(c);
+    const uint32_t values[] = {screen->white_pixel, XCB_EVENT_MASK_EXPOSURE};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, id, screen->root, 0, 0, 200, 100, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_map_window(c, id);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1;
+    }));
+    auto *window = manager->windows()[0];
+    auto *surface = window->rootSurface();
+    ASSERT_TRUE(surface);
+    ASSERT_TRUE(until([&] {
+        return surface->contentSize() == base::Size(200, 100);
+    }));
+
+    const base::Rect bounds = window->bounds();
+    ASSERT_TRUE(manager->eventHandler()->beginResize(
+            window, wm::ResizeEdge::Right, base::PointF(bounds.right() - 1, bounds.center().y())));
+    window->setBounds(base::Rect(bounds.topLeft(), bounds.size() + base::Size(60, 20)));
+    EXPECT_EQ(window->contentBounds().size(), surface->forcedSize().value_or(base::Size()));
+    EXPECT_EQ(window->contentBounds().size(), surface->node()->geometry().size());
+
+    manager->eventHandler()->onPointerButtonReleased();
+    EXPECT_EQ(std::nullopt, surface->forcedSize());
 }
 
 TEST_F(XwaylandTest, X11CursorImagesShowAtTheCompositorCursorSize)
