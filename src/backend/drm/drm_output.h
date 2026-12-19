@@ -58,6 +58,7 @@ public:
         // Index into drmModeRes, which is what possible_crtcs refers to.
         int crtcIndex = -1;
         uint32_t planeId = 0;
+        uint32_t cursorPlaneId = 0;
         drmModeModeInfo mode = {};
         std::vector<drmModeModeInfo> modes;
         std::string name;
@@ -247,6 +248,8 @@ public:
         base::WeakPtr<DrmOutput> output;
         uint64_t frame;
         bool delivered = false;
+        bool cursorOnly = false;
+        uint64_t submitSeq = 0;
     };
 
     void setEventRetirementHandler(std::function<void(std::unique_ptr<FlipEvent>)> handler)
@@ -310,6 +313,12 @@ private:
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
     uint64_t aimedNs() const;
+    bool isFlipInFlight() const { return m_bufferFrame != 0 || m_cursorFlipPending; }
+    CursorPlaneState currentCursorPlaneState() const;
+    void clearCursorFlipState();
+    void flushAtomicCursor(bool immediate = false);
+    void finishCursorFlip();
+    void fallbackToSoftwareCursor();
     void finishFlip(uint64_t frame, uint32_t timeMs,
                     std::optional<render::OutputScheduler::Time> presented);
     void onFlipTimeout();
@@ -351,11 +360,13 @@ private:
     std::function<bool(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
+    bool m_needsModeset = false;
     bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
 
     std::unique_ptr<ScanoutController> m_scanout;
     std::unique_ptr<DrmCursor> m_cursor;
+    std::unique_ptr<DrmCursor> m_retiringCursor;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.
     std::vector<scene::SurfaceNode *> m_promoted;
@@ -389,8 +400,20 @@ private:
     base::Timer m_wakeup {core::mainLoop()};
     render::OutputScheduler::Time m_armedDeadline {};
     base::Timer m_flipTimeout {core::mainLoop()};
+    base::Timer m_cursorRetry {core::mainLoop()};
+    base::Timer m_cursorFlush {core::mainLoop()};
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;
+    static constexpr uint64_t kCursorFlipTag = (1ull << 63);
+    static constexpr uint32_t kMaxCursorRetries = 8;
+    bool m_atomicCursorVerified = false;
+    bool m_committedCursorActive = false;
+    bool m_cursorHiddenByBlank = false;
+    bool m_cursorFlipPending = false;
+    uint32_t m_cursorRetryCount = 0;
+    int m_lastCommitError = 0;
+    uint64_t m_cursorFlipSeq = 0;
+    uint64_t m_flipSubmitSeq = 0;
     uint64_t m_bufferFrame = 0;
     // Frames whose wl_surface.frame callbacks are still owed, oldest first:
     // committed, queued, or a modeset's; gone once presented or discarded.
@@ -399,6 +422,7 @@ private:
     std::clock_t m_cpuStart = std::clock();
     uint32_t m_lastSequence = 0, m_lastTimeMs = 0;
     bool m_unsynced = false;
+    std::optional<render::OutputScheduler::Time> m_lastVblank;
     std::chrono::steady_clock::time_point m_statsStart = std::chrono::steady_clock::now();
     // Last, so flip events lose this output before anything else of it goes.
     base::WeakPtrFactory<DrmOutput> m_weakFactory {this};

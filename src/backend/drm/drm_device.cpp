@@ -164,7 +164,10 @@ bool DrmDevice::atomicCommit(const AtomicRequest& request, uint32_t flags, void*
     }
 
     const int result = built ? drmModeAtomicCommit(m_fd, atomic, flags, userData) : -EINVAL;
+    const int savedErrno = built ? errno : EINVAL;
     drmModeAtomicFree(atomic);
+    if (result != 0)
+        errno = savedErrno;
     return result == 0;
 }
 

@@ -92,6 +92,11 @@ DrmOutput::DrmOutput(DrmDeviceApi *device, Config config, std::function<bool()> 
     m_flipTimeout.setSingleShot(true);
     m_flipTimeout.setInterval(std::chrono::seconds(1));
     m_flipTimeout.onTimeout = [this] { onFlipTimeout(); };
+    m_cursorRetry.setSingleShot(true);
+    m_cursorRetry.setInterval(std::chrono::milliseconds(4));
+    m_cursorRetry.onTimeout = [this] { flushAtomicCursor(/*immediate=*/true); };
+    m_cursorFlush.setSingleShot(true);
+    m_cursorFlush.onTimeout = [this] { flushAtomicCursor(/*immediate=*/true); };
     m_scheduler.setMaxPendingFrames(2);
 }
 
@@ -102,6 +107,7 @@ DrmOutput::~DrmOutput()
         retireEvent(std::move(entry.second));
     reportStats();
     m_cursor.reset();
+    m_retiringCursor.reset();
     releaseScanoutBuffers();
 
     if (m_renderer)
@@ -390,6 +396,7 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     scanoutConfig.crtcId = m_config.crtcId;
     scanoutConfig.crtcIndex = m_config.crtcIndex;
     scanoutConfig.connectorId = m_config.connectorId;
+    scanoutConfig.cursorPlaneId = m_config.cursorPlaneId;
     scanoutConfig.crtcProperties = m_config.crtcProperties;
     scanoutConfig.connectorProperties = m_config.connectorProperties;
     scanoutConfig.planes = m_config.planes;
@@ -398,12 +405,17 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
 
     m_scanout->setColorTransform(m_colorTransform);
 
-    m_cursor = DrmCursor::create(m_device, m_config.crtcId);
-    m_scanout->setHardwareCursor(m_cursor != nullptr);
+    const DrmPlane *cursorPlane = m_scanout->cursorPlane();
+    m_cursor = DrmCursor::create(m_device, m_config.crtcId, cursorPlane);
+    // Do not claim the hardware cursor plane until setCursorImage() succeeds,
+    // so the initial atomic modeset clears any inherited cursor plane (e.g.
+    // left behind by a login greeter).
+    m_scanout->setHardwareCursor(false);
 
     CF_INFO(cfDrm).printf("Render target initialized for %s: %zu overlay planes, hardware cursor %s",
                           m_config.name.c_str(), m_scanout->maxOverlays(),
-                          m_cursor ? "available" : "unavailable");
+                          !m_cursor ? "unavailable"
+                                    : (m_cursor->isAtomic() ? "atomic" : "legacy"));
     return true;
 }
 
@@ -431,20 +443,26 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             *diagnostic = drmCommitMessage(result) + (detail.empty() ? "" : "; " + detail);
         return result == DrmCommitStatus::Success;
     };
-    std::set<std::pair<DrmDeviceApi *, uint32_t>> connectors, crtcs, primaryPlanes;
+    std::set<std::pair<DrmDeviceApi *, uint32_t>> connectors, crtcs, primaryPlanes, cursorPlanes;
     std::map<DrmBackend *, uint64_t> epochs;
     std::vector<std::unique_ptr<base::AutoReset<bool>>> guards;
     for (const auto &change : configuration) {
         auto *output = change.output;
+        const uint32_t cursorPlaneId = (output && output->m_cursor && output->m_cursor->isAtomic())
+                ? output->m_cursor->planeId()
+                : (output ? output->m_config.cursorPlaneId : 0u);
         if (!output || !output->m_scanout || !output->m_device || output->m_configuring
             || connectors.contains({output->m_device, output->m_config.connectorId})
             || crtcs.contains({output->m_device, output->m_config.crtcId})
-            || primaryPlanes.contains({output->m_device, output->m_config.planeId}))
+            || primaryPlanes.contains({output->m_device, output->m_config.planeId})
+            || (cursorPlaneId != 0 && cursorPlanes.contains({output->m_device, cursorPlaneId})))
             return report(DrmCommitStatus::InvalidRequest);
         device = output->m_device;
         connectors.insert({device, output->m_config.connectorId});
         crtcs.insert({device, output->m_config.crtcId});
         primaryPlanes.insert({device, output->m_config.planeId});
+        if (cursorPlaneId != 0)
+            cursorPlanes.insert({device, cursorPlaneId});
         if (output->m_backend)
             epochs[output->m_backend] = output->m_backend->topologyEpoch();
         guards.push_back(std::make_unique<base::AutoReset<bool>>(output->m_configuring, true));
@@ -473,6 +491,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         std::unique_ptr<render::EglRenderTarget> target;
         std::unique_ptr<CompositedBuffer> buffer;
         uint32_t blob = 0;
+        std::optional<CursorPlaneState> cursorState;
 
         ~Prepared()
         {
@@ -550,10 +569,21 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             }
             planes.push_back(item->buffer->primary);
         }
+        if (output->m_cursor && output->m_cursor->isAtomic() && output->m_atomicCursorVerified) {
+            if (!change.enabled || item->blanked) {
+                CursorPlaneState disabled;
+                disabled.active = false;
+                disabled.planeId = output->m_cursor->planeId();
+                item->cursorState = disabled;
+            } else {
+                item->cursorState = output->currentCursorPlaneState();
+            }
+        }
         // A blocked session must clear the application planes here, or a DPMS
         // wake shows the previous session's frame.
         const auto request = output->m_scanout->buildRequest(
-                planes, true, item->blob, !change.enabled, output->m_secureScanout);
+                planes, true, item->blob, !change.enabled, output->m_secureScanout,
+                item->cursorState ? &*item->cursorState : nullptr);
         batch->candidate.properties.insert(batch->candidate.properties.end(),
                                            request.properties.begin(), request.properties.end());
         auto oldPlanes = output->m_pendingFrame.planes.empty() ? output->m_scanoutFrame.planes
@@ -642,10 +672,33 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         output->releaseScanoutBuffers();
         output->m_bufferFrame = 0;
         output->destroyModeBlob();
+        const bool wasBlanked = output->m_blanked;
         output->m_enabled = item->enabled;
         output->m_blanked = item->blanked;
-        if (!item->enabled || item->blanked)
+        output->m_retiringCursor.reset();
+        if (!item->enabled || item->blanked) {
+            output->m_cursorHiddenByBlank = (item->enabled && item->blanked
+                                             && output->m_cursor && output->m_cursor->isVisible());
             output->hideCursor();
+        }
+        if (item->cursorState) {
+            output->m_scanout->setAtomicCursor(*item->cursorState);
+            output->m_committedCursorActive = item->cursorState->active && item->enabled && !item->blanked;
+        } else if (!item->enabled || item->blanked) {
+            output->m_committedCursorActive = false;
+        }
+        if (output->m_cursor && output->m_cursor->isAtomic() && output->m_atomicCursorVerified)
+            output->m_cursor->markAtomicCommitted();
+        output->clearCursorFlipState();
+        if (wasBlanked && item->enabled && !item->blanked && output->m_cursorHiddenByBlank) {
+            output->m_cursorHiddenByBlank = false;
+            if (output->m_cursor && output->m_cursor->restore()) {
+                if (output->m_cursor->isAtomic() && output->m_atomicCursorVerified && output->m_scanout) {
+                    output->m_scanout->setAtomicCursor(output->currentCursorPlaneState());
+                    output->flushAtomicCursor();
+                }
+            }
+        }
         output->m_scanout->m_activePlanes.clear();
         if (!item->enabled)
             continue;
@@ -749,6 +802,8 @@ bool DrmOutput::enable()
             m_pendingFrame = SubmittedFrame();
         }
         m_bufferFrame = 0;
+        clearCursorFlipState();
+        m_retiringCursor.reset();
         m_enabled = true;
         m_outstanding.push_back(frame);
         m_scheduler.submitted(frame);
@@ -775,11 +830,14 @@ bool DrmOutput::enable()
 
 bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
 {
+    // Hide the hardware cursor before setting m_retiring so atomic cursor
+    // disable is not suppressed when keepRoute skips the modeset below.
+    hideCursor();
     m_retiring = true;
     m_wakeup.stop();
     m_flipTimeout.stop();
+    m_cursorRetry.stop();
     m_scheduler.suspend();
-    hideCursor();
     if (!m_sessionActive || !m_sessionActive())
         return false;
     const auto showsClientBuffer = [this] {
@@ -808,6 +866,9 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
         frameDiscarded(frame);
     releaseScanoutBuffers();
     m_bufferFrame = 0;
+    clearCursorFlipState();
+    m_committedCursorActive = false;
+    m_retiringCursor.reset();
     destroyModeBlob();
     m_presentations.abandon();
     m_prepareCallback = {};
@@ -831,8 +892,16 @@ void DrmOutput::disable()
         releaseScanoutBuffers();
         m_bufferFrame = 0;
     }
-    if (m_cursor)
+    if (m_cursor) {
         m_cursor->hide();
+        if (m_cursor->isAtomic() && m_scanout)
+            m_scanout->setAtomicCursor(currentCursorPlaneState());
+    }
+    clearCursorFlipState();
+    m_committedCursorActive = false;
+    m_retiringCursor.reset();
+    if (m_scanout)
+        m_scanout->setHardwareCursor(false);
     m_enabled = false;
     m_lastPresentedSecure = false;
     destroyModeBlob();
@@ -947,12 +1016,17 @@ void DrmOutput::wakeup()
                 || m_beginFrameCallback(std::chrono::duration<double, std::milli>(
                                                 m_scheduler.sampleTime().time_since_epoch())
                                                 .count())
-                || m_forceFrame);
+                || m_forceFrame || m_needsModeset);
     if (frame && !drawn) {
         m_scheduler.skipped(frame);
     } else if (frame) {
         const auto started = m_now();
-        if (renderFrame(frame, false)) {
+        const bool modeset = m_needsModeset;
+        if (renderFrame(frame, modeset)) {
+            if (modeset) {
+                m_needsModeset = false;
+                m_retiringCursor.reset();
+            }
             m_forceFrame = false;
             m_scheduler.submitted(frame);
             frameDrawn(frame, aimedNs());
@@ -971,6 +1045,8 @@ void DrmOutput::wakeup()
         }
     }
     armWakeup();
+    if (!isFlipInFlight() && m_scheduler.state() == render::OutputScheduler::State::Idle)
+        flushAtomicCursor();
 }
 
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
@@ -978,18 +1054,31 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
     bool prepared = false;
     if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared))
         return true;
-    if (!m_directScanoutEnabled || !m_enabled)
+    if (!m_enabled)
         return false;
-
-    // A configuration that passed TEST_ONLY can still fail the real commit; the
-    // frame is then composited.
-    CF_WARNING(cfDrm) << "Hardware plane commit failed; compositing this frame instead";
-    return renderAttempt(frame, modeset, false, prepared, true);
+    if (m_directScanoutEnabled) {
+        // A configuration that passed TEST_ONLY can still fail the real commit; the
+        // frame is then composited.
+        CF_WARNING(cfDrm) << "Hardware plane commit failed; compositing this frame instead";
+        if (renderAttempt(frame, modeset, false, prepared, true))
+            return true;
+    }
+    const bool commitFailed = m_lastCommitError != 0
+            && m_lastCommitError != EACCES
+            && m_lastCommitError != EBUSY
+            && m_lastCommitError != EAGAIN;
+    if (commitFailed && !m_blanked && (!m_sessionActive || m_sessionActive())
+        && m_cursor && m_cursor->isAtomic() && m_atomicCursorVerified) {
+        CF_WARNING(cfDrm) << "Primary commit failed with atomic cursor active; falling back to software cursor";
+        fallbackToSoftwareCursor();
+    }
+    return false;
 }
 
 bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
                               bool retry)
 {
+    m_lastCommitError = 0;
     if (!m_enabled || m_blanked || !m_renderer->beginFrame(m_target.get()))
         return false;
 
@@ -1094,7 +1183,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             planes.front() = std::move(primary);
     }
 
-    const bool queue = !modeset && m_bufferFrame != 0;
+    const bool queue = !modeset && isFlipInFlight();
     if (!queue && !commit(planes, modeset, frame)) {
         clearPromotions();
         return false;
@@ -1139,6 +1228,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_scanoutFrame = std::move(submitted);
         m_lastPresentedSecure = m_scanoutFrame.secure;
         m_bufferFrame = 0;
+        clearCursorFlipState();
+        m_retiringCursor.reset();
     } else {
         retire(m_pendingFrame, render::SyncFence());
         m_pendingFrame = std::move(submitted);
@@ -1159,8 +1250,19 @@ void DrmOutput::dispatchPageFlip(FlipEvent event, uint32_t seconds, uint32_t mic
 void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microseconds,
                            uint32_t sequence)
 {
-    if (!m_events.erase(frame))
+    const auto it = m_events.find(frame);
+    if (it == m_events.end())
         return; // One unique kernel event per token.
+    const bool cursorOnly = it->second->cursorOnly;
+    m_events.erase(it);
+    if (m_monotonicClock && !m_unsynced && microseconds < 1000000 && (seconds != 0 || microseconds != 0)) {
+        m_lastVblank = render::OutputScheduler::Time(std::chrono::seconds(seconds)
+                                                     + std::chrono::microseconds(microseconds));
+    }
+    if (cursorOnly) {
+        finishCursorFlip();
+        return;
+    }
     // virtio-gpu stamps every flip with sequence 0 under a made-up refresh, so
     // such an output is paced at 60 Hz.
     if (!m_unsynced && sequence == 0 && m_lastSequence == 0 && m_completions > 0
@@ -1229,21 +1331,31 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         framePresented(timeMs, frame);
     }
     armWakeup();
+    if (!isFlipInFlight())
+        flushAtomicCursor();
 }
 
 void DrmOutput::onFlipTimeout()
 {
     if (m_events.empty())
         return;
-    const auto oldest = m_events.begin();
+    const auto oldest = std::min_element(
+            m_events.begin(), m_events.end(), [](const auto &lhs, const auto &rhs) {
+                return lhs.second->submitSeq < rhs.second->submitSeq;
+            });
     const uint64_t frame = oldest->first;
-    CF_WARNING(cfDrm) << "No page flip event on" << m_config.name << "for frame" << frame
-                      << "within"
+    const bool cursorOnly = oldest->second->cursorOnly;
+    CF_WARNING(cfDrm) << "No page flip event on" << m_config.name
+                      << (cursorOnly ? "for cursor flip" : "for frame") << frame << "within"
                       << std::chrono::duration_cast<std::chrono::milliseconds>(m_flipTimeout.interval())
                                 .count()
-                     << "ms; no longer waiting for it";
+                      << "ms; no longer waiting for it";
     retireEvent(std::move(oldest->second));
     m_events.erase(oldest);
+    if (cursorOnly) {
+        finishCursorFlip();
+        return;
+    }
     m_presentations.abandon(frame);
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
             m_now().time_since_epoch());
@@ -1341,22 +1453,41 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
 
     FlipEvent *token = nullptr;
     if (frame) {
-        auto event = std::make_unique<FlipEvent>(FlipEvent {weakPtr(), frame});
+        auto event = std::make_unique<FlipEvent>(
+                FlipEvent {weakPtr(), frame, false, false, ++m_flipSubmitSeq});
         token = event.get();
         m_events.emplace(frame, std::move(event));
+    }
+
+    std::optional<CursorPlaneState> cursorState;
+    if (m_cursor && m_cursor->isAtomic() && m_atomicCursorVerified) {
+        cursorState = currentCursorPlaneState();
+        m_scanout->setAtomicCursor(*cursorState);
     }
 
     render::SyncFence releaseFence;
     const bool ok = m_scanout->commit(planes, modeset, token, m_modeBlobId,
                                       modeset ? nullptr : &releaseFence, m_secureScanout);
     if (!ok) {
+        const int err = errno;
+        m_lastCommitError = err;
         if (frame)
             m_events.erase(frame);
         CF_WARNING(cfDrm).printf("Atomic commit failed (%s): %s", modeset ? "modeset" : "flip",
-                                 strerror(errno));
+                                 strerror(err));
         return false;
     }
 
+    m_lastCommitError = 0;
+    if (cursorState) {
+        m_committedCursorActive = cursorState->active;
+        m_cursor->markAtomicCommitted();
+        m_cursorRetry.stop();
+        m_cursorFlush.stop();
+        m_cursorRetryCount = 0;
+    } else if (modeset) {
+        m_committedCursorActive = false;
+    }
     if (frame && m_cursor)
         m_cursor->setFlipPending(true);
     if (frame && !m_flipTimeout.isActive())
@@ -1392,25 +1523,235 @@ std::optional<base::Point> DrmOutput::probedCursor() const
     return std::nullopt;
 }
 
+CursorPlaneState DrmOutput::currentCursorPlaneState() const
+{
+    CursorPlaneState state;
+    if (!m_cursor || !m_cursor->isAtomic())
+        return state;
+    const auto atomic = m_cursor->atomicState();
+    state.active = atomic.visible;
+    state.planeId = m_cursor->planeId();
+    state.fbId = atomic.fbId;
+    state.source = atomic.source;
+    state.destination = atomic.destination;
+    return state;
+}
+
+void DrmOutput::fallbackToSoftwareCursor()
+{
+    m_cursorRetry.stop();
+    clearCursorFlipState();
+    if (m_cursor)
+        m_retiringCursor = std::move(m_cursor);
+    m_atomicCursorVerified = false;
+    m_committedCursorActive = false;
+    m_cursorHiddenByBlank = false;
+    if (m_scanout) {
+        m_scanout->clearAtomicCursor();
+        m_scanout->setHardwareCursor(false);
+    }
+    m_needsModeset = true;
+    m_forceFrame = true;
+    scheduleFrame(Reason::Scene);
+}
+
+void DrmOutput::clearCursorFlipState()
+{
+    m_cursorRetry.stop();
+    m_cursorFlush.stop();
+    m_cursorRetryCount = 0;
+    m_cursorFlipPending = false;
+    for (auto it = m_events.begin(); it != m_events.end();) {
+        if (it->second->cursorOnly) {
+            retireEvent(std::move(it->second));
+            it = m_events.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (m_events.empty())
+        m_flipTimeout.stop();
+    if (m_cursor)
+        m_cursor->setFlipPending(!m_events.empty());
+}
+
+void DrmOutput::flushAtomicCursor(bool immediate)
+{
+    if (!m_cursor || !m_cursor->isAtomic() || !m_atomicCursorVerified || !m_scanout)
+        return;
+    if (!m_enabled || m_blanked || m_retiring || m_needsModeset || isFlipInFlight())
+        return;
+    const auto schedState = m_scheduler.state();
+    if (m_queuedFrame
+        || schedState == render::OutputScheduler::State::Scheduled
+        || schedState == render::OutputScheduler::State::Rendering
+        || schedState == render::OutputScheduler::State::FlipPending) {
+        m_cursorFlush.stop();
+        return;
+    }
+    if (m_sessionActive && !m_sessionActive())
+        return;
+    if (!m_cursor->hasPendingAtomicUpdate()) {
+        m_cursorFlush.stop();
+        return;
+    }
+
+    // Drivers without async cursor plane updates (e.g. apple-drm) synchronize
+    // cursor-only atomic commits to the next vblank, locking out the CRTC until
+    // that vblank lands. Defer idle cursor commits until near the vblank latch
+    // window so Wayland clients (dock, browser, apps) can commit animation
+    // frames and carry the cursor update on the same vblank instead of halving
+    // their frame rate to 30 fps.
+    if (!immediate && !m_unsynced && m_lastVblank) {
+        const auto now = m_now();
+        const auto period = m_scheduler.period();
+        const auto elapsed = now - *m_lastVblank;
+        if (period > render::OutputScheduler::Duration::zero()
+            && elapsed >= render::OutputScheduler::Duration::zero()
+            && elapsed < std::chrono::seconds(1)) {
+            const auto nextVblank = *m_lastVblank + ((elapsed / period) + 1) * period;
+            const auto margin = std::min<render::OutputScheduler::Duration>(
+                    period / 4, std::chrono::milliseconds(4));
+            const auto deadline = nextVblank - margin;
+            if (now + render::OutputScheduler::kWakeupSlack < deadline) {
+                if (!m_cursorFlush.isActive()) {
+                    const auto ms = std::chrono::floor<std::chrono::milliseconds>(deadline - now).count();
+                    m_cursorFlush.setInterval(std::chrono::milliseconds(std::max<int64_t>(1, ms)));
+                    m_cursorFlush.start();
+                }
+                return;
+            }
+        }
+    }
+    m_cursorFlush.stop();
+
+    const CursorPlaneState state = currentCursorPlaneState();
+    m_scanout->setAtomicCursor(state);
+    if (!state.active && !m_committedCursorActive) {
+        // Disabling a cursor plane that is already inactive in KMS touches no
+        // CRTC, so DRM_MODE_PAGE_FLIP_EVENT would never fire.
+        m_cursor->markAtomicCommitted();
+        m_cursorRetry.stop();
+        m_cursorRetryCount = 0;
+        return;
+    }
+
+    const uint64_t tokenId = kCursorFlipTag | ++m_cursorFlipSeq;
+    auto event = std::make_unique<FlipEvent>(
+            FlipEvent {weakPtr(), tokenId, false, true, ++m_flipSubmitSeq});
+    FlipEvent *token = event.get();
+    m_events.emplace(tokenId, std::move(event));
+
+    if (!m_scanout->commitAtomicCursor(state, token)) {
+        const int err = errno;
+        m_events.erase(tokenId);
+        if (err == EBUSY || err == EAGAIN) {
+            if (++m_cursorRetryCount > kMaxCursorRetries) {
+                CF_WARNING(cfDrm).printf(
+                        "Atomic cursor commit stayed busy after %u retries; falling back to software cursor",
+                        kMaxCursorRetries);
+                fallbackToSoftwareCursor();
+                return;
+            }
+            if (!m_cursorRetry.isActive())
+                m_cursorRetry.start();
+            return;
+        }
+        if (err == EACCES)
+            return;
+        CF_WARNING(cfDrm).printf("Atomic cursor commit failed: %s; falling back to software cursor",
+                                 strerror(err));
+        fallbackToSoftwareCursor();
+        return;
+    }
+
+    m_cursorRetry.stop();
+    m_cursorRetryCount = 0;
+    m_committedCursorActive = state.active;
+    m_cursorFlipPending = true;
+    m_cursor->setFlipPending(true);
+    m_cursor->markAtomicCommitted();
+    if (!m_flipTimeout.isActive())
+        m_flipTimeout.start();
+    ++m_commits;
+}
+
+void DrmOutput::finishCursorFlip()
+{
+    m_cursorFlipPending = false;
+    if (m_events.empty())
+        m_flipTimeout.stop();
+    else
+        m_flipTimeout.start();
+    if (m_cursor && m_events.empty())
+        m_cursor->setFlipPending(false);
+    if (m_queuedFrame && !isFlipInFlight())
+        commitQueued();
+    if (!isFlipInFlight())
+        flushAtomicCursor();
+}
+
 bool DrmOutput::setCursorImage(const render::CursorImage &image)
 {
     if (m_blanked || !m_enabled)
         return true;
     if (!m_cursor)
         return false;
-    return m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
+    const bool ok = m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
+    if (!ok) {
+        if (!m_cursor->hasFailed()) {
+            hideCursor();
+            return false;
+        }
+        fallbackToSoftwareCursor();
+        return false;
+    }
+    m_cursorHiddenByBlank = false;
+    if (!m_cursor->isAtomic()) {
+        if (m_scanout)
+            m_scanout->setHardwareCursor(true);
+        return true;
+    }
+    const CursorPlaneState state = currentCursorPlaneState();
+    if (!m_atomicCursorVerified) {
+        CursorPlaneState testState = state;
+        if (!m_cursor->isPositioned()) {
+            testState.destination =
+                    base::Rect(0, 0, state.destination.width(), state.destination.height());
+        }
+        if (!m_scanout || !m_scanout->testAtomicCursor(testState)) {
+            CF_INFO(cfDrm) << "Atomic cursor plane TEST_ONLY rejected; falling back to software cursor";
+            fallbackToSoftwareCursor();
+            return false;
+        }
+        m_atomicCursorVerified = true;
+    }
+    m_scanout->setHardwareCursor(true);
+    m_scanout->setAtomicCursor(state);
+    flushAtomicCursor();
+    return true;
 }
 
 void DrmOutput::hideCursor()
 {
-    if (m_cursor)
-        m_cursor->hide();
+    if (!m_cursor)
+        return;
+    m_cursor->hide();
+    if (m_cursor->isAtomic() && m_atomicCursorVerified && m_scanout) {
+        m_scanout->setAtomicCursor(currentCursorPlaneState());
+        flushAtomicCursor();
+    }
 }
 
 void DrmOutput::moveCursor(const base::PointF &position)
 {
-    if (m_cursor)
-        m_cursor->move(position.toPoint());
+    if (!m_cursor)
+        return;
+    m_cursor->move(position.toPoint());
+    if (m_cursor->isAtomic() && m_atomicCursorVerified && m_scanout) {
+        m_scanout->setAtomicCursor(currentCursorPlaneState());
+        flushAtomicCursor();
+    }
 }
 
 } // namespace cutefish::backend
