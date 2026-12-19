@@ -537,4 +537,32 @@ TEST_F(OverlayCandidateTest, ANativeDensitySurfaceReachingAnEdgePixelKeepsTheSur
 
     EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), pixels, 1, 1.5).overlays.empty());
 }
+
+TEST_F(OverlayCandidateTest, SingleOnTopOverlayRespectsOutputColorDescription)
+{
+    auto *background = addSurface(m_scene.root(), base::Rect(base::Point(), kOutputSize));
+    background->setColorDescription(core::ColorDescription::srgb());
+    auto *overlay = addSurface(m_scene.root(), base::Rect(100, 100, 640, 360));
+    overlay->setColorDescription(core::ColorDescription::srgb());
+
+    // Mismatched sRGB overlay is rejected on a Display P3 output.
+    const auto rejected = scene::proposeOverlays(
+            *m_scene.root(), kOutputSize, 1, 1.0, core::ColorDescription::displayP3());
+    EXPECT_TRUE(rejected.isEmpty());
+
+    // Matching Display P3 overlay is promoted on a Display P3 output.
+    overlay->setColorDescription(core::ColorDescription::displayP3());
+    const auto promoted = scene::proposeOverlays(
+            *m_scene.root(), kOutputSize, 1, 1.0, core::ColorDescription::displayP3());
+    EXPECT_FALSE(promoted.hasDirectScanout());
+    ASSERT_EQ(promoted.overlays.size(), 1u);
+    EXPECT_EQ(promoted.overlays.front().node, overlay);
+
+    // A color-rejected upper surface still occludes a matching lower surface.
+    auto *upper = addSurface(m_scene.root(), base::Rect(150, 150, 300, 200));
+    upper->setColorDescription(core::ColorDescription::srgb());
+    const auto occluded = scene::proposeOverlays(
+            *m_scene.root(), kOutputSize, 1, 1.0, core::ColorDescription::displayP3());
+    EXPECT_TRUE(occluded.overlays.empty());
+}
 } // namespace cutefish

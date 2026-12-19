@@ -39,6 +39,12 @@ std::string_view trimmedAscii(std::string_view text)
     return text;
 }
 
+float edidChromaticityCoord(unsigned highByte, unsigned lowBits)
+{
+    const unsigned value = (highByte << 2) | (lowBits & 0x3u);
+    return static_cast<float>(value) / 1024.0f;
+}
+
 } // namespace
 
 EdidInfo parseEdid(std::string_view edid)
@@ -70,7 +76,50 @@ EdidInfo parseEdid(std::string_view edid)
         for (int shift : {10, 5, 0})
             info.make += char('A' - 1 + ((manufacturer >> shift) & 31));
     }
+
+    // EDID 1.4 byte 23: gamma = (byte + 100) / 100; 0xFF means defined in DI-EXT.
+    const unsigned gammaByte = static_cast<unsigned char>(edid[23]);
+    if (gammaByte != 0xff)
+        info.gamma = static_cast<float>(gammaByte + 100) / 100.0f;
+
+    // EDID 1.4 bytes 25..34: 10-bit CIE 1931 xy chromaticity coordinates.
+    const auto byteAt = [&](size_t index) {
+        return static_cast<unsigned>(static_cast<unsigned char>(edid[index]));
+    };
+    const unsigned rgLow = byteAt(25);
+    const unsigned bwLow = byteAt(26);
+    core::ColorPrimaries primaries {
+            {edidChromaticityCoord(byteAt(27), rgLow >> 6),
+             edidChromaticityCoord(byteAt(28), rgLow >> 4)},
+            {edidChromaticityCoord(byteAt(29), rgLow >> 2),
+             edidChromaticityCoord(byteAt(30), rgLow)},
+            {edidChromaticityCoord(byteAt(31), bwLow >> 6),
+             edidChromaticityCoord(byteAt(32), bwLow >> 4)},
+            {edidChromaticityCoord(byteAt(33), bwLow >> 2),
+             edidChromaticityCoord(byteAt(34), bwLow)},
+    };
+    if (primaries.isValid())
+        info.primaries = primaries;
+
     return info;
+}
+
+core::ColorDescription colorDescriptionFromEdid(const EdidInfo &edid)
+{
+    if (!edid.primaries || !edid.primaries->isValid())
+        return core::ColorDescription::srgb();
+    // Standard sRGB monitors report slight EDID rounding; snap so they stay on the zero-cost path.
+    if (edid.primaries->nearlyEquals(core::ColorPrimaries::srgb(), 0.01f))
+        return core::ColorDescription::srgb();
+    // 10-bit EDID quantization is 1/1024 (~0.001); snap Display P3 panels for exact client match.
+    if (edid.primaries->nearlyEquals(core::ColorPrimaries::displayP3(), 0.005f))
+        return core::ColorDescription::displayP3();
+    if (edid.primaries->nearlyEquals(core::ColorPrimaries::bt2020(), 0.005f))
+        return core::ColorDescription::bt2020();
+    core::ColorDescription desc = core::ColorDescription::srgb();
+    desc.primaries = *edid.primaries;
+    desc.namedPrimaries = core::NamedPrimaries::Custom;
+    return desc;
 }
 
 } // namespace cutefish::display

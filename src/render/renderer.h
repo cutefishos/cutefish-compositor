@@ -198,6 +198,8 @@ public:
     };
     std::optional<WindowCorners> windowCorners;
     bool capturing = false;
+    // When set, overrides the texture's own colorDescription for drawTexture* calls.
+    std::optional<core::ColorDescription> sourceColorDescription;
 
     // Milliseconds of the steady clock, -1 outside an output frame; fractional,
     // as whole milliseconds would step a 13.3 ms period unevenly.

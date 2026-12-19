@@ -15,6 +15,7 @@
 #include <vector>
 
 
+#include "core/color_description.h"
 #include "render/presentation.h"
 #include "render/scanout.h"
 #include "render/sync_fence.h"
@@ -74,7 +75,8 @@ struct OverlayPlan {
 
 // Decides only what the scene permits; the display controller may still reject it.
 OverlayPlan proposeOverlays(Node& root, const base::Size& outputSize, size_t maxOverlays,
-                            double outputScale = 1);
+                            double outputScale = 1,
+                            const core::ColorDescription& outputColor = core::ColorDescription::srgb());
 
 } // namespace cutefish::scene
 

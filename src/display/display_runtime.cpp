@@ -47,7 +47,8 @@ cutefish::render::OutputRenderContext renderContext(const cutefish::compositor::
                                                     uint64_t frame)
 {
     return {model.name, logicalBounds(model), model.pixelSize, model.renderScale,
-            static_cast<uint32_t>(model.transform), frame, model.nativeContentRect};
+            static_cast<uint32_t>(model.transform), frame, model.nativeContentRect,
+            model.colorDescription};
 }
 
 // How long the outgoing frame may wait for the shell to redraw.
@@ -202,6 +203,7 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
                     nativeBackend->deviceKey() + '/' + backend->allOutputs()[index]->portPath();
             edid = parseEdid(backend->allOutputs()[index]->edid());
             physical.edidKey = edid.key;
+            physical.colorDescription = colorDescriptionFromEdid(edid);
         }
         const std::string route = backend && index < backend->allOutputs().size()
                 ? backend->allOutputs()[index]->portPath()
@@ -251,8 +253,10 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
     identity.assign(physicalDisplays);
     for (auto *model : models) {
         for (const auto &physical : physicalDisplays) {
-            if (physical.connectorName == model->name)
+            if (physical.connectorName == model->name) {
                 model->displayId = physical.sessionId.value();
+                model->colorDescription = physical.colorDescription;
+            }
         }
     }
     return {instance, "seat0", generation, physicalDisplays};
@@ -286,7 +290,7 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
         logical.scale = model->scale;
         logical.primary = index == 0;
         logicalDisplays.push_back(logical);
-        views.push_back({model->displayId, logical.bounds, logical.scale, model->name});
+        views.push_back({model->displayId, logical.bounds, logical.scale, model->name, model->colorDescription});
         topology.push_back(logical.bounds);
     }
     cutefish::display::AppliedConfiguration applied;
@@ -634,7 +638,7 @@ void DisplayRuntime::bindFrames()
                 || !base::fuzzyCompare(model->renderScale, model->scale.value()))
                 return scene::OverlayPlan();
             return scene::proposeOverlays(*scene.root(), size, maxOverlays,
-                                          model->scale.value());
+                                          model->scale.value(), model->colorDescription);
         });
         output->setBeginFrameCallback([this, model](double frameTime) {
             compositor.frameStarted(frameTime);
@@ -1151,10 +1155,13 @@ void DisplayRuntime::publish()
         auto *model = models.at(index);
         const cutefish::display::DisplayId destination(models.at(index)->displayId);
         for (const auto &physical : displayManager.applied()->physicalDisplays) {
-            if (physical.sessionId == destination && physical.currentMode) {
-                model->pixelSize = physical.currentMode->pixelSize;
-                model->refreshMilliHz = physical.currentMode->refreshMilliHz;
-                model->preferred = physical.currentMode->preferred;
+            if (physical.sessionId == destination) {
+                model->colorDescription = physical.colorDescription;
+                if (physical.currentMode) {
+                    model->pixelSize = physical.currentMode->pixelSize;
+                    model->refreshMilliHz = physical.currentMode->refreshMilliHz;
+                    model->preferred = physical.currentMode->preferred;
+                }
             }
         }
         const cutefish::display::LogicalDisplay *logical = nullptr;
@@ -1188,7 +1195,7 @@ void DisplayRuntime::publish()
         model->nativeContentRect = mapping->nativeContent;
         const base::Rect bounds = logical->bounds;
         if (logicalViews.insert(logical->id.value()).second) {
-            views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name});
+            views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name, model->colorDescription});
             topology.push_back(bounds);
         }
         desktop = desktop.united(bounds);

@@ -244,6 +244,56 @@ uint32_t Compositor::preferredScaleFor(const Surface *surface) const
     return nearest ? nearest->scale.numerator() : m_outputScale.numerator();
 }
 
+core::ColorDescription Compositor::preferredColorDescriptionFor(const Surface *surface) const
+{
+    if (!surface || m_outputViews.empty())
+        return core::ColorDescription::srgb();
+    if (!surface->node())
+        return m_outputViews.front().colorDescription;
+    const base::Rect geometry = surface->node()->absoluteGeometry();
+    const OutputView *best = nullptr;
+    int64_t bestArea = 0;
+    for (const OutputView &output : m_outputViews) {
+        const base::Rect overlap = geometry.intersected(output.bounds);
+        if (overlap.isEmpty())
+            continue;
+        const int64_t area = int64_t(overlap.width()) * overlap.height();
+        if (!best || area > bestArea) {
+            bestArea = area;
+            best = &output;
+        }
+    }
+    if (best)
+        return best->colorDescription;
+    const OutputView *nearest = nullptr;
+    int64_t distance = std::numeric_limits<int64_t>::max();
+    const base::Point position = innerCenter(geometry);
+    for (const OutputView &output : m_outputViews) {
+        if (output.bounds.isEmpty())
+            continue;
+        const int64_t dx = int64_t(position.x())
+                - std::clamp(position.x(), output.bounds.left(), output.bounds.right() - 1);
+        const int64_t dy = int64_t(position.y())
+                - std::clamp(position.y(), output.bounds.top(), output.bounds.bottom() - 1);
+        const int64_t candidate = std::abs(dx) + std::abs(dy);
+        if (candidate < distance) {
+            distance = candidate;
+            nearest = &output;
+        }
+    }
+    return nearest ? nearest->colorDescription : core::ColorDescription::srgb();
+}
+
+std::optional<core::ColorDescription> Compositor::outputColorDescription(
+        std::string_view waylandName) const
+{
+    for (const OutputView &output : m_outputViews) {
+        if (output.waylandName == waylandName)
+            return output.colorDescription;
+    }
+    return std::nullopt;
+}
+
 void Compositor::scheduleRepaint(bool decoration)
 {
     repaintNeeded(decoration);

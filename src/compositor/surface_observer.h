@@ -30,6 +30,8 @@ public:
 
     virtual void onScaleFactorChanged(Surface* surface) { }
 
+    virtual void onOutputPlacementChanged(Surface* surface) { }
+
     virtual void onSurfaceMenuChanged(Surface* surface) { }
 
     virtual void onSurfaceWindowHintsChanged(Surface* surface) { }

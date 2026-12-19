@@ -20,6 +20,7 @@
 
 #include "base/geometry.h"
 #include "base/region.h"
+#include "core/color_description.h"
 #include "base/transform.h"
 
 #include "compositor/buffer.h"
@@ -262,6 +263,7 @@ public:
 
     uint32_t preferredScale() const;
     void notifyOutputScaleChanged();
+    void notifyOutputPlacementChanged();
 
     bool hasFractionalScale() const { return m_hasFractionalScale; }
 
@@ -270,6 +272,20 @@ public:
     bool hasViewport() const { return m_hasViewport; }
 
     void setHasViewport(bool value) { m_hasViewport = value; }
+
+    bool hasColorManagementSurface() const { return m_hasColorManagementSurface; }
+
+    void setHasColorManagementSurface(bool value) { m_hasColorManagementSurface = value; }
+
+    void setColorDescription(const core::ColorDescription &description)
+    {
+        m_pending.basicState.colorDescription = description;
+    }
+
+    const core::ColorDescription &colorDescription() const
+    {
+        return m_state.basicState.colorDescription;
+    }
     enum class ViewportError {
         None,
         BadSize,
@@ -446,12 +462,14 @@ private:
     bool m_hasRole = false;
     bool m_hasFractionalScale = false;
     bool m_hasViewport = false;
+    bool m_hasColorManagementSurface = false;
     std::unique_ptr<scene::Node> m_detachedNode;
     bool m_needsCommitSurface = false;
 
     struct State {
         std::optional<base::RectF> crop;
         std::optional<base::Size> viewport;
+        core::ColorDescription colorDescription = core::ColorDescription::srgb();
         base::Rect blurRect;
         int blurRadius = 0;
         ui::Path blurShape;

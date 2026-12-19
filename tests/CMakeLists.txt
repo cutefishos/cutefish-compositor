@@ -17,6 +17,7 @@ function(cutefish_add_test name)
 endfunction()
 
 cutefish_add_test(main_loop_test cutefish-toolkit-host)
+cutefish_add_test(color_description_test)
 cutefish_add_test(core_test)
 target_sources(core_test PRIVATE ${PROJECT_SOURCE_DIR}/src/core/compositor_options.cpp)
 target_compile_definitions(core_test PRIVATE
@@ -216,6 +217,12 @@ set_tests_properties(viewporter_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_
 
 cutefish_add_test(fractional_scale_protocol_test cutefish-compositor-core PkgConfig::WaylandClient)
 set_tests_properties(fractional_scale_protocol_test PROPERTIES TIMEOUT 30)
+
+cutefish_add_test(color_management_protocol_test cutefish-compositor-core PkgConfig::WaylandClient)
+set_tests_properties(color_management_protocol_test PROPERTIES TIMEOUT 30)
+
+cutefish_add_test(color_management_pixel_test cutefish-compositor-core cutefish-render)
+set_tests_properties(color_management_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 
 cutefish_add_test(fractional_scale_pixel_test cutefish-compositor-core cutefish-render)
 set_tests_properties(fractional_scale_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")

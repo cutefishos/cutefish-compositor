@@ -201,9 +201,16 @@ private:
         GLint alpha = -1;
         GLint swizzle = -1;
         GLint hasAlpha = -1;
+        GLint colorConvert = -1;
+        GLint colorMatrix = -1;
+        GLint srcTf = -1;
+        GLint srcPower = -1;
+        GLint dstTf = -1;
+        GLint dstPower = -1;
         float lastAlpha = -1;
         float lastSwizzle = -1;
         float lastHasAlpha = -1;
+        std::optional<core::ColorConversion> lastColor;
     };
     struct CrossFadeUniforms {
         GLint fromTexture = -1;
