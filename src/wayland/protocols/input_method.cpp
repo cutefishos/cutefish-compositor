@@ -164,6 +164,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
 
     std::deque<ForwardedKey> forwarded;
     std::set<uint32_t> forwardedDown;
+    std::set<uint32_t> grabbedDown;
     std::deque<std::string> recentGrabKeymaps;
 
     void releaseForwarded(bool dispatch = true)
@@ -326,6 +327,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
         m_active = nullptr;
         ++generation;
         forwarded.clear();
+        grabbedDown.clear();
         if (method) {
             method->pending = {};
             zwp_input_method_v2_send_deactivate(method->resource);
@@ -342,6 +344,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
             releaseForwarded();
             ++generation;
             forwarded.clear();
+            grabbedDown.clear();
             method->pending = {};
             method->preedit.clear();
             method->begin = method->end = 0;
@@ -479,6 +482,10 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
         if (!grab || !method || !current(method) || grabGeneration != generation)
             return false;
         auto time = timePointToMilliseconds(timestamp);
+        if (pressed)
+            grabbedDown.insert(key);
+        else
+            grabbedDown.erase(key);
         // Bound unacknowledged forwarding without retaining typed text or an unbounded key log.
         if (forwarded.size() == 256)
             forwarded.pop_front();
@@ -639,6 +646,7 @@ const struct zwp_input_method_v2_interface InputMethodManager::Impl::methodImple
                                                if (o->grab == r) {
                                                    o->grab = nullptr;
                                                    o->releaseForwarded();
+                                                   o->grabbedDown.clear();
                                                }
                                            });
             if (!grab)
@@ -677,6 +685,7 @@ const struct zwp_input_method_manager_v2_interface
                                     o->method = nullptr;
                                     o->releaseForwarded();
                                     o->forwarded.clear();
+                                    o->grabbedDown.clear();
                                     if (o->grab)
                                         wl_resource_destroy(o->grab);
                                 }
@@ -759,9 +768,17 @@ const struct zwp_virtual_keyboard_v1_interface InputMethodManager::Impl::keyboar
                     o->forwarded.begin(), o->forwarded.end(), [=](const ForwardedKey &k) {
                         return k.time == time && k.key == key && k.pressed == bool(state);
                     });
-            if (it == o->forwarded.end())
-                return;
-            o->forwarded.erase(it);
+            if (it != o->forwarded.end()) {
+                o->forwarded.erase(it);
+            } else {
+                // While a grabbed key remains physically held, an IME such as fcitx5
+                // drives key repeat by sending a synthetic release followed by a
+                // repeated press on the virtual keyboard.
+                if (!o->grabbedDown.contains(key))
+                    return;
+                if (!state && !o->forwardedDown.contains(key))
+                    return;
+            }
             if (state)
                 o->forwardedDown.insert(key);
             else

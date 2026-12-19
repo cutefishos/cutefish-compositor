@@ -991,3 +991,103 @@ TEST(InputMethodProtocol, ATypistTypesIntoTheFocusedWindowInItsOwnTerms)
     zwp_virtual_keyboard_manager_v1_destroy(manager);
     wl_registry_destroy(registry);
 }
+
+TEST(InputMethodProtocol, RepeatedVirtualKeyWhileHeldIsForwarded)
+{
+    ImeHarness h;
+    Endpoint app(h, h.addClient()), ime(h, h.addClient());
+    app.addText();
+    ime.addMethod();
+    h.focus(app.client);
+    app.enable();
+    h.sync(ime.client);
+    ime.addGrab();
+    ime.forward = true;
+
+    const auto t0 = input::Timestamp(std::chrono::milliseconds(100));
+    h.seat.onKey(t0, KEY_BACKSPACE, true);
+    h.sync(ime.client);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ((std::vector<std::pair<uint32_t, bool>> {{KEY_BACKSPACE, true}}),
+              app.client.keyEvents);
+
+    // fcitx5 repeats a held key by sending a synthetic release followed by a repeated press.
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
+    // Unheld keys remain rejected.
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_A, 1);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ((std::vector<std::pair<uint32_t, bool>> {
+                      {KEY_BACKSPACE, true},
+                      {KEY_BACKSPACE, false},
+                      {KEY_BACKSPACE, true},
+                      {KEY_BACKSPACE, false},
+                      {KEY_BACKSPACE, true},
+              }),
+              app.client.keyEvents);
+
+    const auto t1 = input::Timestamp(std::chrono::milliseconds(200));
+    h.seat.onKey(t1, KEY_BACKSPACE, false);
+    h.sync(ime.client);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ(6u, app.client.keyEvents.size());
+    EXPECT_EQ((std::pair<uint32_t, bool> {KEY_BACKSPACE, false}), app.client.keyEvents.back());
+
+    // After the physical release, stale repeat presses are rejected.
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ(6u, app.client.keyEvents.size());
+}
+
+TEST(InputMethodProtocol, ConsumedPressTransitionsToRepeatedVirtualKey)
+{
+    ImeHarness h;
+    Endpoint app(h, h.addClient()), ime(h, h.addClient());
+    app.addText();
+    ime.addMethod();
+    h.focus(app.client);
+    app.enable();
+    h.sync(ime.client);
+    ime.addGrab();
+    ime.forward = false;
+
+    const auto t0 = input::Timestamp(std::chrono::milliseconds(100));
+    h.seat.onKey(t0, KEY_BACKSPACE, true);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_TRUE(app.client.keyEvents.empty());
+
+    // Synthetic release while the key was never forwarded to the app is ignored.
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_TRUE(app.client.keyEvents.empty());
+
+    // Once preedit empties, fcitx5 forwards repeated Backspace presses while still held.
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
+    zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ((std::vector<std::pair<uint32_t, bool>> {
+                      {KEY_BACKSPACE, true},
+                      {KEY_BACKSPACE, false},
+                      {KEY_BACKSPACE, true},
+              }),
+              app.client.keyEvents);
+
+    ime.forward = true;
+    const auto t1 = input::Timestamp(std::chrono::milliseconds(200));
+    h.seat.onKey(t1, KEY_BACKSPACE, false);
+    h.sync(ime.client);
+    h.sync(ime.client);
+    h.sync(app.client);
+    EXPECT_EQ((std::pair<uint32_t, bool> {KEY_BACKSPACE, false}), app.client.keyEvents.back());
+}
