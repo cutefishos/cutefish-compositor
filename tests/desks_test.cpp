@@ -624,7 +624,8 @@ TEST_F(DeskAnimationTest, ASwipeFollowsTheFingersAndLandsOnTheNearestDesk)
         input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
     };
 
-    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
+    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 2));
+    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 5));
     EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Pinch, 3));
 
     input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
@@ -749,11 +750,13 @@ TEST_F(DeskAnimationTest, ASwipeWarmsUpAsItStartsUnlessItIsIgnored)
 
     EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 3));
     EXPECT_EQ(1, warmUps);
-    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
-    EXPECT_EQ(1, warmUps);
+    EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
+    EXPECT_EQ(2, warmUps);
+    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 5));
+    EXPECT_EQ(2, warmUps);
     dragging = true;
     EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 3));
-    EXPECT_EQ(1, warmUps);
+    EXPECT_EQ(2, warmUps);
 }
 
 TEST_F(DeskAnimationTest, ASingleDeskIgnoresTheSwipe)
@@ -1236,5 +1239,131 @@ TEST_F(DeskAnimationTest, RandomRunsKeepEveryInvariant)
         surfaces.clear();
         scene.root()->collectRetired();
     }
+    input.setGestureFilter(nullptr);
+}
+
+
+TEST_F(DeskAnimationTest, FourFingerSwipeRespectsNaturalScrollAndScrollSpeed)
+{
+    addDesks(2);
+    WmGestureHandler gestures(desks);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // Default accepts both 3 and 4 fingers; explicit swipeFingers restricts cleanly.
+    gestures.setSwipeFingers(3);
+    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
+    gestures.setSwipeFingers(4);
+    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 3));
+    gestures.setSwipeFingers(0);
+
+    // 4-finger swipe with naturalScroll=true (default) moves from desk 0 to desk 1 on left swipe.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 4);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm / 6);
+    }
+    now += 200;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    finish();
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
+    // naturalScroll=false inverts direction, and scrollSpeed=1.0 (2x default 0.5) halves travel.
+    gestures.setNaturalScroll([]() { return false; });
+    gestures.setScrollSpeed([]() { return 1.0; });
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 4);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm / 12);
+    }
+    now += 200;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    finish();
+    EXPECT_EQ(desk(0), desks->activeDesk());
+
+    input.setGestureFilter(nullptr);
+}
+
+TEST_F(DeskAnimationTest, CancelledSwipeRevertsToStartingDesk)
+{
+    addDesks(2);
+    WmGestureHandler gestures(desks);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // Pull well past the halfway mark toward desk 1, then cancel: must revert to desk 0.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, true);
+    finish();
+    EXPECT_EQ(desk(0), desks->activeDesk());
+
+    input.setGestureFilter(nullptr);
+}
+
+TEST_F(DeskAnimationTest, ReentrantClaimCancelsInFlightSwipeAndPhysicalDeadzoneIgnoresSpeedScale)
+{
+    addDesks(2);
+    WmGestureHandler gestures(desks);
+    double speed = 2.0; // 4x default speedScale
+    bool natural = true;
+    gestures.setScrollSpeed([&]() { return speed; });
+    gestures.setNaturalScroll([&]() { return natural; });
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // Movement of 1.5 mm physical (< 2 mm deadzone) must NOT start a swipe even at 4x speedScale.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    now += 8;
+    swipe(-1.5);
+    EXPECT_FALSE(desks->areDesksBeingModified());
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+
+    // Latched settings: changing naturalScroll/scrollSpeed mid-swipe must not flip direction.
+    speed = 0.5;
+    natural = true;
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 3; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm / 6);
+    }
+    natural = false;
+    speed = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < 3; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm / 6);
+    }
+    now += 200;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    finish();
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
+    // Re-entrant claimGesture without an intervening end cancels the in-flight swipe back to desk 1.
+    speed = 0.5;
+    natural = true;
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    EXPECT_TRUE(gestures.claimGesture(at(now), input::GestureType::Swipe, 3));
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    finish();
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
     input.setGestureFilter(nullptr);
 }

@@ -82,7 +82,7 @@ public:
     // Deltas are in progress, 1 being the whole way in; times are steady-clock milliseconds.
     bool startSwipe(bool upward);
     void updateSwipe(double delta, double timeMs);
-    void endSwipe(double timeMs);
+    void endSwipe(double timeMs, bool cancelled = false);
 
     struct Hit {
         enum class Type {
@@ -186,6 +186,7 @@ private:
 
     int m_hovered = -1;
     Window *m_swipeTarget = nullptr;
+    double m_swipeStartTarget = 0;
     int m_selected = -1;
     Hit m_barHover;
     std::optional<Press> m_press;

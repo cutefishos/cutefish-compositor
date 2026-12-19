@@ -330,26 +330,39 @@ void DeskSwitchNode::updateCoast()
                                      *velocity, kSettleResponse);
 }
 
-int DeskSwitchNode::endSwipeAnimation(double timeMs)
+int DeskSwitchNode::endSwipeAnimation(double timeMs, std::optional<int> forcedTarget)
 {
     if (m_strip.empty())
         return m_endingDesk;
     const double now = m_now();
-    if (m_motion == Motion::Tracking && m_coast) {
-        m_spring = *m_coast;
-        m_motion = Motion::Spring;
-        m_fingers.clear();
-        m_coast.reset();
-        m_animationStart = m_coastStart;
-        m_finishNotified = false;
-        notifyChanged();
-    } else {
-        double velocity = m_motion == Motion::Tracking ? m_fingers.releaseVelocity(timeMs) : 0;
-        const double current = position(now);
-        const int last = int(m_strip.size()) - 1;
-        if ((current < 0 && velocity < 0) || (current > last && velocity > 0))
-            velocity = 0;
-        settle(now, current, flickTarget(current, velocity), velocity, kSettleResponse);
+    bool settled = false;
+    if (forcedTarget) {
+        if (const auto it = m_strip.find(*forcedTarget); it != m_strip.end()) {
+            const double current = position(now);
+            const double targetSlot = double(std::distance(m_strip.begin(), it));
+            m_coast.reset();
+            m_fingers.clear();
+            settle(now, current, targetSlot, 0, kSettleResponse);
+            settled = true;
+        }
+    }
+    if (!settled) {
+        if (m_motion == Motion::Tracking && m_coast) {
+            m_spring = *m_coast;
+            m_motion = Motion::Spring;
+            m_fingers.clear();
+            m_coast.reset();
+            m_animationStart = m_coastStart;
+            m_finishNotified = false;
+            notifyChanged();
+        } else {
+            double velocity = m_motion == Motion::Tracking ? m_fingers.releaseVelocity(timeMs) : 0;
+            const double current = position(now);
+            const int last = int(m_strip.size()) - 1;
+            if ((current < 0 && velocity < 0) || (current > last && velocity > 0))
+                velocity = 0;
+            settle(now, current, flickTarget(current, velocity), velocity, kSettleResponse);
+        }
     }
 
     int slot = int(std::lround(m_spring.target()));
