@@ -1,5 +1,16 @@
 # Changelog
 
+## fork-2026.12.19d — 2026-12-19
+
+- fix(render): never bake transient opacity into captured window textures (92b5571)
+- fix(wm): flag shared-edge neighbours as resizing for the whole drag (eefcc8d)
+- fix(wm): stretch surfaces to the window size during interactive resizes (13e7e20)
+- feat(notification): expand the Clear button on hover and clear in one click (96e44f1)
+- fix(xwayland): stretch surfaces to the window size during interactive resizes (e78e68b)
+- fix(xwayland): anchor stretched surfaces at the window edge being dragged from (c84a59e)
+- revert(wm): undo interactive-resize surface stretching and neighbour resizing flag (a36543b)
+
+
 ## fork-2026.12.19c — 2026-12-19
 
 - fix(capture): derive the portal backend path from this binary's location (b7db334)
