@@ -205,7 +205,9 @@ void WindowCycleController::step(Direction direction, bool startingCycle)
     if (startingCycle && direction == Direction::Forward) {
         Window *active = m_manager->activation()->activeWindow();
         const auto &first = m_applications.front();
-        if (std::find(first.begin(), first.end(), active) == first.end()) {
+        if (std::none_of(first.begin(), first.end(), [this, active](Window *window) {
+                return active && m_manager->activation()->activatableFor(window) == active;
+            })) {
             offset = 0;
             m_currentIndex = 0;
         }

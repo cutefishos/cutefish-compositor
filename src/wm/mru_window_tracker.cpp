@@ -65,13 +65,15 @@ MruWindowTracker::WindowList MruWindowTracker::buildWindowListForCycling() const
     WindowList windows = buildMruWindowList();
     std::erase_if(windows, [this](Window *window) {
         return !window->state()->isMinimized() && !window->isHidden()
-                && !m_manager->activation()->canActivate(window);
+                && !m_manager->activation()->activatableFor(window);
     });
     return windows;
 }
 
 void MruWindowTracker::onWindowActivated(Window *gainedActive, Window *)
 {
+    while (gainedActive && gainedActive->isModal() && gainedActive->transientParent())
+        gainedActive = gainedActive->transientParent();
     setActiveWindow(gainedActive);
 }
 
