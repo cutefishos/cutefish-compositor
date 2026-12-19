@@ -1203,7 +1203,12 @@ bool CompositorShell::initDrm()
         auto *feedback = m_dmabufGlobal->feedbackManager();
         feedback->setScanoutFormats([this]() -> wayland::ScanoutFormats {
             if (auto *output = m_backend->primaryOutput())
-                return output->primaryPlaneFormats();
+                return output->validatedPrimaryPlaneFormats();
+            return {};
+        });
+        feedback->setOverlayFormats([this]() -> wayland::ScanoutFormats {
+            if (auto *output = m_backend->primaryOutput())
+                return output->overlayPlaneFormats();
             return {};
         });
         m_scanoutPolicy = std::make_unique<wayland::DmaBufScanoutPolicy>(feedback, &m_windowManager);

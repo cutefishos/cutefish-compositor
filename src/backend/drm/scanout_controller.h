@@ -105,6 +105,10 @@ public:
 
     uint64_t importFailures() const { return m_importFailures; }
 
+    static bool isYuvFormat(uint32_t format);
+    static bool isSupportedScanoutFormat(uint32_t format);
+    static bool planeSupportsYuvColor(const DrmPropertyMap &properties);
+
 private:
     friend class DrmOutput;
 
