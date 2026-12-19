@@ -369,7 +369,14 @@ bool DeskActivationAnimation::replace(bool movingLeft, DesksSwitchSource source)
 
     const int ending = m_endingDesk + (movingLeft ? -1 : 1);
     if (ending < 0 || ending >= int(m_controller->desks().size()))
-        return false;
+        return true;
+    // Bend at most one desk past the one most of the strip is showing, so
+    // a held shortcut steps desk by desk instead of whipping to the end
+    // (and the presses past the last desk land softly instead of finishing
+    // the slide on the spot).
+    const int visible = m_node->mostVisibleDesk();
+    if (movingLeft ? ending < visible - 1 : ending > visible + 1)
+        return true;
     m_endingDesk = ending;
     if (overviewActive)
         m_chosenDesk = ending;
@@ -429,8 +436,16 @@ void DeskActivationAnimation::onStartingDeskScreenshotTakenInternal(int endingDe
 
 void DeskActivationAnimation::onDeskSwitchAnimationFinishedInternal()
 {
-    if (Desk *desk = m_controller->deskAt(m_endingDesk))
-        activateDeskDuringAnimation(desk, m_updateWindowActivation);
+    if (Desk *desk = m_controller->deskAt(m_endingDesk)) {
+        if (desk == m_controller->activeDesk()) {
+            // Already activated at launch; activate again so its MRU window
+            // holds focus even if activation was lost mid-slide (the desk
+            // activation itself would short-circuit as unchanged).
+            desk->activate(m_updateWindowActivation);
+        } else {
+            activateDeskDuringAnimation(desk, m_updateWindowActivation);
+        }
+    }
 }
 
 void DeskActivationAnimation::prepareDeskForScreenshot(int index)
