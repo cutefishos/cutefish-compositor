@@ -26,8 +26,15 @@ gh auth status >/dev/null 2>&1 || die "gh is not logged in"
 # cannot pick a default repository, so name it explicitly everywhere.
 REPO=$(git remote get-url origin | sed -E 's#.*github\.com[:/]##; s#\.git$##')
 [ -n "$REPO" ] || die "cannot parse the origin remote"
-[ -d "$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig" ] \
-    || die "no sysroot at $SYSROOT (see install.sh bootstrap)"
+# Build against the local sysroot when there is one, else the system
+# packages (as install.sh decides).
+USE_SYSROOT=0
+if [ -d "$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig" ]; then
+    USE_SYSROOT=1
+    step "Using sysroot at $SYSROOT"
+else
+    step "No sysroot at $SYSROOT; using system build dependencies"
+fi
 
 git fetch origin --tags >/dev/null 2>&1 || true
 PREV_TAG=$(git tag -l 'fork-*' --sort=-v:refname | head -1 || true)
@@ -86,16 +93,23 @@ step "Pushing main"
 git push origin main
 
 # --- Build (Release) ---------------------------------------------------------
-export PATH="$SYSROOT/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu"
-export LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu"
-export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
-export PKG_CONFIG_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+CMAKE_ARGS=(-DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF)
+PAM_INCLUDE=()
+PAM_LIBDIR=()
+if [ "$USE_SYSROOT" = "1" ]; then
+    export PATH="$SYSROOT/usr/bin:$PATH"
+    export LD_LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu"
+    export LIBRARY_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu"
+    export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
+    export PKG_CONFIG_PATH="$SYSROOT/usr/lib/x86_64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+    CMAKE_ARGS+=(-DCutefishClients_DIR="$SYSROOT/usr/lib/x86_64-linux-gnu/cmake/CutefishClients")
+    PAM_INCLUDE=(-I"$SYSROOT/usr/include")
+    PAM_LIBDIR=(-L"$SYSROOT/usr/lib/x86_64-linux-gnu")
+fi
 
 step "Configuring ($BUILD_DIR)"
-cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
-    -DCutefishClients_DIR="$SYSROOT/usr/lib/x86_64-linux-gnu/cmake/CutefishClients"
+rm -f "$BUILD_DIR/CMakeCache.txt"
+cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release "${CMAKE_ARGS[@]}"
 
 step "Building"
 cmake --build "$BUILD_DIR" -j"$(nproc)" --target \
@@ -103,9 +117,9 @@ cmake --build "$BUILD_DIR" -j"$(nproc)" --target \
     cutefish-compositor-translations
 
 step "Building cutefish-auth-helper"
-g++ -O3 -DNDEBUG -std=c++20 -I"$SYSROOT/usr/include" \
+g++ -O3 -DNDEBUG -std=c++20 "${PAM_INCLUDE[@]}" \
     src/auth/auth_helper.cpp -o "$BUILD_DIR/cutefish-auth-helper" \
-    -L"$SYSROOT/usr/lib/x86_64-linux-gnu" -lpam
+    "${PAM_LIBDIR[@]}" -lpam
 
 # --- Package -----------------------------------------------------------------
 STAGE="$WORKDIR/prebuilt-$TAG/root"
