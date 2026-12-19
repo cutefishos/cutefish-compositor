@@ -1,5 +1,13 @@
 # Changelog
 
+## fork-2026.12.19b — 2026-12-19
+
+- fix(auth): do not start fingerprint verification while preparing for sleep (214020c)
+- fix(auth): keep the fingerprint reader running across wake (8942794)
+- test(display): compare absolute pointer positions within rounding (86c7654)
+- test(render): allow one step of rounding in the blur over children below (3dcc903)
+
+
 ## fork-2026.12.19 — 2026-12-19
 
 - docs(installer): note restarting the portal backend after install for screen recording (b7460cc)
