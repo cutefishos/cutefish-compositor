@@ -2,6 +2,17 @@
 
 ## fork-2026.12.19e — 2026-12-19
 
+- perf(clipboard): share stored bytes across formats and pending transfers (fc5d5ca)
+- perf(render): release obsolete backdrop masks when frames stop (b2b2d48)
+- perf(shell): trim freed heap pages after wallpaper, capture and launchpad activity (2d86718)
+- perf(wallpaper): keep shared pictures for every active output (a11b9df)
+- fix(input): treat QEMU keyboards on arm64 guests as Apple keyboards (5c6b1b3)
+- fix(wm): align snapped window content before a late client commit (702ac6c)
+- chore: local build 2026-12-19 21:28 (3957922)
+
+
+## fork-2026.12.19e — 2026-12-19
+
 - No changes since the previous release.
 
 
