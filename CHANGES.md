@@ -1,5 +1,22 @@
 # Changelog
 
+## fork-2026.12.19 — 2026-12-19
+
+- docs(installer): note restarting the portal backend after install for screen recording (b7460cc)
+- fix(auth): refresh the lock screen clock on resume (b478719)
+- fix(dock): apply the saved edge before showing the dock at login (344bf42)
+- fix(switcher): keep applications with modal dialogs in the window cycle (40c7a81)
+- fix(wm): bound the wait for a new client frame after snapping (3acc578)
+- fix(xwayland): set the themed default cursor on the root window (dc73ee1)
+- fix(xwayland): align output positions with the X11 desktop origin (76eb97b)
+- fix(input): resend keyboard modifiers after focus returns (cb62f54)
+- fix(notifications): pass activation tokens when opening links (bda8d28)
+- feat(desks): allow any number of desks (c221b82)
+- fix(desks): step desk by desk under held shortcuts, and land with focus on the ending desk's window (042357e)
+- feat(desks): unlimited desks, steadier held-key stepping, focus that survives empty desks (d9d72c7)
+- fix(release): fall back to system build dependencies when no sysroot is present (a42b4fc)
+
+
 ## fork-2026.12.18c — 2026-12-18
 
 - feat(notification): move the close button to the top-left corner as a glass circle (24280ae)
