@@ -126,6 +126,8 @@ private:
     // Xft.dpi and the cursor theme, in the root window's resources and in
     // XSETTINGS.
     void publishResources();
+    void findCursorFormat();
+    void updateRootCursor();
     void ping(uint32_t window);
     bool requestSync(X11Window &window);
     // The client's sync counter passed the last request, or it timed out.
@@ -147,6 +149,7 @@ private:
     SurfaceAssociation *m_association;
     xcb_connection_t *m_connection = nullptr;
     xcb_window_t m_root = 0;
+    uint32_t m_cursorFormat = XCB_NONE;
     xcb_window_t m_support = 0;
     int m_fd = -1;
     int m_shutdownFd = -1;

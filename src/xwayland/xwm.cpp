@@ -493,6 +493,7 @@ void Xwm::start(int fd)
                 m_root = roots.data->root;
             const auto *composite = xcb_get_extension_data(m_connection, &xcb_composite_id);
             ok = ok && composite && composite->present;
+            findCursorFormat();
             const auto *shape = xcb_get_extension_data(m_connection, &xcb_shape_id);
             if (shape && shape->present)
                 m_shapeEvent = shape->first_event;
@@ -630,6 +631,7 @@ void Xwm::publishResources()
         xcb_flush(m_connection);
     };
     if (m_ready) {
+        updateRootCursor();
         reply(xcb_get_property(m_connection, 0, m_root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING,
                                0, 65536)
                       .sequence,
