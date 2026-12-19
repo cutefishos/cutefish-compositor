@@ -9,6 +9,8 @@
 
 #include "base/i18n.h"
 #include "core/main_loop.h"
+#include "shell/shell.h"
+#include "shell/common/app_launcher.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
 #include "toolkit/compositor_colors.h"
@@ -122,6 +124,7 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
     m_content = addChild<Content>(this);
     m_frame = m_content->addChild<CardFrame>();
     m_card = m_frame->addChild<NotificationCard>(window);
+    m_card->onLinkClicked = [shell = centre->m_shell](const std::string &uri) { shell->launcher().openUri(uri); };
     m_card->setSurfaceColor(cardInkColor());
     m_card->setCloseHost(this, {kCardX, NotificationCard::kCloseOverhangY});
     for (auto &peek : m_peeks) {

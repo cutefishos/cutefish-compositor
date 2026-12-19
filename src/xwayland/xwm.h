@@ -126,9 +126,8 @@ private:
     // Xft.dpi and the cursor theme, in the root window's resources and in
     // XSETTINGS.
     void publishResources();
-    // The themed default cursor on the root window, which Xwayland clients
-    // without a cursor of their own inherit.
-    void defineRootCursor(const std::string &theme, int size);
+    void findCursorFormat();
+    void updateRootCursor();
     void ping(uint32_t window);
     bool requestSync(X11Window &window);
     // The client's sync counter passed the last request, or it timed out.
@@ -150,6 +149,7 @@ private:
     SurfaceAssociation *m_association;
     xcb_connection_t *m_connection = nullptr;
     xcb_window_t m_root = 0;
+    uint32_t m_cursorFormat = XCB_NONE;
     xcb_window_t m_support = 0;
     int m_fd = -1;
     int m_shutdownFd = -1;
@@ -171,9 +171,6 @@ private:
     int m_cursorSize = 24;
     bool m_xsettings = false;
     uint32_t m_xsettingsSerial = 0;
-    xcb_cursor_t m_rootCursor = 0;
-    uint32_t m_argb32Format = 0;
-    bool m_rootCursorFormatQueried = false;
     int m_pingTimeoutMs = 5000;
     size_t m_windowLimit = SIZE_MAX;
     std::string m_iconDirectory;

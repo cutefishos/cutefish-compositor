@@ -42,6 +42,7 @@ public:
 
     // The clock only ticks while blocked, so an unseen panel never wakes the compositor.
     void setBlocked(bool blocked);
+    void tick();
     void setKeyboardFocused(bool focused);
     void focusPassword();
     // Brings out the password field the reader's prompt holds back; any key
@@ -59,7 +60,6 @@ protected:
     void childrenLaidOut() override;
 
 private:
-    void tick();
     void retranslate();
     void updateFingerprint();
     void closeMenus(ui::PointF position);

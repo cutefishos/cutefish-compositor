@@ -7,6 +7,7 @@
 #include <chrono>
 
 #include "base/desktop_entry.h"
+#include "base/mime_apps.h"
 #include "base/process.h"
 
 namespace cutefish::shell {
@@ -36,6 +37,15 @@ static bool startHere(const std::vector<std::string> &command, const std::string
     const std::vector<std::string> environment = token.empty() ? std::vector<std::string>()
                                                                : std::vector<std::string> {"XDG_ACTIVATION_TOKEN=" + token};
     return base::Process::startDetached(command.front(), arguments, workingDirectory, environment) > 0;
+}
+
+void ApplicationLauncher::openUri(const std::string &uri)
+{
+    const std::string token = newToken();
+    base::mimeapps::openUri(uri, token, [uri, token](bool started) {
+        if (!started)
+            startHere({"xdg-open", uri}, {}, token);
+    });
 }
 
 void ApplicationLauncher::launch(const base::DesktopEntry &entry, const std::vector<std::string> &arguments,

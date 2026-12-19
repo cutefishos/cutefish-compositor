@@ -288,14 +288,20 @@ bool XwaylandServer::launch()
         return false;
     }
     // Before Xwayland binds anything: its outputs are sized in its own units.
-    if (auto* server = wayland::Server::serverForDisplay(m_display))
+    if (auto* server = wayland::Server::serverForDisplay(m_display)) {
         server->setClientScale(m_client, m_scale);
+        // RandR and the X window manager must use the same desktop origin.
+        server->setOutputOrigin(m_client, [manager = m_manager] {
+            return manager->outputBounds().topLeft();
+        });
+    }
     applyCursorScale();
     m_destroy.owner = this;
     m_destroy.listener.notify = [](wl_listener* listener, void*) {
         auto* self = reinterpret_cast<Listener*>(listener)->owner;
         wl_list_remove(&self->m_destroy.listener.link);
         if (auto* server = wayland::Server::serverForDisplay(self->m_display)) {
+            server->setOutputOrigin(self->m_client, {});
             server->setClientScale(self->m_client, 1);
             server->setCursorScale(self->m_client, 0);
         }

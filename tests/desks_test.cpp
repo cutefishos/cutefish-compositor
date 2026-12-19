@@ -312,6 +312,17 @@ TEST_F(DesksTest, TheApplicationSwitcherListsWindowsOfEveryDesk)
     EXPECT_TRUE(canIncludeWindowInMruList(first));
 }
 
+TEST_F(DesksTest, CyclingKeepsTheParentOfAModalDialog)
+{
+    Window *parent = makeWindow("parent");
+    Window *dialog = makeWindow("dialog");
+    ASSERT_TRUE(dialog->setTransientParent(parent));
+    dialog->setModal(true);
+
+    EXPECT_EQ((std::vector<Window *> {parent}), manager.mruWindowTracker()->buildWindowListForCycling());
+    EXPECT_EQ(dialog, manager.activation()->activatableFor(parent));
+}
+
 TEST_F(DesksTest, AWindowWithAModalDialogStillAppearsInTheSwitcher)
 {
     Window *parent = makeWindow("parent");

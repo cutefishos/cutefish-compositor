@@ -464,8 +464,6 @@ Xwm::~Xwm()
     m_dnd.reset();
     m_primarySelection.reset();
     m_selection.reset();
-    if (m_connection && m_rootCursor)
-        xcb_free_cursor(m_connection, m_rootCursor);
     if (m_connection)
         xcb_disconnect(m_connection);
     if (m_shutdownFd >= 0)
@@ -496,6 +494,7 @@ void Xwm::start(int fd)
                 m_root = roots.data->root;
             const auto *composite = xcb_get_extension_data(m_connection, &xcb_composite_id);
             ok = ok && composite && composite->present;
+            findCursorFormat();
             const auto *shape = xcb_get_extension_data(m_connection, &xcb_shape_id);
             if (shape && shape->present)
                 m_shapeEvent = shape->first_event;
@@ -633,6 +632,7 @@ void Xwm::publishResources()
         xcb_flush(m_connection);
     };
     if (m_ready) {
+        updateRootCursor();
         reply(xcb_get_property(m_connection, 0, m_root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING,
                                0, 65536)
                       .sequence,
@@ -657,7 +657,6 @@ void Xwm::publishResources()
         // Before WM_S0 has an owner no other client is connected to merge with.
         write({});
     }
-    defineRootCursor(cursorTheme, cursorSize);
     if (!m_xsettings)
         return;
     const int windowScale = std::max(1, int(std::floor(m_scale)));
@@ -697,71 +696,6 @@ void Xwm::publishResources()
     xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_support,
                         atom("_XSETTINGS_SETTINGS"), atom("_XSETTINGS_SETTINGS"), 8, data.size(),
                         data.data());
-    xcb_flush(m_connection);
-}
-
-void Xwm::defineRootCursor(const std::string &theme, int size)
-{
-    if (!m_connection || !m_root || !m_ready)
-        return;
-    if (!m_rootCursorFormatQueried) {
-        m_rootCursorFormatQueried = true;
-        auto *formats = xcb_render_query_pict_formats_reply(
-                m_connection, xcb_render_query_pict_formats(m_connection), nullptr);
-        if (!formats)
-            return;
-        const int count = xcb_render_query_pict_formats_formats_length(formats);
-        const auto *infos = xcb_render_query_pict_formats_formats(formats);
-        for (int i = 0; i < count; ++i) {
-            const auto &info = infos[i];
-            const auto &direct = info.direct;
-            // PictTypeARGB (1) with the usual 32-bit channel layout.
-            if (info.type == 1 && info.depth == 32 && direct.red_shift == 16 && direct.red_mask == 0xff
-                && direct.green_shift == 8 && direct.green_mask == 0xff && direct.blue_shift == 0
-                && direct.blue_mask == 0xff && direct.alpha_shift == 24 && direct.alpha_mask == 0xff) {
-                m_argb32Format = info.id;
-                break;
-            }
-        }
-        free(formats);
-    }
-    if (!m_argb32Format)
-        return;
-
-    const auto frames = cursor::load(input::CursorShape::Default, size, theme);
-    if (frames.empty())
-        return;
-    const ui::Bitmap &image = frames.front().image;
-    if (image.isNull() || image.width() <= 0 || image.height() <= 0)
-        return;
-    const int width = image.width();
-    const int height = image.height();
-    std::vector<uint8_t> pixels(size_t(width) * height * 4);
-    const auto *bits = static_cast<const uint8_t *>(image.constBits());
-    for (int y = 0; y < height; ++y)
-        std::memcpy(pixels.data() + size_t(y) * width * 4, bits + size_t(y) * image.stride(),
-                    size_t(width) * 4);
-
-    const xcb_pixmap_t pixmap = xcb_generate_id(m_connection);
-    xcb_create_pixmap(m_connection, 32, pixmap, m_root, width, height);
-    const xcb_gcontext_t gc = xcb_generate_id(m_connection);
-    xcb_create_gc(m_connection, gc, pixmap, 0, nullptr);
-    xcb_put_image(m_connection, XCB_IMAGE_FORMAT_Z_PIXMAP, pixmap, gc, width, height, 0, 0, 0, 32,
-                  pixels.size(), pixels.data());
-    xcb_free_gc(m_connection, gc);
-    const xcb_render_picture_t picture = xcb_generate_id(m_connection);
-    xcb_render_create_picture(m_connection, picture, pixmap, m_argb32Format, 0, nullptr);
-    const xcb_cursor_t cursor = xcb_generate_id(m_connection);
-    const auto &hotspot = frames.front().hotspot;
-    xcb_render_create_cursor(m_connection, cursor, picture, hotspot.x(), hotspot.y());
-    xcb_render_free_picture(m_connection, picture);
-    xcb_free_pixmap(m_connection, pixmap);
-
-    uint32_t value = cursor;
-    xcb_change_window_attributes(m_connection, m_root, XCB_CW_CURSOR, &value);
-    if (m_rootCursor)
-        xcb_free_cursor(m_connection, m_rootCursor);
-    m_rootCursor = cursor;
     xcb_flush(m_connection);
 }
 

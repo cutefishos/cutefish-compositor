@@ -10,11 +10,13 @@
 #define CUTEFISH_WAYLAND_SERVER_H_
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <map>
 #include <set>
 #include <string>
 
+#include "base/geometry.h"
 #include "client_tracker.h"
 #include "scoped_wl.h"
 #include "serial_tracker.h"
@@ -70,6 +72,19 @@ public:
         return m_hiddenSurfaceClients.contains(client);
     }
 
+    void setOutputOrigin(wl_client* client, std::function<base::Point()> origin)
+    {
+        if (origin)
+            m_outputOrigins[client] = std::move(origin);
+        else
+            m_outputOrigins.erase(client);
+    }
+    base::Point outputOrigin(wl_client* client) const
+    {
+        const auto it = m_outputOrigins.find(client);
+        return it == m_outputOrigins.end() ? base::Point() : it->second();
+    }
+
     // Client surface units per logical unit: surface coordinates from the client are divided by it,
     // and those it receives multiplied.
     void setClientScale(wl_client* client, double scale)
@@ -116,6 +131,7 @@ private:
     std::unique_ptr<ClientTracker> m_clientTracker;
 
     std::set<wl_client*> m_hiddenSurfaceClients;
+    std::map<wl_client*, std::function<base::Point()>> m_outputOrigins;
     std::map<wl_client*, double> m_clientScales;
     std::map<wl_client*, double> m_cursorScales;
     std::unique_ptr<LoopHook> m_loopHook;

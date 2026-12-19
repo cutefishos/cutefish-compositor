@@ -34,6 +34,27 @@ TEST_F(AcceleratorTest, SwitchingToAHiddenApplicationBringsItAllBack)
     EXPECT_EQ(editor, manager.activation()->activeWindow());
 }
 
+TEST_F(AcceleratorTest, AltTabLeavesAndReturnsToAModalDialog)
+{
+    auto *parent = makeWindow(base::Rect(0, 0, 300, 200));
+    auto *other = makeWindow(base::Rect(50, 50, 300, 200));
+    auto *dialog = makeWindow(base::Rect(60, 60, 150, 100));
+    ASSERT_TRUE(dialog->setTransientParent(parent));
+    dialog->setModal(true);
+    manager.activation()->activate(other);
+    manager.activation()->activate(dialog);
+
+    press(KEY_LEFTALT);
+    tap(KEY_TAB);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(other, manager.activation()->activeWindow());
+
+    press(KEY_LEFTALT);
+    tap(KEY_TAB);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(dialog, manager.activation()->activeWindow());
+}
+
 TEST_F(AcceleratorTest, NoCycleStartsWhileAWindowIsDragged)
 {
     wm::Window *first = makeWindow(base::Rect(0, 0, 300, 200));

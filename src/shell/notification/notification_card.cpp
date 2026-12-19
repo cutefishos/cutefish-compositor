@@ -8,8 +8,6 @@
 #include <cmath>
 #include <cstdlib>
 
-#include "base/mime_apps.h"
-#include "base/process.h"
 #include "base/event_loop.h"
 #include "core/main_loop.h"
 #include "base/strings.h"
@@ -601,12 +599,8 @@ void NotificationCard::pointerRelease(const ui::PointerEvent &event)
         const ui::RectF body = m_body->geometry();
         const std::string link = m_body->linkAt({event.position.x - body.x, event.position.y - body.y});
         if (!link.empty()) {
-            // The desktop's lists can name an application bundle, which
-            // xdg-open cannot start.
-            base::mimeapps::openUri(link, {}, [link](bool started) {
-                if (!started)
-                    base::Process::startDetached("xdg-open", {link});
-            });
+            if (onLinkClicked)
+                onLinkClicked(link);
             return;
         }
     }

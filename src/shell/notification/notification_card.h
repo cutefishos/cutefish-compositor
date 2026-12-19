@@ -72,6 +72,7 @@ public:
     bool showsThumbnail() const;
 
     std::function<void()> onClicked;
+    std::function<void(const std::string &)> onLinkClicked;
     std::function<void()> onCloseClicked;
     std::function<void(const std::string &key)> onActionClicked;
     std::function<void()> onHoveredChanged;

@@ -74,6 +74,8 @@ MruWindowTracker::WindowList MruWindowTracker::buildWindowListForCycling() const
 
 void MruWindowTracker::onWindowActivated(Window *gainedActive, Window *)
 {
+    while (gainedActive && gainedActive->isModal() && gainedActive->transientParent())
+        gainedActive = gainedActive->transientParent();
     setActiveWindow(gainedActive);
 }
 
