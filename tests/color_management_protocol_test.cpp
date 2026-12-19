@@ -79,7 +79,9 @@ const wp_image_description_v1_listener kDescListener = {
             s->ready = true;
             s->identity = identity;
         },
+#ifdef WP_IMAGE_DESCRIPTION_V1_READY2_SINCE_VERSION
         nullptr,
+#endif
 };
 
 const wp_image_description_info_v1_listener kInfoListener = {
@@ -318,7 +320,9 @@ TEST_F(ColorManagementProtocolTest, SurfaceFeedbackNotifiesPreferredChangedOnOut
             [](void *d, wp_color_management_surface_feedback_v1 *, uint32_t id) {
                 static_cast<std::vector<uint32_t> *>(d)->push_back(id);
             },
+#ifdef WP_COLOR_MANAGEMENT_SURFACE_FEEDBACK_V1_PREFERRED_CHANGED2_SINCE_VERSION
             nullptr,
+#endif
     };
     wp_color_management_surface_feedback_v1_add_listener(fb, &fbListener, &preferredIds);
 
@@ -490,7 +494,9 @@ TEST_F(ColorManagementProtocolTest, FeedbackNotifiesOnSameScaleCrossOutputMove)
                 ++(*pair->first);
                 *pair->second = id;
             },
+#ifdef WP_COLOR_MANAGEMENT_SURFACE_FEEDBACK_V1_PREFERRED_CHANGED2_SINCE_VERSION
             nullptr,
+#endif
     };
     std::pair<int *, uint32_t *> cbData {&changedCount, &lastIdentity};
     wp_color_management_surface_feedback_v1_add_listener(fb, &fbListener, &cbData);
@@ -517,7 +523,9 @@ TEST_F(ColorManagementProtocolTest, PinnedOutputAndSrgbIdentitiesSurviveCacheChu
             [](void *d, wp_color_management_surface_feedback_v1 *, uint32_t) {
                 ++(*static_cast<int *>(d));
             },
+#ifdef WP_COLOR_MANAGEMENT_SURFACE_FEEDBACK_V1_PREFERRED_CHANGED2_SINCE_VERSION
             nullptr,
+#endif
     };
     wp_color_management_surface_feedback_v1_add_listener(fb, &fbListener, &changedCount);
 
