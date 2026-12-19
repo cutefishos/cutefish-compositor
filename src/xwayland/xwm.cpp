@@ -1635,7 +1635,7 @@ void Xwm::present(X11Window &w)
         const wm::Insets exterior = this->exterior(w);
         w.window->setClientExteriorInsets(exterior);
         const auto delta =
-                w.window->contentBounds().size() - exterior.inset(w.surface->contentSize());
+                w.window->contentBounds().size() - exterior.inset(w.surface->nodeSize());
         w.window->setSurfaceOrigin(base::Point(wm::isLeftEdge(edge) ? delta.width() : 0,
                                                wm::isTopEdge(edge) ? delta.height() : 0)
                                    - exterior.topLeft());

@@ -364,6 +364,9 @@ public:
 
     // -1x-1 without a buffer.
     base::Size contentSize() const;
+    // The size the node is drawn at: the forced size while one is set, else
+    // the content size.
+    base::Size nodeSize() const { return m_forcedSize.value_or(contentSize()); }
     // For the cached state, which a synchronized subsurface shows once its
     // parent commits.
     base::Size cachedContentSize() const;
@@ -508,7 +511,6 @@ private:
     };
 
     static base::Size contentSizeOf(const ExtendedState &state);
-    base::Size nodeSize() const { return m_forcedSize.value_or(contentSize()); }
     base::Rect bufferRectToSurface(const base::Rect &rect) const;
     base::Rect surfaceRectToBuffer(const base::Rect &rect) const;
 

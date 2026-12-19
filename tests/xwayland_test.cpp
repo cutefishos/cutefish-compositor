@@ -1609,6 +1609,17 @@ TEST_F(XwaylandTest, AResizingWindowStretchesItsSurfaceToTheWindowSize)
 
     manager->eventHandler()->onPointerButtonReleased();
     EXPECT_EQ(std::nullopt, surface->forcedSize());
+
+    // From the left edge the stretched surface must fill the window from
+    // its left edge, not sit offset by the size difference.
+    const base::Rect grown = window->bounds();
+    ASSERT_TRUE(manager->eventHandler()->beginResize(
+            window, wm::ResizeEdge::Left, base::PointF(grown.left() + 1, grown.center().y())));
+    window->setBounds(base::Rect(grown.left() - 60, grown.top(), grown.width() + 60, grown.height()));
+    EXPECT_EQ(window->contentBounds().size(), surface->node()->geometry().size());
+    EXPECT_EQ(window->frameInsets().left, surface->node()->geometry().x());
+    manager->eventHandler()->onPointerButtonReleased();
+    EXPECT_EQ(std::nullopt, surface->forcedSize());
 }
 
 TEST_F(XwaylandTest, X11CursorImagesShowAtTheCompositorCursorSize)
