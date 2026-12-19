@@ -543,10 +543,11 @@ void SelectionBridge::readSave()
         return;
     }
     const auto target = save.source->targets.at(save.formats[save.index]);
+    const auto bytes = std::make_shared<const std::string>(std::move(save.data));
     for (const auto &[mime, atom] : save.source->targets) {
         if (atom == target) {
             save.stored->offer(mime);
-            save.stored->payloads[mime] = save.data;
+            save.stored->payloads[mime] = bytes;
         }
     }
     save.data.clear();

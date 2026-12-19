@@ -26,7 +26,7 @@ namespace {
 class Writer
 {
 public:
-    Writer(base::EventLoop &loop, int fd, std::string data)
+    Writer(base::EventLoop &loop, int fd, std::shared_ptr<const std::string> data)
         : m_loop(loop)
         , m_fd(fd)
         , m_data(std::move(data))
@@ -54,12 +54,12 @@ private:
 
     void writeAvailable()
     {
-        const auto count = write(m_fd, m_data.data() + m_offset, m_data.size() - m_offset);
+        const auto count = write(m_fd, m_data->data() + m_offset, m_data->size() - m_offset);
         if (count > 0) {
             m_offset += size_t(count);
             m_timeout.start(kTimeout);
         }
-        if (m_offset == m_data.size() || (count < 0 && errno != EAGAIN && errno != EINTR))
+        if (m_offset == m_data->size() || (count < 0 && errno != EAGAIN && errno != EINTR))
             finish();
     }
 
@@ -77,7 +77,7 @@ private:
 
     base::EventLoop &m_loop;
     const int m_fd;
-    const std::string m_data;
+    const std::shared_ptr<const std::string> m_data;
     size_t m_offset = 0;
     base::Timer m_timeout;
     int m_watch = 0;
@@ -89,7 +89,8 @@ private:
 void StoredSource::send(const std::string &mime, int fd)
 {
     auto it = payloads.find(mime);
-    if (it == payloads.end() || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) {
+    if (it == payloads.end() || !it->second
+        || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) {
         close(fd);
         return;
     }
