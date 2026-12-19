@@ -413,6 +413,8 @@ add_library(cutefish-input STATIC
     src/input/xkb_tracker.h
     src/input/key_translator.cpp
     src/input/key_translator.h
+    src/input/keyboard_modifier_layout.cpp
+    src/input/keyboard_modifier_layout.h
     src/input/hit_test.cpp
     src/input/hit_test.h
     src/input/keyboard_delegate.h

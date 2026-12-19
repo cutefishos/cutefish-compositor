@@ -75,21 +75,21 @@ bool ClipboardMonitor::setSelection(const ClipboardPayload &payload, const std::
     types.push_back(kEntryType);
     types.push_back(kServicesType);
 
-    const std::string text = textOf(payload);
+    const auto text = std::make_shared<const std::string>(textOf(payload));
     for (const std::string &type : types) {
         if (source->formats().end() != std::find(source->formats().begin(), source->formats().end(), type))
             continue;
         source->offer(type);
         if (type == kEntryType) {
-            source->payloads[type] = key;
+            source->payloads[type] = std::make_shared<const std::string>(key);
         } else if (type == kServicesType) {
-            source->payloads[type] = "1";
+            source->payloads[type] = std::make_shared<const std::string>("1");
         } else if (isTextAlias(type)) {
             source->payloads[type] = text;
         } else {
             for (const auto &[format, data] : payload) {
                 if (format == type) {
-                    source->payloads[type] = data;
+                    source->payloads[type] = std::make_shared<const std::string>(data);
                     break;
                 }
             }

@@ -37,7 +37,7 @@ std::shared_ptr<clipboard::StoredSource> sourceWith(const std::vector<std::pair<
     auto source = std::make_shared<clipboard::StoredSource>();
     for (const auto &[type, data] : formats) {
         source->offer(type);
-        source->payloads[type] = data;
+        source->payloads[type] = std::make_shared<const std::string>(data);
     }
     return source;
 }
@@ -174,10 +174,36 @@ TEST(ClipboardMonitorTest, ReadsNewSelectionsAndKnowsItsOwn)
     EXPECT_EQ(shown, (std::vector<std::string>{"k1"}));
     const auto source = selection.source();
     ASSERT_TRUE(source);
-    EXPECT_EQ(receive(*source, "UTF8_STRING"), "caf\xc3\xa9");
+    const auto stored = std::dynamic_pointer_cast<clipboard::StoredSource>(source);
+    ASSERT_TRUE(stored);
+    for (const char *mime : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"}) {
+        EXPECT_EQ(stored->payloads.at(mime), stored->payloads.at("text/plain"));
+        EXPECT_EQ(receive(*source, mime), "caf\xc3\xa9");
+    }
     EXPECT_EQ(receive(*source, shell::ClipboardMonitor::kEntryType), "k1");
     EXPECT_EQ(receive(*source, shell::ClipboardMonitor::kServicesType), "1");
     EXPECT_EQ(copies.size(), 1u);
+}
+
+TEST(ClipboardMonitorTest, PendingTransferSharesTheBytesAndOutlivesTheSelection)
+{
+    clipboard::SelectionController selection;
+    shell::ClipboardMonitor monitor(selection);
+    ASSERT_TRUE(monitor.setSelection({{"text/plain", "original"}}, "k1"));
+    auto source = std::dynamic_pointer_cast<clipboard::StoredSource>(selection.source());
+    ASSERT_TRUE(source);
+    const std::weak_ptr<const std::string> bytes = source->payloads.at("text/plain");
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    source->send("TEXT", fds[1]);
+    source.reset();
+    ASSERT_TRUE(monitor.setSelection({{"text/plain", "replacement"}}, "k2"));
+    EXPECT_FALSE(bytes.expired());
+    ASSERT_TRUE(test::runUntil([&] { return bytes.expired(); }));
+    char data[8];
+    ASSERT_EQ(read(fds[0], data, sizeof(data)), 8);
+    close(fds[0]);
+    EXPECT_EQ(std::string(data, sizeof(data)), "original");
 }
 
 TEST(ClipboardHistoryTest, PastesAnEntryAfterReadingItsBody)

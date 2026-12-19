@@ -103,6 +103,7 @@ void LaunchpadWindow::hideWindow()
 {
     m_view->setShown(false);
     m_window->hide();
+    m_shell->releaseFreedMemorySoon();
 }
 
 bool LaunchpadWindow::keepsShownWhileInactive() const

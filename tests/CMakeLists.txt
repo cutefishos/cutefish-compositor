@@ -36,6 +36,7 @@ cutefish_add_test(wayland_protocol_test cutefish-compositor-core cutefish-waylan
     PkgConfig::WaylandClient)
 cutefish_add_test(xkb_tracker_test cutefish-input)
 cutefish_add_test(key_translator_test cutefish-input)
+cutefish_add_test(keyboard_modifier_layout_test cutefish-input)
 cutefish_add_test(input_test cutefish-input)
 cutefish_add_test(vt_switch_test cutefish-input)
 cutefish_add_test(computer_control_test cutefish-computer-control)

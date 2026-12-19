@@ -42,7 +42,7 @@ public:
     {
         m_ready = true;
         if (!png.empty())
-            payloads[kPngType] = std::move(png);
+            payloads[kPngType] = std::make_shared<const std::string>(std::move(png));
         for (int fd : std::exchange(m_waiting, {}))
             StoredSource::send(kPngType, fd);
     }

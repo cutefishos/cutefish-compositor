@@ -260,6 +260,32 @@ TEST_F(ShellSurfaceTest, SnappingWithoutAnotherClientFrameReleasesTheSnapshot)
     }));
 }
 
+TEST_F(ShellSurfaceTest, LeftSnapPositionsContentBeforeALateClientCommit)
+{
+    manager.setWorkArea({64, 28, 936, 772});
+    Recorder *recorder = nullptr;
+    auto *shell = makeMappedToplevel({520, 480}, &recorder);
+    auto *window = shell->window();
+    auto *animation = static_cast<scene::WindowAnimation *>(window->node());
+    auto *handler = manager.eventHandler();
+    const base::Point start = window->bounds().topLeft() + base::Point(380, 10);
+    ASSERT_TRUE(handler->beginMove(window, base::PointF(start)));
+    handler->onPointerMotion(base::PointF(0, 200));
+    ASSERT_LT(window->bounds().x(), 0);
+    ASSERT_TRUE(handler->onPointerButtonReleased());
+    ASSERT_EQ(WindowStateType::PrimarySnapped, window->stateType());
+    ASSERT_EQ(base::Rect(64, 28, 468, 772), window->bounds());
+    ASSERT_TRUE(test::runUntil([animation] {
+        return !animation->isWaitingForBoundsContent();
+    }));
+    EXPECT_EQ(base::Point(), window->surfaceOrigin());
+
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), {468, 772});
+    shell->rootSurface()->commit();
+    EXPECT_EQ(base::Point(), window->surfaceOrigin());
+}
+
 TEST_F(ShellSurfaceTest, DragReleaseBeforeCsdRedrawKeepsWaitingUntilRestoredBuffer)
 {
     Recorder *recorder = nullptr;

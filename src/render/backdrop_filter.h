@@ -100,7 +100,8 @@ private:
         ShapeRaster raster;
         uint64_t used = 0;
         std::unique_ptr<Texture> texture;
-        Users users;
+        uint64_t id = 0;
+        bool anonymous = false;
     };
 
     struct Kept {
@@ -114,6 +115,7 @@ private:
         base::Rect changed;
         // A surface drawn twice in one pass keeps only its first blur.
         bool drawn = false;
+        uint64_t maskId = 0;
         uint64_t used = 0;
         std::unique_ptr<Texture> result;
         Frost frost;
@@ -131,7 +133,7 @@ private:
     // False when it cannot, and nothing is drawn.
     bool blitReduced(const BackdropSource &source, const base::Rect &coverage,
                      const base::Size &reduced, unsigned int destination);
-    Texture *mask(Renderer &renderer, const User &user, const ui::Path &shape, const ShapeRaster &raster);
+    Mask *mask(Renderer &renderer, const ui::Path &shape, const ShapeRaster &raster);
     // Whether a set still matches the size one of its users keeps a blur at.
     bool fitsKept(const Scratch &scratch) const;
     bool hasKept(const User &user) const;
@@ -149,6 +151,7 @@ private:
     GlProgram m_blurMaskProgram;
     GlProgram m_glassProgram;
     uint64_t m_frame = 0;
+    uint64_t m_nextMaskId = 1;
     std::list<Scratch> m_scratch;
     std::list<Mask> m_masks;
     std::list<Kept> m_kept;

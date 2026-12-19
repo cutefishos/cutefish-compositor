@@ -26,6 +26,7 @@
 #include "core/logging.h"
 #include "core/main_loop.h"
 #include "input/input_manager.h"
+#include "input/keyboard_modifier_layout.h"
 #include "input/pointer_acceleration.h"
 #include "input/seat.h"
 #include "input/touchpad_click.h"
@@ -74,27 +75,12 @@ bool kernelSwapsAppleModifiers()
     return contents && base::strings::trimmed(*contents) != "0";
 }
 
-// The vendor ids also catch the Magic Keyboard, whose name does not say Apple.
 input::KeyboardModifierLayout modifierLayout(libinput_device *device)
 {
-    constexpr unsigned kAppleUsbVendor = 0x05ac;
-    constexpr unsigned kAppleBluetoothVendor = 0x004c;
-    const unsigned vendor = libinput_device_get_id_vendor(device);
-    bool apple = vendor == kAppleUsbVendor || vendor == kAppleBluetoothVendor;
-    if (!apple) {
-        using base::strings::CaseSensitivity;
-        using base::strings::SplitBehavior;
-        std::vector<std::string> tokens;
-        for (const auto &word : base::strings::split(libinput_device_get_name(device), ' ',
-                                                     SplitBehavior::SkipEmptyParts)) {
-            for (auto &token : base::strings::split(word, '.', SplitBehavior::SkipEmptyParts))
-                tokens.push_back(std::move(token));
-        }
-        apple = base::strings::contains(tokens, "apple", CaseSensitivity::Insensitive)
-                && base::strings::contains(tokens, "keyboard", CaseSensitivity::Insensitive);
-    }
-    return apple && !kernelSwapsAppleModifiers() ? input::KeyboardModifierLayout::Apple
-                                                 : input::KeyboardModifierLayout::Pc;
+    const input::KeyboardIdentity keyboard {libinput_device_get_id_vendor(device),
+                                            libinput_device_get_name(device)};
+    return input::keyboardModifierLayout(keyboard, kernelSwapsAppleModifiers(),
+                                         input::kVirtualKeyboardsComeFromAppleHost);
 }
 
 } // namespace

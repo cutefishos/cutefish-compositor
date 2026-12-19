@@ -170,10 +170,11 @@ computer_control::Environment computerControlEnvironment(ComputerControlHosts ho
     // Offered as wl-copy offers it, so Xwayland clients get it too.
     environment.setClipboard = [seat](const std::string &text) {
         auto source = std::make_shared<clipboard::StoredSource>();
+        const auto bytes = std::make_shared<const std::string>(text);
         for (const char *mime : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING",
                                  "STRING", "TEXT"}) {
             source->offer(mime);
-            source->payloads[mime] = text;
+            source->payloads[mime] = bytes;
         }
         seat->selection()->setSource(std::move(source));
     };

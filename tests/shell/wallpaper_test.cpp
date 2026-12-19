@@ -306,6 +306,34 @@ TEST(WallpaperCacheTest, ARequestDuringTheDelayStartsItAgain)
     EXPECT_TRUE(test::runUntil([&] { return !expiring.cache.cached(expiring.path, expiring.size); }));
 }
 
+TEST(WallpaperCacheTest, ThreeShownSizesShareTheirUploadedPicturesAndOnlyOldSizesAreEvicted)
+{
+    test::TemporaryDirectory directory;
+    shell::WallpaperCache cache(directory.filePath("cache"));
+    const std::string path = writePicture(directory, "grey.png", 64, 48, 0xff808080u);
+    cache.setShown({{path, {32, 24}}, {path, {40, 30}}, {path, {48, 36}}});
+    testsupport::FakeRenderer renderer;
+    std::vector<std::shared_ptr<scene::WallpaperPicture>> pictures;
+    for (int width : {32, 40, 48}) {
+        const size_t previous = pictures.size();
+        const auto request = cache.loadPicture(path, {width, width * 3 / 4}, 2,
+                                               [&](const auto &picture) { pictures.push_back(picture); });
+        ASSERT_TRUE(test::runUntil([&] { return pictures.size() > previous; }));
+        ASSERT_TRUE(pictures.back());
+        ASSERT_TRUE(pictures.back()->texture(renderer));
+    }
+    ASSERT_FALSE(loadNow(cache, path, {16, 12}).isNull());
+    ASSERT_FALSE(loadNow(cache, path, {24, 18}).isNull());
+    EXPECT_FALSE(cache.cached(path, {16, 12}));
+    EXPECT_EQ(cache.cached(path, {32, 24}), pictures[0]);
+    EXPECT_EQ(cache.cached(path, {40, 30}), pictures[1]);
+    EXPECT_EQ(cache.cached(path, {48, 36}), pictures[2]);
+    cache.setShown({{path, {48, 36}}});
+    EXPECT_FALSE(cache.cached(path, {32, 24}));
+    EXPECT_FALSE(cache.cached(path, {40, 30}));
+    EXPECT_EQ(cache.cached(path, {48, 36}), pictures[2]);
+}
+
 TEST(WallpaperCacheTest, AnUploadedPictureHoldsNoDecodeAndPixelsAreDecodedAgain)
 {
     test::TemporaryDirectory directory;
