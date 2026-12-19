@@ -66,15 +66,16 @@ void BackdropFilter::frameEnded()
 
 void BackdropFilter::releaseUnshown()
 {
-    const auto unshown = [this](const auto &entry) {
-        return isUnshown(entry.users);
-    };
     // A shown surface also leaves the sets of sizes it no longer has, such as
     // each frame of a resize.
     m_scratch.remove_if([&](const Scratch &entry) {
-        return unshown(entry) || !fitsKept(entry);
+        return isUnshown(entry.users) || !fitsKept(entry);
     });
-    m_masks.remove_if(unshown);
+    m_masks.remove_if([this](const Mask &mask) {
+        return !mask.anonymous && std::none_of(m_kept.begin(), m_kept.end(), [&](const Kept &entry) {
+            return entry.maskId == mask.id;
+        });
+    });
     m_mayHoldUnshown = false;
 }
 
@@ -203,8 +204,7 @@ BackdropFilter::Scratch &BackdropFilter::scratch(const User &user, const base::S
     return m_scratch.front();
 }
 
-Texture *BackdropFilter::mask(Renderer &renderer, const User &user, const ui::Path &shape,
-                              const ShapeRaster &raster)
+BackdropFilter::Mask *BackdropFilter::mask(Renderer &renderer, const ui::Path &shape, const ShapeRaster &raster)
 {
     auto found = std::find_if(m_masks.begin(), m_masks.end(), [&](const Mask &entry) {
         return entry.raster == raster && entry.shape == shape;
@@ -218,13 +218,12 @@ Texture *BackdropFilter::mask(Renderer &renderer, const User &user, const ui::Pa
             return nullptr;
         if (m_masks.size() == kCachedSizes)
             m_masks.pop_back();
-        m_masks.push_front({shape, raster, 0, std::move(texture)});
+        m_masks.push_front({shape, raster, 0, std::move(texture), m_nextMaskId++});
     } else {
         m_masks.splice(m_masks.begin(), m_masks, found);
     }
     m_masks.front().used = m_frame;
-    addUser(m_masks.front().users, user);
-    return m_masks.front().texture.get();
+    return &m_masks.front();
 }
 
 void BackdropFilter::applyGlassMaterial(const GlProgram &program, const GlassParams &glass,
@@ -714,6 +713,20 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     }
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    Mask *shapeMask = nullptr;
+    if (items.empty() && shaped) {
+        const base::PointF origin = ui::toBase(shape.boundingRect()).topLeft();
+        shapeMask = mask(renderer, shape.translated(-origin.x(), -origin.y()),
+                         {scale, origin * scale - base::PointF(bounds.topLeft()), bounds.size()});
+        if (shapeMask && (!user.scope || !user.owner))
+            shapeMask->anonymous = true;
+    }
+    if (kept) {
+        const uint64_t maskId = shapeMask ? shapeMask->id : 0;
+        if (kept->maskId && kept->maskId != maskId)
+            m_mayHoldUnshown = true;
+        kept->maskId = maskId;
+    }
     if (!items.empty()) {
         const base::Rect targetRect(target.offset.toPoint(), target.oriented());
         const float auraSpread = float(glass.auraSpread * scale);
@@ -866,12 +879,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         }
         glUniform1f(program.uniform("uHasShape"), shaped ? 1 : 0);
         if (shaped) {
-            const base::PointF origin = ui::toBase(shape.boundingRect()).topLeft();
-            Texture *shapeMask =
-                    mask(renderer, user, shape.translated(-origin.x(), -origin.y()),
-                         {scale, origin * scale - base::PointF(bounds.topLeft()), bounds.size()});
             glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, shapeMask ? static_cast<GlTexture *>(shapeMask)->name() : 0);
+            glBindTexture(GL_TEXTURE_2D, shapeMask ? static_cast<GlTexture *>(shapeMask->texture.get())->name() : 0);
             glUniform1i(program.uniform("uShape"), 1);
             glActiveTexture(GL_TEXTURE0);
         }
