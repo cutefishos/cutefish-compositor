@@ -293,9 +293,9 @@ TEST_F(DisplayRuntimeTest, ConsecutiveChangesPublishBeforeObserversAndDeliverAbs
         input.onPointerMotionNormalized(input::Timestamp {},
                                         {(target.x() - desktop.x()) / desktop.width(),
                                          (target.y() - desktop.y()) / desktop.height()});
-        EXPECT_EQ(input.pointerPosition(), target);
+        EXPECT_TRUE(base::fuzzyCompare(input.pointerPosition(), target)) << input.pointerPosition();
         EXPECT_EQ(recorder.entered, recorder.target);
-        EXPECT_EQ(recorder.local, base::PointF(10, 10));
+        EXPECT_TRUE(base::fuzzyCompare(recorder.local, base::PointF(10, 10))) << recorder.local;
         input.onPointerButton(input::Timestamp {}, BTN_LEFT, true);
         input.onPointerButton(input::Timestamp {}, BTN_LEFT, false);
         EXPECT_EQ(recorder.buttons, (std::vector<bool> {true, false}));

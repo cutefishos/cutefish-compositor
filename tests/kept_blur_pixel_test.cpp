@@ -15,6 +15,23 @@
 
 using namespace cutefish;
 
+// llvmpipe's vector width differs by architecture, so the same blur drawn into
+// the window and into a capture can round one channel a step apart.
+static bool sameWithinRounding(const ui::Bitmap &a, const ui::Bitmap &b)
+{
+    if (a.size() != b.size() || a.format() != b.format())
+        return false;
+    for (int y = 0; y < a.height(); ++y) {
+        const uint8_t *lineA = a.bits() + size_t(y) * a.stride();
+        const uint8_t *lineB = b.bits() + size_t(y) * b.stride();
+        for (int x = 0; x < a.width() * 4; ++x) {
+            if (std::abs(int(lineA[x]) - int(lineB[x])) > 1)
+                return false;
+        }
+    }
+    return true;
+}
+
 TEST(DamagePixels, AKeptBlurMatchesTheCompleteFrame)
 {
     auto renderer = render::EglRendererTestAccess::create();
@@ -557,7 +574,7 @@ TEST(DamagePixels, ABlurOverChildrenBelowRedoneInPartMatchesTheCompleteFrame)
             const auto complete = renderer->captureFrame([&] {
                 scene.render(*renderer);
             });
-            EXPECT_EQ(partial, complete) << "scale=" << scale << " frame=" << frame;
+            EXPECT_TRUE(sameWithinRounding(partial, complete)) << "scale=" << scale << " frame=" << frame;
         }
         renderer->cancelFrame();
     }

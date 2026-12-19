@@ -303,6 +303,17 @@ void AuthController::userActive()
     startFingerprint();
 }
 
+void AuthController::setSleeping(bool sleeping)
+{
+    if (m_sleeping == sleeping)
+        return;
+    m_sleeping = sleeping;
+    if (sleeping)
+        m_backend->stopFingerprint();
+    else
+        startFingerprint();
+}
+
 bool AuthController::fingerprintOffered() const
 {
     // Only the lock screen offers the reader: a login that skips the password
@@ -314,7 +325,7 @@ bool AuthController::fingerprintOffered() const
 
 void AuthController::startFingerprint()
 {
-    if (!m_started || !fingerprintOffered() || fingerprintLockedOut() || m_accepted
+    if (!m_started || m_sleeping || !fingerprintOffered() || fingerprintLockedOut() || m_accepted
         || m_state == Succeeded || m_state == Authenticating)
         return;
     m_backend->startFingerprint(m_userName);

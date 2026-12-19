@@ -77,8 +77,9 @@ PamBackend::PamBackend()
                 bool sleeping = false;
                 if (!message.read(sleeping))
                     return;
-                stopFingerprint();
-                if (!sleeping)
+                if (sleeping)
+                    stopFingerprint();
+                else
                     systemWoke();
             });
 }
