@@ -720,7 +720,7 @@ void Surface::applyCachedState()
     if (m_state.basicState.blurRegion)
         applyBackgroundBlurRegion();
     if (m_node) {
-        m_node->setGeometry(base::Rect(m_position, nodeSize()));
+        m_node->setGeometry(base::Rect(m_position, contentSize()));
         // The opaque region can change without the buffer, so it is applied
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());
@@ -1146,20 +1146,11 @@ void Surface::setHidden(bool hidden)
         m_compositor->scheduleRepaint();
 }
 
-void Surface::setForcedSize(std::optional<base::Size> size)
-{
-    if (m_forcedSize == size)
-        return;
-    m_forcedSize = size;
-    if (m_node)
-        m_node->setGeometry(base::Rect(m_position, nodeSize()));
-}
-
 void Surface::setPosition(const base::Point &position)
 {
     m_position = position;
     if (m_node) {
-        m_node->setGeometry(base::Rect(m_position, nodeSize()));
+        m_node->setGeometry(base::Rect(m_position, contentSize()));
         // The opaque region can change without the buffer, so it is applied
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());

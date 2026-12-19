@@ -336,32 +336,6 @@ TEST_F(ShellSurfaceTest, AClientRoundingItsSizeDownKeepsItsSharedBottomEdgeFlush
     EXPECT_EQ(base::Rect(0, 300, 400, 300), other->window()->bounds());
 }
 
-TEST_F(ShellSurfaceTest, AResizingWindowStretchesItsSurfaceToTheWindowSize)
-{
-    Recorder *recorder = nullptr;
-    ShellSurface *shell = makeMappedToplevel({400, 300}, &recorder);
-    Window *window = shell->window();
-    compositor::Surface *surface = shell->rootSurface();
-    ASSERT_EQ(base::Size(400, 300), surface->node()->geometry().size());
-
-    // While the window is being resized interactively its surface follows
-    // the window size even before the client commits a frame at it, so
-    // its edges stay flush with shared-edge neighbours.
-    const base::Rect bounds = window->bounds();
-    ASSERT_TRUE(manager.eventHandler()->beginResize(
-            window, ResizeEdge::Right, base::PointF(bounds.right() - 1, bounds.center().y())));
-    window->setBounds(base::Rect(bounds.topLeft(), base::Size(500, 320)));
-    EXPECT_EQ(base::Size(500, 320), surface->node()->geometry().size());
-
-    attach(surface, {500, 320});
-    surface->commit();
-    EXPECT_EQ(base::Size(500, 320), surface->node()->geometry().size());
-
-    manager.eventHandler()->onPointerButtonReleased();
-    EXPECT_EQ(base::Size(500, 320), surface->node()->geometry().size());
-    EXPECT_EQ(std::nullopt, surface->forcedSize());
-}
-
 TEST_F(ShellSurfaceTest, AWindowKeepingItsSizeOnRestoreIsTakenToHaveChosenIt)
 {
     Recorder *recorder = nullptr;

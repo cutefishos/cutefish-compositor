@@ -399,12 +399,6 @@ struct Xwm::X11Window : compositor::SurfaceObserver, wm::WindowObserver {
     {
         xwm->synchronize(*this);
         xwm->holdContent(*this);
-        xwm->updateForcedSize(*this);
-    }
-
-    void onWindowResizingChanged(wm::Window *, bool) override
-    {
-        xwm->updateForcedSize(*this);
     }
 
     // Comes after the state's cross-fade has started.
@@ -1589,17 +1583,6 @@ void Xwm::properties(X11Window &w, std::vector<xcb_atom_t> atoms)
     });
 }
 
-void Xwm::updateForcedSize(X11Window &w)
-{
-    if (!w.surface || !w.window)
-        return;
-    const base::Size content = w.window->contentBounds().size();
-    const base::Size current = w.surface->contentSize();
-    const bool stretch = w.window->isResizing() && !content.isEmpty() && !current.isEmpty()
-            && current != content;
-    w.surface->setForcedSize(stretch ? std::optional<base::Size>(content) : std::nullopt);
-}
-
 void Xwm::present(X11Window &w)
 {
     if (w.surface) {
@@ -1628,14 +1611,13 @@ void Xwm::present(X11Window &w)
         return;
     }
     if (w.window) {
-        updateForcedSize(w);
         const auto edge = m_manager->eventHandler()->draggedWindow() == w.window
                 ? m_manager->eventHandler()->draggedEdge()
                 : wm::ResizeEdge::None;
         const wm::Insets exterior = this->exterior(w);
         w.window->setClientExteriorInsets(exterior);
         const auto delta =
-                w.window->contentBounds().size() - exterior.inset(w.surface->nodeSize());
+                w.window->contentBounds().size() - exterior.inset(w.surface->contentSize());
         w.window->setSurfaceOrigin(base::Point(wm::isLeftEdge(edge) ? delta.width() : 0,
                                                wm::isTopEdge(edge) ? delta.height() : 0)
                                    - exterior.topLeft());

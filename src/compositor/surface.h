@@ -364,9 +364,6 @@ public:
 
     // -1x-1 without a buffer.
     base::Size contentSize() const;
-    // The size the node is drawn at: the forced size while one is set, else
-    // the content size.
-    base::Size nodeSize() const { return m_forcedSize.value_or(contentSize()); }
     // For the cached state, which a synchronized subsurface shows once its
     // parent commits.
     base::Size cachedContentSize() const;
@@ -397,12 +394,6 @@ public:
     void setHidden(bool hidden);
 
     void setPosition(const base::Point &position);
-
-    // Stretches the surface node to this size instead of its content size
-    // while an interactive resize outruns the client's next frame, so the
-    // window's edges stay flush with its neighbours.
-    void setForcedSize(std::optional<base::Size> size);
-    std::optional<base::Size> forcedSize() const { return m_forcedSize; }
 
     // A null `newParent` detaches the node from the scene.
     void reparentNode(scene::Node *newParent);
@@ -519,7 +510,6 @@ private:
     scene::SurfaceNode *m_node = nullptr;
     std::optional<base::Region> m_externalInputRegion;
     base::Point m_position;
-    std::optional<base::Size> m_forcedSize;
     bool m_hidden = false;
 
     std::shared_ptr<render::PresentationContent> m_pendingPresentation;
