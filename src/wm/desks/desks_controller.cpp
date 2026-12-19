@@ -110,7 +110,8 @@ bool DesksController::areDesksBeingModified() const
 
 bool DesksController::canCreateDesks() const
 {
-    return int(m_desks.size()) < kMaxDesks;
+    // Desks are a plain vector: as many as the user cares to make.
+    return true;
 }
 
 bool DesksController::canRemoveDesks() const

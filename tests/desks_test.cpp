@@ -196,18 +196,19 @@ protected:
 
 } // namespace
 
-TEST_F(DesksTest, ThereIsAlwaysOneActiveDeskAndAtMostEight)
+TEST_F(DesksTest, ThereIsAlwaysOneActiveDeskAndAsManyMoreAsAnyoneMakes)
 {
     ASSERT_EQ(1u, desks->desks().size());
     EXPECT_TRUE(desk(0)->isActive());
     EXPECT_FALSE(desks->canRemoveDesks());
-    addDesks(DesksController::kMaxDesks - 1);
-    EXPECT_FALSE(desks->canCreateDesks());
-    EXPECT_EQ(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    addDesks(20);
+    EXPECT_EQ(21u, desks->desks().size());
+    EXPECT_TRUE(desks->canCreateDesks());
     EXPECT_TRUE(desk(0)->isActive());
     EXPECT_FALSE(desk(1)->isActive());
     EXPECT_NE(desk(0)->id(), desk(1)->id());
     EXPECT_EQ(desk(3), desks->deskById(desk(3)->id()));
+    EXPECT_EQ(desk(20), desks->deskById(desk(20)->id()));
 }
 
 TEST_F(DesksTest, ADeskReorderedTakesItsWindowsAndActivationAlong)
@@ -594,13 +595,51 @@ TEST_F(DeskAnimationTest, PressingAgainTakesTheAnimationOneDeskFurther)
     addDesks(2);
     desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut);
     paint();
+    // A repeat this early is ignored: the strip is still mostly on the
+    // starting desk, so bending on would whip past the ending one.
+    EXPECT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    EXPECT_EQ(1, desks->animation()->endingDeskIndex());
+    now += 150;
+    paint();
+    // Past halfway, the next press bends the slide one desk further.
     EXPECT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
     EXPECT_EQ(2, desks->animation()->endingDeskIndex());
     EXPECT_EQ(desk(2), desks->activeDesk());
+    flush();
+    // Past the last desk the press is ignored instead of landing the
+    // slide on the spot.
+    EXPECT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isAnimating());
     finish();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(2, desks->activeDeskIndex());
     EXPECT_EQ(0, screenshots);
+}
+
+TEST_F(DeskAnimationTest, ASwitchLandsWithKeyboardFocusOnTheEndingDesksWindow)
+{
+    addDesks(1);
+    Window *first = makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    ASSERT_EQ(first, active());
+    ASSERT_EQ(first->rootSurface(), seat.focusedSurface());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    compositor.frameStarted(double(now));
+    flush();
+    paint();
+    EXPECT_EQ(second, active());
+    EXPECT_EQ(second->rootSurface(), seat.focusedSurface());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(second, active());
+    EXPECT_EQ(second->rootSurface(), seat.focusedSurface());
 }
 
 TEST_F(DeskAnimationTest, AtTheEndTheDeskHitsTheWall)
@@ -1157,7 +1196,7 @@ namespace {
 std::string checkInvariants(WindowManager &manager, DesksController *desks)
 {
     const auto &list = desks->desks();
-    if (list.empty() || list.size() > size_t(DesksController::kMaxDesks))
+    if (list.empty())
         return "desk count " + std::to_string(list.size());
     int active = 0;
     std::set<const Window *> seen;
