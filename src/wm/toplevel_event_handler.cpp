@@ -156,8 +156,13 @@ bool ToplevelEventHandler::beginDrag(Window *window, ResizeEdge edge,
     window->setDraggedInternal(true);
     window->setResizingInternal(edge != ResizeEdge::None);
     m_resizeNeighbors.clear();
-    for (Window *neighbor : edgeNeighbors(window, edge))
+    for (Window *neighbor : edgeNeighbors(window, edge)) {
         m_resizeNeighbors.push_back({neighbor->id(), neighbor->bounds()});
+        // Neighbours resize with the drag: flag them resizing too, so a
+        // client committing a rounded size mid-drag cannot shift its edge
+        // against the divider between the drag's own frames.
+        neighbor->setResizingInternal(true);
+    }
     if (edge == ResizeEdge::None)
         m_snapController->begin(window, pointerPosition);
     CF_DEBUG(cfCompositor) << "drag started:" << toString(edge) << "from"
@@ -622,6 +627,10 @@ void ToplevelEventHandler::completeDrag(DragResult result)
     m_touchId.reset();
     const base::Rect initialRestoreBounds = std::exchange(m_initialRestoreBounds, base::Rect());
     const std::vector<ResizeNeighbor> neighbors = std::exchange(m_resizeNeighbors, {});
+    for (const ResizeNeighbor &neighbor : neighbors) {
+        if (Window *other = m_manager->windowById(neighbor.id))
+            other->setResizingInternal(false);
+    }
     CF_DEBUG(cfInputTransitions) << "drag capture cleared";
     const SnapType snapped = m_snapController->end();
 

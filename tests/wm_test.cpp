@@ -1849,6 +1849,7 @@ TEST_F(WmTest, TwoNormalWindowsFlushResizeTogetherAtTheirSharedVerticalEdge)
     right->setMinimumSize(base::Size(100, 1));
 
     ASSERT_TRUE(manager.eventHandler()->beginResize(left, ResizeEdge::Right, base::PointF(500, 200)));
+    EXPECT_TRUE(right->isResizing());
     manager.eventHandler()->onPointerMotion(base::PointF(650, 200));
     EXPECT_EQ(base::Rect(0, 0, 650, 400), left->bounds());
     EXPECT_EQ(base::Rect(650, 0, 250, 400), right->bounds());
@@ -1860,6 +1861,7 @@ TEST_F(WmTest, TwoNormalWindowsFlushResizeTogetherAtTheirSharedVerticalEdge)
     EXPECT_EQ(WindowStateType::Normal, right->stateType());
     EXPECT_EQ(base::Rect(0, 0, 800, 400), left->bounds());
     EXPECT_EQ(base::Rect(800, 0, 100, 400), right->bounds());
+    EXPECT_FALSE(right->isResizing());
 }
 
 TEST_F(WmTest, SeveralWindowsOnOneSharedEdgeResizeTogether)
