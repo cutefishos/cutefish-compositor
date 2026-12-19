@@ -228,12 +228,16 @@ void ClearButton::updateLabel()
 void ClearButton::pointerEnter()
 {
     m_hovered = true;
+    if (m_kind == Kind::Clear)
+        setArmed(true);
     requestPaint();
 }
 
 void ClearButton::pointerLeave()
 {
     m_hovered = false;
+    if (m_kind == Kind::Clear)
+        setArmed(false);
     requestPaint();
 }
 

@@ -607,8 +607,13 @@ TEST_F(NotificationViewTest, TheCentreDismissesAfterTheCardsFade)
     EXPECT_FALSE(stackClose->isArmed());
 
     const base::PointF clear = centreOf(centre().clearButton(), origin);
-    click(clear.x(), clear.y());
+    move(clear.x(), clear.y());
+    frames(300);
     EXPECT_TRUE(centre().clearButton()->isArmed());
+    move(origin.x() + 190, origin.y() + 20);
+    frames(300);
+    EXPECT_FALSE(centre().clearButton()->isArmed());
+    move(clear.x(), clear.y());
     frames(300);
     const base::PointF armed = centreOf(centre().clearButton(), origin);
     click(armed.x(), armed.y());
