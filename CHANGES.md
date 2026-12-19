@@ -1,5 +1,10 @@
 # Changelog
 
+## fork-2026.12.19e — 2026-12-19
+
+- No changes since the previous release.
+
+
 ## fork-2026.12.19d — 2026-12-19
 
 - fix(render): never bake transient opacity into captured window textures (92b5571)
