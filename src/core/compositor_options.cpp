@@ -4,7 +4,11 @@
 
 #include "core/compositor_options.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <limits.h>
+#include <unistd.h>
 #include <fcntl.h>
 
 #include "base/command_line.h"
@@ -156,6 +160,20 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
 std::vector<std::string> captureExecutables(const CompositorOptions &options)
 {
     std::vector<std::string> executables {CUTEFISH_PORTAL_BACKEND};
+    // The compiled-in path follows the install prefix this build was
+    // configured with; the portal backend that ships alongside this binary
+    // sits in libexec next to its bin directory whatever that prefix was,
+    // so allow that location too.
+    char exe[PATH_MAX];
+    const ssize_t length = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (length > 0) {
+        exe[length] = '\0';
+        const std::string portal = (std::filesystem::path(exe).parent_path().parent_path()
+                                    / "libexec" / "xdg-desktop-portal-cutefish")
+                                       .string();
+        if (std::find(executables.begin(), executables.end(), portal) == executables.end())
+            executables.push_back(portal);
+    }
     executables.insert(executables.end(), options.captureClients.begin(), options.captureClients.end());
     return executables;
 }
