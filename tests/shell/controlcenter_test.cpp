@@ -229,7 +229,16 @@ protected:
         seat.shutdown();
     }
 
-    void frame() { compositor.updateTextures(renderer); }
+    // The panels animate on the frame times this clock gives them, so a busy
+    // machine runs them no faster through frames() than an idle one.
+    double frameTime = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+
+    void frame()
+    {
+        renderer.frameTime = frameTime;
+        compositor.updateTextures(renderer);
+    }
 
     void restyle(const ShellStyle &style)
     {
@@ -243,6 +252,7 @@ protected:
     {
         for (std::chrono::milliseconds run {0}; run < duration; run += std::chrono::milliseconds(16)) {
             test::runFor(std::chrono::milliseconds(16));
+            frameTime += 16;
             frame();
         }
     }
@@ -592,16 +602,14 @@ TEST_F(ControlCenterTest, TheWifiPanelListsNetworksAndJoinsThem)
     clickView(Panel::Network, panel->wirelessSwitch());
     test::runFor(std::chrono::milliseconds(5));
     EXPECT_FALSE(services->wireless);
-    test::runFor(std::chrono::milliseconds(100));
-    frame();
+    frames(std::chrono::milliseconds(100));
     EXPECT_LT(panel->shownBottom(), open);
     EXPECT_GT(panel->shownBottom(), panel->contentHeight());
     window = center->popupWindow(Panel::Network);
     const int shrinking = int(std::lround(panel->shownBottom()));
     EXPECT_EQ(shrinking, window->geometry().height());
     EXPECT_EQ(base::Rect(0, 0, 320, shrinking), window->surface()->backgroundBlurRect());
-    test::runFor(std::chrono::milliseconds(400));
-    frame();
+    frames(std::chrono::milliseconds(400));
     EXPECT_DOUBLE_EQ(panel->contentHeight(), panel->shownBottom());
     EXPECT_EQ(int(panel->contentHeight()), window->geometry().height());
 

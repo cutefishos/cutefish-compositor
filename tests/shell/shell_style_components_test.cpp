@@ -168,7 +168,16 @@ protected:
         shell::setShellStyle({});
     }
 
-    void frame() { compositor.updateTextures(renderer); }
+    // The components animate on the frame times this clock gives them, so a
+    // busy machine runs them no faster through frames() than an idle one.
+    double frameTime = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+
+    void frame()
+    {
+        renderer.frameTime = frameTime;
+        compositor.updateTextures(renderer);
+    }
 
     void move(int ms, double x, double y)
     {
@@ -199,6 +208,7 @@ protected:
     {
         for (std::chrono::milliseconds run {0}; run < duration; run += std::chrono::milliseconds(16)) {
             test::runFor(std::chrono::milliseconds(16));
+            frameTime += 16;
             frame();
         }
     }
@@ -334,7 +344,7 @@ TEST_F(ShellStyleComponentsTest, TheDockTooltipTakesTheLooksRadiusAndMaterial)
     shell::DockIcon *icon = dock->applicationIcon("terminal");
     ASSERT_NE(nullptr, icon);
     ASSERT_TRUE(test::runUntil([&] {
-        frame();
+        frames(std::chrono::milliseconds(16));
         return !dock->applicationPresentation()->isRunning();
     }));
     ShellStyle style;
@@ -417,7 +427,7 @@ TEST_F(ShellStyleComponentsTest, WithAPresenceTheOsdsGlassComesAndGoesAndItsWind
     EXPECT_EQ(whole, surface->glass());
 
     // Going, the blur leaves at once and the window stays for the rest.
-    test::runFor(shell::Osd::kHideDelay - std::chrono::milliseconds(100));
+    ASSERT_TRUE(test::runUntil([&] { return osd->isClosing(); }));
     frames(std::chrono::milliseconds(160));
     ASSERT_TRUE(osd->isShown());
     EXPECT_EQ(0, surface->glass().blurSigma);
@@ -502,7 +512,7 @@ TEST_F(ShellStyleComponentsTest, ALookChangeMidwayLeavesTheOsdWholeAndStillTakes
     osd->volumeUp();
     restyle(style);
     EXPECT_EQ(1, content->opacity());
-    test::runFor(shell::Osd::kHideDelay - std::chrono::milliseconds(100));
+    ASSERT_TRUE(test::runUntil([&] { return osd->isClosing(); }));
     frames(std::chrono::milliseconds(160));
     ASSERT_TRUE(osd->isShown());
     EXPECT_LT(content->opacity(), 1);
@@ -899,7 +909,8 @@ TEST_F(ShellStyleComponentsTest, AHungOsdTakesNoInputWhileItsPresenceTakesItOut)
     const ui::PointF origin = osd->slider()->mapToWindow({0, 0});
 
     // Going, a press on its slider sets nothing and holds nothing.
-    frames(shell::Osd::kHideDelay - std::chrono::milliseconds(400) + std::chrono::milliseconds(48));
+    ASSERT_TRUE(test::runUntil([&] { return osd->isClosing(); }));
+    frames(std::chrono::milliseconds(48));
     ASSERT_TRUE(osd->isShown());
     ASSERT_LT(content->opacity(), 1);
     ASSERT_TRUE(surface->inputRegion());
