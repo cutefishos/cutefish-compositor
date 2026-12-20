@@ -550,6 +550,53 @@ TEST_F(WmTest, ShellWindowsAreNeverPinged)
     EXPECT_EQ(0, pings);
 }
 
+TEST_F(WmTest, TheKeyboardOnlyFitsTheEditedWindowAndPreservesManualMoves)
+{
+    const base::Rect original(100, 300, 360, 420);
+    const base::Rect keyboard(0, 480, 1000, 320);
+    auto *editor = makeWindow(original);
+    auto *other = makeWindow(original);
+    editor->state()->setOnScreenKeyboard(keyboard);
+    EXPECT_EQ(480, editor->bounds().bottom());
+    EXPECT_EQ(original, other->bounds());
+    EXPECT_EQ(kOutput, manager.workAreaFor(other));
+    editor->state()->setOnScreenKeyboard(std::nullopt);
+    EXPECT_EQ(original, editor->bounds());
+    editor->state()->setOnScreenKeyboard(keyboard);
+    const base::Rect moved(50, 50, 300, 250);
+    editor->requestBounds(moved);
+    editor->state()->setOnScreenKeyboard(std::nullopt);
+    EXPECT_EQ(moved, editor->bounds());
+}
+
+TEST_F(WmTest, MaximizingAboveAKeyboardPreservesTheOriginalRestoreBounds)
+{
+    const base::Rect original(100, 300, 360, 420);
+    auto *editor = makeWindow(original);
+    editor->state()->setOnScreenKeyboard(base::Rect(0, 480, 1000, 320));
+    editor->maximize();
+    EXPECT_EQ(base::Rect(0, 0, 1000, 480), editor->bounds());
+    editor->setFullscreen(true);
+    EXPECT_EQ(base::Rect(0, 0, 1000, 480), editor->bounds());
+    editor->state()->setOnScreenKeyboard(std::nullopt);
+    EXPECT_EQ(kOutput, editor->bounds());
+    editor->restore();
+    editor->restore();
+    EXPECT_EQ(original, editor->bounds());
+}
+
+TEST_F(WmTest, RestoringWhileEditingKeepsTheWindowAboveTheKeyboard)
+{
+    const base::Rect original(100, 300, 360, 420);
+    auto *editor = makeWindow(original);
+    editor->maximize();
+    editor->state()->setOnScreenKeyboard(base::Rect(0, 480, 1000, 320));
+    editor->restore();
+    EXPECT_LE(editor->bounds().bottom(), 480);
+    editor->state()->setOnScreenKeyboard(std::nullopt);
+    EXPECT_EQ(original, editor->bounds());
+}
+
 TEST_F(WmTest, NormalToMaximizedUsesTheWorkArea)
 {
     Window *window = makeWindow(base::Rect(100, 100, 300, 200));

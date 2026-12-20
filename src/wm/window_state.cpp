@@ -5,6 +5,7 @@
 #include "wm/window_state.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "scene/window_animation.h"
 #include "wm/activation.h"
@@ -87,6 +88,8 @@ WindowState::~WindowState() = default;
 void WindowState::saveCurrentBoundsForRestore()
 {
     m_restoreBounds = m_window->bounds();
+    if (m_keyboardAdjustment && m_keyboardAdjustment->fitted == *m_restoreBounds)
+        m_restoreBounds = m_keyboardAdjustment->original;
 }
 
 bool WindowState::canSnap() const
@@ -320,6 +323,8 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
         }
         adjustBoundsToEnsureMinimumVisibility(manager->visibleAreaFor(m_window, bounds), &bounds,
                                               normalWorkArea, m_window->isResizable());
+        if (m_keyboard && previous != WindowStateType::Normal)
+            bounds = fitAboveKeyboard(bounds);
         setBoundsDirect(bounds);
         break;
     }
@@ -351,9 +356,59 @@ void WindowState::updateVisibility(WindowStateType previous)
     }
 }
 
+void WindowState::setOnScreenKeyboard(std::optional<base::Rect> keyboard)
+{
+    if (m_keyboard == keyboard)
+        return;
+    m_keyboard = keyboard;
+    if (!isNormal()) {
+        m_keyboardAdjustment.reset();
+        if (!isMinimized())
+            updateBoundsFromState(m_type);
+        return;
+    }
+
+    // A user move or resize made with the keyboard open takes precedence.
+    const auto previous = std::exchange(m_keyboardAdjustment, std::nullopt);
+    if (m_window->isDragged())
+        return;
+    auto bounds = m_window->bounds();
+    if (previous && previous->fitted == bounds)
+        bounds = previous->original;
+    if (keyboard)
+        bounds = fitAboveKeyboard(bounds);
+    if (bounds != m_window->bounds())
+        m_window->requestBounds(bounds);
+}
+
+base::Rect WindowState::fitAboveKeyboard(const base::Rect &bounds)
+{
+    m_keyboardAdjustment.reset();
+    const auto area = m_window->manager()->workAreaFor(m_window);
+    if (area.isEmpty() || !m_keyboard || m_keyboard->top() <= area.top())
+        return bounds;
+    const int room = m_keyboard->top() - area.top();
+    const auto minimum = m_window->minimumOuterSize();
+    auto fitted = bounds;
+    if (m_window->isResizable()) {
+        fitted.setWidth(std::max(minimum.width(), std::min(bounds.width(), area.width())));
+        fitted.setHeight(std::max(minimum.height(), std::min(bounds.height(), room)));
+    }
+    fitted.moveLeft(std::clamp(bounds.left(), area.left(),
+                               std::max(area.left(), area.right() - fitted.width())));
+    fitted.moveTop(std::clamp(bounds.top(), area.top(),
+                              std::max(area.top(), m_keyboard->top() - fitted.height())));
+    if (fitted != bounds)
+        m_keyboardAdjustment = KeyboardAdjustment {bounds, fitted};
+    return fitted;
+}
+
 void WindowState::setBoundsDirect(const base::Rect &bounds)
 {
     base::Rect adjusted = bounds;
+    if (m_keyboard && (isMaximized() || isFullscreen() || isSnapped())
+        && bounds.intersects(*m_keyboard) && m_keyboard->top() > bounds.top())
+        adjusted.setBottom(m_keyboard->top());
     if (isNormal()) {
         const base::Size minimum = m_window->minimumOuterSize();
         adjusted.setWidth(std::max(adjusted.width(), minimum.width()));

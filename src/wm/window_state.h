@@ -57,10 +57,14 @@ public:
 
     void updateMinimizeTarget();
 
+    // Only the window being edited gives up space to the docked keyboard.
+    void setOnScreenKeyboard(std::optional<base::Rect> keyboard);
+
 private:
     void requestMinimizedSnapshot(scene::WindowAnimation* animation);
     void enterState(WindowStateType next);
     void updateBoundsFromState(WindowStateType previous);
+    base::Rect fitAboveKeyboard(const base::Rect& bounds);
     void updateVisibility(WindowStateType previous);
     void updateRestoreHistory(WindowStateType previous);
     void setBoundsDirect(const base::Rect& bounds);
@@ -68,6 +72,12 @@ private:
     Window* m_window = nullptr;
     WindowStateType m_type = WindowStateType::Normal;
     std::optional<base::Rect> m_restoreBounds;
+    std::optional<base::Rect> m_keyboard;
+    struct KeyboardAdjustment {
+        base::Rect original;
+        base::Rect fitted;
+    };
+    std::optional<KeyboardAdjustment> m_keyboardAdjustment;
 
     // Bottom to top.
     std::vector<WindowStateType> m_restoreHistory;
