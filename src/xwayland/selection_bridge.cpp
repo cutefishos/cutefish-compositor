@@ -362,10 +362,18 @@ void SelectionBridge::readProperty(xcb_window_t window)
                               if (name == "MULTIPLE" || name == "SAVE_TARGETS" || name == "DELETE"
                                   || name == "INSERT_SELECTION" || name == "INSERT_PROPERTY")
                                   return;
-                              if (source->offer(name))
+                              // Keep the first target for a name. Chromium/Electron
+                              // advertises text/plain;charset=utf-8 (and its uppercase
+                              // spelling) but refuses to convert them; the UTF8_STRING
+                              // alias below must not be replaced by those dead targets.
+                              if (source->offer(name) && !source->targets.contains(name))
                                   source->targets[name] = target;
+                              // UTF8_STRING is the X11 target every clipboard owner
+                              // serves for UTF-8 text. Prefer it over duplicate MIME
+                              // names, whichever atom name reply arrives first.
                               if (target == atom("UTF8_STRING") || target == atom("TEXT")) {
-                                  for (auto mime : {"text/plain;charset=utf-8", "text/plain"}) {
+                                  for (auto mime : {"text/plain;charset=utf-8",
+                                                    "text/plain;charset=UTF-8", "text/plain"}) {
                                       if (target == atom("UTF8_STRING")
                                           || !source->supports(mime)) {
                                           source->offer(mime);
