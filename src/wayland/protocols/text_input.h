@@ -11,6 +11,7 @@
 #include <wayland-server-core.h>
 
 #include "base/geometry.h"
+#include "base/signal.h"
 
 namespace cutefish::compositor {
 class Surface;
@@ -88,6 +89,8 @@ public:
     // `client` owns the keyboard-focused surface and the session accepts input.
     virtual bool focusedClient(const wl_client *client) const = 0;
     virtual TextInput *active() const = 0;
+    // Observers recheck focus after the client's commit has finished.
+    base::Signal<> textInputChanged;
     // The preedit the input method currently shows in `textInput`; empty when inactive.
     virtual TextInputEdit currentPreedit(const TextInput *textInput) const = 0;
     // Makes `textInput` active; `restart` starts a fresh input-method context.

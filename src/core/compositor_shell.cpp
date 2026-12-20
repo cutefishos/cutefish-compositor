@@ -80,6 +80,7 @@
 #include "shell/menubar/device_usage.h"
 #include "shell/menubar/menu_bar.h"
 #include "shell/menubar/menu_bar_window.h"
+#include "shell/keyboard_panel.h"
 #include "shell/menubar/vpn_notifier.h"
 #include "shell/wallpaper/wallpaper.h"
 #include "switcher/switcher_view.h"
@@ -829,6 +830,8 @@ void CompositorShell::initShell()
     shell::MenuBar *menuBarService = menuBar.get();
     auto *bar = m_shell->addComponent(
             std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar)));
+    if (m_globals)
+        shell::installKeyboardPanel(m_shell.get(), bar, m_globals->inputMethod());
     bar->setWallpaper(wallpaper);
     bar->setLevelPopup(osd);
     osd->setBarCovered([this](const base::Rect &output) {

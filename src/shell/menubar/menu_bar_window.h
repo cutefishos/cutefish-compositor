@@ -72,6 +72,8 @@ public:
     bool showsLevelControls(Level level) const override;
 
     void setRecording(bool recording);
+    void setKeyboardAvailable(bool available);
+    std::function<void()> onToggleKeyboard;
     std::function<void()> onStopRecording;
     void setAgentControl(bool active);
     std::function<void()> onStopAgentControl;
@@ -124,6 +126,7 @@ private:
     StopItem *m_agentControl = nullptr;
     StatusItemsView *m_statusItems = nullptr;
     SystemTrayView *m_tray = nullptr;
+    StatusIcon *m_keyboard = nullptr;
     StatusIcon *m_volume = nullptr;
     StatusIcon *m_bluetooth = nullptr;
     StatusIcon *m_network = nullptr;

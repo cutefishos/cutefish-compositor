@@ -19,6 +19,7 @@
 #include "input/event_sink.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
+#include "input/seat_observer.h"
 #include "input/session_gate.h"
 #include "input/touch.h"
 #include "input/touch_delegate.h"
@@ -113,6 +114,37 @@ private:
 using Calls = std::vector<std::string>;
 
 } // namespace
+
+TEST_F(TouchTest, AScrollOrAnExtraContactCannotTriggerTheScreenKeyboard)
+{
+    struct Observer : SeatObserver {
+        std::vector<compositor::Surface *> taps;
+        void onSurfaceFocused(compositor::Surface *, compositor::Surface *) override {}
+        void onTouchTap(compositor::Surface *target) override { taps.push_back(target); }
+    } observer;
+    seat.addObserver(&observer);
+    auto surface = compositor.createSurface();
+    map(surface.get(), {0, 0}, {300, 300});
+    seat.onTouchDown(at(1), 0, {12, 12});
+    seat.onTouchMotion(at(2), 0, {14, 14});
+    seat.onTouchUp(at(3), 0);
+    EXPECT_EQ(observer.taps, std::vector<compositor::Surface *> {surface.get()});
+    seat.onTouchDown(at(4), 0, {12, 12});
+    seat.onTouchMotion(at(5), 0, {12, 80});
+    seat.onTouchMotion(at(6), 0, {12, 12});
+    seat.onTouchUp(at(7), 0);
+    seat.onTouchDown(at(8), 0, {12, 12});
+    seat.onTouchDown(at(9), 1, {60, 12});
+    seat.onTouchUp(at(10), 0);
+    seat.onTouchUp(at(11), 1);
+    seat.onTouchDown(at(12), 0, {12, 12});
+    seat.onTouchCancel();
+    seat.onTouchDown(at(13), 0, {12, 12});
+    surface.reset();
+    seat.onTouchUp(at(14), 0);
+    EXPECT_EQ(1u, observer.taps.size());
+    seat.removeObserver(&observer);
+}
 
 TEST_F(TouchTest, OnTouchDown)
 {

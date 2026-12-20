@@ -259,6 +259,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
         restart = restart || m_active != t;
         m_active = t;
         sendState(restart);
+        textInputChanged();
     }
 
     void deactivate(TextInput *t) override
@@ -271,6 +272,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
     {
         if (t != m_active)
             return;
+        textInputChanged();
         if (!batched) {
             sendState(false);
             return;
@@ -324,6 +326,7 @@ struct InputMethodManager::Impl : InputMethodRelay, input::SeatObserver {
             return;
         releaseForwarded(!focusChanged);
         m_active = nullptr;
+        textInputChanged();
         ++generation;
         forwarded.clear();
         if (method) {
