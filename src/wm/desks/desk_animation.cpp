@@ -8,6 +8,7 @@
 
 #include "wm/desks/desk_animation.h"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <utility>
@@ -61,7 +62,52 @@ void DeskAnimationBase::beginLiveStrip(bool inOverview)
                 applyLiveStrip(m_node->stripPosition(frameTime));
         });
     }
+    if (!inOverview)
+        captureLiveShellWindows();
     applyLiveStrip(m_node->currentPosition());
+}
+
+void DeskAnimationBase::captureLiveShellWindows()
+{
+    if (!m_liveShellWindows.empty() || !m_controller->hasScreenshotter())
+        return;
+    WindowManager *manager = m_controller->windowManager();
+    for (Window *window : manager->windows()) {
+        if ((window->role() != WindowRole::Dock && window->role() != WindowRole::Panel)
+            || !window->node() || window->bounds().isEmpty() || !window->isVisible())
+            continue;
+        LiveShellWindow live;
+        live.bounds = window->bounds();
+        live.savedOffset = window->presentationOffset();
+        m_liveShellWindows.emplace(window, std::move(live));
+    }
+    if (m_liveShellWindows.empty())
+        return;
+    // One frozen picture per shell strip: the real window slides out with
+    // the starting desk and the picture slides in for every other desk on
+    // the strip, the way the wallpaper layers already do. Nothing stands
+    // behind the picture yet, so its backdrop blur stays behind too.
+    m_controller->takeScreenshots([this](render::Renderer &renderer) {
+        const bool blurSuppressed = renderer.suppressBackgroundBlur;
+        renderer.suppressBackgroundBlur = true;
+        for (auto &[window, live] : m_liveShellWindows) {
+            if (live.texture)
+                continue;
+            const auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node());
+            if (!animation)
+                continue;
+            const base::Rect target(base::Point(), live.bounds.size());
+            const bool drawn = renderer.renderToTexture(live.texture, target, [&] {
+                renderer.clear({0, 0, 0, 0});
+                animation->renderPresented(renderer, {base::RectF(target), 1, 0, 0});
+            });
+            if (!drawn)
+                live.texture.reset();
+            else
+                live.texture->label = "desk switch shell clone";
+        }
+        renderer.suppressBackgroundBlur = blurSuppressed;
+    });
 }
 
 void DeskAnimationBase::applyLiveStrip(double position)
@@ -90,6 +136,46 @@ void DeskAnimationBase::applyLiveStrip(double position)
             const int offset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
             if (window->presentationOffset() != base::Point(offset, 0))
                 window->setPresentationOffset(base::Point(offset, 0));
+            continue;
+        }
+        if (window->role() == WindowRole::Dock || window->role() == WindowRole::Panel) {
+            // The dock and the menu bar belong to no desk, but they slide
+            // with the strip all the same: the real window goes out with
+            // the starting desk, and its captured picture comes in for
+            // every other desk the strip straddles. Without a picture (or
+            // a parent to hold one) the window simply stays put.
+            const auto found = m_liveShellWindows.find(window);
+            if (found == m_liveShellWindows.end() || !found->second.texture
+                || m_liveOriginDesk < 0 || !window->node() || !window->node()->parent())
+                continue;
+            LiveShellWindow &live = found->second;
+            const int originOffset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
+            if (window->presentationOffset() != base::Point(originOffset, 0))
+                window->setPresentationOffset(base::Point(originOffset, 0));
+            scene::Node *container = window->node()->parent();
+            for (int desk : m_liveDesks) {
+                if (desk == m_liveOriginDesk)
+                    continue;
+                auto [it, inserted] = live.clones.try_emplace(desk, nullptr);
+                if (inserted) {
+                    auto clone = std::make_unique<scene::TextureNode>(live.texture.get(),
+                                                                      "desk switch shell clone");
+                    clone->setEventTargetingBlocked(true);
+                    it->second = static_cast<scene::Node *>(container->addChild(std::move(clone)));
+                    // Just below the real window, so the pair stacks the
+                    // way the window and its picture would on either desk.
+                    std::vector<scene::Node *> order = container->children();
+                    order.erase(std::remove(order.begin(), order.end(), it->second), order.end());
+                    const auto at = std::find(order.begin(), order.end(), window->node());
+                    if (at != order.end())
+                        order.insert(at, it->second);
+                    container->reorderChildren(order);
+                }
+                const int offset = offsetFor(window, m_node->slotOfDesk(desk));
+                const base::Rect geometry = live.bounds.translated(base::Point(offset, 0));
+                if (it->second && it->second->geometry() != geometry)
+                    it->second->setGeometry(geometry);
+            }
             continue;
         }
         Desk *desk = m_controller->deskOf(window);
@@ -149,6 +235,16 @@ void DeskAnimationBase::clearLiveStrip()
             overview->endDeskTransition();
         m_overviewStrip = false;
     }
+    for (auto &[window, live] : m_liveShellWindows) {
+        for (const auto &[desk, clone] : live.clones) {
+            if (clone && clone->parent())
+                clone->parent()->removeChild(clone);
+        }
+        if (m_controller->windowManager()->hasWindow(window)
+            && window->presentationOffset() != live.savedOffset)
+            window->setPresentationOffset(live.savedOffset);
+    }
+    m_liveShellWindows.clear();
     if (m_liveDesks.empty())
         return;
     for (auto &[node, live] : m_liveWallpapers) {

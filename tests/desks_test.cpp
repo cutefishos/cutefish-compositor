@@ -1210,6 +1210,54 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheWallpaperWithItsDesks)
     EXPECT_EQ(1u, wallpapers().size());
 }
 
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDockAndTheMenuBarWithTheStrip)
+{
+    addDesks(1);
+    makeWindow();
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch shell clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // First frame: the real strips still sit at home with the starting
+    // desk, and one slot over their pictures wait to slide in with the
+    // ending desk.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    ASSERT_EQ(2u, clones().size());
+    std::vector<base::Rect> geometries;
+    for (const scene::Node *clone : clones())
+        geometries.push_back(clone->geometry());
+    EXPECT_NE(geometries.end(), std::find(geometries.begin(), geometries.end(),
+                                          base::Rect(1050, 760, 1000, 40)));
+    EXPECT_NE(geometries.end(),
+              std::find(geometries.begin(), geometries.end(), base::Rect(1050, 0, 1000, 32)));
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_TRUE(clones().empty());
+}
+
 namespace {
 
 std::string checkInvariants(WindowManager &manager, DesksController *desks)
