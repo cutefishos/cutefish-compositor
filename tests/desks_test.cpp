@@ -32,6 +32,7 @@
 #include "wm/desks/desk_animation.h"
 #include "wm/desks/desk_preferences.h"
 #include "wm/desks/desks_controller.h"
+#include "wm/dock_layout_manager.h"
 #include "wm/gestures/wm_gesture_handler.h"
 #include "wm/mru_window_tracker.h"
 #include "wm/toplevel_event_handler.h"
@@ -1210,36 +1211,91 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheWallpaperWithItsDesks)
     EXPECT_EQ(1u, wallpapers().size());
 }
 
-TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockAndTheMenuBarAsItArrives)
+TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // Already coming out a little at the strip's first frame, ahead of
+    // the strip itself.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), 40);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_GT(panel->presentationOffset().y(), -32);
+    EXPECT_LT(panel->presentationOffset().y(), 0);
+    const int dockFirstY = dock->presentationOffset().y();
+
+    // On the way over they rise the rest of the way home.
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), dockFirstY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_FALSE(dockLayout.hasStripRise(panel));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
 {
     addDesks(1);
     makeWindow();
     Window *dock = makeWindow();
     dock->setBounds(base::Rect(0, 760, 1000, 40));
     dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
     Window *panel = makeWindow();
     panel->setBounds(base::Rect(0, 0, 1000, 32));
     panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(base::Point(0, 0), dock->presentationOffset());
+    ASSERT_EQ(base::Point(0, 0), panel->presentationOffset());
 
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
-    EXPECT_TRUE(node->isLive());
 
-    // First frame: both strips sit sunk past their own edge, the dock
-    // below the bottom, the menu bar above the top.
     compositor.frameStarted(double(now));
     flush();
-    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
-
-    // On the way over they rise part of the way home.
-    now += 150;
-    compositor.frameStarted(double(now));
-    flush();
-    EXPECT_GT(dock->presentationOffset().y(), 0);
-    EXPECT_LT(dock->presentationOffset().y(), 40);
-    EXPECT_LT(panel->presentationOffset().y(), 0);
-    EXPECT_GT(panel->presentationOffset().y(), -32);
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_FALSE(dockLayout.hasStripRise(panel));
 
     now += 1000;
     compositor.frameStarted(double(now));

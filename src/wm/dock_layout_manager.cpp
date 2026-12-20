@@ -507,6 +507,14 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
+    if (const auto rise = m_stripRise.find(dock); rise != m_stripRise.end()) {
+        // The desk strip is driving: place the dock between sunk past its
+        // edge and home, whatever the slide below currently says.
+        const base::Point sunk = hiddenOffset(reachedBounds(dock, entry.edge),
+                                              m_manager->outputBoundsFor(dock), entry.edge);
+        offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
+        hidden = rise->second <= 0.0;
+    }
     if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
         const base::Point away =
                 hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
@@ -554,6 +562,46 @@ void DockLayoutManager::advance(double frameTimeMs)
         requestFrame();
 }
 
+void DockLayoutManager::setStripRise(Window *dock, double fraction)
+{
+    Dock *entry = dockFor(dock);
+    if (!entry || !m_manager->hasWindow(dock))
+        return;
+    fraction = std::clamp(fraction, 0.0, 1.0);
+    if (fraction >= 1.0) {
+        endStripRise(dock);
+        return;
+    }
+    m_stripRise[dock] = fraction;
+    present(dock, *entry);
+}
+
+void DockLayoutManager::endStripRise(Window *dock)
+{
+    m_stripRise.erase(dock);
+    Dock *entry = dockFor(dock);
+    if (!entry || !m_manager->hasWindow(dock))
+        return;
+    entry->sliding = false;
+    entry->slideStarted = -1;
+    if (entry->autoHide == DockAutoHideState::Shown) {
+        entry->offset = base::Point();
+        entry->slideTo = base::Point();
+        entry->parked = false;
+    } else {
+        entry->offset = hiddenOffset(reachedBounds(dock, entry->edge),
+                                     m_manager->outputBoundsFor(dock), entry->edge);
+        entry->slideTo = entry->offset;
+        entry->parked = true;
+    }
+    present(dock, *entry);
+}
+
+bool DockLayoutManager::hasStripRise(const Window *dock) const
+{
+    return m_stripRise.count(const_cast<Window *>(dock)) != 0;
+}
+
 void DockLayoutManager::requestFrame()
 {
     if (auto *compositor = m_manager->compositor())
@@ -575,6 +623,7 @@ void DockLayoutManager::onWindowRemoved(Window *window)
             pushed->setPresentationOffset(base::Point());
     }
     m_docks.erase(window);
+    m_stripRise.erase(window);
     m_manager->setDockHidden(window, false);
     update();
 }

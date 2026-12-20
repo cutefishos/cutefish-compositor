@@ -54,6 +54,7 @@ class WallpaperNode;
 namespace cutefish::wm {
 
 class DesksController;
+class DockLayoutManager;
 class MruWindowTracker;
 class OverviewController;
 class ShowDesktopController;
@@ -149,6 +150,10 @@ public:
     DesksController *desks() const { return m_desks.get(); }
 
     OverviewController *overview() const { return m_overview.get(); }
+
+    // Owned by the shell; the desk strip drives its rise on fullscreen exits.
+    void setDockLayoutManager(DockLayoutManager *layout) { m_dockLayout = layout; }
+    DockLayoutManager *dockLayoutManager() const { return m_dockLayout; }
 
     ShowDesktopController *showDesktop() const { return m_showDesktop.get(); }
 
@@ -410,6 +415,7 @@ private:
     std::unique_ptr<MruWindowTracker> m_mruTracker;
     std::unique_ptr<DesksController> m_desks;
     std::unique_ptr<OverviewController> m_overview;
+    DockLayoutManager *m_dockLayout = nullptr;
     std::unique_ptr<ShowDesktopController> m_showDesktop;
     std::unique_ptr<StatusItems> m_statusItems;
     std::vector<scene::Node *> m_deskOverlays;

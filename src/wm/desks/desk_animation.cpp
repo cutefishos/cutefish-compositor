@@ -22,6 +22,7 @@
 #include "scene/window_animation.h"
 #include "wm/overview/overview_controller.h"
 #include "wm/desks/desk.h"
+#include "wm/dock_layout_manager.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 
@@ -94,26 +95,38 @@ void DeskAnimationBase::applyLiveStrip(double position)
             continue;
         }
         if (window->role() == WindowRole::Dock || window->role() == WindowRole::Panel) {
-            // The dock and the menu bar belong to no desk, so they take no
-            // part in the sideways slide. Each starts sunk past its own
-            // edge and rises home as the strip reaches the ending desk,
-            // fully risen on arrival.
-            if (m_liveOriginDesk < 0 || !m_controller->deskAt(m_endingDesk) || !window->isVisible())
+            DockLayoutManager *layout = manager->dockLayoutManager();
+            if (!layout || m_liveOriginDesk < 0 || !m_controller->deskAt(m_endingDesk))
                 continue;
+            // Only leaving a fullscreen window rises with the strip: the
+            // bars sit sunk under it on the starting desk and come home
+            // to a desk with no fullscreen window, a little ahead of the
+            // strip so they are home just before it lands. In every other
+            // switch the bars stay where they are.
             const base::Rect output = manager->outputBoundsFor(window);
-            const base::Rect bounds = window->bounds();
-            if (output.isEmpty() || bounds.isEmpty())
+            const auto fullscreenOnDesk = [&](int deskIndex) {
+                const Desk *desk = m_controller->deskAt(deskIndex);
+                return desk && std::any_of(manager->windows().begin(), manager->windows().end(),
+                                           [&](Window *candidate) {
+                                               return candidate->stateType()
+                                                               == WindowStateType::Fullscreen
+                                                       && m_controller->deskOf(candidate) == desk
+                                                       && manager->outputBoundsFor(candidate) == output;
+                                           });
+            };
+            const bool leavingFullscreen = fullscreenOnDesk(m_liveOriginDesk)
+                    && !fullscreenOnDesk(m_endingDesk)
+                    && (layout->autoHideState(window) == DockAutoHideState::Hidden
+                        || layout->hasStripRise(window));
+            if (!leavingFullscreen) {
+                if (m_liveShellWindows.erase(window) != 0)
+                    layout->endStripRise(window);
                 continue;
-            const bool atTop = bounds.y() - output.y() <= output.bottom() - bounds.bottom();
-            const int sinkDistance =
-                    atTop ? bounds.bottom() - output.y() : output.bottom() - bounds.y();
+            }
             const double away =
                     std::clamp(std::abs(position - m_node->slotOfDesk(m_endingDesk)), 0.0, 1.0);
-            const int sink = int(std::lround(away * sinkDistance));
-            const base::Point offset(0, atTop ? -sink : sink);
-            m_liveShellOffsets.try_emplace(window, window->presentationOffset());
-            if (window->presentationOffset() != offset)
-                window->setPresentationOffset(offset);
+            layout->setStripRise(window, std::clamp(1.0 - away + kStripRiseLead, 0.0, 1.0));
+            m_liveShellWindows.insert(window);
             continue;
         }
         Desk *desk = m_controller->deskOf(window);
@@ -173,12 +186,11 @@ void DeskAnimationBase::clearLiveStrip()
             overview->endDeskTransition();
         m_overviewStrip = false;
     }
-    for (auto &[window, offset] : m_liveShellOffsets) {
-        if (m_controller->windowManager()->hasWindow(window)
-            && window->presentationOffset() != offset)
-            window->setPresentationOffset(offset);
+    if (DockLayoutManager *layout = m_controller->windowManager()->dockLayoutManager()) {
+        for (Window *window : m_liveShellWindows)
+            layout->endStripRise(window);
     }
-    m_liveShellOffsets.clear();
+    m_liveShellWindows.clear();
     if (m_liveDesks.empty())
         return;
     for (auto &[node, live] : m_liveWallpapers) {

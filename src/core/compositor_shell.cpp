@@ -306,6 +306,7 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
     m_seat.setDragIconContainer(m_dragIconContainer);
     m_seat.setCursorContainer(m_clientCursorContainer);
     m_windowManager.setDisplayManager(&m_displayManager);
+    m_windowManager.setDockLayoutManager(&m_dockLayout);
     m_windowManager.setFrameProvider(&m_decorationProvider);
     m_windowManager.setVisualStyle(m_decorationTheme.visualStyle());
     m_decorationTheme.addObserver(this);

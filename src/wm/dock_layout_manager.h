@@ -78,6 +78,14 @@ public:
     void advance(double frameTimeMs);
     bool isSliding(const Window *dock) const;
 
+    // A desk switch leaving a fullscreen window drives the rise itself:
+    // 0 is sunk past the edge, 1 is home. While a rise is active it, not
+    // the slide below, places the dock; ending it syncs the slide state
+    // to wherever the rise had reached.
+    void setStripRise(Window *dock, double fraction);
+    void endStripRise(Window *dock);
+    bool hasStripRise(const Window *dock) const;
+
     void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
     void onWindowStateTypeChanged(Window *window, WindowStateType oldType) override;
     void onWindowVisibilityChanged(Window *window, bool visible) override;
@@ -131,6 +139,7 @@ private:
     bool m_sessionStarting = false;
     bool m_sessionEnding = false;
     std::map<Window *, std::unique_ptr<Dock>> m_docks;
+    std::map<Window *, double> m_stripRise;
     std::optional<base::PointF> m_pointer;
     double m_overviewProgress = 0;
     std::vector<base::Subscription> m_managerSignals;

@@ -89,11 +89,13 @@ protected:
         std::map<int, scene::Node *> clones;
     };
     std::map<scene::WallpaperNode *, LiveWallpaper> m_liveWallpapers;
-    // Offsets the dock and menu bar held before the live strip moved
-    // them, restored when it ends. They belong to no desk, so instead of
-    // the sideways slide they start sunk past their own edge and rise
-    // home as the strip reaches the ending desk.
-    std::map<Window *, base::Point> m_liveShellOffsets;
+    // Dock/menu-bar windows whose rise on a fullscreen exit the strip is
+    // driving this frame; released when the strip ends. Everywhere else
+    // the bars simply stay where they are.
+    std::set<Window *> m_liveShellWindows;
+    // The rise runs this much of a desk ahead of the strip, so the bars
+    // start coming out a little early and are home just before it lands.
+    static constexpr double kStripRiseLead = 0.15;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;
