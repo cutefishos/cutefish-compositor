@@ -1,5 +1,16 @@
 # Changelog
 
+## fork-2026.12.20b — 2026-12-20
+
+- fix(desks): slide the dock and menu bar with the live strip (25c6f9d)
+- fix(desks): rise the dock and menu bar home during a live switch (48424c8)
+- fix(desks): rise the bars with the strip only when leaving fullscreen (ed9424c)
+- fix(desks): rise the bars leaving a maximized desk too, without the landing blink (e06f053)
+- fix(dock): hold the strip rise until the strip ends (c486fad)
+- fix(desks): sink the bars with the strip when arriving at a covering desk (2383613)
+- fix(desks): start the rise fully sunk, like the sink ends (21604e0)
+
+
 ## fork-2026.12.20 — 2026-12-20
 
 - fix(overview): skip the wall-hit bounce while the overview is up, stop one already in flight (fc6c666)
