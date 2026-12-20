@@ -98,27 +98,29 @@ void DeskAnimationBase::applyLiveStrip(double position)
             DockLayoutManager *layout = manager->dockLayoutManager();
             if (!layout || m_liveOriginDesk < 0 || !m_controller->deskAt(m_endingDesk))
                 continue;
-            // Only leaving a fullscreen window rises with the strip: the
-            // bars sit sunk under it on the starting desk and come home
-            // to a desk with no fullscreen window, a little ahead of the
-            // strip so they are home just before it lands. In every other
-            // switch the bars stay where they are.
+            // Only leaving a desk where the bars sit sunk rises with the
+            // strip: a fullscreen or maximized window covers them there,
+            // and the ending desk has none, so they come home a little
+            // ahead of the strip. In every other switch the bars stay
+            // where they are.
             const base::Rect output = manager->outputBoundsFor(window);
-            const auto fullscreenOnDesk = [&](int deskIndex) {
+            const auto obstructedOnDesk = [&](int deskIndex) {
                 const Desk *desk = m_controller->deskAt(deskIndex);
                 return desk && std::any_of(manager->windows().begin(), manager->windows().end(),
                                            [&](Window *candidate) {
-                                               return candidate->stateType()
+                                               return (candidate->stateType()
                                                                == WindowStateType::Fullscreen
+                                                       || candidate->stateType()
+                                                               == WindowStateType::Maximized)
                                                        && m_controller->deskOf(candidate) == desk
                                                        && manager->outputBoundsFor(candidate) == output;
                                            });
             };
-            const bool leavingFullscreen = fullscreenOnDesk(m_liveOriginDesk)
-                    && !fullscreenOnDesk(m_endingDesk)
+            const bool leavingObstructed = obstructedOnDesk(m_liveOriginDesk)
+                    && !obstructedOnDesk(m_endingDesk)
                     && (layout->autoHideState(window) == DockAutoHideState::Hidden
                         || layout->hasStripRise(window));
-            if (!leavingFullscreen) {
+            if (!leavingObstructed) {
                 if (m_liveShellWindows.erase(window) != 0)
                     layout->endStripRise(window);
                 continue;

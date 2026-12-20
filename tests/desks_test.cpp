@@ -1266,6 +1266,60 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
 }
 
+TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *maximized = makeWindow();
+    maximized->activate();
+    maximized->maximize();
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    // The maximized window hides the dock but not the menu bar.
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), 40);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(panel));
+    const int dockFirstY = dock->presentationOffset().y();
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), dockFirstY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
 {
     addDesks(1);
