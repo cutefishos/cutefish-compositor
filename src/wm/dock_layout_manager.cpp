@@ -567,12 +567,11 @@ void DockLayoutManager::setStripRise(Window *dock, double fraction)
     Dock *entry = dockFor(dock);
     if (!entry || !m_manager->hasWindow(dock))
         return;
-    fraction = std::clamp(fraction, 0.0, 1.0);
-    if (fraction >= 1.0) {
-        endStripRise(dock);
-        return;
-    }
-    m_stripRise[dock] = fraction;
+    // Kept even at 1: until the strip ends the layout state can still
+    // read obstructed (the starting desk's windows are still showing),
+    // and handing the placement back early would let the slide below
+    // sink the dock again before the strip lands.
+    m_stripRise[dock] = std::clamp(fraction, 0.0, 1.0);
     present(dock, *entry);
 }
 
@@ -587,14 +586,14 @@ void DockLayoutManager::endStripRise(Window *dock)
     entry->sliding = false;
     entry->slideStarted = -1;
     if (fraction > 0.5 || entry->autoHide == DockAutoHideState::Shown) {
-        // Arrived: sync home. The layout state may still read Hidden
-        // until the starting desk's windows hide, but its update right
-        // after re-derives Shown and finds the dock already there;
-        // sinking it here instead would blink it out at the landing.
+        // Arrived: sync home, state included, or a later update would
+        // find the stale Hidden and replay the slide against it.
+        entry->autoHide = DockAutoHideState::Shown;
         entry->offset = base::Point();
         entry->slideTo = base::Point();
         entry->parked = false;
     } else {
+        entry->autoHide = DockAutoHideState::Hidden;
         entry->offset = hiddenOffset(reachedBounds(dock, entry->edge),
                                      m_manager->outputBoundsFor(dock), entry->edge);
         entry->slideTo = entry->offset;
