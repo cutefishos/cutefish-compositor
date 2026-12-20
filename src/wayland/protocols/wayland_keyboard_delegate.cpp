@@ -72,9 +72,10 @@ void WaylandKeyboardDelegate::onKeyboardLeave(compositor::Surface *surface)
     if (!surfaceResource)
         return;
 
-    wl_keyboard_send_leave(m_keyboardResource,
-                           m_serialTracker->nextSerial(SerialTracker::OTHER_EVENT),
-                           surfaceResource);
+    const auto serial = m_serialTracker->nextSerial(SerialTracker::OTHER_EVENT);
+    if (m_selection)
+        m_selection->recordSerial(client(), serial);
+    wl_keyboard_send_leave(m_keyboardResource, serial, surfaceResource);
     wl_client_flush(client());
 }
 
