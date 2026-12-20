@@ -1,5 +1,11 @@
 # Changelog
 
+## fork-2026.12.20 — 2026-12-20
+
+- fix(overview): skip the wall-hit bounce while the overview is up, stop one already in flight (fc6c666)
+- fix(wm): pin a moved window to the work area edges too (1330937)
+
+
 ## fork-2026.12.19e — 2026-12-19
 
 - perf(clipboard): share stored bytes across formats and pending transfers (fc5d5ca)
