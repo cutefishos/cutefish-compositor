@@ -46,6 +46,16 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
             onWirelessDetail();
     };
 
+    m_ethernet = addChild<CardItem>();
+    m_ethernet->setArtwork("network-wired-symbolic");
+    m_ethernet->setTitle(tr("Ethernet"));
+    m_ethernet->setHasDetail(true);
+    m_ethernet->onClicked = m_ethernet->onDetail = [this] {
+        m_detailSource = m_ethernet;
+        if (onEthernetDetail)
+            onEthernetDetail();
+    };
+
     m_bluetooth = addChild<CardItem>();
     m_bluetooth->setArtwork("bluetooth-symbolic");
     m_bluetooth->setTitle(tr("Bluetooth"));
@@ -127,6 +137,7 @@ ControlCenterView::~ControlCenterView() = default;
 
 void ControlCenterView::retranslate()
 {
+    m_ethernet->setTitle(tr("Ethernet"));
     m_wireless->setTitle(tr("Wi-Fi"));
     m_bluetooth->setTitle(tr("Bluetooth"));
     m_darkMode->setTitle(tr("Dark Mode"));
@@ -147,12 +158,11 @@ void ControlCenterView::refresh()
     m_users->setUsers(m_services.deviceUsers());
     m_users->setVisible(!m_users->users().empty());
 
-    m_wireless->setVisible(m_services.wirelessHardwareEnabled());
-    m_wireless->setChecked(m_services.wirelessEnabled());
+    updateConnections();
+    m_wireless->setChecked(m_services.wirelessHardwareEnabled() && m_services.wirelessEnabled());
     const std::string network = m_services.wirelessName();
     m_wireless->setStatus(!m_wireless->isChecked() ? tr("Off") : !network.empty() ? network : tr("On"));
 
-    m_bluetooth->setVisible(m_services.bluetoothAvailable());
     m_bluetooth->setChecked(m_services.bluetoothEnabled());
     m_bluetooth->setStatus(m_bluetooth->isChecked() ? tr("On") : tr("Off"));
 
@@ -178,6 +188,56 @@ void ControlCenterView::refresh()
     requestLayout();
     if (layoutHeight() != before && onHeightChanged)
         onHeightChanged();
+}
+
+void ControlCenterView::updateConnections()
+{
+    const bool bluetooth = m_services.bluetoothAvailable();
+    m_bluetooth->setVisible(bluetooth);
+    if (m_separate) {
+        m_wireless->setVisible(m_services.wirelessHardwareEnabled());
+        m_ethernet->setVisible(false);
+        return;
+    }
+
+    const NetworkDevices devices = m_services.networkDevices();
+    const bool ethernet = devices.ethernet != NetworkDevices::Ethernet::NoCarrier;
+    m_wireless->setVisible(devices.wifi);
+    m_ethernet->setVisible(ethernet && !(devices.wifi && bluetooth));
+    m_ethernet->setChecked(devices.ethernet == NetworkDevices::Ethernet::Connected);
+    m_ethernet->setStatus(ethernetStatus(devices.ethernet));
+
+    const bool hadConnections = !m_connections.empty();
+    m_connections.clear();
+    for (CardItem *card : {m_wireless, m_ethernet, m_bluetooth}) {
+        if (card->isVisible())
+            m_connections.push_back(card);
+    }
+
+    const bool hasConnections = !m_connections.empty();
+    if (hasConnections == hadConnections)
+        return;
+    const double target = hasConnections ? kRowStep : 0;
+    if (!window() || !isVisible()) {
+        if (m_resize)
+            m_resize->stop();
+        m_connectionExtent = target;
+        return;
+    }
+
+    if (!m_resize) {
+        m_resize = std::make_unique<ui::Animation>(window());
+        m_resize->setDuration(status_panel::kHeightDuration);
+        m_resize->setEasing(ui::Animation::Easing::Linear);
+    }
+    m_resize->stop();
+    m_resize->onUpdate = [this, from = m_connectionExtent, target](double t) {
+        m_connectionExtent = from + (target - from) * panel::glide(t);
+        requestLayout();
+        if (onHeightChanged)
+            onHeightChanged();
+    };
+    m_resize->start();
 }
 
 std::vector<CardItem *> ControlCenterView::pills() const
@@ -310,17 +370,12 @@ double ControlCenterView::layoutHeight() const
 {
     if (m_separate)
         return separateHeight();
-    const double width = kWidth - 2 * kGap;
+    const double width = kInnerWidth;
     std::vector<double> heights;
     if (m_users->isVisible())
         heights.push_back(m_users->heightForWidth(width));
-    int cards = 0;
-    for (const CardItem *card : {m_wireless, m_bluetooth, m_darkMode, m_doNotDisturb, m_camera, m_microphone})
-        cards += card->isVisible();
-    const int rows = (cards + 1) / 2;
-    if (rows > 0)
-        heights.push_back(rows * CardItem::kHeight + (rows - 1) * kGap);
-    heights.push_back(MediaTile::kHeight);
+    heights.push_back(CardItem::kHeight + m_connectionExtent);
+    heights.push_back(CardItem::kHeight + kRowStep);
     if (m_brightness->isVisible())
         heights.push_back(m_brightness->heightForWidth(width));
     if (m_sound->isVisible())
@@ -333,7 +388,10 @@ double ControlCenterView::layoutHeight() const
 
 double ControlCenterView::windowHeight(double scale) const
 {
-    double size = std::ceil(layoutHeight() + (m_separate ? 0 : kGap * 2));
+    if (!m_separate)
+        return std::ceil(layoutHeight() + 2 * kGap);
+
+    double size = std::ceil(layoutHeight());
     for (int i = 0; i < 120 && std::abs(size * scale - std::round(size * scale)) > 0.001; ++i)
         ++size;
     return size;
@@ -352,7 +410,7 @@ void ControlCenterView::layout()
         return;
     }
 
-    const double width = kWidth - 2 * kGap;
+    const double width = kInnerWidth;
     double y = kGap;
 
     if (m_users->isVisible()) {
@@ -361,23 +419,29 @@ void ControlCenterView::layout()
         y += height + kGap;
     }
 
-    const double cellWidth = (width - kGap) / 2;
+    const double area = CardItem::kHeight + m_connectionExtent;
+    for (CardItem *card : m_connections)
+        card->setClipsChildren(m_connectionExtent < kRowStep);
+    if (m_connections.size() == 2) {
+        const double row = (area - kGap) / 2;
+        m_connections[0]->setGeometry({kGap, y, kColumn, row});
+        m_connections[1]->setGeometry({kGap, y + row + kGap, kColumn, row});
+        m_media->setGeometry({kColumn + 2 * kGap, y, kColumn, area});
+    } else {
+        const double row = std::max(0.0, m_connectionExtent - kGap);
+        if (!m_connections.empty())
+            m_connections.front()->setGeometry({kGap, y, width, row});
+        m_media->setGeometry({kGap, y + m_connectionExtent, width, CardItem::kHeight});
+    }
+    y += area + kGap;
+
     int index = 0;
-    for (CardItem *card : {m_wireless, m_bluetooth, m_darkMode, m_doNotDisturb, m_camera, m_microphone}) {
-        if (!card->isVisible())
-            continue;
-        const int row = index / 2;
-        const int column = index % 2;
-        card->setGeometry({kGap + column * (cellWidth + kGap), y + row * (CardItem::kHeight + kGap), cellWidth,
-                           CardItem::kHeight});
+    for (CardItem *card : circles()) {
+        card->setGeometry({kGap + (index % 2) * (kColumn + kGap), y + (index / 2) * kRowStep,
+                           kColumn, CardItem::kHeight});
         ++index;
     }
-    const int rows = (index + 1) / 2;
-    if (rows > 0)
-        y += rows * CardItem::kHeight + (rows - 1) * kGap + kGap;
-
-    m_media->setGeometry({kGap, y, width, MediaTile::kHeight});
-    y += MediaTile::kHeight + kGap;
+    y += 2 * kRowStep;
 
     for (TileSlider *slider : {m_brightness, m_sound}) {
         if (!slider->isVisible())
@@ -441,7 +505,7 @@ void ControlCenterPager::showDetail(std::unique_ptr<StatusPanelView> page)
         requestLayout();
         sizeChanged();
     };
-    m_detail->setGeometry({0, 0, pageWidth(), m_detail->contentHeight()});
+    m_detail->setGeometry({0, 0, windowWidth(), m_detail->contentHeight()});
     m_detail->setShown(false);
     m_detail->setShown(true);
     slideTo(1);
@@ -515,21 +579,6 @@ void ControlCenterPager::sizeChanged()
         onSizeChanged();
 }
 
-// A page of separate modules is as wide as their grid, so it grows in
-// place.
-double ControlCenterPager::pageWidth() const
-{
-    return m_main->isSeparate() ? ControlCenterView::kSeparateWidth : status_panel::kWidth;
-}
-
-double ControlCenterPager::windowWidth() const
-{
-    const double main = m_main->width();
-    if (!m_detail)
-        return main;
-    return std::round(main + (pageWidth() - main) * m_progress);
-}
-
 double ControlCenterPager::windowHeight(double scale) const
 {
     const double main = m_main->windowHeight(scale);
@@ -560,7 +609,7 @@ ui::SizeF ControlCenterPager::modulesSize(double scale) const
 
 ui::SizeF ControlCenterPager::pageSize() const
 {
-    return {pageWidth(), detailHeight()};
+    return {windowWidth(), detailHeight()};
 }
 
 void ControlCenterPager::setMorphOrigins(double modulesX, double pageX)
@@ -588,14 +637,14 @@ ui::RectF ControlCenterPager::sourceRect() const
         const ui::RectF module = m_source->geometry();
         return {modulesX() + module.x, module.y, module.width, module.height};
     }
-    return {pageX(), 0, pageWidth(), detailHeight()};
+    return {pageX(), 0, windowWidth(), detailHeight()};
 }
 
 ui::RectF ControlCenterPager::morphPanelRect() const
 {
     const ui::SizeF modules = modulesSize(windowScale(this));
     const double t = m_progress;
-    return {lerp(modulesX(), pageX(), t), 0, lerp(modules.width, pageWidth(), t),
+    return {lerp(modulesX(), pageX(), t), 0, windowWidth(),
             lerp(modules.height, detailHeight(), t)};
 }
 
@@ -614,7 +663,7 @@ ui::RectF ControlCenterPager::sheetRect() const
 {
     const ui::RectF from = sourceRect();
     const double t = m_progress;
-    return {lerp(from.x, pageX(), t), lerp(from.y, 0, t), lerp(from.width, pageWidth(), t),
+    return {lerp(from.x, pageX(), t), lerp(from.y, 0, t), lerp(from.width, windowWidth(), t),
             lerp(from.height, detailHeight(), t)};
 }
 
@@ -638,7 +687,7 @@ void ControlCenterPager::layoutGrowing()
     const ui::RectF sheet = sheetRect();
     m_sheet->setGeometry({snapped(sheet.x), snapped(sheet.y), snapped(sheet.width), snapped(sheet.height)});
     m_sheet->setChildClipRadius(sheetRadius());
-    m_detail->setGeometry({0, 0, pageWidth(), std::max(1.0, std::ceil(m_detail->shownBottom()))});
+    m_detail->setGeometry({0, 0, windowWidth(), std::max(1.0, std::ceil(m_detail->shownBottom()))});
     m_detail->setOpacity(ramp(kContentFrom, kContentTo, m_progress));
     m_detail->setTransform({});
 }
@@ -655,7 +704,7 @@ void ControlCenterPager::layout()
     m_main->setOpacity(1 - m_progress);
     m_main->setTransform({{snapped(-kSlide * m_progress), 0}, 1});
     if (m_detail) {
-        m_detail->setGeometry({0, 0, pageWidth(), std::max(1.0, std::ceil(m_detail->shownBottom()))});
+        m_detail->setGeometry({0, 0, windowWidth(), std::max(1.0, std::ceil(m_detail->shownBottom()))});
         m_detail->setOpacity(m_progress);
         m_detail->setTransform({{snapped(kSlide * (1 - m_progress)), 0}, 1});
     }

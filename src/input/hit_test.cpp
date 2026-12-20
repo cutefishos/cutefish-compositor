@@ -37,11 +37,18 @@ compositor::Surface *findTargetSurface(compositor::Surface *root, const base::Po
         return nullptr;
 
     // Topmost first; the parent's own entry marks where its content sits among its children.
+    bool testedRoot = false;
     const auto &stack = root->subSurfaceStack();
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
         compositor::Surface *surface = it->first;
-        if (surface == root)
+        if (surface == root) {
+            testedRoot = true;
+            if (root->hitTest(flooredPoint(location))) {
+                *surfaceLocation = location;
+                return root;
+            }
             continue;
+        }
         const base::PointF childLocation = location - base::PointF(it->second);
         if (compositor::Surface *target =
                     findTargetSurface(surface, childLocation, surfaceLocation)) {
@@ -49,7 +56,7 @@ compositor::Surface *findTargetSurface(compositor::Surface *root, const base::Po
         }
     }
 
-    if (root->hitTest(flooredPoint(location))) {
+    if (!testedRoot && root->hitTest(flooredPoint(location))) {
         *surfaceLocation = location;
         return root;
     }

@@ -125,7 +125,7 @@ private:
     // A status panel's row radius, one gap inside the panel that holds it:
     // its own, or the Control Center's for a detail page.
     double rowRadius(bool detail) const;
-    void showDetail(Panel panel);
+    void showDetail(std::unique_ptr<StatusPanelView> page);
     void escape(Panel panel);
     double detailMaximumHeight() const;
     void fitToWorkArea(Panel panel);

@@ -349,9 +349,10 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
     case Panel::ControlCenter: {
         auto view = std::make_unique<ControlCenterView>(*m_services);
         open.controlCenter = view.get();
-        view->onWirelessDetail = [this] { showDetail(Panel::Network); };
-        view->onBluetoothDetail = [this] { showDetail(Panel::Bluetooth); };
-        view->onSoundDetail = [this] { showDetail(Panel::Volume); };
+        view->onWirelessDetail = [this] { showDetail(std::make_unique<NetworkPanel>(*m_services)); };
+        view->onEthernetDetail = [this] { showDetail(std::make_unique<EthernetPanel>(*m_services)); };
+        view->onBluetoothDetail = [this] { showDetail(std::make_unique<BluetoothPanel>(*m_services)); };
+        view->onSoundDetail = [this] { showDetail(std::make_unique<VolumePanel>(*m_services)); };
         auto pager = std::make_unique<ControlCenterPager>(std::move(view));
         open.pager = pager.get();
         pager->onSizeChanged = [this] { resizeControlCenter(); };
@@ -678,18 +679,11 @@ double ControlCenter::rowRadius(bool detail) const
                                  - status_panel::kBackgroundMargin);
 }
 
-void ControlCenter::showDetail(Panel panel)
+void ControlCenter::showDetail(std::unique_ptr<StatusPanelView> page)
 {
     Open &open = m_open[0];
     if (!open.pager)
         return;
-    std::unique_ptr<StatusPanelView> page;
-    if (panel == Panel::Network)
-        page = std::make_unique<NetworkPanel>(*m_services);
-    else if (panel == Panel::Volume)
-        page = std::make_unique<VolumePanel>(*m_services);
-    else
-        page = std::make_unique<BluetoothPanel>(*m_services);
     page->setRowRadius(rowRadius(true));
     page->onCloseRequested = [this] { close(Panel::ControlCenter); };
     page->setMaximumHeight(detailMaximumHeight());
@@ -725,6 +719,7 @@ void ControlCenter::close(Panel panel)
     }
     if (open.controlCenter) {
         open.controlCenter->onWirelessDetail = nullptr;
+        open.controlCenter->onEthernetDetail = nullptr;
         open.controlCenter->onBluetoothDetail = nullptr;
         open.controlCenter->onSoundDetail = nullptr;
     }

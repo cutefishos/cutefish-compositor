@@ -18,6 +18,9 @@
 
 namespace cutefish::clipboard {
 
+// Only the reader is nonblocking. A source may write the entire selection in one call.
+bool createSelectionPipe(int fds[2]);
+
 // send() always consumes the supplied fd.
 class DataSource
 {

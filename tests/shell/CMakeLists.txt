@@ -34,6 +34,7 @@ target_compile_definitions(notification_view_test PRIVATE CUTEFISH_SOURCE_DIR="$
 cutefish_add_shell_test(launchpad_window_test cutefish-shell-launchpad-view)
 cutefish_add_shell_test(wallpaper_test cutefish-shell-wallpaper)
 cutefish_add_shell_test(controlcenter_test cutefish-shell-controlcenter cutefish-shell-menubar-view)
+target_sources(controlcenter_test PRIVATE controlcenter_layout_test.cpp)
 target_compile_definitions(controlcenter_test PRIVATE CUTEFISH_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 cutefish_add_shell_test(menubar_view_test cutefish-shell-menubar-view)
 target_compile_definitions(menubar_view_test PRIVATE CUTEFISH_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

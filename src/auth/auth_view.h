@@ -43,6 +43,11 @@ public:
     // The clock only ticks while blocked, so an unseen panel never wakes the compositor.
     void setBlocked(bool blocked);
     void tick();
+    void setClockFormat(std::optional<bool> twentyFourHour)
+    {
+        m_twentyFourHour = twentyFourHour;
+        tick();
+    }
     void setKeyboardFocused(bool focused);
     void focusPassword();
     // Brings out the password field the reader's prompt holds back; any key
@@ -53,7 +58,11 @@ public:
     base::RectF fieldBounds() const;
     double fieldOpacity() const;
     // Seconds since the epoch.
-    void setClockForTesting(std::time_t now);
+    void setClockForTesting(std::time_t now)
+    {
+        m_fixedClock = now;
+        tick();
+    }
 
 protected:
     void layout() override;
@@ -73,6 +82,7 @@ private:
     base::Timer m_clockTimer;
     std::vector<base::Subscription> m_subscriptions;
     std::optional<std::time_t> m_fixedClock;
+    std::optional<bool> m_twentyFourHour;
     bool m_blocked = false;
     RaisedLabel *m_date = nullptr;
     RaisedLabel *m_time = nullptr;

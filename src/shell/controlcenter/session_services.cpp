@@ -21,6 +21,7 @@
 #include "cutefish/networkmanager/handler.h"
 #include "cutefish/networkmanager/hotspot.h"
 #include "cutefish/networkmanager/network_model.h"
+#include "cutefish/networkmanager/variants.h"
 #include "cutefish/powerprofiles/power_profiles.h"
 #include "cutefish/upower/battery_status.h"
 #include "shell/common/pending_calls.h"
@@ -138,6 +139,50 @@ public:
     {
         m_subscriptions.clear();
         m_matches.clear();
+    }
+
+    NetworkDevices networkDevices() const override
+    {
+        using Ethernet = NetworkDevices::Ethernet;
+        NetworkDevices devices;
+        if (!m_client || !m_client->ready())
+            return devices;
+
+        std::string wired;
+        for (const auto &path : m_client->devices()) {
+            const auto type = m_client->deviceType(path);
+            if (type == nm::DeviceWifi)
+                devices.wifi = true;
+            if (type != nm::DeviceEthernet)
+                continue;
+            const auto carrier = m_client->property(path, "org.freedesktop.NetworkManager.Device.Wired", "Carrier");
+            if (!nm::variants::toBool(carrier))
+                continue;
+
+            const auto state = m_client->deviceState(path);
+            Ethernet status = Ethernet::Disconnected;
+            if (state == nm::DeviceActivated)
+                status = Ethernet::Connected;
+            else if (state >= nm::DevicePrepare && state < nm::DeviceActivated)
+                status = Ethernet::Connecting;
+            else if (state == nm::DeviceDeactivating)
+                status = Ethernet::Disconnecting;
+            if (status > devices.ethernet) {
+                devices.ethernet = status;
+                wired = path;
+            }
+        }
+        if (!wired.empty()) {
+            const auto address = [&](const char *property, const std::string &interface) {
+                using namespace nm::variants;
+                const auto config = objectPath(m_client->property(wired, nm::deviceInterface, property));
+                const auto addresses = toMapList(m_client->property(config, interface, "AddressData"));
+                return addresses.empty() ? std::string() : toString(value(addresses.front(), "address"));
+            };
+            devices.ipv4 = address("Ip4Config", nm::ip4ConfigInterface);
+            devices.ipv6 = address("Ip6Config", nm::ip6ConfigInterface);
+        }
+        return devices;
     }
 
     bool wirelessHardwareEnabled() const override { return m_wireless->network().wirelessHwEnabled; }

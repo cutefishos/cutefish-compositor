@@ -32,6 +32,7 @@
 #include "wayland/protocols/wl_output.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
+#include "wm/window_resizer.h"
 
 using namespace cutefish;
 
@@ -534,6 +535,42 @@ TEST_F(DisplayRuntimeTest, HotplugRestoresSavedMirrorAfterPrimaryRemovalAndZeroO
     EXPECT_EQ(manager.primaryDisplay()->id, mirror.primary);
     EXPECT_EQ(manager.primaryDisplay()->destinations, mirror.mirrorGroups.front());
     EXPECT_EQ(base::file::read(savedPath), bytes);
+}
+
+TEST_F(DisplayRuntimeTest, RotationFitsNormalAndRestoredWindowsOnTheirOwnDisplay)
+{
+    ASSERT_TRUE(apply(request()).succeeded);
+    const auto origin = manager.primaryDisplay()->bounds.topLeft();
+    const base::Rect before(origin + base::Point(950, 195), base::Size(500, 300));
+    auto *normal = window(before);
+    auto *maximized = window(before);
+    maximized->maximize();
+    auto *fixed = window({origin + base::Point(400, 100), base::Size(1200, 100)});
+    fixed->setResizable(false);
+    auto *limited = window(fixed->bounds());
+    limited->setMinimumSize({1150, 80});
+
+    ASSERT_TRUE(apply(request(0, 120, display::DisplayRotation::Rotate90)).succeeded);
+    const auto bounds = manager.primaryDisplay()->bounds;
+    ASSERT_EQ(bounds.width(), 1080);
+    const base::Rect expected(bounds.right() - 500, bounds.y() + 195, 500, 300);
+    EXPECT_EQ(normal->bounds(), expected);
+    maximized->restore();
+    EXPECT_EQ(maximized->bounds(), expected);
+    EXPECT_EQ(fixed->bounds(), base::Rect(bounds.x(), bounds.y() + 100, 1200, 100));
+    EXPECT_EQ(limited->bounds(), base::Rect(bounds.x(), bounds.y() + 100, 1150, 100));
+
+    for (auto *client : {fixed, limited}) {
+        const auto previous = client->bounds();
+        wm::WindowResizer move(client, {100, 110}, wm::ResizeEdge::None, bounds);
+        move.drag({100, 160});
+        move.completeDrag();
+        EXPECT_EQ(client->bounds(), previous.translated(0, 50));
+    }
+    wm::WindowResizer resize(limited, {0, 150}, wm::ResizeEdge::Left, bounds);
+    resize.drag({100, 150});
+    resize.completeDrag();
+    EXPECT_EQ(limited->bounds().width(), 1150);
 }
 
 TEST_F(DisplayRuntimeTest, UnpluggingADisplayMovesItsWindowsWholeToThePrimary)

@@ -97,7 +97,7 @@ public:
 
     static constexpr double kPlateSize = 28;
     static constexpr double kIconSize = 16;
-    static constexpr double kHeight = kPlateSize + 12 * 2 + 4;
+    static constexpr double kHeight = panel::kCardHeight;
     // A separate module's: the disc keeps one gap to the pill's edges.
     static constexpr double kModulePlateGap = 13;
     static constexpr double kModulePlateSize = panel::kModuleCell - 2 * kModulePlateGap;
@@ -192,7 +192,7 @@ private:
 class MediaTile : public ui::View
 {
 public:
-    static constexpr double kHeight = 60;
+    static constexpr double kHeight = panel::kCardHeight;
     // As a square: its cover, its buttons, and what it keeps to its edges.
     static constexpr double kArtSize = 44;
     static constexpr double kSquareButtonSize = 32;
@@ -208,6 +208,8 @@ public:
     IconButton *previousButton() const { return m_previous; }
     IconButton *playButton() const { return m_play; }
     IconButton *nextButton() const { return m_next; }
+    SvgIcon *cover() const { return m_cover; }
+    ui::Label *artistLabel() const { return m_artist; }
     ui::Label *titleLabel() const { return m_title; }
 
     std::function<void()> onPrevious;
@@ -223,7 +225,7 @@ protected:
 
 private:
     void updateArtwork();
-    void layoutSquare();
+    void layoutStacked();
 
     MediaState m_state;
     SvgIcon *m_cover;

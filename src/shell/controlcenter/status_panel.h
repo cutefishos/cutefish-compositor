@@ -186,6 +186,25 @@ private:
     std::unique_ptr<ui::Animation> m_tween;
 };
 
+std::string ethernetStatus(NetworkDevices::Ethernet state);
+
+class EthernetPanel final : public StatusPanelView
+{
+public:
+    explicit EthernetPanel(ControlCenterServices &services);
+    void refresh() override;
+    void retranslate() override;
+
+protected:
+    double bodyHeight() const override;
+    void layoutBody(double top) override;
+    double bodyInkInset() const override { return 0; }
+
+private:
+    ui::Label *m_ipv4;
+    ui::Label *m_ipv6;
+};
+
 class NetworkPanel : public StatusPanelView
 {
 public:
