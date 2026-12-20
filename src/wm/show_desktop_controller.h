@@ -43,6 +43,9 @@ public:
     void exit(Window *activate = nullptr);
     void exitImmediately();
 
+    void updatePinch(double progress);
+    void endPinch(bool stayOnDesktop, Window *activate);
+
     void advance(double frameTimeMs);
 
     void onWindowActivated(Window *gainedActive, Window *lostActive) override;

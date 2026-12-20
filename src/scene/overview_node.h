@@ -128,7 +128,7 @@ public:
     void jumpTo(double value);
     double target() const;
 
-    void startTracking();
+    void startTracking(bool allowCoasting = true);
     void updateTracking(double delta, double timeMs);
     // Returns where the progress heads, 0 or 1.
     double endTracking(double timeMs);
@@ -191,6 +191,7 @@ private:
 
     mutable Motion m_motion = Motion::Still;
     mutable double m_position = 0;
+    bool m_allowCoasting = true;
     motion::FingerTrack m_fingers;
     std::optional<motion::Tween> m_coast;
     double m_coastStart = 0;

@@ -470,8 +470,9 @@ void OverviewNode::jumpTo(double value)
     notifyChanged();
 }
 
-void OverviewNode::startTracking()
+void OverviewNode::startTracking(bool allowCoasting)
 {
+    m_allowCoasting = allowCoasting;
     m_position = progress(double(m_now()));
     m_motion = Motion::Tracking;
     m_fingers.clear();
@@ -489,7 +490,8 @@ void OverviewNode::updateTracking(double delta, double timeMs)
         startTracking();
     m_position = std::clamp(m_position + delta, 0.0, 1.0);
     m_fingers.add(timeMs, m_position);
-    updateCoast();
+    if (m_allowCoasting)
+        updateCoast();
     notifyChanged();
 }
 
