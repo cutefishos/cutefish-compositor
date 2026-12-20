@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -75,6 +76,10 @@ public:
     // Comes before rowsChanged.
     base::Signal<> switched;
     base::Signal<size_t> activationRequested;
+    // The row holding the item whose key equivalent is held down, and the
+    // end of that.
+    base::Signal<size_t> keyActivated;
+    base::Signal<> keyReleased;
     base::Signal<> menuClosed;
 
     compositor::MenuModel *desktopMainMenu() const { return m_desktopMainMenu.get(); }
@@ -88,6 +93,11 @@ private:
     void updateShown();
     void watchShown();
     void scheduleRows();
+    // Whether the item, or one under it, is what the key press asks for.
+    bool holdsKeyEquivalent(int32_t id, const std::function<bool(const std::string &, uint32_t)> &matcher) const;
+    void onKeyPressed(uint32_t keysym, uint32_t modifiers, uint32_t evdevCode);
+    void onKeyReleased(uint32_t evdevCode);
+    void clearHeldKey();
     void updateRows();
     std::optional<int32_t> successor(const std::vector<Row> &previous, int32_t id,
                                      const std::map<int32_t, std::unique_ptr<MenuPopup>> &carried) const;
@@ -104,6 +114,8 @@ private:
     std::vector<base::Subscription> m_shownSubscriptions;
     std::vector<Row> m_rows;
     base::Timer m_rowsTimer;
+    // The evdev code of the key lighting a row, or 0.
+    uint32_t m_heldKey = 0;
 
     std::unique_ptr<ui::Menu> m_userMenu;
     std::unique_ptr<ui::Menu> m_applicationRowMenu;

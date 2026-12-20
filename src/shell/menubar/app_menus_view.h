@@ -58,6 +58,8 @@ private:
 
     void rebuildEntries();
     void onMenuClosed();
+    void flash(size_t row);
+    void endFlash();
 
     MenuBarAppMenusHost m_host;
     std::unique_ptr<AppMenusModel> m_model;
@@ -68,6 +70,8 @@ private:
     int m_currentIndex = -1;
     ui::Menu *m_openMenu = nullptr;
     bool m_switching = false;
+    // The entry lit while its key equivalent is held, or -1.
+    int m_flashIndex = -1;
     std::vector<base::Subscription> m_subscriptions;
 };
 

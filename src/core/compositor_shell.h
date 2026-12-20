@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_CORE_COMPOSITOR_SHELL_H_
 #define CUTEFISH_CORE_COMPOSITOR_SHELL_H_
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -158,6 +159,8 @@ private:
     void initXwayland();
     void initShell();
     std::string shortcutText(const std::string &key, uint32_t modifiers, bool activeWindow);
+    std::function<bool(const std::string &, uint32_t)> shortcutMatcher(uint32_t keysym, uint32_t modifiers,
+                                                                        uint32_t evdevCode);
     shell::ScreenCaptureServices screenCaptureServices(shell::DockWindow *dockWindow, shell::Wallpaper *wallpaper);
     std::vector<compositor::Output *> outputModels() const;
     void publishDisplayState();

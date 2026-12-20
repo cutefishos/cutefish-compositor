@@ -732,6 +732,20 @@ std::string CompositorShell::shortcutText(const std::string &key, uint32_t modif
                                           m_acceleratorConfiguration.get());
 }
 
+std::function<bool(const std::string &, uint32_t)> CompositorShell::shortcutMatcher(uint32_t keysym, uint32_t modifiers,
+                                                                                    uint32_t evdevCode)
+{
+    if (!accelerators::menuShortcutCanMatch(keysym, modifiers))
+        return {};
+    const wm::Window *window = m_windowManager.activation()->activeWindow();
+    const bool bindsCommand = window && m_security && m_security->bindsCommandKey(window->processId());
+    const bool terminal = window && input::isTerminal(window->applicationId()) && !bindsCommand;
+    const accelerators::PressedKey key = accelerators::pressedKey(*m_seat.xkbTracker(), keysym, modifiers, evdevCode);
+    auto press = std::make_shared<accelerators::MenuShortcutPress>(
+            m_seat.shortcutConvention(), terminal, bindsCommand, m_acceleratorConfiguration.get(), key);
+    return [press](const std::string &entry, uint32_t entryModifiers) { return press->matches(entry, entryModifiers); };
+}
+
 void CompositorShell::initShell()
 {
     if (m_options.login)
@@ -751,7 +765,20 @@ void CompositorShell::initShell()
     environment.shortcutText = [this](const std::string &key, uint32_t modifiers, bool activeWindow) {
         return shortcutText(key, modifiers, activeWindow);
     };
+    environment.shortcutMatcher = [this](uint32_t keysym, uint32_t modifiers, uint32_t evdevCode) {
+        return shortcutMatcher(keysym, modifiers, evdevCode);
+    };
     m_shell = std::make_unique<shell::Shell>(environment);
+    if (m_acceleratorFilter) {
+        m_acceleratorFilter->onKeyPressed = [this](const accelerators::Accelerator &accelerator) {
+            if (m_shell)
+                m_shell->keyPressed(accelerator.keysym(), accelerator.modifiers(), accelerator.evdevCode());
+        };
+        m_acceleratorFilter->onKeyReleased = [this](const accelerators::Accelerator &accelerator) {
+            if (m_shell)
+                m_shell->keyReleased(accelerator.evdevCode());
+        };
+    }
 
     // First, so the components that share its decode go before it.
     auto *wallpaper = m_shell->addComponent(std::make_unique<shell::Wallpaper>(m_shell.get()));

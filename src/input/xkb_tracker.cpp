@@ -97,6 +97,8 @@ bool XkbTracker::updateKeyboardLayoutInternal(const xkb_rule_names *names)
 
     m_keymap = std::move(keymap);
     m_state = std::move(state);
+    m_typesLatin = -1;
+    m_shiftState.reset();
     return true;
 }
 
@@ -126,6 +128,52 @@ uint32_t XkbTracker::baseKeysym(uint32_t evdevCode) const
     const xkb_keysym_t keysym =
             count > 0 ? syms[0] : xkb_state_key_get_one_sym(m_state.get(), keycode);
     return xkb_keysym_to_lower(keysym);
+}
+
+uint32_t XkbTracker::shiftedKeysym(uint32_t evdevCode) const
+{
+    if (!m_state)
+        return XKB_KEY_NoSymbol;
+    const xkb_keycode_t keycode = evdevCode + kEvdevToXkbOffset;
+    if (!m_shiftState) {
+        m_shiftState.reset(xkb_state_new(m_keymap.get()));
+        if (!m_shiftState)
+            return baseKeysym(evdevCode);
+    }
+    // The key's own layout group, which the state with nothing but Shift
+    // does not know about.
+    const xkb_layout_index_t layout = xkb_state_key_get_layout(m_state.get(), keycode);
+    const xkb_mod_index_t shift = xkb_keymap_mod_get_index(m_keymap.get(), XKB_MOD_NAME_SHIFT);
+    xkb_state_update_mask(m_shiftState.get(), shift == XKB_MOD_INVALID ? 0 : 1u << shift, 0, 0, 0, 0, layout);
+    return xkb_keysym_to_lower(xkb_state_key_get_one_sym(m_shiftState.get(), keycode));
+}
+
+uint32_t XkbTracker::latinKeysym(uint32_t evdevCode) const
+{
+    const uint32_t base = baseKeysym(evdevCode);
+    if (m_typesLatin < 0) {
+        const uint32_t a = baseKeysym(KEY_A);
+        m_typesLatin = a >= XKB_KEY_a && a <= XKB_KEY_z ? 1 : 0;
+    }
+    // A layout with Latin letters, accented or not, keeps its own symbols.
+    if (m_typesLatin || m_latinKeymapFailed)
+        return base;
+    if (!m_latinKeymap) {
+        xkb_rule_names names = {};
+        names.model = "pc101";
+        names.layout = "us";
+        names.variant = "";
+        names.options = "";
+        m_latinKeymap.reset(xkb_keymap_new_from_names(m_context.get(), &names, XKB_KEYMAP_COMPILE_NO_FLAGS));
+        if (!m_latinKeymap) {
+            m_latinKeymapFailed = true;
+            return base;
+        }
+    }
+    const xkb_keysym_t *syms = nullptr;
+    if (xkb_keymap_key_get_syms_by_level(m_latinKeymap.get(), evdevCode + kEvdevToXkbOffset, 0, 0, &syms) < 1)
+        return base;
+    return xkb_keysym_to_lower(syms[0]);
 }
 
 std::optional<KeyStroke> XkbTracker::keyStroke(uint32_t keysym) const

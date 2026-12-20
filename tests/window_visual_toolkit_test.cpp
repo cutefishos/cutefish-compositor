@@ -225,6 +225,14 @@ void acceptClient(const std::string &program, std::vector<std::string> arguments
             }
         }
     };
+    // The first draw of the window compiles software GL's shaders, which takes
+    // seconds on a busy machine; drawn once ahead, that is not taken from the
+    // time the client has to answer a resize.
+    const auto compileShaders = [&] {
+        renderer->clear({0, 0, 0, 0});
+        window->node()->render(*renderer);
+        glFinish();
+    };
     if (expected == scene::WindowVisualMode::ServerFrame) {
         const auto oldShape = wm::WindowVisualController::evaluate(*window).shape.bounds;
         const base::Size nextContent = window->rootSurface()->contentSize() + base::Size(40, 24);
@@ -245,6 +253,7 @@ void acceptClient(const std::string &program, std::vector<std::string> arguments
     }
     if (interactiveResize) {
         static_cast<scene::WindowAnimation *>(window->node())->finish();
+        compileShaders();
         auto *surface = window->rootSurface();
         const base::Rect initial = window->bounds();
         const base::Point fixedCorner = lastPixel(surface->node()->absoluteGeometry());
@@ -287,6 +296,7 @@ void acceptClient(const std::string &program, std::vector<std::string> arguments
         static_cast<scene::WindowAnimation *>(window->node())->finish();
         const base::Rect area = manager.workAreaFor(window);
         window->setBounds(base::Rect(area.topLeft(), window->bounds().size()));
+        compileShaders();
         const base::Size baseSize = window->bounds().size();
         int subsurfaceFrames = 0;
         for (int step = 0; step < 8; ++step) {

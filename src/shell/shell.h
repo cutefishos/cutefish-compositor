@@ -77,6 +77,12 @@ struct ShellEnvironment {
     std::function<std::string()> createActivationToken;
     // Null where there is no keyboard.
     std::function<std::string(const std::string &key, uint32_t modifiers, bool activeWindow)> shortcutText;
+    // For a key press, a keysym with accelerator modifier flags and the evdev
+    // code, the test of whether an entry's key equivalent (key and ui
+    // modifiers) is what it asks for: made once per press, and null for a
+    // press that can be nobody's. Null where there is no keyboard.
+    using ShortcutMatcher = std::function<bool(const std::string &key, uint32_t modifiers)>;
+    std::function<ShortcutMatcher(uint32_t keysym, uint32_t modifiers, uint32_t evdevCode)> shortcutMatcher;
 };
 
 // Created by CompositorShell outside the greeter.
@@ -109,6 +115,15 @@ public:
     {
         return m_environment.shortcutText ? m_environment.shortcutText(key, modifiers, activeWindow) : std::string();
     }
+    ShellEnvironment::ShortcutMatcher shortcutMatcher(uint32_t keysym, uint32_t modifiers, uint32_t evdevCode) const
+    {
+        return m_environment.shortcutMatcher ? m_environment.shortcutMatcher(keysym, modifiers, evdevCode)
+                                             : ShellEnvironment::ShortcutMatcher();
+    }
+    // A key went down or up, before the compositor's shortcuts or the window
+    // see it: the keysym, the accelerator modifier flags and the evdev code.
+    base::Signal<uint32_t, uint32_t, uint32_t> keyPressed;
+    base::Signal<uint32_t> keyReleased;
     display::DisplayManager *displayManager() const;
 
     ShellInput *input() const { return m_input.get(); }

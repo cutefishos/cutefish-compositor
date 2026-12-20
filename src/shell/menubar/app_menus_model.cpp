@@ -11,11 +11,14 @@
 #include "compositor/menu_model.h"
 #include "compositor/surface.h"
 #include "shell/common/task_windows.h"
+#include "input/drag.h"
+#include "input/seat.h"
 #include "shell/shell.h"
 #include "shell/menubar/application_menu.h"
 #include "shell/menubar/menu_popup.h"
 #include "shell/menubar/power_actions.h"
 #include "ui/application.h"
+#include "ui/event.h"
 #include "ui/menu.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -50,6 +53,16 @@ AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerAct
                 activationRequested(i);
         }
     }));
+
+    m_subscriptions.push_back(shell->keyPressed.connect([this](uint32_t keysym, uint32_t modifiers, uint32_t code) {
+        onKeyPressed(keysym, modifiers, code);
+    }));
+    m_subscriptions.push_back(shell->keyReleased.connect([this](uint32_t code) { onKeyReleased(code); }));
+    // A drag takes the keys from here, so a release during it would never come.
+    if (input::Seat *seat = shell->seat(); seat && seat->drag())
+        m_subscriptions.push_back(seat->drag()->started.connect([this] { clearHeldKey(); }));
+    if (wm::WindowManager *manager = shell->windowManager())
+        m_subscriptions.push_back(manager->popupGrabsChanged.connect([this] { clearHeldKey(); }));
 
     TaskWindows &windows = shell->taskWindows();
     m_subscriptions.push_back(windows.activeWindowChanged.connect([this](uint64_t) { updateDesktop(); }));
@@ -198,6 +211,7 @@ void AppMenusModel::updateShown()
         previous = std::move(m_popups);
         m_popups.clear();
     }
+    clearHeldKey();
     switched();
     previous.clear();
     updateRows();
@@ -217,6 +231,65 @@ void AppMenusModel::watchShown()
         if (item && item->parent == 0)
             scheduleRows();
     }));
+}
+
+bool AppMenusModel::holdsKeyEquivalent(int32_t id, const ShellEnvironment::ShortcutMatcher &matcher) const
+{
+    const compositor::MenuItem *item = m_shown->item(id);
+    if (!item || !item->enabled || !item->visible || item->separator)
+        return false;
+    for (int32_t child : item->children) {
+        if (holdsKeyEquivalent(child, matcher))
+            return true;
+    }
+    if (item->shortcut.empty() || item->shortcut.front().empty())
+        return false;
+    uint32_t chord = 0;
+    const std::vector<std::string> &keys = item->shortcut.front();
+    for (size_t i = 0; i + 1 < keys.size(); ++i) {
+        if (keys[i] == "Control")
+            chord |= ui::ControlModifier;
+        else if (keys[i] == "Alt")
+            chord |= ui::AltModifier;
+        else if (keys[i] == "Shift")
+            chord |= ui::ShiftModifier;
+        else if (keys[i] == "Super")
+            chord |= ui::SuperModifier;
+    }
+    return matcher(keys.back(), chord);
+}
+
+void AppMenusModel::clearHeldKey()
+{
+    if (!m_heldKey)
+        return;
+    m_heldKey = 0;
+    keyReleased();
+}
+
+void AppMenusModel::onKeyReleased(uint32_t evdevCode)
+{
+    if (evdevCode == m_heldKey)
+        clearHeldKey();
+}
+
+void AppMenusModel::onKeyPressed(uint32_t keysym, uint32_t modifiers, uint32_t evdevCode)
+{
+    if (!m_shown)
+        return;
+    const wm::WindowManager *manager = m_shell->windowManager();
+    if (manager && !manager->popupGrabs().empty())
+        return;
+    const ShellEnvironment::ShortcutMatcher matcher = m_shell->shortcutMatcher(keysym, modifiers, evdevCode);
+    if (!matcher)
+        return;
+    for (size_t i = 0; i < m_rows.size(); ++i) {
+        if (m_rows[i].kind != Kind::User && m_rows[i].id >= 0 && holdsKeyEquivalent(m_rows[i].id, matcher)) {
+            m_heldKey = evdevCode;
+            keyActivated(i);
+            return;
+        }
+    }
 }
 
 void AppMenusModel::scheduleRows()
@@ -268,6 +341,7 @@ void AppMenusModel::updateRows()
         it = m_popups.erase(it);
     }
     m_popups.merge(carried);
+    clearHeldKey();
     rowsChanged();
     gone.clear();
 }
