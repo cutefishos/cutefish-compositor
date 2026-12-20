@@ -21,7 +21,7 @@ void adjustBoundsSmallerThan(const base::Size &maxSize, base::Rect *bounds);
 
 // An empty `grabArea` means `visibleArea`.
 void adjustBoundsToEnsureMinimumVisibility(const base::Rect &visibleArea, base::Rect *bounds,
-                                           const base::Rect &grabArea = base::Rect());
+                                           const base::Rect &grabArea = base::Rect(), bool resizable = true);
 
 void adjustBoundsToFit(const base::Rect &area, base::Rect *bounds);
 

@@ -142,7 +142,7 @@ void WindowState::onEvent(const WMEvent &event)
             base::Rect bounds = setBounds.requestedBounds();
             adjustBoundsToEnsureMinimumVisibility(
                     m_window->manager()->visibleAreaFor(m_window, bounds), &bounds,
-                    m_window->manager()->workAreaFor(m_window, bounds));
+                    m_window->manager()->workAreaFor(m_window, bounds), m_window->isResizable());
             setBoundsDirect(bounds);
         } else if (isMinimized()) {
             m_restoreBounds = setBounds.requestedBounds();
@@ -319,7 +319,7 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
             }
         }
         adjustBoundsToEnsureMinimumVisibility(manager->visibleAreaFor(m_window, bounds), &bounds,
-                                              normalWorkArea);
+                                              normalWorkArea, m_window->isResizable());
         setBoundsDirect(bounds);
         break;
     }

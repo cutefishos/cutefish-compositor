@@ -33,7 +33,7 @@ void adjustBoundsSmallerThan(const base::Size &maxSize, base::Rect *bounds)
 }
 
 void adjustBoundsToEnsureMinimumVisibility(const base::Rect &visibleArea, base::Rect *bounds,
-                                           const base::Rect &grabArea)
+                                           const base::Rect &grabArea, bool resizable)
 {
     if (visibleArea.isEmpty())
         return;
@@ -41,7 +41,8 @@ void adjustBoundsToEnsureMinimumVisibility(const base::Rect &visibleArea, base::
     int minWidth = kMinimumOnScreenArea;
     int minHeight = kMinimumOnScreenArea;
 
-    adjustBoundsSmallerThan(grabArea.isEmpty() ? visibleArea.size() : grabArea.size(), bounds);
+    if (resizable)
+        adjustBoundsSmallerThan(grabArea.isEmpty() ? visibleArea.size() : grabArea.size(), bounds);
 
     minWidth = std::min(minWidth, visibleArea.width());
     minHeight = std::min(minHeight, visibleArea.height());
