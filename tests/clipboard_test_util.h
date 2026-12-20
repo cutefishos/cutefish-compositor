@@ -47,10 +47,12 @@ struct Client {
     std::vector<std::pair<uint32_t, bool>> keyEvents;
     uint32_t buttonSerial = 0;
     uint32_t pointerEnterSerial = 0;
+    uint32_t pointerLeaveSerial = 0;
     size_t pointerEnters = 0;
     size_t pointerLeaves = 0;
     size_t pointerButtons = 0;
     uint32_t touchSerial = 0;
+    uint32_t keyboardLeaveSerial = 0;
     size_t touchCancels = 0;
     uint32_t dragSerial = 0;
     uint32_t dragAction = 0;
@@ -137,8 +139,10 @@ struct Client {
                 c.serial = serial;
                 c.events.push_back("enter");
             },
-            [](void* data, wl_keyboard*, uint32_t, wl_surface*) {
-                static_cast<Client*>(data)->events.push_back("leave");
+            [](void* data, wl_keyboard*, uint32_t serial, wl_surface*) {
+                auto& c = *static_cast<Client*>(data);
+                c.keyboardLeaveSerial = serial;
+                c.events.push_back("leave");
             },
             [](void* data, wl_keyboard*, uint32_t serial, uint32_t, uint32_t key, uint32_t state) {
                 auto* client = static_cast<Client*>(data);
@@ -155,8 +159,10 @@ struct Client {
                 client->pointerEnterSerial = serial;
                 ++client->pointerEnters;
             },
-            [](void* data, wl_pointer*, uint32_t, wl_surface*) {
-                ++static_cast<Client*>(data)->pointerLeaves;
+            [](void* data, wl_pointer*, uint32_t serial, wl_surface*) {
+                auto* client = static_cast<Client*>(data);
+                client->pointerLeaveSerial = serial;
+                ++client->pointerLeaves;
             },
             [](void*, wl_pointer*, uint32_t, wl_fixed_t, wl_fixed_t) {},
             [](void* data, wl_pointer*, uint32_t serial, uint32_t, uint32_t, uint32_t state) {

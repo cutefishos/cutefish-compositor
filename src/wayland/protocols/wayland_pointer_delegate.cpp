@@ -86,9 +86,10 @@ void WaylandPointerDelegate::onPointerLeave(compositor::Surface *surface)
     if (!surfaceResource)
         return;
 
-    wl_pointer_send_leave(m_pointerResource,
-                          m_serialTracker->nextSerial(SerialTracker::POINTER_LEAVE),
-                          surfaceResource);
+    const auto serial = m_serialTracker->nextSerial(SerialTracker::POINTER_LEAVE);
+    if (m_selection)
+        m_selection->recordSerial(client(), serial);
+    wl_pointer_send_leave(m_pointerResource, serial, surfaceResource);
 }
 
 void WaylandPointerDelegate::onPointerMotion(input::Timestamp timestamp,
