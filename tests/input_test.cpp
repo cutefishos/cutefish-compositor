@@ -356,6 +356,31 @@ TEST_F(InputTest, HitTestingDescendsIntoSubsurfaces)
     EXPECT_EQ(1u, delegate.leaves.size());
 }
 
+TEST_F(InputTest, ParentAbovePlacedBelowSubsurfaceWinsHitTestInsideItsInputRegion)
+{
+    auto parent = compositor.createSurface();
+    auto child = compositor.createSurface();
+    auto sub = compositor::SubSurface::create(child.get(), parent.get());
+    ASSERT_TRUE(sub->placeBelow(parent.get()));
+    parent->setInputRegion(base::Region(base::Rect(10, 10, 30, 30)));
+
+    map(child.get(), base::Point(0, 0), base::Size(80, 80));
+    map(parent.get(), base::Point(100, 100), base::Size(80, 80));
+
+    FakePointerDelegate delegate;
+    Pointer pointer(&delegate, &seat);
+
+    seat.onPointerMotion(at(1), base::PointF(120, 120));
+    ASSERT_EQ(1u, delegate.enters.size());
+    EXPECT_EQ(parent.get(), delegate.enters[0].surface);
+    EXPECT_EQ(base::PointF(20, 20), delegate.enters[0].location);
+
+    seat.onPointerMotion(at(2), base::PointF(160, 160));
+    ASSERT_EQ(2u, delegate.enters.size());
+    EXPECT_EQ(child.get(), delegate.enters[1].surface);
+    EXPECT_EQ(base::PointF(60, 60), delegate.enters[1].location);
+}
+
 TEST_F(InputTest, AnInputRegionExcludesPartOfASurface)
 {
     auto surface = compositor.createSurface();
