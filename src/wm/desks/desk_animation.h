@@ -94,9 +94,6 @@ protected:
     // released when the strip ends. Everywhere else the bars simply
     // stay where they are.
     std::set<Window *> m_liveShellWindows;
-    // The rise runs this much of a desk ahead of the strip, so the bars
-    // start coming out a little early and are home just before it lands.
-    static constexpr double kStripRiseLead = 0.15;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;

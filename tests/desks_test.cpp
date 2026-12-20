@@ -1239,14 +1239,11 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     ASSERT_NE(nullptr, desks->animation());
     EXPECT_TRUE(node->isLive());
 
-    // Already coming out a little at the strip's first frame, ahead of
-    // the strip itself.
+    // Fully sunk at the strip's first frame, rising from there.
     compositor.frameStarted(double(now));
     flush();
-    EXPECT_LT(dock->presentationOffset().y(), 40);
-    EXPECT_GT(dock->presentationOffset().y(), 0);
-    EXPECT_GT(panel->presentationOffset().y(), -32);
-    EXPECT_LT(panel->presentationOffset().y(), 0);
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
     const int dockFirstY = dock->presentationOffset().y();
 
     // On the way over they rise the rest of the way home.
@@ -1298,8 +1295,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)
 
     compositor.frameStarted(double(now));
     flush();
-    EXPECT_LT(dock->presentationOffset().y(), 40);
-    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
     EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
     const int dockFirstY = dock->presentationOffset().y();
@@ -1357,10 +1353,8 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindow
 
     compositor.frameStarted(double(now));
     flush();
-    EXPECT_LT(dock->presentationOffset().y(), 40);
-    EXPECT_GT(dock->presentationOffset().y(), 0);
-    EXPECT_GT(panel->presentationOffset().y(), -32);
-    EXPECT_LT(panel->presentationOffset().y(), 0);
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
     const int dockFirstY = dock->presentationOffset().y();
 
     now += 150;

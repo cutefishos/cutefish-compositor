@@ -101,8 +101,8 @@ void DeskAnimationBase::applyLiveStrip(double position)
             // The bars take part in the strip only when their visibility
             // flips between the two desks: sunk under a fullscreen or
             // maximized window on one side, shown on the other. Leaving
-            // such a desk they rise a little ahead of the strip; arriving
-            // at one they sink along with it. Everywhere else they stay
+            // such a desk they rise along with the strip; arriving at
+            // one they sink along with it. Everywhere else they stay
             // where they are.
             const base::Rect output = manager->outputBoundsFor(window);
             const auto coversDesk = [&](int deskIndex, WindowStateType type) {
@@ -129,7 +129,7 @@ void DeskAnimationBase::applyLiveStrip(double position)
             if (!hidesAt(m_endingDesk)
                 && (layout->autoHideState(window) == DockAutoHideState::Hidden
                     || layout->hasStripRise(window)))
-                rise = std::clamp(1.0 - away + kStripRiseLead, 0.0, 1.0);
+                rise = 1.0 - away;
             else if (hidesAt(m_endingDesk) && !hidesAt(m_liveOriginDesk))
                 rise = away;
             if (!rise) {
