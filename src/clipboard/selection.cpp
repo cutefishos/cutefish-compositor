@@ -8,10 +8,24 @@
 #include "clipboard/selection.h"
 
 #include <algorithm>
+#include <fcntl.h>
 #include <unistd.h>
 #include <utility>
 
 namespace cutefish::clipboard {
+
+bool createSelectionPipe(int fds[2])
+{
+    if (pipe2(fds, O_CLOEXEC) < 0)
+        return false;
+
+    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return false;
+    }
+    return true;
+}
 
 bool DataSource::offer(const std::string &mime)
 {

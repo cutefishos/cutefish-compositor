@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <filesystem>
+#include <fcntl.h>
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -151,6 +152,42 @@ TEST(ClipboardStoreTest, ReadsAndWritesItsHistory)
     EXPECT_TRUE(store.entries().empty());
     shell::waitForFileThread();
     EXPECT_FALSE(std::filesystem::exists(store.bodyPath(key)));
+}
+
+TEST(ClipboardMonitorTest, SourceCanWriteInStagesWithoutMakingTheReaderWait)
+{
+    struct Source : clipboard::DataSource {
+        int writer = -1;
+
+        void send(const std::string &, int fd) override
+        {
+            writer = fd;
+        }
+
+        ~Source() override
+        {
+            if (writer >= 0)
+                close(writer);
+        }
+    };
+
+    clipboard::SelectionController selection;
+    shell::ClipboardMonitor monitor(selection);
+    ClipboardPayload copy;
+    auto copied = monitor.copied.connect([&](const ClipboardPayload &payload) { copy = payload; });
+    auto source = std::make_shared<Source>();
+    source->offer("text/plain");
+    ASSERT_TRUE(selection.setSource(source));
+    ASSERT_GE(source->writer, 0);
+    EXPECT_EQ(fcntl(source->writer, F_GETFL) & O_NONBLOCK, 0);
+    ASSERT_EQ(write(source->writer, "first", 5), 5);
+    test::runFor(std::chrono::milliseconds(10));
+    EXPECT_TRUE(copy.empty());
+    ASSERT_EQ(write(source->writer, "second", 6), 6);
+    close(source->writer);
+    source->writer = -1;
+    ASSERT_TRUE(test::runUntil([&] { return !copy.empty(); }));
+    EXPECT_EQ(copy, (ClipboardPayload{{"text/plain", "firstsecond"}}));
 }
 
 TEST(ClipboardMonitorTest, ReadsNewSelectionsAndKnowsItsOwn)

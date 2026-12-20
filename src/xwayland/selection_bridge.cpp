@@ -630,7 +630,7 @@ void SelectionBridge::request(xcb_selection_request_event_t r)
             return;
         }
         int fds[2];
-        if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) {
+        if (!clipboard::createSelectionPipe(fds)) {
             notify(r, false);
             return;
         }

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cerrno>
 
-#include <fcntl.h>
 #include <sys/epoll.h>
 #include <unistd.h>
 
@@ -139,7 +138,7 @@ void ClipboardMonitor::readNext()
     m_pendingFormats.erase(m_pendingFormats.begin());
     const std::shared_ptr<clipboard::DataSource> source = m_source.lock();
     int fds[2];
-    if (!source || !source->alive() || pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) {
+    if (!source || !source->alive() || !clipboard::createSelectionPipe(fds)) {
         cancelRead();
         return;
     }
