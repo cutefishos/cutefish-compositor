@@ -66,10 +66,6 @@ protected:
     // in, so its first visible frames blit ready textures instead of
     // waking, uploading and blurring all at once.
     void warmDesk(int deskIndex);
-    // Captures the dock and the menu bar once per live strip: belonging to
-    // no desk, they would otherwise sit still while everything slides
-    // underneath them.
-    void captureLiveShellWindows();
     void applyLiveStrip(double position);
     void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }
@@ -93,16 +89,11 @@ protected:
         std::map<int, scene::Node *> clones;
     };
     std::map<scene::WallpaperNode *, LiveWallpaper> m_liveWallpapers;
-    // What a dock or menu bar needs to slide with the strip: its frozen
-    // picture, shown one slot over for every desk but the starting one
-    // (whose slot the real window itself slides out with).
-    struct LiveShellWindow {
-        base::Rect bounds;
-        base::Point savedOffset;
-        std::unique_ptr<render::Texture> texture;
-        std::map<int, scene::Node *> clones;
-    };
-    std::map<Window *, LiveShellWindow> m_liveShellWindows;
+    // Offsets the dock and menu bar held before the live strip moved
+    // them, restored when it ends. They belong to no desk, so instead of
+    // the sideways slide they start sunk past their own edge and rise
+    // home as the strip reaches the ending desk.
+    std::map<Window *, base::Point> m_liveShellOffsets;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;

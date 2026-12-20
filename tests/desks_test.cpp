@@ -1210,7 +1210,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheWallpaperWithItsDesks)
     EXPECT_EQ(1u, wallpapers().size());
 }
 
-TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDockAndTheMenuBarWithTheStrip)
+TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockAndTheMenuBarAsItArrives)
 {
     addDesks(1);
     makeWindow();
@@ -1221,33 +1221,25 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDockAndTheMenuBarWithTheStrip)
     panel->setBounds(base::Rect(0, 0, 1000, 32));
     panel->setRole(WindowRole::Panel);
 
-    const auto clones = [&] {
-        std::vector<scene::Node *> found;
-        for (scene::Node *child : surfaceContainer->children())
-            if (child->name() == "desk switch shell clone")
-                found.push_back(child);
-        return found;
-    };
-
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
     EXPECT_TRUE(node->isLive());
 
-    // First frame: the real strips still sit at home with the starting
-    // desk, and one slot over their pictures wait to slide in with the
-    // ending desk.
+    // First frame: both strips sit sunk past their own edge, the dock
+    // below the bottom, the menu bar above the top.
     compositor.frameStarted(double(now));
     flush();
-    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
-    ASSERT_EQ(2u, clones().size());
-    std::vector<base::Rect> geometries;
-    for (const scene::Node *clone : clones())
-        geometries.push_back(clone->geometry());
-    EXPECT_NE(geometries.end(), std::find(geometries.begin(), geometries.end(),
-                                          base::Rect(1050, 760, 1000, 40)));
-    EXPECT_NE(geometries.end(),
-              std::find(geometries.begin(), geometries.end(), base::Rect(1050, 0, 1000, 32)));
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
+
+    // On the way over they rise part of the way home.
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_LT(dock->presentationOffset().y(), 40);
+    EXPECT_LT(panel->presentationOffset().y(), 0);
+    EXPECT_GT(panel->presentationOffset().y(), -32);
 
     now += 1000;
     compositor.frameStarted(double(now));
@@ -1255,7 +1247,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDockAndTheMenuBarWithTheStrip)
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
     EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
-    EXPECT_TRUE(clones().empty());
 }
 
 namespace {
