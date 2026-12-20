@@ -89,9 +89,10 @@ protected:
         std::map<int, scene::Node *> clones;
     };
     std::map<scene::WallpaperNode *, LiveWallpaper> m_liveWallpapers;
-    // Dock/menu-bar windows whose rise leaving a fullscreen or maximized
-    // desk the strip is driving this frame; released when the strip
-    // ends. Everywhere else the bars simply stay where they are.
+    // Dock/menu-bar windows whose rise (leaving a desk where they sit
+    // sunk) or sink (arriving at one) the strip is driving this frame;
+    // released when the strip ends. Everywhere else the bars simply
+    // stay where they are.
     std::set<Window *> m_liveShellWindows;
     // The rise runs this much of a desk ahead of the strip, so the bars
     // start coming out a little early and are home just before it lands.

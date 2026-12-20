@@ -78,10 +78,10 @@ public:
     void advance(double frameTimeMs);
     bool isSliding(const Window *dock) const;
 
-    // A desk switch leaving a fullscreen window drives the rise itself:
-    // 0 is sunk past the edge, 1 is home. While a rise is active it, not
-    // the slide below, places the dock; ending it syncs the slide state
-    // to wherever the rise had reached.
+    // A desk switch crossing a fullscreen or maximized desk drives the
+    // rise itself: 0 is sunk past the edge, 1 is home. While a rise is
+    // active it, not the slide below, places the dock; ending it syncs
+    // the slide state to wherever the rise had reached.
     void setStripRise(Window *dock, double fraction);
     void endStripRise(Window *dock);
     bool hasStripRise(const Window *dock) const;

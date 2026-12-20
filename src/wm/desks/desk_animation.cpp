@@ -98,36 +98,46 @@ void DeskAnimationBase::applyLiveStrip(double position)
             DockLayoutManager *layout = manager->dockLayoutManager();
             if (!layout || m_liveOriginDesk < 0 || !m_controller->deskAt(m_endingDesk))
                 continue;
-            // Only leaving a desk where the bars sit sunk rises with the
-            // strip: a fullscreen or maximized window covers them there,
-            // and the ending desk has none, so they come home a little
-            // ahead of the strip. In every other switch the bars stay
+            // The bars take part in the strip only when their visibility
+            // flips between the two desks: sunk under a fullscreen or
+            // maximized window on one side, shown on the other. Leaving
+            // such a desk they rise a little ahead of the strip; arriving
+            // at one they sink along with it. Everywhere else they stay
             // where they are.
             const base::Rect output = manager->outputBoundsFor(window);
-            const auto obstructedOnDesk = [&](int deskIndex) {
+            const auto coversDesk = [&](int deskIndex, WindowStateType type) {
                 const Desk *desk = m_controller->deskAt(deskIndex);
                 return desk && std::any_of(manager->windows().begin(), manager->windows().end(),
                                            [&](Window *candidate) {
-                                               return (candidate->stateType()
-                                                               == WindowStateType::Fullscreen
-                                                       || candidate->stateType()
-                                                               == WindowStateType::Maximized)
+                                               return candidate->stateType() == type
                                                        && m_controller->deskOf(candidate) == desk
                                                        && manager->outputBoundsFor(candidate) == output;
                                            });
             };
-            const bool leavingObstructed = obstructedOnDesk(m_liveOriginDesk)
-                    && !obstructedOnDesk(m_endingDesk)
-                    && (layout->autoHideState(window) == DockAutoHideState::Hidden
-                        || layout->hasStripRise(window));
-            if (!leavingObstructed) {
+            const auto hidesAt = [&](int deskIndex) {
+                const bool fullscreen = coversDesk(deskIndex, WindowStateType::Fullscreen);
+                if (window->role() == WindowRole::Panel)
+                    return fullscreen;
+                return fullscreen
+                        || layout->behavior() == DockAutoHideBehavior::Always
+                        || (coversDesk(deskIndex, WindowStateType::Maximized)
+                            && layout->behavior() != DockAutoHideBehavior::Never);
+            };
+            const double away =
+                    std::clamp(std::abs(position - m_node->slotOfDesk(m_endingDesk)), 0.0, 1.0);
+            std::optional<double> rise;
+            if (!hidesAt(m_endingDesk)
+                && (layout->autoHideState(window) == DockAutoHideState::Hidden
+                    || layout->hasStripRise(window)))
+                rise = std::clamp(1.0 - away + kStripRiseLead, 0.0, 1.0);
+            else if (hidesAt(m_endingDesk) && !hidesAt(m_liveOriginDesk))
+                rise = away;
+            if (!rise) {
                 if (m_liveShellWindows.erase(window) != 0)
                     layout->endStripRise(window);
                 continue;
             }
-            const double away =
-                    std::clamp(std::abs(position - m_node->slotOfDesk(m_endingDesk)), 0.0, 1.0);
-            layout->setStripRise(window, std::clamp(1.0 - away + kStripRiseLead, 0.0, 1.0));
+            layout->setStripRise(window, *rise);
             m_liveShellWindows.insert(window);
             continue;
         }
