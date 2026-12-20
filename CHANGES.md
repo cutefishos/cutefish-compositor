@@ -1,5 +1,14 @@
 # Changelog
 
+## fork-2026.12.20d — 2026-12-20
+
+- fix(auth): honor the hour cycle without a day period on login and lock screens (3fd64d2)
+- fix(wm): keep windows in the work area when a display changes size (25d0362)
+- fix(input): hit-test parent surface at its subsurface stack position (d4dce8a)
+- feat(shell): adapt Control Center to available network devices (6249532)
+- fix(clipboard): keep source writes blocking for history and X11 pastes (723bc6f)
+
+
 ## fork-2026.12.20c — 2026-12-20
 
 - feat(menubar): light the menu title while its shortcut is held (ed912ee)
