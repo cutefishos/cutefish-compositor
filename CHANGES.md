@@ -1,5 +1,14 @@
 # Changelog
 
+## fork-2026.12.20c — 2026-12-20
+
+- feat(menubar): light the menu title while its shortcut is held (ed912ee)
+- fix(menubar): match shifted and other-script shortcut keys and prefetch deep submenus (36b04cf)
+- fix(menubar): read the shifted key from the keymap so Zoom In lights its menu (9369d7b)
+- test(shell): drive panel and OSD animations on a frame clock the tests advance (ec25def)
+- test(wm): compile the window's shaders before timing the client's resize (33df2c0)
+
+
 ## fork-2026.12.20b — 2026-12-20
 
 - fix(desks): slide the dock and menu bar with the live strip (25c6f9d)
