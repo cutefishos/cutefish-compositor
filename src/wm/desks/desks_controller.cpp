@@ -571,6 +571,11 @@ void DesksController::performHitTheWallAnimation(bool goingLeft)
 {
     if (!m_switchNode || m_switchNode->isActive())
         return;
+    // The wall bounce is a snapshot of the desktop; while the overview is
+    // up (entering, shown or leaving) that snapshot would freeze its
+    // presented windows mid-flight and bounce them over the live ones.
+    if (OverviewController *overview = m_manager->overview(); overview && overview->isActive())
+        return;
     auto frames = takeScreenshots([this](render::Renderer &renderer) {
         m_switchNode->paintCoveredContent(renderer);
     });

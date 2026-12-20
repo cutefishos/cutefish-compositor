@@ -713,6 +713,63 @@ TEST_F(OverviewTest, LeavingTheOverviewEarlyRestoresFadedWindowOpacity)
     EXPECT_FLOAT_EQ(1, animation->opacity());
 }
 
+TEST_F(OverviewTest, HittingTheWallIsSkippedWhileTheOverviewIsUp)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+    show();
+
+    // Past the first desk while shown: no wall bounce over the overview.
+    EXPECT_TRUE(desks->activateAdjacentDesk(true, DesksSwitchSource::DeskSwitchShortcut));
+    EXPECT_FALSE(switchNode->isActive());
+    EXPECT_EQ(State::Shown, overview->state());
+
+    // Nor on the way out, mid-exit.
+    overview->exit();
+    EXPECT_EQ(State::Exiting, overview->state());
+    EXPECT_TRUE(desks->activateAdjacentDesk(true, DesksSwitchSource::DeskSwitchShortcut));
+    EXPECT_FALSE(switchNode->isActive());
+
+    settle();
+    EXPECT_EQ(State::Hidden, overview->state());
+}
+
+TEST_F(OverviewTest, OpeningTheOverviewStopsAWallHitInFlight)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+
+    ASSERT_TRUE(desks->activateAdjacentDesk(true, DesksSwitchSource::DeskSwitchShortcut));
+    ASSERT_TRUE(switchNode->isActive());
+
+    overview->toggle();
+    EXPECT_FALSE(switchNode->isActive());
+    settle();
+    EXPECT_EQ(State::Shown, overview->state());
+}
+
 TEST_F(OverviewTest, ClickingTheDeskItIsOnTakesItAway)
 {
     Window *window = makeWindow(base::Rect(100, 100, 500, 400));

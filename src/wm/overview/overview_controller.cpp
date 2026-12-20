@@ -644,8 +644,15 @@ bool OverviewController::acceptsPresses() const
 
 void OverviewController::landDeskSwitch()
 {
-    if (DeskAnimationBase *animation = m_manager->desks()->animation())
+    if (DeskAnimationBase *animation = m_manager->desks()->animation()) {
         animation->finishNow();
+    } else if (scene::DeskSwitchNode *switchNode = m_manager->desks()->switchNode();
+               switchNode && switchNode->isActive()) {
+        // A wall-hit bounce is no desk animation object, so finishNow above
+        // misses it; stop its snapshot here instead of letting it play
+        // over the overview taking over the screen.
+        switchNode->stop();
+    }
     if (m_node)
         m_node->setContentHidden(false);
 }
