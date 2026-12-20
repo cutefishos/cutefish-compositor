@@ -1842,6 +1842,24 @@ TEST_F(WmTest, AMovedWindowPinsFlushToAnotherWindowsEdge)
     EXPECT_EQ(base::Rect(500, 100, 300, 300), neighbor->bounds());
 }
 
+TEST_F(WmTest, AMovedWindowPinsToTheWorkAreaEdgesAndTheDockBoundary)
+{
+    Window *dock = makeWindow(base::Rect(0, 700, 1000, 100));
+    dock->setRole(WindowRole::Dock);
+    manager.setExclusiveZone(dock, ScreenEdge::Bottom, 100);
+    Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+
+    ASSERT_TRUE(manager.eventHandler()->beginMove(window, base::PointF(150, 150)));
+    // Ten pixels of the dock's top edge: pinned flush against it.
+    manager.eventHandler()->onPointerMotion(base::PointF(355, 560));
+    EXPECT_EQ(base::Rect(305, 500, 300, 200), window->bounds());
+    // Near the left monitor edge: pinned flush against it too.
+    manager.eventHandler()->onPointerMotion(base::PointF(46, 560));
+    EXPECT_EQ(base::Rect(0, 500, 300, 200), window->bounds());
+    manager.eventHandler()->onPointerButtonReleased();
+    EXPECT_EQ(base::Rect(0, 500, 300, 200), window->bounds());
+}
+
 TEST_F(WmTest, TwoNormalWindowsFlushResizeTogetherAtTheirSharedVerticalEdge)
 {
     Window *left = makeWindow(base::Rect(0, 0, 500, 400));

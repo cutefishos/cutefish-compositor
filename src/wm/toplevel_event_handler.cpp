@@ -334,6 +334,15 @@ base::Rect ToplevelEventHandler::pinnedForMove(Window *window, const base::Rect 
         if (!best || std::abs(delta) < std::abs(*best))
             best = delta;
     };
+    // The work area's edges: the monitor's on free sides, the dock's or
+    // panel's boundary where one claims a strip.
+    const base::Rect workArea = m_manager->workAreaFor(window, bounds);
+    if (!workArea.isEmpty()) {
+        consider(workArea.left() - bounds.x(), bestX);
+        consider(workArea.right() - bounds.right(), bestX);
+        consider(workArea.top() - bounds.y(), bestY);
+        consider(workArea.bottom() - bounds.bottom(), bestY);
+    }
     for (Window *other : m_manager->windows()) {
         if (other == window || other->isPopup() || other->isShellWindow() || !other->isVisible()
             || other->state()->isMinimized())
