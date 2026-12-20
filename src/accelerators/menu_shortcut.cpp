@@ -11,6 +11,7 @@
 #include "accelerators/accelerator_configuration.h"
 #include "base/strings.h"
 #include "input/key_translator.h"
+#include "input/xkb_tracker.h"
 #include "ui/event.h"
 
 namespace cutefish::accelerators {
@@ -79,11 +80,22 @@ std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::
         text += "Shift+";
     if (modifiers & ui::SuperModifier)
         text += "Super+";
-    if (key.size() == 1 && key[0] >= 'a' && key[0] <= 'z')
+    if (key.size() == 1 && key[0] >= 'a' && key[0] <= 'z') {
         text += char(key[0] - 'a' + 'A');
-    else
+    } else if (key.size() == 1 && (static_cast<unsigned char>(key[0]) < 0x20 || key[0] == 0x7f)) {
+        // A control character, such as Escape, which shows nothing by itself.
+        char name[64];
+        if (xkb_keysym_get_name(resolved.keysym, name, sizeof(name)) > 0)
+            text += name;
+    } else {
         text += key;
+    }
     return text;
+}
+
+PressedKey pressedKey(const input::XkbTracker &xkb, uint32_t keysym, uint32_t modifiers, uint32_t evdevCode)
+{
+    return {keysym, xkb.shiftedKeysym(evdevCode), xkb.latinKeysym(evdevCode), modifiers};
 }
 
 bool menuShortcutCanMatch(uint32_t keysym, uint32_t modifiers)
@@ -105,6 +117,23 @@ MenuShortcutPress::MenuShortcutPress(input::ShortcutConvention convention, bool 
     m_key.keysym = xkb_keysym_to_lower(m_key.keysym);
     m_key.shiftedKeysym = xkb_keysym_to_lower(m_key.shiftedKeysym);
     m_key.latinKeysym = xkb_keysym_to_lower(m_key.latinKeysym);
+    // The keypad's symbols stand for the same symbols on the main keys.
+    switch (m_key.keysym) {
+    case XKB_KEY_KP_Add:
+        m_keypadSymbol = XKB_KEY_plus;
+        break;
+    case XKB_KEY_KP_Subtract:
+        m_keypadSymbol = XKB_KEY_minus;
+        break;
+    case XKB_KEY_KP_Multiply:
+        m_keypadSymbol = XKB_KEY_asterisk;
+        break;
+    case XKB_KEY_KP_Divide:
+        m_keypadSymbol = XKB_KEY_slash;
+        break;
+    default:
+        break;
+    }
 }
 
 bool MenuShortcutPress::matches(const std::string &key, uint32_t modifiers) const
@@ -123,13 +152,17 @@ bool MenuShortcutPress::matches(const std::string &key, uint32_t modifiers) cons
         wanted |= ShiftDown;
     const uint32_t pressed = m_key.modifiers & kModifierMask;
     const uint32_t keysym = resolved.keysym;
-    if (keysym == m_key.keysym && pressed == wanted)
+    if ((keysym == m_key.keysym || keysym == m_keypadSymbol) && pressed == wanted)
         return true;
-    // A symbol Shift types, such as plus or question, is the entry's key
-    // without Shift being one of its modifiers.
-    if (keysym == m_key.shiftedKeysym && keysym != m_key.keysym && (pressed & ShiftDown)
-        && (pressed == wanted || (pressed & ~ShiftDown) == wanted))
-        return true;
+    // A symbol Shift types on the key, such as plus or question, is the
+    // entry's key without Shift being one of its modifiers. Programs that
+    // zoom in on plus take the key without Shift as well.
+    if (keysym == m_key.shiftedKeysym && keysym != m_key.keysym) {
+        if ((pressed & ShiftDown) && (pressed == wanted || (pressed & ~ShiftDown) == wanted))
+            return true;
+        if (keysym == XKB_KEY_plus && pressed == wanted)
+            return true;
+    }
     // A layout without Latin letters keeps the shortcuts of the first Latin one.
     return keysym == m_key.latinKeysym && pressed == wanted;
 }

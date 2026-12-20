@@ -50,6 +50,15 @@ TEST(MenuShortcut, ProgramsBindingCommandKeepCommandForTheCompositorsShortcuts)
     EXPECT_EQ("Command+N", menuShortcutText("n", kControl, command, false, true, &configuration));
 }
 
+// Chromium exports Escape and Delete as the control characters they type.
+TEST(MenuShortcut, ControlCharacterKeysShowTheirNames)
+{
+    const auto pc = input::ShortcutConvention::Pc;
+    EXPECT_EQ("Shift+Escape", menuShortcutText("\x1b", ui::ShiftModifier, pc, false, false, nullptr));
+    EXPECT_EQ("Ctrl+Shift+Delete",
+              menuShortcutText("\x7f", kControl | ui::ShiftModifier, pc, false, false, nullptr));
+}
+
 namespace {
 
 bool pressMatches(input::ShortcutConvention convention, const AcceleratorConfiguration &configuration,
@@ -113,9 +122,15 @@ TEST(MenuShortcut, ShiftedSymbolsAndOtherScriptsMatch)
     const PressedKey question {'/', '?', '/', ControlDown | ShiftDown};
     EXPECT_TRUE(pressMatches(pc, configuration, question, "question", kControl));
     EXPECT_TRUE(pressMatches(pc, configuration, question, "?", kControl));
-    // Without Shift held the shifted symbol is not what was typed.
-    const PressedKey slash {'/', '/', '/', ControlDown};
+    // Without Shift held the shifted symbol is not what was typed; plus,
+    // the one exception, is checked with Chromium's zoom entries.
+    const PressedKey slash {'/', '?', '/', ControlDown};
     EXPECT_FALSE(pressMatches(pc, configuration, slash, "question", kControl));
+    EXPECT_FALSE(pressMatches(pc, configuration, slash, "question", kControl | kShiftFlag));
+    EXPECT_FALSE(pressMatches(pc, configuration, slash, "question", kControl | ui::AltModifier));
+    // Letters have no such second symbol.
+    const PressedKey letter {'n', 'N', 'n', ControlDown};
+    EXPECT_FALSE(pressMatches(pc, configuration, letter, "n", kControl | kShiftFlag));
 
     // A Cyrillic key on the Z position: the Latin shortcut still matches.
     const PressedKey cyrillic {0x044f, 0x042f, 'z', ControlDown};
@@ -134,4 +149,32 @@ TEST(MenuShortcut, BareModifiersAndTypingCannotMatch)
     EXPECT_TRUE(menuShortcutCanMatch('a', MetaDown | ShiftDown));
     EXPECT_TRUE(menuShortcutCanMatch(0xffc2, NoModifier));
     EXPECT_TRUE(menuShortcutCanMatch(0xff0d, NoModifier));
+}
+
+// What Chromium exports for View > Zoom In and Zoom Out is Control with "+"
+// and "-"; it takes Ctrl+= and Ctrl+Shift+= and Ctrl+keypad plus for the one.
+TEST(MenuShortcut, ChromiumsZoomEntriesMatchTheKeysItAccepts)
+{
+    input_test::TemporaryDirectory directory;
+    AcceleratorConfiguration configuration(directory.filePath("compositor.conf"));
+    const auto pc = input::ShortcutConvention::Pc;
+    const auto command = input::ShortcutConvention::Command;
+    const PressedKey equal {'=', '+', '=', ControlDown};
+    const PressedKey shiftedEqual {'=', '+', '=', ControlDown | ShiftDown};
+    const PressedKey keypadPlus {0xffab, 0xffab, 0xffab, ControlDown};
+    const PressedKey minus {'-', '_', '-', ControlDown};
+    const PressedKey keypadMinus {0xffad, 0xffad, 0xffad, ControlDown};
+
+    for (const PressedKey &press : {equal, shiftedEqual, keypadPlus})
+        EXPECT_TRUE(pressMatches(pc, configuration, press, "+", kControl));
+    EXPECT_FALSE(pressMatches(pc, configuration, minus, "+", kControl));
+    EXPECT_TRUE(pressMatches(pc, configuration, minus, "-", kControl));
+    EXPECT_TRUE(pressMatches(pc, configuration, keypadMinus, "-", kControl));
+    EXPECT_FALSE(pressMatches(pc, configuration, equal, "-", kControl));
+    // Without Control it is no shortcut.
+    EXPECT_FALSE(pressMatches(pc, configuration, PressedKey {'=', '+', '=', NoModifier}, "+", kControl));
+    // Under the Command convention the same keys are pressed with Command.
+    const PressedKey commandEqual {'=', '+', '=', MetaDown};
+    EXPECT_TRUE(pressMatches(command, configuration, commandEqual, "+", kControl));
+    EXPECT_FALSE(pressMatches(command, configuration, equal, "+", kControl));
 }

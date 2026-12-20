@@ -221,3 +221,22 @@ TEST(XkbTrackerTest, ALatinKeysymStandsInForAnotherScript)
     ASSERT_TRUE(tracker.updateKeyboardLayout("ru"));
     EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
 }
+
+TEST(XkbTrackerTest, TheShiftedKeysymDoesNotDependOnWhatIsHeld)
+{
+    XkbTracker tracker;
+    EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.shiftedKeysym(KEY_EQUAL));
+    EXPECT_EQ(uint32_t(XKB_KEY_question), tracker.shiftedKeysym(KEY_SLASH));
+    EXPECT_EQ(uint32_t(XKB_KEY_a), tracker.shiftedKeysym(KEY_A));
+    EXPECT_EQ(uint32_t(XKB_KEY_equal), tracker.baseKeysym(KEY_EQUAL));
+
+    // Control alone held: the key still types equal, and its shifted symbol is plus.
+    tracker.updateKey(KEY_LEFTCTRL, true);
+    EXPECT_EQ(uint32_t(XKB_KEY_equal), tracker.keysym(KEY_EQUAL));
+    EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.shiftedKeysym(KEY_EQUAL));
+    tracker.updateKey(KEY_LEFTCTRL, false);
+
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.baseKeysym(KEY_RIGHTBRACE));
+    EXPECT_EQ(uint32_t(XKB_KEY_asterisk), tracker.shiftedKeysym(KEY_RIGHTBRACE));
+}

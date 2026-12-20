@@ -736,11 +736,10 @@ std::function<bool(const std::string &, uint32_t)> CompositorShell::shortcutMatc
 {
     if (!accelerators::menuShortcutCanMatch(keysym, modifiers))
         return {};
-    const input::XkbTracker *xkb = m_seat.xkbTracker();
     const wm::Window *window = m_windowManager.activation()->activeWindow();
     const bool bindsCommand = window && m_security && m_security->bindsCommandKey(window->processId());
     const bool terminal = window && input::isTerminal(window->applicationId()) && !bindsCommand;
-    const accelerators::PressedKey key {keysym, xkb->keysym(evdevCode), xkb->latinKeysym(evdevCode), modifiers};
+    const accelerators::PressedKey key = accelerators::pressedKey(*m_seat.xkbTracker(), keysym, modifiers, evdevCode);
     auto press = std::make_shared<accelerators::MenuShortcutPress>(
             m_seat.shortcutConvention(), terminal, bindsCommand, m_acceleratorConfiguration.get(), key);
     return [press](const std::string &entry, uint32_t entryModifiers) { return press->matches(entry, entryModifiers); };

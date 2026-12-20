@@ -9,6 +9,10 @@
 
 #include "input/types.h"
 
+namespace cutefish::input {
+class XkbTracker;
+}
+
 namespace cutefish::accelerators {
 
 class AcceleratorConfiguration;
@@ -30,6 +34,10 @@ struct PressedKey {
     uint32_t modifiers = 0;
 };
 
+// The press of `evdevCode` as the accelerators see it, `keysym` being its
+// base keysym, read from the keyboard state the key went down in.
+PressedKey pressedKey(const input::XkbTracker &xkb, uint32_t keysym, uint32_t modifiers, uint32_t evdevCode);
+
 // Whether a press can be anyone's key equivalent at all: not a modifier by
 // itself, not typing.
 bool menuShortcutCanMatch(uint32_t keysym, uint32_t modifiers);
@@ -50,6 +58,7 @@ private:
     bool m_bindsCommand;
     const AcceleratorConfiguration *m_configuration;
     PressedKey m_key;
+    uint32_t m_keypadSymbol = 0;
 };
 
 } // namespace cutefish::accelerators

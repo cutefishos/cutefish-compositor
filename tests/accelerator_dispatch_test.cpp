@@ -4,6 +4,9 @@
 
 #include "accelerator_test_fixture.h"
 
+#include "accelerators/menu_shortcut.h"
+#include "ui/event.h"
+
 TEST_F(AcceleratorTest, ALoneMetaOpensTheLaunchpadAndMetaChordsDoNot)
 {
     wm::Window *window = makeWindow(base::Rect(100, 100, 300, 200));
@@ -794,4 +797,61 @@ TEST_F(AcceleratorTest, AShortcutsInhibitorTakesEveryKeyButTheReservedOnesAndMet
     EXPECT_TRUE(session.isBlocked());
     EXPECT_FALSE(inhibitor.active);
     seat.shortcutsInhibition()->remove(&inhibitor);
+}
+
+// The keys go through the input path, and each press is asked of what
+// Chromium exports for View > Zoom In, Zoom Out and Actual Size: Control with
+// "+", "-" and "0"; and of Control with "?", which takes Shift.
+TEST_F(AcceleratorTest, HeldKeysMatchChromiumsZoomEntriesAsTheMenuBarAsks)
+{
+    std::optional<Accelerator> pressed;
+    filter->onKeyPressed = [&](const Accelerator &accelerator) { pressed = accelerator; };
+    const auto entryFor = [&](input::ShortcutConvention convention, std::initializer_list<uint32_t> modifiers,
+                              uint32_t code) {
+        pressed.reset();
+        for (uint32_t modifier : modifiers)
+            press(modifier);
+        press(code);
+        std::string result;
+        if (pressed && menuShortcutCanMatch(pressed->keysym(), pressed->modifiers())) {
+            const MenuShortcutPress shortcut(convention, false, false, configuration.get(),
+                                             pressedKey(*seat.xkbTracker(), pressed->keysym(), pressed->modifiers(),
+                                                        pressed->evdevCode()));
+            for (const char *key : {"+", "-", "0", "?"}) {
+                if (shortcut.matches(key, ui::ControlModifier))
+                    result += key;
+            }
+        }
+        release(code);
+        for (auto it = std::rbegin(modifiers); it != std::rend(modifiers); ++it)
+            release(*it);
+        return result;
+    };
+    const auto command = input::ShortcutConvention::Command;
+    const auto pc = input::ShortcutConvention::Pc;
+
+    EXPECT_EQ("+", entryFor(command, {KEY_LEFTMETA}, KEY_EQUAL));
+    EXPECT_EQ("+", entryFor(command, {KEY_LEFTMETA, KEY_LEFTSHIFT}, KEY_EQUAL));
+    EXPECT_EQ("+", entryFor(command, {KEY_LEFTMETA}, KEY_KPPLUS));
+    EXPECT_EQ("-", entryFor(command, {KEY_LEFTMETA}, KEY_MINUS));
+    EXPECT_EQ("-", entryFor(command, {KEY_LEFTMETA}, KEY_KPMINUS));
+    EXPECT_EQ("0", entryFor(command, {KEY_LEFTMETA}, KEY_0));
+    EXPECT_EQ("", entryFor(command, {KEY_LEFTCTRL}, KEY_EQUAL));
+    EXPECT_EQ("+", entryFor(pc, {KEY_LEFTCTRL}, KEY_EQUAL));
+    EXPECT_EQ("+", entryFor(pc, {KEY_RIGHTCTRL, KEY_RIGHTSHIFT}, KEY_EQUAL));
+    EXPECT_EQ("-", entryFor(pc, {KEY_LEFTCTRL}, KEY_MINUS));
+    EXPECT_EQ("?", entryFor(command, {KEY_LEFTMETA, KEY_LEFTSHIFT}, KEY_SLASH));
+    EXPECT_EQ("", entryFor(command, {KEY_LEFTMETA}, KEY_SLASH));
+
+    // Num Lock changes what the keypad's digits are, not its plus and minus.
+    tap(KEY_NUMLOCK);
+    EXPECT_EQ("+", entryFor(command, {KEY_LEFTMETA}, KEY_KPPLUS));
+    EXPECT_EQ("-", entryFor(command, {KEY_LEFTMETA}, KEY_KPMINUS));
+    tap(KEY_NUMLOCK);
+
+    // A layout with plus on a key of its own types it there without Shift.
+    ASSERT_TRUE(seat.xkbTracker()->updateKeyboardLayout("de"));
+    EXPECT_EQ("+", entryFor(command, {KEY_LEFTMETA}, KEY_RIGHTBRACE));
+    EXPECT_EQ("-", entryFor(command, {KEY_LEFTMETA}, KEY_SLASH));
+    EXPECT_EQ("", entryFor(command, {KEY_LEFTMETA}, KEY_EQUAL));
 }
