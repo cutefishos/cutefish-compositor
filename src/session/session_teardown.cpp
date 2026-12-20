@@ -8,6 +8,7 @@
 
 #include "clipboard/selection.h"
 #include "input/drag.h"
+#include "input/input_manager.h"
 #include "input/seat.h"
 #include "wm/activation.h"
 #include "wm/window.h"
@@ -52,6 +53,8 @@ void SessionTeardown::clearCursor()
 
 void SessionTeardown::onSessionBlocked()
 {
+    if (m_inputManager)
+        m_inputManager->onTouchCancel(std::chrono::steady_clock::now());
     m_windowManager->dismissPopupGrabs();
     m_windowManager->cancelInteractions();
     if (m_windowCycle)
