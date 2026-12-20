@@ -2012,6 +2012,114 @@ TEST_F(XwaylandTest, ClipboardBothDirectionsAndIncrementalTransfers)
     }
 }
 
+TEST_F(XwaylandTest, ClipboardImportPrefersUTF8StringOverDeadTextTargets)
+{
+    ASSERT_TRUE(start());
+    ASSERT_TRUE(wayland::createDataDeviceManagerGlobal(server->display(), waylandSeat.get()));
+    clipboard_test::Client native(*server);
+    auto pump = [&] {
+        native.pump();
+    };
+    ASSERT_TRUE(until([&] {
+        pump();
+        return native.manager && native.compositor && native.seat;
+    }));
+    native.initialize();
+    ASSERT_TRUE(until([&] {
+        pump();
+        return wl_client_get_object(native.serverClient,
+                                    wl_proxy_get_id(reinterpret_cast<wl_proxy *>(native.surface)))
+                != nullptr;
+    }));
+    auto *resource = wl_client_get_object(
+            native.serverClient, wl_proxy_get_id(reinterpret_cast<wl_proxy *>(native.surface)));
+    seat->setFocusedSurface(wayland::getUserDataAs<compositor::Surface>(resource));
+    ASSERT_TRUE(until([&] {
+        pump();
+        return native.serial != 0;
+    }));
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+    auto window = xcb_generate_id(c);
+    xcb_create_window(c, 0, window, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
+                      XCB_COPY_FROM_PARENT, 0, nullptr);
+    auto clipboard = intern(c, "CLIPBOARD");
+    auto targets = intern(c, "TARGETS");
+    auto utf8 = intern(c, "UTF8_STRING");
+    auto charset = intern(c, "text/plain;charset=utf-8");
+    auto charsetUpper = intern(c, "text/plain;charset=UTF-8");
+    auto plain = intern(c, "text/plain");
+    const std::string payload = "text served only as UTF8_STRING";
+
+    native.selection = nullptr;
+    xcb_set_selection_owner(c, window, clipboard, XCB_CURRENT_TIME);
+    xcb_flush(c);
+    auto serve = [&] {
+        pump();
+        while (auto *e = xcb_poll_for_event(c)) {
+            if ((e->response_type & 0x7f) == XCB_SELECTION_REQUEST) {
+                auto *r = reinterpret_cast<xcb_selection_request_event_t *>(e);
+                xcb_selection_notify_event_t n {};
+                n.response_type = XCB_SELECTION_NOTIFY;
+                n.requestor = r->requestor;
+                n.selection = r->selection;
+                n.target = r->target;
+                n.property = r->property;
+                n.time = r->time;
+                if (r->target == targets) {
+                    // Chromium/Electron advertises these text targets in this
+                    // order but refuses to convert all except UTF8_STRING.
+                    xcb_atom_t offered[] = {targets, utf8, charset, charsetUpper, plain};
+                    xcb_change_property(c, XCB_PROP_MODE_REPLACE, r->requestor, r->property,
+                                        XCB_ATOM_ATOM, 32, 5, offered);
+                } else if (r->target == utf8) {
+                    xcb_change_property(c, XCB_PROP_MODE_REPLACE, r->requestor, r->property, utf8,
+                                        8, payload.size(), payload.data());
+                } else {
+                    n.property = XCB_ATOM_NONE;
+                }
+                xcb_send_event(c, 0, r->requestor, 0, reinterpret_cast<const char *>(&n));
+            }
+            free(e);
+        }
+        xcb_flush(c);
+    };
+    ASSERT_TRUE(until([&] {
+        serve();
+        return native.selection != nullptr;
+    }));
+
+    auto receive = [&](const std::string &mime) {
+        int fds[2];
+        EXPECT_EQ(pipe2(fds, O_CLOEXEC | O_NONBLOCK), 0);
+        wl_data_offer_receive(native.selection, mime.c_str(), fds[1]);
+        close(fds[1]);
+        std::string received;
+        bool done = false;
+        EXPECT_TRUE(until([&] {
+            serve();
+            char bytes[4096];
+            auto count = ::read(fds[0], bytes, sizeof(bytes));
+            if (count > 0)
+                received.append(bytes, count);
+            if (!count)
+                done = true;
+            return done;
+        }));
+        close(fds[0]);
+        return received;
+    };
+    for (const char *mime : {"text/plain;charset=utf-8", "text/plain;charset=UTF-8", "text/plain"})
+        EXPECT_EQ(payload, receive(mime)) << mime;
+}
+
 TEST_F(XwaylandTest, AStalledTransferIsNoLongerWatchedOnceItEnds)
 {
     ASSERT_TRUE(start());
