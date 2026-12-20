@@ -809,6 +809,179 @@ protected:
     base::PointF panel;
 };
 
+class ScreenKeyboardTest : public UserGridTest
+{
+protected:
+    ScreenKeyboardTest()
+    {
+        input.setBounds({800, 600});
+        ui->setKeyboardTrigger([this] { return input.secureTouchActive(); });
+    }
+
+    void touch(base::PointF local, bool cancel = false)
+    {
+        const auto origin = base::PointF(secure.authContainer()->children().front()->absolutePosition());
+        const auto p = origin + local;
+        input.onTouchDown({}, 0, {p.x() / 800, p.y() / 600});
+        if (cancel)
+            input.onTouchCancel({});
+        else
+            input.onTouchUp({}, 0);
+        ui->refresh();
+        ui->window()->updateLayout();
+    }
+
+    void key(int code, bool cancel = false)
+    {
+        auto *label = findView(screen, "key-" + std::to_string(code));
+        ASSERT_TRUE(label);
+        touch(panelRect(label).center(), cancel);
+    }
+
+    ui::View *keyboard() { return findView(screen, "on-screen-keyboard"); }
+};
+
+TEST_F(ScreenKeyboardTest, AFieldTapReservesSpaceAndDismissalRestoresTheNarrowPanel)
+{
+    const auto before = ui->fieldBounds();
+    click(before.center());
+    press(KEY_A);
+    EXPECT_EQ(nullptr, keyboard());
+    touch(before.center());
+    ASSERT_TRUE(keyboard() && keyboard()->isVisible());
+    EXPECT_EQ(800, ui->window()->size().width);
+    EXPECT_LT(ui->fieldBounds().bottom(), panelRect(keyboard()).top());
+    EXPECT_EQ("a", fieldText(*ui));
+    key(KEY_CLOSE);
+    EXPECT_FALSE(keyboard()->isVisible());
+    EXPECT_EQ(480, ui->window()->size().width);
+    EXPECT_EQ(before, ui->fieldBounds());
+}
+
+TEST_F(ScreenKeyboardTest, SubmitRetryAndCancelUseOnlyTheFocusedField)
+{
+    touch(ui->fieldBounds().center());
+    ASSERT_TRUE(keyboard());
+    key(KEY_A, true);
+    EXPECT_TRUE(fieldText(*ui).empty());
+    key(KEY_LEFTSHIFT);
+    key(KEY_A);
+    key(KEY_B);
+    key(KEY_BACKSPACE);
+    key(KEY_ENTER);
+    EXPECT_EQ(1, backend.authenticateCount);
+    EXPECT_EQ("A", backend.lastSecret);
+    key(KEY_ENTER);
+    EXPECT_EQ(1, backend.authenticateCount);
+    backend.reject();
+    EXPECT_TRUE(fieldText(*ui).empty());
+    EXPECT_TRUE(keyboard()->isVisible());
+    EXPECT_LE(rectOf("error").bottom(), panelRect(keyboard()).top());
+    key(KEY_C);
+    key(KEY_ENTER);
+    EXPECT_EQ("c", backend.lastSecret);
+    backend.succeed();
+    EXPECT_FALSE(keyboard()->isVisible());
+}
+
+TEST_F(ScreenKeyboardTest, TheNameFieldKeepsItsKeyboardWhileTheLoginChanges)
+{
+    ui->controller()->setUsers({});
+    ui->controller()->setUserName({});
+    touch(rectOf("user-name-field").center());
+    ASSERT_TRUE(keyboard() && keyboard()->isVisible());
+    key(KEY_A);
+    key(KEY_B);
+    EXPECT_EQ("ab", ui->controller()->userName());
+    key(KEY_ENTER);
+    EXPECT_TRUE(keyboard()->isVisible());
+    key(KEY_C);
+    key(KEY_ENTER);
+    EXPECT_EQ("ab", backend.lastUser);
+    EXPECT_EQ("c", backend.lastSecret);
+}
+
+TEST_F(ScreenKeyboardTest, ChangingAccountsClosesTheKeyboard)
+{
+    touch(ui->fieldBounds().center());
+    ASSERT_TRUE(keyboard());
+    touch(rectOf("user-avatar").center());
+    EXPECT_FALSE(keyboard()->isVisible());
+    EXPECT_TRUE(grid->isVisible());
+    EXPECT_EQ(grid, ui->focusView());
+}
+
+TEST_F(ScreenKeyboardTest, ASelectedLayoutAndLatinFallbackLeaveTheSeatUnchanged)
+{
+    ASSERT_TRUE(seat.setKeyboardLayout("ru"));
+    touch(ui->fieldBounds().center());
+    ASSERT_TRUE(keyboard());
+    key(KEY_Q);
+    key(KEY_LANGUAGE);
+    key(KEY_Q);
+    EXPECT_EQ("йq", fieldText(*ui));
+    EXPECT_EQ("ru", seat.xkbTracker()->layoutName());
+}
+
+TEST_F(ScreenKeyboardTest, TheFormFitsAfterRotationAndScaling)
+{
+    touch(ui->fieldBounds().center());
+    ASSERT_TRUE(keyboard());
+    for (const auto &size : {base::Size(600, 800), base::Size(1024, 480), base::Size(1280, 800)}) {
+        controller.setOutputs({{"one", base::Rect({}, size), 2}});
+        ui->refresh();
+        EXPECT_FALSE(ui->renderImage().isNull());
+        const auto bounds = panelRect(keyboard());
+        EXPECT_EQ(size.width(), bounds.width());
+        EXPECT_EQ(size.height(), bounds.bottom());
+        EXPECT_LT(ui->fieldBounds().bottom(), bounds.top());
+        EXPECT_GT(ui->fieldBounds().top(), 0);
+        if (size.height() == 480)
+            EXPECT_FALSE(findView(screen, "time")->isVisible());
+    }
+}
+
+TEST(AuthUiTest, AContactHeldAcrossSleepCannotTypeOnWake)
+{
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+    scene::Node applications;
+    compositor::Compositor compositor(&applications);
+    input::Seat seat(&compositor);
+    seat.setSessionGate(&controller);
+    input::InputManager input(&seat);
+    input.setBounds({800, 600});
+    FakeBackend backend;
+    auth::AuthUi ui(&controller, seat.xkbTracker(), &backend);
+    ui.setKeyboardTrigger([&] { return input.secureTouchActive(); });
+    ASSERT_TRUE(controller.requestLock());
+    controller.notifyFramePresented();
+    ui.refresh();
+    const auto down = [&](base::PointF position) {
+        const auto origin = base::PointF(secure.authContainer()->children().front()->absolutePosition());
+        const auto p = origin + position;
+        input.onTouchDown({}, 0, {p.x() / 800, p.y() / 600});
+    };
+    down(ui.fieldBounds().center());
+    input.onTouchUp({}, 0);
+    ui.refresh();
+    ui.window()->updateLayout();
+    auto *keyboard = findView(ui.window()->contentView(), "on-screen-keyboard");
+    ASSERT_TRUE(keyboard && keyboard->isVisible());
+    auto *key = findView(keyboard, "key-" + std::to_string(KEY_A));
+    ASSERT_TRUE(key);
+    down(panelRect(key).center());
+    controller.setSleeping(true);
+    controller.setSleeping(false);
+    input.onTouchUp({}, 0);
+    EXPECT_TRUE(fieldText(ui).empty());
+    EXPECT_FALSE(keyboard->isVisible());
+    EXPECT_EQ(0, backend.authenticateCount);
+    seat.shutdown();
+}
+
 TEST_F(UserGridTest, TheAvatarOpensTheAccountsAndATilePicksOne)
 {
     ASSERT_TRUE(avatar && grid);

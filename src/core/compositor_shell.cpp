@@ -29,6 +29,7 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
@@ -590,6 +591,11 @@ bool CompositorShell::init()
     m_authUi.setPointerLocator([this] {
         return m_seat.cursorPosition();
     });
+    const base::Settings settings(preferencesFile("compositor"));
+    if (settings.boolValue("Touchscreen/onScreenKeyboard", true)) {
+        m_authUi.setKeyboardTrigger([this] { return m_inputManager.secureTouchActive(); },
+                                    settings.stringValue("Touchscreen/alternateLayout"));
+    }
     m_screenSaver.registerService();
     if (!m_options.noDrm && !m_options.login)
         m_sleepLock.start();

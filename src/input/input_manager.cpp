@@ -413,8 +413,10 @@ void InputManager::onTouchCancel(Timestamp timestamp)
     if (m_secureTouch) {
         const base::PointF location = m_touchLocations[*m_secureTouch];
         m_secureTouch.reset();
-        if (auto *gate = m_seat->sessionGate(); gate && gate->secureInput())
+        if (auto *gate = m_seat->sessionGate(); gate && gate->secureInput()) {
+            gate->secureInput()->onTouchCancel(timestamp);
             gate->secureInput()->onPointerButton(timestamp, location, BTN_LEFT, false);
+        }
     }
     // The sink may hold a point it has not been handed an event of yet.
     if (m_eventSink)

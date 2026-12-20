@@ -203,6 +203,8 @@ AuthUi::~AuthUi()
 void AuthUi::onSessionStateChanged(session::SessionState state)
 {
     if (state == session::SessionState::Active || state == session::SessionState::Unlocking) {
+        if (m_screen)
+            m_screen->hideKeyboard();
         m_repeatTimer.stop();
         m_cursorShape = input::CursorShape::Default;
         cursorShapeChanged(m_cursorShape);
@@ -221,11 +223,15 @@ void AuthUi::onSessionStateChanged(session::SessionState state)
 
 void AuthUi::onSessionOutputsChanged()
 {
+    if (m_screen)
+        m_screen->cancelKey();
     scheduleRefresh();
 }
 
 void AuthUi::onSessionSleepingChanged(bool sleeping)
 {
+    if (sleeping && m_screen)
+        m_screen->hideKeyboard();
     if (m_controller)
         m_controller->setSleeping(sleeping);
 }
@@ -336,6 +342,17 @@ void AuthUi::refresh()
         m_window = std::make_unique<ui::EmbeddedWindow>();
         auto screen = std::make_unique<AuthScreen>(m_window.get(), m_controller.get());
         m_screen = screen.get();
+        // Stay entirely within the secure window. No desktop seat events or
+        // input-method messages are involved in editing either login field.
+        m_screen->onScreenKey = [this](const ui::KeyEvent &event) {
+            if (!m_session->isBlocked() || m_session->isSleeping() || m_resetPending
+                || m_session->state() == session::SessionState::Unlocking
+                || !m_node || !m_node->isEffectivelyVisible())
+                return;
+            m_controller->userActive();
+            m_window->key(event, true);
+            m_window->key(event, false);
+        };
         m_window->setContentView(std::move(screen));
         if (login) {
             const auto updateClock = [this] {
@@ -383,7 +400,8 @@ void AuthUi::refresh()
     refreshStatus(target);
     const base::Rect output = target.bounds;
     const double scale = target.scale;
-    const base::Size size(std::min(480, output.width()), output.height());
+    const int width = m_screen->keyboardVisible() ? output.width() : std::min(480, output.width());
+    const base::Size size(width, output.height());
     const base::Rect bounds(output.origin()
                                     + base::Point((output.width() - size.width()) / 2,
                                                   (output.height() - size.height()) / 2),
@@ -647,6 +665,12 @@ bool AuthUi::onPointerMotion(input::Timestamp, const base::PointF &position)
     return true;
 }
 
+void AuthUi::onTouchCancel(input::Timestamp)
+{
+    if (m_screen)
+        m_screen->cancelKey();
+}
+
 bool AuthUi::onPointerButton(input::Timestamp, const base::PointF &position, uint32_t button,
                              bool pressed)
 {
@@ -660,6 +684,13 @@ bool AuthUi::onPointerButton(input::Timestamp, const base::PointF &position, uin
     m_window->updateLayout();
     m_window->pointerMove({local.x(), local.y()});
     m_window->pointerButton(ui::MouseButton::Left, pressed, m_xkb ? toolkitModifiers(m_xkb, m_convention) : 0);
+    if (pressed && m_keyboardTrigger && m_keyboardTrigger() && !m_screen->keyboardVisible()) {
+        const auto layout = m_xkb ? m_xkb->layoutName() : std::string();
+        m_screen->showKeyboardAt({local.x(), local.y()}, layout,
+                                 layout.empty() || layout == "us" ? m_alternateLayout : "us");
+        if (m_screen->keyboardVisible())
+            scheduleRefresh();
+    }
     return true;
 }
 } // namespace cutefish::auth

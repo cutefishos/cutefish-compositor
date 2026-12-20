@@ -6,6 +6,7 @@
 #define CUTEFISH_AUTH_AUTH_VIEW_H
 
 #include <ctime>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -20,6 +21,10 @@ class Animation;
 class ColumnLayout;
 class Window;
 } // namespace cutefish::ui
+
+namespace cutefish::toolkit {
+class OnScreenKeyboard;
+}
 
 namespace cutefish::auth {
 
@@ -53,6 +58,11 @@ public:
     // Brings out the password field the reader's prompt holds back; any key
     // asks for it.
     void revealPassword();
+    void showKeyboardAt(ui::PointF position, const std::string &layout, const std::string &alternate);
+    void hideKeyboard();
+    void cancelKey();
+    bool keyboardVisible() const;
+    std::function<void(const ui::KeyEvent &)> onScreenKey;
 
     // In panel coordinates; it moves with the shake.
     base::RectF fieldBounds() const;
@@ -84,6 +94,7 @@ private:
     std::optional<std::time_t> m_fixedClock;
     std::optional<bool> m_twentyFourHour;
     bool m_blocked = false;
+    toolkit::OnScreenKeyboard *m_keyboard = nullptr;
     RaisedLabel *m_date = nullptr;
     RaisedLabel *m_time = nullptr;
     ui::ColumnLayout *m_pod = nullptr;

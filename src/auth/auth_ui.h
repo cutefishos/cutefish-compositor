@@ -66,6 +66,13 @@ public:
     bool onPointerMotion(input::Timestamp, const base::PointF &position) override;
     bool onPointerButton(input::Timestamp, const base::PointF &position, uint32_t button,
                          bool pressed) override;
+    void onTouchCancel(input::Timestamp) override;
+
+    void setKeyboardTrigger(std::function<bool()> trigger, std::string alternateLayout = {})
+    {
+        m_keyboardTrigger = std::move(trigger);
+        m_alternateLayout = std::move(alternateLayout);
+    }
 
     ui::EmbeddedWindow *window() const { return m_window.get(); }
     ui::View *focusView() const;
@@ -141,6 +148,8 @@ private:
     ui::View *m_repeatFocus = nullptr;
     base::PointF m_pointerPosition;
     std::function<base::PointF()> m_pointerLocator;
+    std::function<bool()> m_keyboardTrigger;
+    std::string m_alternateLayout;
     std::string m_panelOutput;
     input::CursorShape m_cursorShape = input::CursorShape::Default;
     bool m_started = false;
