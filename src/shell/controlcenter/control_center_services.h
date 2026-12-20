@@ -14,6 +14,21 @@
 
 namespace cutefish::shell {
 
+struct NetworkDevices {
+    enum class Ethernet {
+        NoCarrier,
+        Disconnected,
+        Disconnecting,
+        Connecting,
+        Connected,
+    };
+
+    bool wifi = false;
+    Ethernet ethernet = Ethernet::NoCarrier;
+    std::string ipv4;
+    std::string ipv6;
+};
+
 struct WirelessNetwork {
     enum class State {
         Activating,
@@ -95,6 +110,7 @@ class ControlCenterServices
 public:
     virtual ~ControlCenterServices() = default;
 
+    virtual NetworkDevices networkDevices() const = 0;
     virtual bool wirelessHardwareEnabled() const = 0;
     virtual bool wirelessEnabled() const = 0;
     virtual bool hotspotActive() const = 0;
