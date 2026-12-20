@@ -45,6 +45,7 @@
 #include "ui/bitmap.h"
 #include "ui/embedded_window.h"
 #include "ui/label.h"
+#include "base/locale.h"
 #include "ui/text_field.h"
 #include "ui/view.h"
 using namespace cutefish;
@@ -1497,6 +1498,10 @@ TEST(AuthUiTest, LoginLanguageFollowsThePickedUser)
     base::Settings alice(backgrounds.filePath("alice.conf"));
     alice.setValue("Language/LANG", "zh_TW.UTF-8");
     alice.setValue("Language/LANGUAGE", "zh_TW:en_US");
+    alice.setValue("Region/twentyFourHour", false);
+    base::Settings bob(backgrounds.filePath("bob.conf"));
+    bob.setValue("Region/twentyFourHour", true);
+    ASSERT_TRUE(bob.sync());
     ASSERT_TRUE(alice.sync());
 
     const auto loaded = auth::loginLanguageEnvironment("alice");
@@ -1517,7 +1522,33 @@ TEST(AuthUiTest, LoginLanguageFollowsThePickedUser)
     ui.controller()->setUserIndex(0);
     EXPECT_EQ(std::string(std::getenv("LANGUAGE") ? std::getenv("LANGUAGE") : ""), "zh_TW:en_US");
 
+    auto *screen = dynamic_cast<auth::AuthScreen *>(ui.window()->contentView());
+    ASSERT_NE(screen, nullptr);
+    auto *time = dynamic_cast<ui::Label *>(findView(screen, "time"));
+    ASSERT_NE(time, nullptr);
+    const auto setHour = [screen](int hour) {
+        std::tm local {};
+        local.tm_year = 126;
+        local.tm_mon = 5;
+        local.tm_mday = 15;
+        local.tm_hour = hour;
+        local.tm_min = 28;
+        local.tm_isdst = -1;
+        screen->setClockForTesting(std::mktime(&local));
+    };
+    for (int hour : {0, 12}) {
+        setHour(hour);
+        EXPECT_EQ(time->text(), base::Locale::system().toString(base::ClockTime {12, 28}, "H:mm"));
+    }
+    setHour(20);
+    EXPECT_EQ(time->text(), base::Locale::system().toString(base::ClockTime {8, 28}, "H:mm"));
+    ui.window()->updateLayout();
+    EXPECT_NEAR(time->geometry().x + (time->geometry().width - 3.5) / 2, screen->geometry().width / 2, 1);
+
     ui.controller()->setUserIndex(1);
+    EXPECT_EQ(time->text(), base::Locale::system().toString(base::ClockTime {20, 28}, "HH:mm"));
+    setHour(0);
+    EXPECT_EQ(time->text(), base::Locale::system().toString(base::ClockTime {0, 28}, "HH:mm"));
     EXPECT_EQ(std::string(std::getenv("LANGUAGE") ? std::getenv("LANGUAGE") : ""),
               saved.at("LANGUAGE"));
 }

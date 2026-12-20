@@ -10,6 +10,7 @@
 #include "auth/greetd_backend.h"
 #include "auth/login_sessions.h"
 #include "auth/pam_backend.h"
+#include "base/locale.h"
 #include "core/logging.h"
 #include "input/xkb_tracker.h"
 #include "scene/node.h"
@@ -336,6 +337,18 @@ void AuthUi::refresh()
         auto screen = std::make_unique<AuthScreen>(m_window.get(), m_controller.get());
         m_screen = screen.get();
         m_window->setContentView(std::move(screen));
+        if (login) {
+            const auto updateClock = [this] {
+                std::optional<bool> format;
+                if (!m_controller->typesUserName() && !m_controller->userName().empty()) {
+                    const auto path = loginBackgroundFile(m_controller->userName());
+                    format = base::RegionalPreferences::read(path).twentyFourHour;
+                }
+                m_screen->setClockFormat(format);
+            };
+            updateClock();
+            m_controllerSubscriptions.push_back(m_controller->userChanged.connect(updateClock));
+        }
         m_screen->focusPassword();
         m_panel = std::make_unique<toolkit::PanelTexture>(m_window.get());
         m_window->onRenderRequested = [this] {

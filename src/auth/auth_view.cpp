@@ -1566,12 +1566,6 @@ void AuthScreen::updatePicker()
     m_picker->setVisible(m_pickerOpen || m_pickerProgress > 0);
 }
 
-void AuthScreen::setClockForTesting(std::time_t now)
-{
-    m_fixedClock = now;
-    tick();
-}
-
 void AuthScreen::tick()
 {
     timespec now {};
@@ -1583,7 +1577,9 @@ void AuthScreen::tick()
     const base::Locale &locale = base::Locale::system();
     m_date->setText(locale.toString(
             base::CalendarDate {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday}, "ddd MMM d"));
-    m_time->setText(locale.toString(base::ClockTime {local.tm_hour, local.tm_min}, "hh:mm"));
+    const bool twentyFourHour = m_twentyFourHour.value_or(locale.usesTwentyFourHourTime());
+    const int hour = twentyFourHour ? local.tm_hour : (local.tm_hour + 11) % 12 + 1;
+    m_time->setText(locale.toString(base::ClockTime {hour, local.tm_min}, twentyFourHour ? "HH:mm" : "H:mm"));
     requestLayout();
     // Just past the next minute, so the time never trails the real one.
     if (m_blocked)
