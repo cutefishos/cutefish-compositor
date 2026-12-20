@@ -86,12 +86,31 @@ std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::
     return text;
 }
 
-bool menuShortcutMatches(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention,
-                         bool terminal, bool bindsCommand, const AcceleratorConfiguration *configuration,
-                         uint32_t pressedKeysym, uint32_t pressedModifiers)
+bool menuShortcutCanMatch(uint32_t keysym, uint32_t modifiers)
 {
-    const Resolved resolved = resolve(key, modifiers, convention, terminal, bindsCommand, configuration);
-    if (resolved.keysym == XKB_KEY_NoSymbol || xkb_keysym_to_lower(pressedKeysym) != resolved.keysym)
+    if (keysym == XKB_KEY_NoSymbol || isModifierKeysym(keysym))
+        return false;
+    // Typing, with or without Shift, is not a shortcut.
+    return (modifiers & (ControlDown | AltDown | MetaDown)) || keysym >= 0xff00;
+}
+
+MenuShortcutPress::MenuShortcutPress(input::ShortcutConvention convention, bool terminal, bool bindsCommand,
+                                     const AcceleratorConfiguration *configuration, const PressedKey &key)
+    : m_convention(convention)
+    , m_terminal(terminal)
+    , m_bindsCommand(bindsCommand)
+    , m_configuration(configuration)
+    , m_key(key)
+{
+    m_key.keysym = xkb_keysym_to_lower(m_key.keysym);
+    m_key.shiftedKeysym = xkb_keysym_to_lower(m_key.shiftedKeysym);
+    m_key.latinKeysym = xkb_keysym_to_lower(m_key.latinKeysym);
+}
+
+bool MenuShortcutPress::matches(const std::string &key, uint32_t modifiers) const
+{
+    const Resolved resolved = resolve(key, modifiers, m_convention, m_terminal, m_bindsCommand, m_configuration);
+    if (resolved.keysym == XKB_KEY_NoSymbol)
         return false;
     uint32_t wanted = NoModifier;
     if (resolved.pressed.control)
@@ -102,7 +121,17 @@ bool menuShortcutMatches(const std::string &key, uint32_t modifiers, input::Shor
         wanted |= AltDown;
     if (resolved.pressed.shift)
         wanted |= ShiftDown;
-    return (pressedModifiers & kModifierMask) == wanted;
+    const uint32_t pressed = m_key.modifiers & kModifierMask;
+    const uint32_t keysym = resolved.keysym;
+    if (keysym == m_key.keysym && pressed == wanted)
+        return true;
+    // A symbol Shift types, such as plus or question, is the entry's key
+    // without Shift being one of its modifiers.
+    if (keysym == m_key.shiftedKeysym && keysym != m_key.keysym && (pressed & ShiftDown)
+        && (pressed == wanted || (pressed & ~ShiftDown) == wanted))
+        return true;
+    // A layout without Latin letters keeps the shortcuts of the first Latin one.
+    return keysym == m_key.latinKeysym && pressed == wanted;
 }
 
 } // namespace cutefish::accelerators

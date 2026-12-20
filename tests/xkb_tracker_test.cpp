@@ -199,3 +199,25 @@ TEST(XkbTrackerTest, AKeyStrokeAccountsForCapsLock)
     EXPECT_EQ(uint32_t(KEY_A), upper->key);
     EXPECT_TRUE(upper->modifiers.empty());
 }
+
+TEST(XkbTrackerTest, ALatinKeysymStandsInForAnotherScript)
+{
+    XkbTracker tracker;
+    EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
+    ASSERT_TRUE(tracker.updateKeyboardLayout("ru"));
+    EXPECT_NE(uint32_t(XKB_KEY_z), tracker.baseKeysym(KEY_Z));
+    EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
+    EXPECT_EQ(uint32_t(XKB_KEY_a), tracker.latinKeysym(KEY_A));
+
+    // A layout with Latin letters never borrows a US symbol.
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    EXPECT_EQ(uint32_t(XKB_KEY_ssharp), tracker.latinKeysym(KEY_MINUS));
+    EXPECT_EQ(uint32_t(XKB_KEY_udiaeresis), tracker.latinKeysym(KEY_LEFTBRACE));
+    ASSERT_TRUE(tracker.updateKeyboardLayout("fr"));
+    EXPECT_EQ(uint32_t(XKB_KEY_agrave), tracker.baseKeysym(KEY_0));
+    EXPECT_EQ(uint32_t(XKB_KEY_agrave), tracker.latinKeysym(KEY_0));
+    EXPECT_EQ(uint32_t(XKB_KEY_eacute), tracker.latinKeysym(KEY_2));
+    // And Cyrillic falls back again after them.
+    ASSERT_TRUE(tracker.updateKeyboardLayout("ru"));
+    EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
+}

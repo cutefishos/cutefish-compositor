@@ -5,6 +5,7 @@
 #include "shell/menubar/application_menu.h"
 
 #include <set>
+#include <vector>
 
 #include "base/i18n.h"
 #include "compositor/menu_model.h"
@@ -156,20 +157,25 @@ void ApplicationMenu::prefetch(uint64_t window)
 void ApplicationMenu::onImported(const std::string &key, int32_t id)
 {
     const auto it = m_imports.find(key);
-    if (it == m_imports.end() || id != 0)
+    if (it == m_imports.end())
         return;
     Import &import = it->second;
-    import.ready = true;
+    const compositor::MenuItem *parent = import.menu->item(id);
+    if (!parent)
+        return;
+    if (id == 0)
+        import.ready = true;
 
-    // Prefetches the first level without an "opened" event, which no "closed"
-    // would follow.
-    for (int32_t child : import.menu->root().children) {
+    // Prefetches every level below, one more as each arrives, without an
+    // "opened" event, which no "closed" would follow: the key equivalents
+    // in submenus are known before the menus open.
+    for (int32_t child : std::vector<int32_t>(parent->children)) {
         const compositor::MenuItem *item = import.menu->item(child);
         if (item && item->hasSubmenu && !item->childrenLoaded && item->children.empty())
             import.menu->prepare(child);
     }
 
-    if (key == m_pendingKey)
+    if (id == 0 && key == m_pendingKey)
         commitPending();
 }
 

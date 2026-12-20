@@ -44,6 +44,12 @@ public:
     // Lower-cased, at the base shift level of the active layout: Shift+1 is "1", not "!".
     uint32_t baseKeysym(uint32_t evdevCode) const;
 
+    // The base keysym of the key, or the one a US layout has there when the
+    // active layout types no Latin letters at all (another script), so
+    // shortcuts keep their letters; layouts with accented Latin letters keep
+    // their own symbols.
+    uint32_t latinKeysym(uint32_t evdevCode) const;
+
     // Uses Shift and the layout's AltGr at most, fewest modifiers first; nothing when no key types it.
     std::optional<KeyStroke> keyStroke(uint32_t keysym) const;
 
@@ -91,6 +97,10 @@ private:
     std::unique_ptr<xkb_context, ContextDeleter> m_context;
     std::unique_ptr<xkb_keymap, KeymapDeleter> m_keymap;
     std::unique_ptr<xkb_state, StateDeleter> m_state;
+    mutable std::unique_ptr<xkb_keymap, KeymapDeleter> m_latinKeymap;
+    mutable bool m_latinKeymapFailed = false;
+    // Whether the keymap types a-z on the A key; -1 until asked.
+    mutable int m_typesLatin = -1;
     std::string m_layoutName;
 };
 

@@ -314,6 +314,7 @@ protected:
     int time = 0;
     base::PointF lastClick {-100, -100};
     uint32_t lastButton = 0;
+    int matcherRequests = 0;
 
     void SetUp() override
     {
@@ -323,15 +324,18 @@ protected:
         input.setEventSink(&manager);
         shell::ShellEnvironment environment {&compositor, &manager, &seat};
         // Controls stand for the Control key, in the accelerators' flags.
-        environment.shortcutPressed = [](const std::string &key, uint32_t modifiers, uint32_t keysym,
-                                         uint32_t pressedModifiers) {
-            uint32_t wanted = 0;
-            if (modifiers & ui::ShiftModifier)
-                wanted |= 1;
-            if (modifiers & ui::ControlModifier)
-                wanted |= 2;
-            return key.size() == 1 && std::tolower(key[0]) == int(std::tolower(int(keysym)))
-                    && wanted == pressedModifiers;
+        environment.shortcutMatcher = [this](uint32_t keysym, uint32_t pressedModifiers, uint32_t) {
+            ++matcherRequests;
+            return shell::ShellEnvironment::ShortcutMatcher(
+                    [keysym, pressedModifiers](const std::string &key, uint32_t modifiers) {
+                        uint32_t wanted = 0;
+                        if (modifiers & ui::ShiftModifier)
+                            wanted |= 1;
+                        if (modifiers & ui::ControlModifier)
+                            wanted |= 2;
+                        return key.size() == 1 && std::tolower(key[0]) == int(std::tolower(int(keysym)))
+                                && wanted == pressedModifiers;
+                    });
         };
         environment.bus = dbus::Connection::session(core::mainLoop());
         environment.servicesSettings = directory.filePath("services.conf");
@@ -579,7 +583,11 @@ TEST_F(AppMenusTest, AKeyEquivalentLightsTheTitleOfItsMenuWhileHeld)
     constexpr uint32_t kO = KEY_O;
     const auto lit = [&](size_t index) { return view->entry(index)->isChecked(); };
 
+    // The state of the window is asked for once per press, whatever the
+    // number of entries.
+    const int requestsBefore = matcherRequests;
     shell->keyPressed('z', kControl, kZ);
+    EXPECT_EQ(requestsBefore + 1, matcherRequests);
     EXPECT_TRUE(lit(3));
     EXPECT_FALSE(lit(2));
     // Held: it stays lit however long.
@@ -627,6 +635,21 @@ TEST_F(AppMenusTest, AKeyEquivalentLightsTheTitleOfItsMenuWhileHeld)
     shell->keyReleased(kZ);
 }
 
+// A drag takes the keys away, so the release of the held key never comes.
+TEST_F(AppMenusTest, TheLightClearsWhenADragStarts)
+{
+    const std::shared_ptr<FakeMainMenu> menu = desktopMenus();
+    menu->setShortcut(20, {"Control", "z"});
+    const auto desktop = showDesktop(menu);
+
+    shell->keyPressed('z', 2, KEY_Z);
+    ASSERT_TRUE(view->entry(3)->isChecked());
+    seat.drag()->started();
+    EXPECT_FALSE(view->entry(3)->isChecked());
+    shell->keyReleased(KEY_Z);
+    EXPECT_FALSE(view->entry(3)->isChecked());
+}
+
 // The light goes with the menu it was for.
 TEST_F(AppMenusTest, TheLightClearsWhenTheMenuChanges)
 {
@@ -654,6 +677,26 @@ TEST_F(AppMenusTest, TheLightClearsWhenTheMenuChanges)
     ASSERT_TRUE(test::runUntil([&] { return view->model().count() == 2; }));
     for (size_t i = 0; i < view->model().count(); ++i)
         EXPECT_FALSE(lit(i));
+}
+
+// An exported menu's shortcuts below the first level are known without
+// anyone opening a menu.
+TEST_F(AppMenusTest, AShortcutInADeepSubmenuLightsItsTitleBeforeAnythingOpens)
+{
+    test::DBusTestClient application;
+    FakeMenuExporter exporter(application.connection.get(), "/MenuBar");
+    exporter.layouts[0] = layout(0, {}, {layout(1, {{"label", label("_File")}, {"children-display", submenu()}})});
+    exporter.layouts[1] = layout(1, {}, {layout(10, {{"label", label("Open _Recent")}, {"children-display", submenu()}})});
+    exporter.layouts[10] = layout(10, {}, {layout(100, {{"label", label("_Reopen")},
+        {"shortcut", dbus::Variant(std::vector<std::vector<std::string>> {{"Control", "o"}})}})});
+    showTerminal(application, 3);
+    ASSERT_TRUE(test::runUntil([&] { return exporter.called("GetLayout 10"); }));
+    test::runFor(std::chrono::milliseconds(50));
+
+    shell->keyPressed('o', 2, KEY_O);
+    EXPECT_TRUE(view->entry(2)->isChecked());
+    shell->keyReleased(KEY_O);
+    EXPECT_FALSE(view->entry(2)->isChecked());
 }
 
 TEST_F(AppMenusTest, TheDesktopsProcessOtherWindowsDoNotShowItsMenus)

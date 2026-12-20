@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -93,7 +94,7 @@ private:
     void watchShown();
     void scheduleRows();
     // Whether the item, or one under it, is what the key press asks for.
-    bool holdsKeyEquivalent(int32_t id, uint32_t keysym, uint32_t modifiers) const;
+    bool holdsKeyEquivalent(int32_t id, const std::function<bool(const std::string &, uint32_t)> &matcher) const;
     void onKeyPressed(uint32_t keysym, uint32_t modifiers, uint32_t evdevCode);
     void onKeyReleased(uint32_t evdevCode);
     void clearHeldKey();

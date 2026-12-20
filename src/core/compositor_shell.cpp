@@ -731,14 +731,19 @@ std::string CompositorShell::shortcutText(const std::string &key, uint32_t modif
                                           m_acceleratorConfiguration.get());
 }
 
-bool CompositorShell::shortcutPressed(const std::string &key, uint32_t modifiers, uint32_t keysym,
-                                      uint32_t pressedModifiers)
+std::function<bool(const std::string &, uint32_t)> CompositorShell::shortcutMatcher(uint32_t keysym, uint32_t modifiers,
+                                                                                    uint32_t evdevCode)
 {
+    if (!accelerators::menuShortcutCanMatch(keysym, modifiers))
+        return {};
+    const input::XkbTracker *xkb = m_seat.xkbTracker();
     const wm::Window *window = m_windowManager.activation()->activeWindow();
     const bool bindsCommand = window && m_security && m_security->bindsCommandKey(window->processId());
     const bool terminal = window && input::isTerminal(window->applicationId()) && !bindsCommand;
-    return accelerators::menuShortcutMatches(key, modifiers, m_seat.shortcutConvention(), terminal, bindsCommand,
-                                             m_acceleratorConfiguration.get(), keysym, pressedModifiers);
+    const accelerators::PressedKey key {keysym, xkb->keysym(evdevCode), xkb->latinKeysym(evdevCode), modifiers};
+    auto press = std::make_shared<accelerators::MenuShortcutPress>(
+            m_seat.shortcutConvention(), terminal, bindsCommand, m_acceleratorConfiguration.get(), key);
+    return [press](const std::string &entry, uint32_t entryModifiers) { return press->matches(entry, entryModifiers); };
 }
 
 void CompositorShell::initShell()
@@ -760,9 +765,8 @@ void CompositorShell::initShell()
     environment.shortcutText = [this](const std::string &key, uint32_t modifiers, bool activeWindow) {
         return shortcutText(key, modifiers, activeWindow);
     };
-    environment.shortcutPressed = [this](const std::string &key, uint32_t modifiers, uint32_t keysym,
-                                         uint32_t pressedModifiers) {
-        return shortcutPressed(key, modifiers, keysym, pressedModifiers);
+    environment.shortcutMatcher = [this](uint32_t keysym, uint32_t modifiers, uint32_t evdevCode) {
+        return shortcutMatcher(keysym, modifiers, evdevCode);
     };
     m_shell = std::make_unique<shell::Shell>(environment);
     if (m_acceleratorFilter) {

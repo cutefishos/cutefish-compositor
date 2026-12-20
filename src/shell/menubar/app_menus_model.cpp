@@ -11,6 +11,8 @@
 #include "compositor/menu_model.h"
 #include "compositor/surface.h"
 #include "shell/common/task_windows.h"
+#include "input/drag.h"
+#include "input/seat.h"
 #include "shell/shell.h"
 #include "shell/menubar/application_menu.h"
 #include "shell/menubar/menu_popup.h"
@@ -56,6 +58,9 @@ AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerAct
         onKeyPressed(keysym, modifiers, code);
     }));
     m_subscriptions.push_back(shell->keyReleased.connect([this](uint32_t code) { onKeyReleased(code); }));
+    // A drag takes the keys from here, so a release during it would never come.
+    if (input::Seat *seat = shell->seat(); seat && seat->drag())
+        m_subscriptions.push_back(seat->drag()->started.connect([this] { clearHeldKey(); }));
     if (wm::WindowManager *manager = shell->windowManager())
         m_subscriptions.push_back(manager->popupGrabsChanged.connect([this] { clearHeldKey(); }));
 
@@ -228,13 +233,13 @@ void AppMenusModel::watchShown()
     }));
 }
 
-bool AppMenusModel::holdsKeyEquivalent(int32_t id, uint32_t keysym, uint32_t modifiers) const
+bool AppMenusModel::holdsKeyEquivalent(int32_t id, const ShellEnvironment::ShortcutMatcher &matcher) const
 {
     const compositor::MenuItem *item = m_shown->item(id);
     if (!item || !item->enabled || !item->visible || item->separator)
         return false;
     for (int32_t child : item->children) {
-        if (holdsKeyEquivalent(child, keysym, modifiers))
+        if (holdsKeyEquivalent(child, matcher))
             return true;
     }
     if (item->shortcut.empty() || item->shortcut.front().empty())
@@ -251,7 +256,7 @@ bool AppMenusModel::holdsKeyEquivalent(int32_t id, uint32_t keysym, uint32_t mod
         else if (keys[i] == "Super")
             chord |= ui::SuperModifier;
     }
-    return m_shell->shortcutPressed(keys.back(), chord, keysym, modifiers);
+    return matcher(keys.back(), chord);
 }
 
 void AppMenusModel::clearHeldKey()
@@ -275,8 +280,11 @@ void AppMenusModel::onKeyPressed(uint32_t keysym, uint32_t modifiers, uint32_t e
     const wm::WindowManager *manager = m_shell->windowManager();
     if (manager && !manager->popupGrabs().empty())
         return;
+    const ShellEnvironment::ShortcutMatcher matcher = m_shell->shortcutMatcher(keysym, modifiers, evdevCode);
+    if (!matcher)
+        return;
     for (size_t i = 0; i < m_rows.size(); ++i) {
-        if (m_rows[i].kind != Kind::User && m_rows[i].id >= 0 && holdsKeyEquivalent(m_rows[i].id, keysym, modifiers)) {
+        if (m_rows[i].kind != Kind::User && m_rows[i].id >= 0 && holdsKeyEquivalent(m_rows[i].id, matcher)) {
             m_heldKey = evdevCode;
             keyActivated(i);
             return;
