@@ -29,6 +29,7 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
@@ -103,6 +104,7 @@
 #include "wm/demo_controller.h"
 #include "wm/desks/desk_preferences.h"
 #include "wm/desks/desks_controller.h"
+#include "wm/gestures/touchscreen_gesture_handler.h"
 #include "wm/gestures/wm_gesture_handler.h"
 #include "wm/mru_window_tracker.h"
 #include "wm/overview/overview_controller.h"
@@ -630,6 +632,18 @@ bool CompositorShell::init()
                 output->warmUp();
         });
         m_inputManager.setGestureFilter(m_gestureHandler.get());
+        const base::Settings settings(preferencesFile("compositor"));
+        if (settings.boolValue("Touchscreen/navigationGestures", false)) {
+            m_touchscreenGestures = std::make_unique<wm::TouchscreenGestureHandler>(
+                    &m_windowManager, m_windowCycle.get());
+            m_inputManager.setTouchscreenGestureFilter(m_touchscreenGestures.get());
+            m_sessionTeardown.setInputManager(&m_inputManager);
+            m_windowManagerSignals.push_back(m_displayManager.displaysChanged.connect(
+                    [this](uint64_t, uint64_t) {
+                        if (!m_sessionController.restrictsInput())
+                            m_inputManager.onTouchCancel(std::chrono::steady_clock::now());
+                    }));
+        }
     }
     if (!m_options.noDrm && !m_options.login)
         m_deskPreferences = std::make_unique<wm::DeskPreferences>(m_windowManager.desks());
@@ -1405,6 +1419,8 @@ CompositorShell::~CompositorShell()
     m_nightLight.reset();
     m_displayController.reset();
     m_displayDelegate.reset();
+    m_inputManager.setTouchscreenGestureFilter(nullptr);
+    m_touchscreenGestures.reset();
     m_inputManager.setEventSink(nullptr);
     m_windowDebugService.reset();
     m_applicationsService.reset();
