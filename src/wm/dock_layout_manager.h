@@ -132,7 +132,7 @@ private:
     bool isLaunchpadShowing(const base::Rect &output) const;
     void applyAutoHideState(Window *dock, Dock &entry, DockAutoHideState state);
     void slideTo(Window *dock, Dock &entry, const base::Point &offset);
-    void present(Window *dock, Dock &entry);
+    void present(Window *dock, const Dock &entry);
     void requestFrame();
 
     WindowManager *m_manager = nullptr;

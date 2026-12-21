@@ -283,7 +283,14 @@ bool DockLayoutManager::isLaunchpadShowing(const base::Rect &output) const
 DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
                                                          const base::Rect &output) const
 {
-    const WorkspaceState workspace = workspaceStateFor(output);
+    WorkspaceState workspace = workspaceStateFor(output);
+    // In overview the fullscreen window is no longer what covers the
+    // workspace: the desk overview does. Let the dock's own visibility
+    // preference decide instead (Never shown, Always hidden, and
+    // WhenObstructed shown unless maximized).
+    if (dock->role() == WindowRole::Dock && m_overviewProgress > 0
+        && workspace == WorkspaceState::Fullscreen)
+        workspace = WorkspaceState::Default;
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
     if (dock->role() == WindowRole::Panel)
@@ -503,7 +510,7 @@ void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &of
     requestFrame();
 }
 
-void DockLayoutManager::present(Window *dock, Dock &entry)
+void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
@@ -515,21 +522,11 @@ void DockLayoutManager::present(Window *dock, Dock &entry)
         offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
         hidden = rise->second <= 0.0;
     }
-    if (m_overviewProgress > 0) {
-        if (dock->role() == WindowRole::Panel) {
-            const base::Point away =
-                    hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
-            offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
-            hidden = hidden || m_overviewProgress >= 1;
-        } else if (dock->role() == WindowRole::Dock) {
-            // Dock is part of the overview chrome: never auto-hide it,
-            // sink/raise slides, or fullscreen/maximized workspace state
-            // while overview is shown or taking over the screen.
-            offset = base::Point();
-            hidden = false;
-            entry.autoHide = DockAutoHideState::Shown;
-            m_manager->setDockHidden(dock, false);
-        }
+    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
+        const base::Point away =
+                hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
+        offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
+        hidden = hidden || m_overviewProgress >= 1;
     }
     dock->setPresentationOffset(offset);
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);

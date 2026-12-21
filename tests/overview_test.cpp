@@ -351,13 +351,12 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
-TEST_F(OverviewTest, TheDockStaysShownThroughoutTheOverview)
+TEST_F(OverviewTest, FullscreenDoesNotHideTheDockInOverviewWhenAutoHideIsNever)
 {
     DockLayoutManager layout {&manager};
     Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
     dock->setRole(WindowRole::Dock);
     dock->setFocusPolicy(FocusPolicy::NoFocus);
-    layout.setBehavior(DockAutoHideBehavior::Always);
     Window *fullscreen = makeWindow(kOutput);
     fullscreen->setFullscreen(true);
     layout.advance(double(now));
@@ -366,15 +365,40 @@ TEST_F(OverviewTest, TheDockStaysShownThroughoutTheOverview)
 
     ASSERT_TRUE(overview->enter());
     paint();
-    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs);
+    const double overviewShownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
+    layout.advance(overviewShownAt);
+    layout.advance(overviewShownAt + DockLayoutManager::kSlideDurationMs);
     EXPECT_EQ(base::Point(), dock->presentationOffset());
     EXPECT_FALSE(dock->isPresentationHidden());
     EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(dock));
 
+    overview->exit();
     settle();
     layout.advance(double(now));
-    EXPECT_EQ(base::Point(), dock->presentationOffset());
-    EXPECT_FALSE(dock->isPresentationHidden());
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    EXPECT_NE(base::Point(), dock->presentationOffset());
+    EXPECT_TRUE(dock->isPresentationHidden());
+}
+
+TEST_F(OverviewTest, AutoHiddenDockStaysHiddenInOverview)
+{
+    DockLayoutManager layout {&manager};
+    Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    layout.setBehavior(DockAutoHideBehavior::Always);
+    layout.advance(double(now));
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    ASSERT_TRUE(dock->isPresentationHidden());
+
+    ASSERT_TRUE(overview->enter());
+    paint();
+    const double overviewShownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
+    layout.advance(overviewShownAt);
+    layout.advance(overviewShownAt + DockLayoutManager::kSlideDurationMs);
+    EXPECT_TRUE(dock->isPresentationHidden());
+    EXPECT_NE(base::Point(), dock->presentationOffset());
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(dock));
 }
 
 TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
