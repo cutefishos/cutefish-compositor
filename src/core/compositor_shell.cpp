@@ -29,6 +29,7 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
@@ -79,6 +80,7 @@
 #include "shell/menubar/device_usage.h"
 #include "shell/menubar/menu_bar.h"
 #include "shell/menubar/menu_bar_window.h"
+#include "shell/keyboard_panel.h"
 #include "shell/menubar/vpn_notifier.h"
 #include "shell/wallpaper/wallpaper.h"
 #include "switcher/switcher_view.h"
@@ -590,6 +592,11 @@ bool CompositorShell::init()
     m_authUi.setPointerLocator([this] {
         return m_seat.cursorPosition();
     });
+    const base::Settings settings(preferencesFile("compositor"));
+    if (settings.boolValue("Touchscreen/onScreenKeyboard", true)) {
+        m_authUi.setKeyboardTrigger([this] { return m_inputManager.secureTouchActive(); },
+                                    settings.stringValue("Touchscreen/alternateLayout"));
+    }
     m_screenSaver.registerService();
     if (!m_options.noDrm && !m_options.login)
         m_sleepLock.start();
@@ -823,6 +830,8 @@ void CompositorShell::initShell()
     shell::MenuBar *menuBarService = menuBar.get();
     auto *bar = m_shell->addComponent(
             std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar)));
+    if (m_globals)
+        shell::installKeyboardPanel(m_shell.get(), bar, m_globals->inputMethod());
     bar->setWallpaper(wallpaper);
     bar->setLevelPopup(osd);
     osd->setBarCovered([this](const base::Rect &output) {

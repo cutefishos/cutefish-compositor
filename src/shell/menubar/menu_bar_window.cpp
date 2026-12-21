@@ -175,6 +175,16 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         icon->onPreferredWidthChanged = [this] { layoutRow(); };
         return icon;
     };
+    m_keyboard = m_root->addChild<StatusIcon>(this);
+    m_keyboard->setName("on-screen-keyboard");
+    m_keyboard->setVisible(false);
+    m_keyboard->setIconName("keyboard");
+    m_keyboard->setIconWidth(BarContext::kIconSize + 6);
+    m_keyboard->onClicked = [this](const ui::PointerEvent &) {
+        closePopups();
+        if (onToggleKeyboard)
+            onToggleKeyboard();
+    };
     m_volume = statusIcon("volume", Panel::Volume, MenuBar::Control::Sound);
     m_bluetooth = statusIcon("bluetooth", Panel::Bluetooth, MenuBar::Control::Bluetooth);
     m_network = statusIcon("network", Panel::Network, MenuBar::Control::WiFi);
@@ -331,7 +341,7 @@ void MenuBarWindow::updateLook()
     if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr) {
         items->setAppearance(light, textColor().argb());
     }
-    for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
+    for (StatusIcon *icon : {m_keyboard, m_volume, m_bluetooth, m_network, m_battery, m_control})
         icon->updateLook();
     m_clock->updateLook();
     m_recording->updateLook();
@@ -452,6 +462,12 @@ void MenuBarWindow::setDeviceUsage(std::unique_ptr<DeviceUsage> usage)
     update();
 }
 
+void MenuBarWindow::setKeyboardAvailable(bool available)
+{
+    m_keyboard->setVisible(available);
+    layoutRow();
+}
+
 void MenuBarWindow::setRecording(bool recording)
 {
     m_recording->setVisible(recording);
@@ -481,7 +497,7 @@ void MenuBarWindow::layoutRow()
     preferred(m_statusItems, m_statusItems->preferredWidth());
     m_tray->setVisible(m_tray->count() > 0);
     preferred(m_tray, m_tray->preferredWidth());
-    for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
+    for (StatusIcon *icon : {m_keyboard, m_volume, m_bluetooth, m_network, m_battery, m_control})
         preferred(icon, icon->preferredWidth());
     preferred(m_clock, m_clock->preferredWidth());
     m_root->requestLayout();

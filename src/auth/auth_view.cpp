@@ -16,6 +16,7 @@
 #include "base/i18n.h"
 #include "base/locale.h"
 #include "cutefish/accounts/account_picture.h"
+#include "toolkit/on_screen_keyboard.h"
 #include "ui/animation.h"
 #include "ui/application.h"
 #include "ui/image_view.h"
@@ -1395,6 +1396,9 @@ AuthScreen::AuthScreen(ui::Window *window, AuthController *controller)
     };
 
     const auto userChanged = [this] {
+        // A manually typed user name changes on every keystroke.
+        if (!m_controller->typesUserName())
+            hideKeyboard();
         m_user->setUser(m_controller->displayName(), m_controller->userName(), m_controller->iconSource());
         m_picker->setCurrentIndex(m_controller->userIndex());
         NameInput *input = m_userName->input();
@@ -1414,6 +1418,13 @@ AuthScreen::AuthScreen(ui::Window *window, AuthController *controller)
     };
     const auto stateChanged = [this] {
         const bool enabled = !m_controller->busy() && !m_controller->succeeded();
+        if (m_controller->succeeded())
+            hideKeyboard();
+        if (m_keyboard) {
+            if (!enabled)
+                cancelKey();
+            m_keyboard->setEnabled(enabled);
+        }
         m_password->setFieldEnabled(enabled);
         m_userName->input()->setEnabled(enabled);
         m_sessions->setMenuEnabled(enabled);
@@ -1491,7 +1502,63 @@ void AuthScreen::setBlocked(bool blocked)
     if (blocked == m_blocked)
         return;
     m_blocked = blocked;
+    if (!blocked)
+        hideKeyboard();
     tick();
+}
+
+bool AuthScreen::keyboardVisible() const
+{
+    return m_keyboard && m_keyboard->isVisible();
+}
+
+void AuthScreen::showKeyboardAt(ui::PointF position, const std::string &layout,
+                                const std::string &alternate)
+{
+    if (!m_blocked || m_pickerOpen || keyboardVisible() || !m_controller->passwordRequired()
+        || m_controller->busy() || m_controller->succeeded())
+        return;
+    const auto hit = [position](ui::View *field) {
+        return field->isVisible() && field->localRect().contains(field->mapFromWindow(position));
+    };
+    if (m_userName->isVisible() && hit(m_userName)) {
+        m_userName->input()->setFocus();
+    } else if (hit(m_password->input()) || (m_password->revealOpacity() < 1 && hit(m_password))) {
+        revealPassword();
+        focusPassword();
+    } else {
+        return;
+    }
+
+    if (!m_keyboard) {
+        m_keyboard = addChild<toolkit::OnScreenKeyboard>();
+        m_keyboard->onDismiss = [this] { hideKeyboard(); };
+        m_keyboard->onKey = [this](const ui::KeyEvent &event) {
+            auto *focus = m_window->focusView();
+            if (m_blocked && !m_pickerOpen && keyboardVisible() && !m_controller->busy()
+                && !m_controller->succeeded() && onScreenKey
+                && (focus == m_password->input() || focus == m_userName->input()))
+                onScreenKey(event);
+        };
+    }
+    m_keyboard->configure(layout, alternate, false);
+    m_keyboard->setVisible(true);
+    requestLayout();
+}
+
+void AuthScreen::cancelKey()
+{
+    if (m_keyboard)
+        m_keyboard->cancel();
+}
+
+void AuthScreen::hideKeyboard()
+{
+    if (!keyboardVisible())
+        return;
+    cancelKey();
+    m_keyboard->setVisible(false);
+    requestLayout();
 }
 
 void AuthScreen::setKeyboardFocused(bool focused)
@@ -1545,6 +1612,7 @@ void AuthScreen::setPickerOpen(bool open)
     m_pod->setEnabled(!open);
     m_picker->setEnabled(open);
     if (open) {
+        hideKeyboard();
         m_sessions->setOpen(false);
         m_picker->reset();
     }
@@ -1603,8 +1671,24 @@ void AuthScreen::layout()
 {
     const double width = geometry().width;
     const double height = geometry().height;
+    const double podWidth = std::min(width - 48, 240.0);
+    m_unlock->setAvailableWidth(width - 48);
+    const double podHeight = m_pod->verticalExtent(podWidth).preferred;
+    double bottom = height - 64;
+    if (keyboardVisible()) {
+        // Keep the entire form, including errors and the session chooser,
+        // above the keyboard even when the display is short or scaled.
+        const double available = std::max(0.0, height - podHeight - 40);
+        const double keys = std::min(available,
+                double(toolkit::OnScreenKeyboard::preferredHeight(int(width), int(height))));
+        m_keyboard->setGeometry({0, height - keys, width, keys});
+        bottom = height - keys - 20;
+    }
     const ui::SizeF date = m_date->sizeHint();
     const ui::SizeF time = m_time->sizeHint();
+    const bool showClock = !keyboardVisible() || bottom - podHeight >= 72 + date.height + time.height;
+    m_date->setVisible(showClock);
+    m_time->setVisible(showClock);
     // Label::setLetterSpacing adds trailing space after the last glyph; exclude it when centring.
     const double timeWidth = std::max(0.0, time.width - kTimeLetterSpacing);
     const double column = std::max(date.width, timeWidth);
@@ -1613,10 +1697,7 @@ void AuthScreen::layout()
     m_time->setGeometry({left + centeredStart(column, timeWidth), 56 + date.height - 4, time.width,
                          time.height});
 
-    const double podWidth = std::min(width - 48, 240.0);
-    m_unlock->setAvailableWidth(width - 48);
-    const double podHeight = m_pod->verticalExtent(podWidth).preferred;
-    m_pod->setGeometry({centeredStart(width, podWidth), height - 64 - podHeight, podWidth, podHeight});
+    m_pod->setGeometry({centeredStart(width, podWidth), bottom - podHeight, podWidth, podHeight});
 
     const ui::SizeF grid = m_picker->sizeFor(width - 48);
     const double gridTop = std::min(height - 64 - podHeight - UserTile::kHalo, height - 64 - grid.height);

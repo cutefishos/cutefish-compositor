@@ -36,6 +36,9 @@ public:
     virtual void onKeyRepeatSettingsChanged() {}
 
     virtual void onCapabilitiesChanged() {}
+
+    // A single, stationary contact released on its original surface.
+    virtual void onTouchTap(compositor::Surface *surface) {}
 };
 
 } // namespace cutefish::input

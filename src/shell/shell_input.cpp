@@ -20,6 +20,7 @@
 #include "input/xkb_tracker.h"
 #include "shell/shell.h"
 #include "shell/shell_window.h"
+#include "toolkit/on_screen_keyboard.h"
 #include "ui/embedded_window.h"
 
 namespace cutefish::shell {
@@ -287,6 +288,14 @@ private:
 
 class ShellInput::TouchDelegate final : public input::TouchDelegate
 {
+    // The toolkit normally translates the first contact to a pointer.
+    // A keyboard needs overlapping keys in their original press order.
+    static toolkit::OnScreenKeyboard *keyboard(ShellWindow *window)
+    {
+        auto *view = window->window() ? window->window()->contentView() : nullptr;
+        return dynamic_cast<toolkit::OnScreenKeyboard *>(view);
+    }
+
 public:
     explicit TouchDelegate(ShellInput *input)
         : m_input(input)
@@ -307,7 +316,9 @@ public:
         if (!window)
             return;
         m_input->m_touchPoints[id] = window;
-        if (window->window())
+        if (auto *keys = keyboard(window))
+            keys->press(id, {location.x(), location.y()});
+        else if (window->window())
             window->window()->touchDown(id, {location.x(), location.y()});
     }
 
@@ -318,14 +329,20 @@ public:
             return;
         ShellWindow *window = it->second;
         m_input->m_touchPoints.erase(it);
-        if (window->window())
+        if (auto *keys = keyboard(window))
+            keys->release(id);
+        else if (window->window())
             window->window()->touchUp(id);
     }
 
     void onTouchMotion(input::Timestamp, int32_t id, const base::PointF &location) override
     {
         const auto it = m_input->m_touchPoints.find(id);
-        if (it != m_input->m_touchPoints.end() && it->second->window())
+        if (it == m_input->m_touchPoints.end())
+            return;
+        if (auto *keys = keyboard(it->second))
+            keys->move(id, {location.x(), location.y()});
+        else if (it->second->window())
             it->second->window()->touchMotion(id, {location.x(), location.y()});
     }
 
@@ -340,7 +357,9 @@ public:
         }
         m_input->m_touchPoints.clear();
         for (ShellWindow *window : windows) {
-            if (window->window())
+            if (auto *keys = keyboard(window))
+                keys->cancel();
+            else if (window->window())
                 window->window()->touchCancel();
         }
     }

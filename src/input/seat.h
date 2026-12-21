@@ -296,6 +296,7 @@ private:
     };
 
     std::map<int32_t, DeliveredTouch> m_touchPoints;
+    std::optional<base::PointF> m_tapOrigin;
     uint64_t m_touchOrder = 0;
 
     SessionGate *m_sessionGate = nullptr;

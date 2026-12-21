@@ -189,4 +189,9 @@ add_library(cutefish-shell-menubar-view STATIC
 target_link_libraries(cutefish-shell-menubar-view PUBLIC cutefish-shell cutefish-shell-bar-items
     cutefish-shell-menubar cutefish-shell-wallpaper Cutefish::AudioClient)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-menubar-view)
+add_library(cutefish-shell-keyboard STATIC
+    src/shell/keyboard_panel.cpp src/shell/keyboard_panel.h)
+target_link_libraries(cutefish-shell-keyboard PUBLIC cutefish-shell-menubar-view
+    cutefish-screen-keyboard cutefish-wayland-input)
+target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-keyboard)
 include(src/shell/menubar/app_menus.cmake)

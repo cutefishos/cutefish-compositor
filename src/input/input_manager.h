@@ -122,6 +122,10 @@ public:
     void onTouchCancel(Timestamp timestamp);
     void onTouchFrame(Timestamp timestamp);
 
+    // Secure UI uses the first touch as a pointer. A mouse press on the
+    // same text field should not open a keyboard.
+    bool secureTouchActive() const { return m_secureTouch.has_value(); }
+
     base::Signal<> userActivity;
     // Every pointer move while the desktop has the input, clamped to the
     // layout, before any sink, drag or grab sees it.

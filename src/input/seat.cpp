@@ -10,6 +10,7 @@
 #include "input/session_gate.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 #include "compositor/compositor.h"
@@ -171,6 +172,10 @@ void Seat::onTouchDown(Timestamp timestamp, int32_t id, const base::PointF &root
     base::PointF surfaceLocation;
     compositor::Surface *target = findTargetSurfaceIn(
             m_compositor, inputRootFor(m_compositor, m_sessionGate), rootLocation, &surfaceLocation);
+    if (target && m_touchPoints.empty())
+        m_tapOrigin = rootLocation;
+    else
+        m_tapOrigin.reset();
     if (target)
         m_touchPoints[id] = DeliveredTouch {rootLocation, target->lifetimeToken(), ++m_touchOrder};
     for (Touch *touch : std::vector<Touch *>(m_touches))
@@ -185,6 +190,9 @@ void Seat::onTouchMotion(Timestamp timestamp, int32_t id, const base::PointF &ro
         m_drag.motion(timestamp, rootLocation);
         return;
     }
+    if (m_tapOrigin && std::hypot(rootLocation.x() - m_tapOrigin->x(),
+                                  rootLocation.y() - m_tapOrigin->y()) > 12)
+        m_tapOrigin.reset();
     if (auto it = m_touchPoints.find(id); it != m_touchPoints.end())
         it->second.location = rootLocation;
     for (Touch *touch : std::vector<Touch *>(m_touches))
@@ -199,9 +207,19 @@ void Seat::onTouchUp(Timestamp timestamp, int32_t id)
         m_drag.drop();
         return;
     }
+    std::shared_ptr<compositor::Surface *> tapped;
+    if (m_tapOrigin && m_touchPoints.contains(id))
+        tapped = m_touchPoints.at(id).surface;
+    m_tapOrigin.reset();
     m_touchPoints.erase(id);
     for (Touch *touch : std::vector<Touch *>(m_touches))
         touch->onTouchUp(timestamp, id);
+    if (tapped) {
+        for (auto *observer : std::vector<SeatObserver *>(m_observers)) {
+            if (*tapped && std::find(m_observers.begin(), m_observers.end(), observer) != m_observers.end())
+                observer->onTouchTap(*tapped);
+        }
+    }
 }
 
 void Seat::onTouchCancel()
@@ -210,6 +228,7 @@ void Seat::onTouchCancel()
         return;
     if (m_drag.grabsInput() && m_drag.touchId())
         m_drag.cancel();
+    m_tapOrigin.reset();
     m_touchPoints.clear();
     for (Touch *touch : std::vector<Touch *>(m_touches))
         touch->onTouchCancel();

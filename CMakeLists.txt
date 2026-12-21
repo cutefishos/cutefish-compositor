@@ -867,6 +867,10 @@ add_library(cutefish-toolkit-host STATIC
 target_include_directories(cutefish-toolkit-host PUBLIC src)
 target_link_libraries(cutefish-toolkit-host PUBLIC Cutefish::Toolkit cutefish-render)
 
+add_library(cutefish-screen-keyboard STATIC
+    src/toolkit/on_screen_keyboard.cpp src/toolkit/on_screen_keyboard.h)
+target_link_libraries(cutefish-screen-keyboard PUBLIC cutefish-input Cutefish::Toolkit)
+
 find_library(PAM_LIBRARY pam REQUIRED)
 add_executable(cutefish-auth-helper src/auth/auth_helper.cpp)
 target_link_libraries(cutefish-auth-helper PRIVATE ${PAM_LIBRARY})
@@ -903,7 +907,7 @@ target_include_directories(cutefish-auth PUBLIC src)
 # The menu bar's items and backdrop rules come from the shell's libraries,
 # defined further down.
 find_package(CutefishClients REQUIRED COMPONENTS accounts)
-target_link_libraries(cutefish-auth PUBLIC cutefish-session cutefish-toolkit-host
+target_link_libraries(cutefish-auth PUBLIC cutefish-session cutefish-toolkit-host cutefish-screen-keyboard
     cutefish-shell-bar-items cutefish-shell-wallpaper PRIVATE PkgConfig::TitleText Cutefish::AccountsClient)
 target_compile_definitions(cutefish-auth PRIVATE
     CUTEFISH_AUTH_HELPER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/cutefish-auth-helper")
@@ -928,7 +932,8 @@ add_library(cutefish-shell STATIC
     src/shell/window_renderer.cpp src/shell/window_renderer.h)
 target_include_directories(cutefish-shell PUBLIC src)
 target_link_libraries(cutefish-shell PUBLIC cutefish-wm cutefish-input cutefish-display
-    cutefish-decoration cutefish-toolkit-host cutefish-shell-common PRIVATE cutefish-wayland-shell)
+    cutefish-decoration cutefish-toolkit-host cutefish-shell-common
+    PRIVATE cutefish-screen-keyboard cutefish-wayland-shell)
 target_compile_definitions(cutefish-shell PRIVATE
     CUTEFISH_SHELL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/cutefish-compositor/shell")
 install(DIRECTORY data/shell/ DESTINATION ${CMAKE_INSTALL_DATADIR}/cutefish-compositor/shell)

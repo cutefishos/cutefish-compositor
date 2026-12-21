@@ -35,6 +35,7 @@
 #include "shell/shell_window.h"
 #include "shell/window_renderer.h"
 #include "shm_test_util.h"
+#include "toolkit/on_screen_keyboard.h"
 #include "ui/embedded_window.h"
 #include "ui/frame_client.h"
 #include "ui/painter.h"
@@ -610,6 +611,42 @@ TEST_F(ShellTest, APopupFollowsItsSizeAndGoesWithItsParent)
     EXPECT_TRUE(panel->menu->isHidden());
     EXPECT_EQ(nullptr, panel->menuWindow(shell.get()));
     test::processPendingEvents();
+}
+
+TEST_F(ShellTest, TheKeyboardKeepsOverlappingKeysInPressOrderWithoutTakingFocus)
+{
+    auto *app = openApplication({100, 100, 400, 300});
+    shell::ShellWindow panel(shell.get(), wm::WindowRole::Osd);
+    auto keyboard = std::make_unique<toolkit::OnScreenKeyboard>();
+    auto *keys = keyboard.get();
+    std::string typed;
+    keys->onKey = [&](const ui::KeyEvent &event) { typed += event.text; };
+    keys->configure("us", "ru", false);
+    panel.setContentView(std::move(keyboard));
+    panel.setGeometry({0, 480, 1000, 320});
+    panel.show();
+    frame();
+    auto down = [&](int id, int code) {
+        const auto &children = keys->children();
+        const auto key = std::find_if(children.begin(), children.end(), [code](const auto &child) {
+            return child->name() == "key-" + std::to_string(code);
+        });
+        ASSERT_NE(key, children.end());
+        const auto r = (*key)->geometry();
+        input.onTouchDown(at(1), id, {(r.x + r.width / 2) / 1000, (480 + r.y + r.height / 2) / 800});
+    };
+    down(0, KEY_LEFTSHIFT);
+    down(1, KEY_H);
+    input.onTouchUp(at(2), 0);
+    down(0, KEY_I);
+    input.onTouchUp(at(3), 0);
+    input.onTouchUp(at(4), 1);
+    EXPECT_EQ("Hi", typed);
+    down(0, KEY_A);
+    input.onTouchCancel(at(5));
+    EXPECT_EQ("Hi", typed);
+    EXPECT_TRUE(app->isActive());
+    EXPECT_EQ(app->rootSurface(), seat.focusedSurface());
 }
 
 TEST_F(ShellTest, TouchDrivesTheWindowItLandsOn)
