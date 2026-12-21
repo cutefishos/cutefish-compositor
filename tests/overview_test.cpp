@@ -1263,19 +1263,22 @@ TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
     ASSERT_EQ(3u, desks->desks().size());
     EXPECT_EQ(plus, overview->bars()[0].newDesk);
 
+    // Leaving the + while the row still fits centers it again.
+    moveTo(base::PointF(100, 300));
+    EXPECT_NEAR(overview->bars()[0].desks.front().bounds.left(),
+                kOutput.right() - overview->bars()[0].newDesk.right(), 1);
+    const base::RectF centeredPlus = overview->bars()[0].newDesk;
+
     // However many desks are added, the + stays put under the pointer
     // and the row spills off the left edge of the screen instead.
     for (int count = 4; count <= 9; ++count) {
-        click(plus.center());
+        click(centeredPlus.center());
         ASSERT_EQ(static_cast<size_t>(count), desks->desks().size());
-        EXPECT_EQ(plus, overview->bars()[0].newDesk);
+        EXPECT_EQ(centeredPlus, overview->bars()[0].newDesk);
     }
     EXPECT_LT(overview->bars()[0].desks.front().bounds.left(), 0);
 
-    // Anchored off-center while the pointer rests on the +...
-    EXPECT_LT(overview->bars()[0].desks.front().bounds.left(),
-              kOutput.right() - overview->bars()[0].newDesk.right());
-    // ...and far right once it moves away from the +.
+    // Too wide to center now: leaving the + sends it far right instead.
     moveTo(base::PointF(100, 300));
     EXPECT_NEAR(overview->bars()[0].newDesk.right(), kOutput.right() - 24, 1);
 }

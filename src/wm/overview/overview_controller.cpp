@@ -313,7 +313,9 @@ void OverviewController::buildBars()
                                               : std::max(0.0, total() - room);
         double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : centered;
         if (int(barIndex) == m_barSlideBar)
-            scroll = m_barSlideRight ? total() - room : centered;
+            // Leaving the +: a row that fits centers; one that
+            // overflows stays far right, as it was.
+            scroll = m_barSlideRight && total() > room ? total() - room : centered;
         scroll = std::clamp(scroll, minScroll, maxScroll);
         if (revealChosen && chosen >= 0 && total() > room) {
             const double deskStart = chosen * (width + kBarSpacing);
@@ -960,7 +962,8 @@ void OverviewController::move(const base::PointF &location)
     m_pointer = location;
     if (m_barAnchorBar >= 0 && !m_press && !m_deskDrag) {
         // Leaving the anchored button ends the anchor: the close
-        // button's bar recenters, the + sends the row far right.
+        // button's bar recenters; the + sends an overflowing row far
+        // right and centers one that fits.
         const bool left = m_barAnchorPlus ? !m_barAnchorRect.contains(location)
                                           : hitTest(location).bar != m_barAnchorBar;
         if (left) {
