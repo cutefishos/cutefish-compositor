@@ -412,7 +412,34 @@ TEST_F(LaunchpadWindowTest, SwipingFromAnIconTurnsThePageWithoutDraggingIt)
     EXPECT_EQ(5, model().findById("app05"));
 }
 
-TEST_F(LaunchpadWindowTest, HoldingAnIconBeforeMovingStartsATouchDrag)
+TEST_F(LaunchpadWindowTest, ASecondFingerCannotPickUpTheFirstIcon)
+{
+    open();
+    launchpad().show();
+    frame();
+    const auto contact = [this](int row) {
+        const ui::PointF point = iconCentre(row);
+        return base::PointF(point.x / kOutput.width(), point.y / kOutput.height());
+    };
+    input.onTouchDown(at(clock), 0, contact(1));
+    input.onTouchDown(at(clock + 50), 1, contact(2));
+    input.onTouchMotion(at(clock + 600), 0, contact(1));
+    test::processPendingEvents();
+    EXPECT_FALSE(seat.drag()->active());
+    EXPECT_TRUE(view()->draggedId().empty());
+    input.onTouchCancel(at(clock + 610));
+
+    input.onTouchDown(at(clock + 1000), 0, contact(1));
+    input.onTouchMotion(at(clock + 1600), 0, contact(1));
+    ASSERT_EQ("app01", view()->draggedId());
+    input.onTouchDown(at(clock + 1601), 1, contact(2));
+    test::processPendingEvents();
+    EXPECT_FALSE(seat.drag()->active());
+    EXPECT_TRUE(view()->draggedId().empty());
+    input.onTouchCancel(at(clock + 1610));
+}
+
+TEST_F(LaunchpadWindowTest, HoldingAnIconStartsATouchDragWithoutMoving)
 {
     open();
     launchpad().show();
@@ -420,6 +447,12 @@ TEST_F(LaunchpadWindowTest, HoldingAnIconBeforeMovingStartsATouchDrag)
     const ui::PointF icon = iconCentre(1);
     const double y = icon.y / kOutput.height();
     input.onTouchDown(at(clock), 0, {icon.x / kOutput.width(), y});
+    input.onTouchFrame(at(clock));
+    EXPECT_TRUE(view()->draggedId().empty());
+    ASSERT_TRUE(test::runUntil([this] { return seat.drag()->active(); }));
+    EXPECT_EQ(0, seat.drag()->touchId());
+    EXPECT_EQ("app01", view()->draggedId());
+    EXPECT_FALSE(view()->isMenuOpen());
     input.onTouchMotion(at(clock + 600), 0, {(icon.x + 25) / kOutput.width(), y});
     test::processPendingEvents();
     EXPECT_EQ("app01", view()->draggedId());

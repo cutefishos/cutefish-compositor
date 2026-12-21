@@ -262,6 +262,28 @@ protected:
     }
 };
 
+TEST_F(ShellStyleComponentsTest, HoldingADockIconPicksItUpBeforeTheFingerMoves)
+{
+    auto *dock = openDock("[Dock]\nPinned=files, terminal\n");
+    auto *icon = dock->applicationIcon("terminal");
+    ASSERT_NE(nullptr, icon);
+    const base::PointF centre = centreOf(dock, icon);
+    const auto time = input::Timestamp(std::chrono::milliseconds(1000));
+    input.onTouchDown(time, 3, {centre.x() / kOutput.width(), centre.y() / kOutput.height()});
+    input.onTouchFrame(time);
+    EXPECT_FALSE(dock->isDraggingIcon());
+    ASSERT_TRUE(test::runUntil([this] { return seat.drag()->active(); }));
+    EXPECT_EQ(3, seat.drag()->touchId());
+    EXPECT_TRUE(dock->isDraggingIcon());
+    EXPECT_TRUE(icon->isDragHidden());
+    EXPECT_EQ(nullptr, dock->openMenu());
+    input.onTouchCancel(time + std::chrono::milliseconds(600));
+    EXPECT_FALSE(seat.drag()->active());
+    EXPECT_FALSE(dock->isDraggingIcon());
+    EXPECT_FALSE(dock->applicationIcon("terminal")->isDragHidden());
+    EXPECT_EQ(nullptr, dock->openMenu());
+}
+
 } // namespace
 
 TEST_F(ShellStyleComponentsTest, TheDockLoadsItsSavedEdgeDuringTheLoginDisplayReprobe)

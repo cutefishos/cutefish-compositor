@@ -60,6 +60,10 @@ protected:
     void pointerPress(const ui::PointerEvent &event) override { m_cell->iconPressed(event); }
     void pointerMove(const ui::PointerEvent &event) override { m_cell->iconMoved(event); }
     void pointerRelease(const ui::PointerEvent &event) override { m_cell->iconReleased(event); }
+    bool gesture(const ui::GestureEvent &event) override
+    {
+        return event.type == ui::GestureEvent::Type::LongPress && m_cell->m_view->startCellDrag(m_cell, this);
+    }
 
 private:
     LaunchpadCell *m_cell;

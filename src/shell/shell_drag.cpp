@@ -261,8 +261,9 @@ bool ShellDrag::start(ShellWindow *window, ui::DragSource source)
 {
     if (m_starting || m_shell->seat()->drag()->busy())
         return false;
+    const auto touch = m_shell->seat()->touchPointOn(window->surface());
     m_starting = true;
-    core::mainLoop()->post([this, alive = m_alive, window, source = std::move(source)]() mutable {
+    core::mainLoop()->post([this, alive = m_alive, window, touch, source = std::move(source)]() mutable {
         if (!*alive)
             return;
         m_starting = false;
@@ -271,6 +272,15 @@ bool ShellDrag::start(ShellWindow *window, ui::DragSource source)
             if (source.onFinished)
                 source.onFinished(ui::NoAction);
             return;
+        }
+        // A finger can lift or another can land before the posted drag starts.
+        if (touch) {
+            const auto current = m_shell->seat()->touchPointOn(window->surface());
+            if (!current || current->id != touch->id) {
+                if (source.onFinished)
+                    source.onFinished(ui::NoAction);
+                return;
+            }
         }
         begin(window, std::move(source));
     });

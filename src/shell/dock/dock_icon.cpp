@@ -188,7 +188,6 @@ DockIcon::DockIcon(DockWindow *dock, Kind kind)
     , m_kind(kind)
     , m_holdTimer(core::mainLoop())
 {
-    setTouchBehavior(ui::TouchBehavior::HoldToDrag);
     m_holdTimer.setSingleShot(true);
     m_holdTimer.setInterval(kPressAndHold);
     m_holdTimer.onTimeout = [this] {
@@ -200,6 +199,12 @@ DockIcon::DockIcon(DockWindow *dock, Kind kind)
 }
 
 DockIcon::~DockIcon() = default;
+
+void DockIcon::setDraggable(bool draggable)
+{
+    m_draggable = draggable;
+    setTouchBehavior(draggable ? ui::TouchBehavior::HoldToDrag : ui::TouchBehavior::Automatic);
+}
 
 void DockIcon::setDragHidden(bool hidden)
 {
@@ -617,6 +622,14 @@ void DockIcon::pointerPress(const ui::PointerEvent &event)
     m_dragArmed = m_draggable && event.button == ui::MouseButton::Left;
     m_pressPoint = event.position;
     updateMask();
+}
+
+bool DockIcon::gesture(const ui::GestureEvent &event)
+{
+    if (event.type != ui::GestureEvent::Type::LongPress || !m_draggable)
+        return false;
+    m_dock->iconDragRequested(this);
+    return true;
 }
 
 void DockIcon::pointerMove(const ui::PointerEvent &event)
