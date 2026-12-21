@@ -213,6 +213,7 @@ private:
     ui::View *m_panel = nullptr;
     std::unique_ptr<DockPresentation> m_applications;
     std::unique_ptr<DockPresentation> m_minimized;
+    bool m_initialItemsReady = false;
     std::map<std::string, DockIcon *> m_applicationIcons;
     std::map<uint64_t, DockIcon *> m_minimizedIcons;
     std::map<uint64_t, MinimizedWindows::Entry> m_minimizedStates;
@@ -278,6 +279,7 @@ private:
     base::Rect closingSlot(uint64_t window, const DockIcon &icon, const base::Rect &geometry) const;
     std::map<uint64_t, base::Rect> m_sentTargets;
     base::Timer m_strutSettle;
+    base::Subscription m_workAreaRetry;
     std::vector<base::Subscription> m_subscriptions;
 };
 

@@ -385,6 +385,38 @@ TEST(ClipboardProtocol, SelectionChangesDoNotReachAClientWhoseFocusedSurfaceIsGo
     EXPECT_FALSE(h.seat.selection()->source());
 }
 
+TEST(ClipboardProtocol, PointerReentryAuthorizesCopyOnlyForTheFocusedClient)
+{
+    Harness h;
+    auto& a = h.addClient();
+    auto& b = h.addClient();
+    map(h, a);
+    h.publish(b, {{"text/plain", "first"}});
+    h.focus(a);
+    h.seat.onPointerMotion({}, {10, 10});
+    h.seat.onPointerMotion({}, {120, 10});
+    h.seat.onPointerMotion({}, {10, 10});
+    h.sync(a);
+    ASSERT_EQ(2u, a.pointerEnters);
+
+    wl_data_device_set_selection(a.devices.front(), a.source({{"text/plain", "second"}}),
+                                 a.pointerEnterSerial);
+    h.sync(a);
+    h.focus(b);
+    ASSERT_NE(nullptr, b.selection);
+    EXPECT_EQ("second", h.receive(b, b.selection, "text/plain"));
+
+    h.seat.onPointerMotion({}, {120, 10});
+    h.seat.onPointerMotion({}, {10, 10});
+    h.sync(a);
+    ASSERT_EQ(3u, a.pointerEnters);
+    wl_data_device_set_selection(a.devices.front(), nullptr, a.pointerEnterSerial);
+    h.sync(a);
+    h.sync(b);
+    ASSERT_NE(nullptr, b.selection);
+    EXPECT_EQ("second", h.receive(b, b.selection, "text/plain"));
+}
+
 TEST(ClipboardProtocol, ATouchSerialAuthorizesTheSelection)
 {
     Harness h;

@@ -9,6 +9,7 @@
 #include <set>
 
 #include "core/main_loop.h"
+#include "display/display_manager.h"
 #include "shell/common/application_badges.h"
 #include "shell/common/task_windows.h"
 #include "shell/dock/dock.h"
@@ -146,15 +147,25 @@ void DockWindow::updateMetrics(bool animate)
 
 void DockWindow::resize(bool animate)
 {
-    if (!m_dock->settings().isReady() && !m_windowRect.isEmpty())
+    const DockSettings &settings = m_dock->settings();
+    if (!settings.isReady())
         return;
+
+    const Shell::Output *output = m_shell->output({});
+    if (!output || m_shell->workArea(*output).isEmpty()) {
+        // A reprobe can restore the same outputs without emitting Shell::outputsChanged.
+        if (auto *displays = m_shell->displayManager()) {
+            m_workAreaRetry = displays->displaysChanged.connect([this](uint64_t, uint64_t) {
+                resize(false);
+            });
+        }
+        return;
+    }
+    m_workAreaRetry.reset();
     m_strutSettle.stop();
     updateMetrics(animate);
-    const DockSettings &settings = m_dock->settings();
     m_magnifier.setEnabled(settings.magnification());
-    const Shell::Output *output = m_shell->output({});
-    if (output)
-        m_window->setOutput(output->name);
+    m_window->setOutput(output->name);
     m_window->setEdgeReach(settings.magnification() ? windowAcross(restWindowThickness()) : 0);
     m_windowRect = windowRect(windowThickness());
     if (!m_windowRect.isEmpty())
@@ -165,7 +176,14 @@ void DockWindow::resize(bool animate)
     updateInputRegion();
     if (!m_drop.gap)
         updateStrut();
+    if (m_windowRect.isEmpty())
+        return;
+    m_window->show();
     updateMinimizeTargets();
+    if (m_initialItemsReady) {
+        m_applications->setAnimationsEnabled(true);
+        m_minimized->setAnimationsEnabled(true);
+    }
 }
 
 double DockWindow::place(double position, double rest) const

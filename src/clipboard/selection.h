@@ -86,7 +86,7 @@ public:
     bool isIsolated() const { return m_isolated; }
 
     void setRecipient(Recipient recipient);
-    // Records only actual delivered keyboard-enter/key or pointer-button events.
+    // Only record serials delivered to the client during its current keyboard focus.
     void recordSerial(Recipient recipient, uint32_t serial);
     bool authorize(Recipient recipient, uint32_t serial);
     // `serial` need only be newer than the last one `selection` accepted.

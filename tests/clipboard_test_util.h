@@ -46,6 +46,7 @@ struct Client {
     wl_data_offer* dragOffer = nullptr;
     std::vector<std::pair<uint32_t, bool>> keyEvents;
     uint32_t buttonSerial = 0;
+    uint32_t pointerEnterSerial = 0;
     size_t pointerEnters = 0;
     size_t pointerLeaves = 0;
     size_t pointerButtons = 0;
@@ -149,8 +150,10 @@ struct Client {
         wl_keyboard_add_listener(keyboard, &keys, this);
         pointer = wl_seat_get_pointer(seat);
         static const wl_pointer_listener pointerListener = {
-            [](void* data, wl_pointer*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t) {
-                ++static_cast<Client*>(data)->pointerEnters;
+            [](void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t, wl_fixed_t) {
+                auto* client = static_cast<Client*>(data);
+                client->pointerEnterSerial = serial;
+                ++client->pointerEnters;
             },
             [](void* data, wl_pointer*, uint32_t, wl_surface*) {
                 ++static_cast<Client*>(data)->pointerLeaves;
