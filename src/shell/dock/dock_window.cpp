@@ -318,17 +318,14 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         for (const auto &[id, icon] : m_applicationIcons)
             icon->setCount(m_shell->badges().count(id));
     }));
+    m_initialItemsReady = applications.isLoaded();
     m_subscriptions.push_back(applications.loaded.connect([this] {
+        m_initialItemsReady = true;
         rebuild();
         resize(false);
-        m_applications->setAnimationsEnabled(true);
-        m_minimized->setAnimationsEnabled(true);
     }));
     DockSettings &settings = m_dock->settings();
-    m_subscriptions.push_back(settings.ready.connect([this] {
-        resize(false);
-        m_window->show();
-    }));
+    m_subscriptions.push_back(settings.ready.connect([this] { resize(false); }));
     m_subscriptions.push_back(settings.iconSizeChanged.connect([this] {
         resize(false);
         m_strutSettle.start();
@@ -393,12 +390,6 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 
     rebuild();
     resize(false);
-    if (applications.isLoaded()) {
-        m_applications->setAnimationsEnabled(true);
-        m_minimized->setAnimationsEnabled(true);
-    }
-    if (settings.isReady())
-        m_window->show();
 }
 
 DockWindow::~DockWindow()
@@ -407,6 +398,7 @@ DockWindow::~DockWindow()
     m_dock->minimizedWindows().onRestore = nullptr;
     m_restoring.clear();
     m_shell->windowManager()->setApplicationQuit({});
+    m_workAreaRetry.reset();
     m_subscriptions.clear();
     m_retired.clear();
     m_dock->primaryGeometry = nullptr;

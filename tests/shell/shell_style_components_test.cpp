@@ -13,6 +13,7 @@
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
 #include "decoration/decoration_theme.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -224,7 +225,7 @@ protected:
         return presence;
     }
 
-    shell::DockWindow *openDock(const std::string &settings)
+    shell::DockWindow *createDock(const std::string &settings)
     {
         directory.write("shell.conf", settings);
         auto dock = std::make_unique<shell::Dock>(nullptr, shell->tasks(), shell->launcher(),
@@ -232,10 +233,14 @@ protected:
                                                   std::make_unique<shell::TrashMonitor>(
                                                           directory.filePath("mountinfo"),
                                                           directory.filePath("Trash")));
-        shell::Dock *backend = dock.get();
-        auto *view = shell->addComponent(std::make_unique<shell::DockWindow>(shell.get(), std::move(dock)));
-        EXPECT_TRUE(test::runUntil([backend] {
-            return backend->applications().isLoaded() && backend->settings().isReady();
+        return shell->addComponent(std::make_unique<shell::DockWindow>(shell.get(), std::move(dock)));
+    }
+
+    shell::DockWindow *openDock(const std::string &settings)
+    {
+        auto *view = createDock(settings);
+        EXPECT_TRUE(test::runUntil([view] {
+            return view->dock().applications().isLoaded() && view->dock().settings().isReady();
         }));
         frame();
         return view;
@@ -256,6 +261,59 @@ protected:
 };
 
 } // namespace
+
+TEST_F(ShellStyleComponentsTest, TheDockLoadsItsSavedEdgeDuringTheLoginDisplayReprobe)
+{
+    const base::Rect screen(0, 0, 1366, 768);
+    const display::DisplayId id("edp");
+    display::DisplaySnapshot panel;
+    panel.sessionId = id;
+    panel.persistentKey = "edid-edp";
+    panel.portKey = "port-edp";
+    panel.connectorName = "eDP-1";
+    panel.devicePath = "/dev/dri/card0";
+    panel.physicalSizeMm = {310, 174};
+    panel.modes = {{screen.size(), 60000, 85500, 1792, 798, 0, "mode", true}};
+    panel.currentMode = panel.modes.front();
+    const display::LogicalDisplay logical {id, {id}, "eDP-1", screen, screen, {},
+                                            display::DisplayRotation::Normal, true};
+    display::DisplayManager displays;
+    struct Detach {
+        wm::WindowManager &manager;
+        ~Detach() { manager.setDisplayManager(nullptr); }
+    } detach {manager};
+    displays.setPublisher([&] { manager.setOutputBounds(displays.desktopBounds()); });
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1, {panel}}));
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 1, {panel}, {logical}, {}}));
+    manager.setDisplayManager(&displays);
+    shell::TaskWindow terminal;
+    terminal.id = 42;
+    terminal.appId = "terminal";
+    terminal.geometry = base::Rect(100, 100, 600, 400);
+    static_cast<test::FakeTaskWindows &>(shell->taskWindows()).add(terminal);
+    auto *dock = createDock("[Dock]\nDirection=0\nStyle=1\nIconSize=41\nPinned=files, terminal\n");
+    int menuBar = 0;
+    manager.setExclusiveZone(&menuBar, wm::ScreenEdge::Top, 32, "eDP-1");
+
+    displays.clearApplied(1);
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 2, {}, {}, {}}));
+    ASSERT_TRUE(test::runUntil([dock] {
+        return dock->dock().applications().isLoaded() && dock->dock().settings().isReady();
+    }));
+    EXPECT_FALSE(dock->window()->isShown());
+    ASSERT_TRUE(displays.installApplied({"instance", 1, 3, {panel}, {logical}, {}}));
+    EXPECT_FALSE(dock->applicationPresentation()->isRunning());
+    EXPECT_FALSE(dock->minimizeTarget(terminal.id).isEmpty());
+    frame();
+
+    ASSERT_NE(nullptr, dock->window()->wmWindow());
+    EXPECT_EQ(base::Rect(0, 32, 67, 736), dock->window()->wmWindow()->bounds());
+    EXPECT_EQ(base::Rect(66, 32, 1300, 736), manager.workAreaForOutput(screen));
+    const base::Rect plate = dock->primaryGeometry();
+    EXPECT_EQ(0, plate.x());
+    EXPECT_EQ(65, plate.width());
+    EXPECT_NEAR(400, plate.y() + plate.height() / 2.0, 0.5);
+}
 
 TEST_F(ShellStyleComponentsTest, TheDockTakesTheLooksMaterialAndRadiusLive)
 {
