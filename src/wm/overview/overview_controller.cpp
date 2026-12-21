@@ -306,6 +306,8 @@ void OverviewController::buildBars()
         const double minScroll = std::min(0.0, total() - room);
         const double maxScroll = std::max(0.0, total() - room);
         double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : centered;
+        if (int(barIndex) == m_barRecenterBar)
+            scroll = centered;
         scroll = std::clamp(scroll, minScroll, maxScroll);
         if (revealChosen && chosen >= 0 && total() > room) {
             const double deskStart = chosen * (width + kBarSpacing);
@@ -340,6 +342,7 @@ void OverviewController::buildBars()
     }
     if (m_deskDrag)
         arrangeDraggedDesk();
+    m_barRecenterBar = -1;
 }
 
 void OverviewController::arrangeDraggedDesk()
@@ -697,6 +700,8 @@ void OverviewController::begin()
     m_hovered = m_selected = m_dragged = -1;
     m_barHover = {};
     m_barScrolls.clear();
+    m_barAnchorBar = -1;
+    m_barRecenterBar = -1;
     m_barChosenDesk = -1;
     m_press.reset();
     m_deskDrag.reset();
@@ -947,6 +952,15 @@ void OverviewController::press(const Hit &hit, const base::PointF &location,
 void OverviewController::move(const base::PointF &location)
 {
     m_pointer = location;
+    if (m_barAnchorBar >= 0 && !m_press && !m_deskDrag
+        && hitTest(location).bar != m_barAnchorBar) {
+        // The hand left the bar: the row returns to its natural
+        // centered place.
+        m_barRecenterBar = m_barAnchorBar;
+        m_barAnchorBar = -1;
+        buildBars();
+        updateChrome();
+    }
     if (m_press && m_dragged < 0 && m_press->hit.type == Hit::Type::Item
         && m_state == State::Shown && distance(location, m_press->location) >= kDragThreshold) {
         m_dragged = m_press->hit.index;
@@ -1068,6 +1082,8 @@ void OverviewController::release(const base::PointF &location)
                         + kBarSpacing;
             if (Desk *desk = m_barDesks[press.hit.bar][press.hit.index])
                 desks->removeDesk(desk, DesksCreationRemovalSource::Button);
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size()))
+                m_barAnchorBar = press.hit.bar;
         }
         setHover(hitTest(location));
         break;
@@ -1081,6 +1097,8 @@ void OverviewController::release(const base::PointF &location)
                 m_barScrolls[press.hit.bar] += m_bars[press.hit.bar].desks.front().bounds.width()
                         + kBarSpacing;
             desks->newDesk(DesksCreationRemovalSource::Button);
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size()))
+                m_barAnchorBar = press.hit.bar;
         }
         break;
     case Hit::Type::Panel:

@@ -1261,6 +1261,14 @@ TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
     click(plus.center());
     ASSERT_EQ(3u, desks->desks().size());
     EXPECT_EQ(plus, overview->bars()[0].newDesk);
+
+    // Anchored off-center while the pointer rests on the +...
+    EXPECT_LT(overview->bars()[0].desks.front().bounds.left(),
+              kOutput.right() - overview->bars()[0].newDesk.right());
+    // ...and back to its natural centered place once it moves away.
+    moveTo(base::PointF(100, 300));
+    EXPECT_NEAR(overview->bars()[0].desks.front().bounds.left(),
+                kOutput.right() - overview->bars()[0].newDesk.right(), 1);
 }
 
 TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)
@@ -1280,9 +1288,13 @@ TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)
     // The right neighbour slid into the removed desk's place: its close
     // button is exactly where the pointer already is.
     EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[1].bounds));
-    moveTo(overview->bars()[0].desks[1].bounds.center());
     click(button.center());
     EXPECT_EQ(1u, desks->desks().size());
+
+    // Hand off the button and the row settles back to centered.
+    moveTo(base::PointF(100, 300));
+    EXPECT_NEAR(overview->bars()[0].desks.front().bounds.left(),
+                kOutput.right() - overview->bars()[0].newDesk.right(), 1);
 }
 
 TEST_F(OverviewTest, ClosingTheLastDeskLeavesTheLeftCloseButtonUnderThePointer)

@@ -195,6 +195,12 @@ private:
     // Per-bar scroll offsets, so a strip of desks wider than the output
     // scrolls (wheel over the bar) instead of shrinking its thumbnails.
     std::vector<double> m_barScrolls;
+    // After a + or close click the row stays anchored so the same
+    // button remains under the pointer for the next click; when the
+    // pointer leaves the bar the row returns to its natural centered
+    // place.
+    int m_barAnchorBar = -1;
+    int m_barRecenterBar = -1;
     int m_barChosenDesk = -2;
     std::vector<scene::OverviewDeskBarNode::Bar> m_bars;
     std::vector<std::vector<Desk *>> m_barDesks;
