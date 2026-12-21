@@ -40,6 +40,8 @@ void SvgIcon::setFile(std::string file)
 
 void SvgIcon::setTint(std::optional<ui::Color> tint)
 {
+    if (m_tint == tint)
+        return;
     m_tint = tint;
     requestPaint();
 }

@@ -15,6 +15,25 @@
 
 using namespace cutefish;
 
+TEST(ControlCenterLayout, ChangingOrClearingAnIconTintDamagesItOnlyOnce)
+{
+    toolkit::application();
+    ui::EmbeddedWindow window;
+    auto icon = std::make_unique<shell::SvgIcon>();
+    auto *view = icon.get();
+    window.setContentView(std::move(icon));
+    window.setSize({24, 24});
+    window.render();
+    for (std::optional<ui::Color> tint : {std::optional(ui::Color::rgb(0x374045)),
+                                          std::optional(ui::Color::rgb(0xFFFFFF)), std::optional<ui::Color>()}) {
+        view->setTint(tint);
+        EXPECT_TRUE(window.needsRender());
+        window.render();
+        view->setTint(tint);
+        EXPECT_FALSE(window.needsRender());
+    }
+}
+
 TEST(ControlCenterLayout, DefaultPanelFitsTheAvailableConnections)
 {
     toolkit::application();
