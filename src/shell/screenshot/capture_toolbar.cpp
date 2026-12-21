@@ -241,6 +241,7 @@ CaptureToolbar::CaptureToolbar(CaptureOverlay *overlay, ScreenCapture *capture, 
     , m_capture(capture)
     , m_shell(shell)
 {
+    setTouchBehavior(ui::TouchBehavior::Drag);
     m_tooltip = std::make_unique<CaptureTooltip>(this, overlay, shell);
 
     const auto add = [this](std::unique_ptr<ToolbarButton> button) {

@@ -391,6 +391,7 @@ TrayItemView::TrayItemView(BarContext *bar, SystemTrayView *tray, std::string id
     , m_id(std::move(id))
 {
     setName("tray:" + m_id);
+    setTouchBehavior(ui::TouchBehavior::HoldToDrag);
     setInsets(BarContext::kHighlightGap / 2, BarContext::kHighlightGap / 2);
     setGlyphWidth(BarContext::kIconSize);
     onClicked = [this](const ui::PointerEvent &event) { m_tray->itemClicked(this, event); };

@@ -188,6 +188,7 @@ DockIcon::DockIcon(DockWindow *dock, Kind kind)
     , m_kind(kind)
     , m_holdTimer(core::mainLoop())
 {
+    setTouchBehavior(ui::TouchBehavior::HoldToDrag);
     m_holdTimer.setSingleShot(true);
     m_holdTimer.setInterval(kPressAndHold);
     m_holdTimer.onTimeout = [this] {
@@ -611,10 +612,9 @@ void DockIcon::pointerPress(const ui::PointerEvent &event)
     m_pressed = true;
     m_held = false;
     m_pressedButton = int(event.button);
-    if (event.button == ui::MouseButton::Left)
+    if (event.button == ui::MouseButton::Left && event.device != ui::PointerDevice::TouchScreen)
         m_holdTimer.start();
-    m_dragArmed = m_draggable && event.button == ui::MouseButton::Left
-            && event.device != ui::PointerDevice::TouchScreen;
+    m_dragArmed = m_draggable && event.button == ui::MouseButton::Left;
     m_pressPoint = event.position;
     updateMask();
 }

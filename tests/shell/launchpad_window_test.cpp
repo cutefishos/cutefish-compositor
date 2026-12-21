@@ -390,6 +390,45 @@ TEST_F(LaunchpadWindowTest, ClicksOutsideTheIconsHideAndRightClicksOpenTheMenu)
     EXPECT_FALSE(launchpad().isShown());
 }
 
+TEST_F(LaunchpadWindowTest, SwipingFromAnIconTurnsThePageWithoutDraggingIt)
+{
+    open();
+    launchpad().show();
+    frame();
+    const ui::PointF icon = iconCentre(5);
+    const double y = icon.y / kOutput.height();
+    input.onTouchDown(at(clock), 0, {icon.x / kOutput.width(), y});
+    for (int i = 1; i <= 10; ++i) {
+        clock += 16;
+        input.onTouchMotion(at(clock), 0, {(icon.x - i * 90) / kOutput.width(), y});
+        input.onTouchFrame(at(clock));
+        frame();
+    }
+    EXPECT_TRUE(view()->draggedId().empty());
+    input.onTouchUp(at(clock + 10), 0);
+    frames(std::chrono::milliseconds(900), [this] { return view()->currentPage() == 1; });
+    EXPECT_EQ(1, view()->currentPage());
+    EXPECT_TRUE(launchpad().isShown());
+    EXPECT_EQ(5, model().findById("app05"));
+}
+
+TEST_F(LaunchpadWindowTest, HoldingAnIconBeforeMovingStartsATouchDrag)
+{
+    open();
+    launchpad().show();
+    frame();
+    const ui::PointF icon = iconCentre(1);
+    const double y = icon.y / kOutput.height();
+    input.onTouchDown(at(clock), 0, {icon.x / kOutput.width(), y});
+    input.onTouchMotion(at(clock + 600), 0, {(icon.x + 25) / kOutput.width(), y});
+    test::processPendingEvents();
+    EXPECT_EQ("app01", view()->draggedId());
+    EXPECT_FALSE(view()->isMenuOpen());
+    input.onTouchCancel(at(clock + 630));
+    EXPECT_TRUE(test::runUntil([this] { return view()->draggedId().empty(); }));
+    EXPECT_EQ(1, model().findById("app01"));
+}
+
 TEST_F(LaunchpadWindowTest, TheWheelTurnsAPagePerNotchAndTheDotsPage)
 {
     open();

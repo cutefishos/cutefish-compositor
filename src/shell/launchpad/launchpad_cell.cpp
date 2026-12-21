@@ -46,6 +46,7 @@ public:
     explicit Icon(LaunchpadCell *cell)
         : m_cell(cell)
     {
+        setTouchBehavior(ui::TouchBehavior::HoldToDrag);
     }
 
     bool acceptsPointer() const override { return true; }

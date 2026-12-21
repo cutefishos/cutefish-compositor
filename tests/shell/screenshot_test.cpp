@@ -382,6 +382,22 @@ TEST_F(ScreenshotTest, CopiesGoToTheClipboardAsPng)
     EXPECT_EQ(base::Size(60, 30), ui::Bitmap::decode(png).size());
 }
 
+TEST_F(ScreenshotTest, CancelingATouchSelectionDoesNotTakeAScreenshot)
+{
+    capture->takePartialScreenshot(false);
+    frame();
+    ASSERT_TRUE(capture->isActive());
+    const auto before = grabber->calls.size();
+    input.onTouchDown(at(1), 0, {200.0 / kOutput.width(), 200.0 / kOutput.height()});
+    input.onTouchMotion(at(20), 0, {300.0 / kOutput.width(), 300.0 / kOutput.height()});
+    input.onTouchFrame(at(20));
+    EXPECT_EQ("100\n100", overlay()->coordinates());
+    input.onTouchCancel(at(30));
+    frame();
+    EXPECT_TRUE(capture->isActive());
+    EXPECT_EQ(before, grabber->calls.size());
+}
+
 TEST_F(ScreenshotTest, TheCrosshairCapturesOnRelease)
 {
     capture->settings().setCustomFolder(false, directory.filePath("Shots"));
