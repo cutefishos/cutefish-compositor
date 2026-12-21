@@ -123,21 +123,34 @@ void DeskAnimationBase::applyLiveStrip(double position)
                         || (coversDesk(deskIndex, WindowStateType::Maximized)
                             && layout->behavior() != DockAutoHideBehavior::Never);
             };
-            const double away =
-                    std::clamp(std::abs(position - m_node->slotOfDesk(m_endingDesk)), 0.0, 1.0);
-            std::optional<double> rise;
-            if (!hidesAt(m_endingDesk)
-                && (layout->autoHideState(window) == DockAutoHideState::Hidden
-                    || layout->hasStripRise(window)))
-                rise = 1.0 - away;
-            else if (hidesAt(m_endingDesk) && !hidesAt(m_liveOriginDesk))
-                rise = away;
-            if (!rise) {
+            // The rise is a function of the strip position alone: fully
+            // sunk over the slots of desks that hide the bar, fully home
+            // over the others, interpolated between. Anchoring it to the
+            // ending desk instead would re-sink the bars at every bend
+            // of a held shortcut crossing several empty desks.
+            if (!layout->hasStripRise(window)
+                && hidesAt(m_liveOriginDesk) == hidesAt(m_endingDesk)) {
                 if (m_liveShellWindows.erase(window) != 0)
                     layout->endStripRise(window);
                 continue;
             }
-            layout->setStripRise(window, *rise);
+            const int lastSlot = int(m_liveDesks.size()) - 1;
+            if (lastSlot < 0)
+                continue;
+            const auto deskAtSlot = [&](int slot) {
+                const int wanted = std::clamp(slot, 0, lastSlot);
+                for (int desk : m_liveDesks)
+                    if (m_node->slotOfDesk(desk) == wanted)
+                        return desk;
+                return -1;
+            };
+            const double clamped = std::clamp(position, 0.0, double(lastSlot));
+            const int loSlot = int(std::floor(clamped));
+            const int hiSlot = std::min(loSlot + 1, lastSlot);
+            const double loRise = hidesAt(deskAtSlot(loSlot)) ? 0.0 : 1.0;
+            const double hiRise = hidesAt(deskAtSlot(hiSlot)) ? 0.0 : 1.0;
+            const double rise = loRise + (hiRise - loRise) * (clamped - loSlot);
+            layout->setStripRise(window, rise);
             m_liveShellWindows.insert(window);
             continue;
         }
@@ -553,3 +566,4 @@ void DeskRemovalAnimation::onDeskSwitchAnimationFinishedInternal()
 }
 
 } // namespace cutefish::wm
+

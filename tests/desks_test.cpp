@@ -1431,6 +1431,56 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
 }
 
+TEST_F(DeskAnimationTest, ALiveSwitchKeepsTheBarsRisenWhileBendingAcrossEmptyDesks)
+{
+    addDesks(2);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    ASSERT_EQ(base::Point(0, 40), dock->presentationOffset());
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    const int risenY = dock->presentationOffset().y();
+    EXPECT_LT(risenY, 40);
+    EXPECT_GT(risenY, 0);
+
+    // A held shortcut bends the strip to the next empty desk: the dock
+    // must not dive back down and rise again.
+    ASSERT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LE(dock->presentationOffset().y(), risenY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 2000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(2, desks->activeDeskIndex());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
 {
     addDesks(1);
