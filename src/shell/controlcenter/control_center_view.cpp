@@ -589,6 +589,8 @@ double ControlCenterPager::windowHeight(double scale) const
         return main;
     if (m_progress >= 1)
         return detail;
+    if (holdsMorphRoom())
+        return std::max(main, detail);
     return std::round(main + (detail - main) * m_progress);
 }
 
@@ -602,50 +604,17 @@ bool ControlCenterPager::holdsMorphRoom() const
     return m_sheet && m_detail && m_progress > 0 && m_progress < 1;
 }
 
-ui::SizeF ControlCenterPager::modulesSize(double scale) const
-{
-    return {m_main->width(), m_main->windowHeight(scale)};
-}
-
-ui::SizeF ControlCenterPager::pageSize() const
-{
-    return {windowWidth(), detailHeight()};
-}
-
-void ControlCenterPager::setMorphOrigins(double modulesX, double pageX)
-{
-    if (modulesX == m_modulesX && pageX == m_pageX)
-        return;
-    m_modulesX = modulesX;
-    m_pageX = pageX;
-    requestLayout();
-}
-
-double ControlCenterPager::modulesX() const
-{
-    return holdsMorphRoom() ? m_modulesX : 0;
-}
-
-double ControlCenterPager::pageX() const
-{
-    return holdsMorphRoom() ? m_pageX : 0;
-}
-
 ui::RectF ControlCenterPager::sourceRect() const
 {
-    if (m_source && m_source->isVisible()) {
-        const ui::RectF module = m_source->geometry();
-        return {modulesX() + module.x, module.y, module.width, module.height};
-    }
-    return {pageX(), 0, windowWidth(), detailHeight()};
+    if (m_source && m_source->isVisible())
+        return m_source->geometry();
+    return {0, 0, windowWidth(), detailHeight()};
 }
 
 ui::RectF ControlCenterPager::morphPanelRect() const
 {
-    const ui::SizeF modules = modulesSize(windowScale(this));
-    const double t = m_progress;
-    return {lerp(modulesX(), pageX(), t), 0, windowWidth(),
-            lerp(modules.height, detailHeight(), t)};
+    const double main = m_main->windowHeight(windowScale(this));
+    return {0, 0, windowWidth(), lerp(main, detailHeight(), m_progress)};
 }
 
 base::RectF ControlCenterPager::glassRoom() const
@@ -663,7 +632,7 @@ ui::RectF ControlCenterPager::sheetRect() const
 {
     const ui::RectF from = sourceRect();
     const double t = m_progress;
-    return {lerp(from.x, pageX(), t), lerp(from.y, 0, t), lerp(from.width, windowWidth(), t),
+    return {lerp(from.x, 0, t), lerp(from.y, 0, t), lerp(from.width, windowWidth(), t),
             lerp(from.height, detailHeight(), t)};
 }
 
@@ -696,7 +665,7 @@ void ControlCenterPager::layout()
 {
     const double scale = windowScale(this);
     const auto snapped = [scale](double x) { return std::round(x * scale) / scale; };
-    m_main->setGeometry({modulesX(), 0, m_main->width(), m_main->windowHeight(scale)});
+    m_main->setGeometry({0, 0, m_main->width(), m_main->windowHeight(scale)});
     if (m_sheet) {
         layoutGrowing();
         return;

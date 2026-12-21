@@ -149,10 +149,6 @@ public:
     // While a page grows out of its module the window holds the modules and
     // the page at once, so it is not resized each frame.
     bool holdsMorphRoom() const;
-    ui::SizeF modulesSize(double scale) const;
-    ui::SizeF pageSize() const;
-    // Where the modules and the page start across that room.
-    void setMorphOrigins(double modulesX, double pageX);
     // The one panel's place in that room on its way from the modules' to the
     // page's.
     ui::RectF morphPanelRect() const;
@@ -183,8 +179,6 @@ private:
     ui::RectF sourceRect() const;
     double sourceRadius() const;
     double detailHeight() const;
-    double modulesX() const;
-    double pageX() const;
 
     ControlCenterView *m_main;
     // Clips a page as it grows out of its module; null where pages slide.
@@ -197,8 +191,6 @@ private:
     double m_progress = 0;
     double m_from = 0;
     double m_target = 0;
-    double m_modulesX = 0;
-    double m_pageX = 0;
 };
 
 } // namespace cutefish::shell
