@@ -214,6 +214,11 @@ void setFullscreenBars(wl_client *, wl_resource *resource, wl_resource *surface,
     getUserDataAs<compositor::Surface>(surface)->setFullscreenBars(height, push != 0);
 }
 
+void unsetFullscreenBars(wl_client *, wl_resource *, wl_resource *surface)
+{
+    getUserDataAs<compositor::Surface>(surface)->setFullscreenBars(std::nullopt, false);
+}
+
 void hideApplication(wl_client *, wl_resource *resource, wl_resource *surface)
 {
     auto *manager = static_cast<Manager *>(wl_resource_get_user_data(resource));
@@ -247,7 +252,7 @@ const struct cutefish_window_hints_v1_interface implementation = {
         destroy, setSkipTaskbar, setAlwaysOnTop, setResizeAnchor,
         setServerResize, setRestoreId, setRestoreSize, setPlacementAnchor,
         unsetPlacementAnchor, setBodyShape, unsetBodyShape, setShadow,
-        setOpacity, hideApplication, setFullscreenBars, setLevel};
+        setOpacity, hideApplication, setFullscreenBars, setLevel, unsetFullscreenBars};
 
 void unbind(wl_resource *resource)
 {

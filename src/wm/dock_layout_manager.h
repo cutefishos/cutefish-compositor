@@ -79,6 +79,7 @@ public:
     bool isSliding(const Window *dock) const;
 
     void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
+    void onWindowFullscreenBarsChanged(Window *) override { update(); }
     void onWindowStateTypeChanged(Window *window, WindowStateType oldType) override;
     void onWindowVisibilityChanged(Window *window, bool visible) override;
     void onWindowTransientParentChanged(Window *window, Window *oldParent) override;

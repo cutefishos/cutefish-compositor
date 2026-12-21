@@ -304,6 +304,7 @@ public:
     // Deletes this window.
     void onSurfaceDestroying(compositor::Surface *surface) override;
     void onSurfaceCommit(compositor::Surface *surface) override;
+    void onSurfaceFullscreenBarsChanged(compositor::Surface *surface) override;
     void onSurfaceWindowHintsChanged(compositor::Surface *surface) override;
 
     void addObserver(WindowObserver *observer);
