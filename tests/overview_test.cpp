@@ -351,6 +351,32 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
+TEST_F(OverviewTest, TheDockStaysShownThroughoutTheOverview)
+{
+    DockLayoutManager layout {&manager};
+    Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    layout.setBehavior(DockAutoHideBehavior::Always);
+    Window *fullscreen = makeWindow(kOutput);
+    fullscreen->setFullscreen(true);
+    layout.advance(double(now));
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    ASSERT_TRUE(dock->isPresentationHidden());
+
+    ASSERT_TRUE(overview->enter());
+    paint();
+    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs);
+    EXPECT_EQ(base::Point(), dock->presentationOffset());
+    EXPECT_FALSE(dock->isPresentationHidden());
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(dock));
+
+    settle();
+    layout.advance(double(now));
+    EXPECT_EQ(base::Point(), dock->presentationOffset());
+    EXPECT_FALSE(dock->isPresentationHidden());
+}
+
 TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
 {
     DockLayoutManager layout {&manager};

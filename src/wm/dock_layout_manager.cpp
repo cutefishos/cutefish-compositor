@@ -503,7 +503,7 @@ void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &of
     requestFrame();
 }
 
-void DockLayoutManager::present(Window *dock, const Dock &entry)
+void DockLayoutManager::present(Window *dock, Dock &entry)
 {
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
@@ -515,11 +515,21 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
         offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
         hidden = rise->second <= 0.0;
     }
-    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
-        const base::Point away =
-                hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
-        offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
-        hidden = hidden || m_overviewProgress >= 1;
+    if (m_overviewProgress > 0) {
+        if (dock->role() == WindowRole::Panel) {
+            const base::Point away =
+                    hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
+            offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
+            hidden = hidden || m_overviewProgress >= 1;
+        } else if (dock->role() == WindowRole::Dock) {
+            // Dock is part of the overview chrome: never auto-hide it,
+            // sink/raise slides, or fullscreen/maximized workspace state
+            // while overview is shown or taking over the screen.
+            offset = base::Point();
+            hidden = false;
+            entry.autoHide = DockAutoHideState::Shown;
+            m_manager->setDockHidden(dock, false);
+        }
     }
     dock->setPresentationOffset(offset);
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
@@ -540,6 +550,8 @@ void DockLayoutManager::advance(double frameTimeMs)
     m_overviewProgress = overview;
     bool sliding = false;
     for (auto &[dock, entry] : m_docks) {
+        if (overviewMoved)
+            updateDock(dock, *entry);
         if (!entry->sliding) {
             if (overviewMoved)
                 present(dock, *entry);
