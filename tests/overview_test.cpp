@@ -1244,6 +1244,64 @@ TEST_F(OverviewTest, ClosingTheActiveDeskSwitchesAtOnceWithoutTheRemovalStrip)
     EXPECT_TRUE(drewContentOf(here));
 }
 
+TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    show();
+
+    const base::RectF plus = overview->bars()[0].newDesk;
+    click(plus.center());
+    ASSERT_EQ(2u, desks->desks().size());
+    // The + has not moved: the row shifted left and the new desk sits
+    // immediately to its left.
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+    EXPECT_EQ(plus.left(),
+              overview->bars()[0].desks[1].bounds.right() + 26);
+
+    click(plus.center());
+    ASSERT_EQ(3u, desks->desks().size());
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+}
+
+TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    const base::RectF preview = overview->bars()[0].desks[1].bounds;
+    moveTo(preview.center());
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    moveTo(button.center());
+    click(button.center());
+    ASSERT_EQ(2u, desks->desks().size());
+
+    // The right neighbour slid into the removed desk's place: its close
+    // button is exactly where the pointer already is.
+    EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[1].bounds));
+    moveTo(overview->bars()[0].desks[1].bounds.center());
+    click(button.center());
+    EXPECT_EQ(1u, desks->desks().size());
+}
+
+TEST_F(OverviewTest, ClosingTheLastDeskLeavesTheLeftCloseButtonUnderThePointer)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    const base::RectF preview = overview->bars()[0].desks[1].bounds;
+    moveTo(preview.center());
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    moveTo(button.center());
+    click(button.center());
+    ASSERT_EQ(1u, desks->desks().size());
+
+    // No right neighbour: the left one slid right into its place.
+    EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[0].bounds));
+}
+
 TEST_F(OverviewTest, EvenOneDeskGetsAPreview)
 {
     makeWindow(base::Rect(100, 100, 500, 400));

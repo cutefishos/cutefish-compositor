@@ -298,24 +298,28 @@ void OverviewController::buildBars()
         const double room = work.width() - 2 * kMargin;
         const double leftEdge = work.left() + kMargin;
         // Thumbnails keep their size; a strip wider than the output
-        // scrolls instead, kept clamped to reveal the chosen desk.
-        double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : 0;
+        // scrolls instead, kept clamped to reveal the chosen desk. The
+        // scroll is also the row's horizontal anchor: it starts
+        // centered, and adding or removing desks from the bar nudges it
+        // so the button under the pointer stays under the pointer.
+        const double centered = (total() - room) / 2;
+        const double minScroll = std::min(0.0, total() - room);
         const double maxScroll = std::max(0.0, total() - room);
-        scroll = std::clamp(scroll, 0.0, maxScroll);
+        double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : centered;
+        scroll = std::clamp(scroll, minScroll, maxScroll);
         if (revealChosen && chosen >= 0 && total() > room) {
             const double deskStart = chosen * (width + kBarSpacing);
             if (deskStart < scroll)
                 scroll = deskStart;
             else if (deskStart + width > scroll + room)
                 scroll = deskStart + width - room;
-            scroll = std::clamp(scroll, 0.0, maxScroll);
+            scroll = std::clamp(scroll, minScroll, maxScroll);
         }
         if (barIndex >= m_barScrolls.size())
-            m_barScrolls.resize(barIndex + 1, 0);
+            m_barScrolls.resize(barIndex + 1, centered);
         m_barScrolls[barIndex] = scroll;
         ++barIndex;
-        double x = total() > room ? leftEdge - scroll
-                                  : std::round(centerPixel(work).x() + 0.5 - total() / 2);
+        double x = leftEdge - scroll;
         const double y = top + margin;
         for (int index = 0; index < count; ++index) {
             scene::OverviewDeskBarNode::Desk desk;
@@ -692,6 +696,8 @@ void OverviewController::begin()
         showDesktop->exitImmediately();
     m_hovered = m_selected = m_dragged = -1;
     m_barHover = {};
+    m_barScrolls.clear();
+    m_barChosenDesk = -1;
     m_press.reset();
     m_deskDrag.reset();
     m_node->setGeometry(m_manager->outputBounds());
@@ -1050,14 +1056,32 @@ void OverviewController::release(const base::PointF &location)
     case Hit::Type::DeskClose:
         if (canCloseDesks() && press.hit.bar < int(m_barDesks.size())
             && press.hit.index < int(m_barDesks[press.hit.bar].size())) {
+            // Removing the last desk slides the row so the left
+            // neighbour's close button takes the removed one's place
+            // under the pointer, ready for the next click. Any other
+            // removal already lands the right neighbour's button there
+            // as the row recomputes from the same left edge.
+            if (press.hit.index == int(m_barDesks[press.hit.bar].size()) - 1
+                && press.hit.bar < int(m_bars.size()) && !m_bars[press.hit.bar].desks.empty()
+                && press.hit.bar < int(m_barScrolls.size()))
+                m_barScrolls[press.hit.bar] -= m_bars[press.hit.bar].desks.front().bounds.width()
+                        + kBarSpacing;
             if (Desk *desk = m_barDesks[press.hit.bar][press.hit.index])
                 desks->removeDesk(desk, DesksCreationRemovalSource::Button);
         }
         setHover(hitTest(location));
         break;
     case Hit::Type::NewDesk:
-        if (desks->canCreateDesks())
+        if (desks->canCreateDesks()) {
+            // Keep the + under the pointer: the row shifts left by one
+            // slot and the new desk lands immediately left of it.
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())
+                && !m_bars[press.hit.bar].desks.empty()
+                && press.hit.bar < int(m_barScrolls.size()))
+                m_barScrolls[press.hit.bar] += m_bars[press.hit.bar].desks.front().bounds.width()
+                        + kBarSpacing;
             desks->newDesk(DesksCreationRemovalSource::Button);
+        }
         break;
     case Hit::Type::Panel:
         break;
