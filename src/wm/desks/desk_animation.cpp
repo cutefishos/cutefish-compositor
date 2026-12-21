@@ -23,6 +23,7 @@
 #include "wm/overview/overview_controller.h"
 #include "wm/desks/desk.h"
 #include "wm/dock_layout_manager.h"
+#include "wm/mru_window_tracker.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 
@@ -187,8 +188,41 @@ void DeskAnimationBase::applyLiveStrip(double position)
                                                        && manager->outputBoundsFor(candidate) == output;
                                            });
             };
+            // What hides the bars on a desk is its would-be active
+            // window being fullscreen, not any fullscreen window merely
+            // existing there behind a normal one: the layout reads the
+            // workspace the same way.
+            const auto fullscreenOnDesk = [&](const Desk *desk) {
+                if (!desk)
+                    return false;
+                const auto onDesk = [&](const Window *candidate) {
+                    return candidate && candidate->role() == WindowRole::Normal
+                            && !candidate->isPopup() && m_controller->deskOf(candidate) == desk
+                            && manager->outputBoundsFor(candidate) == output;
+                };
+                const Window *topmost = nullptr;
+                if (manager->mruWindowTracker()) {
+                    for (Window *candidate : manager->mruWindowTracker()->buildMruWindowList()) {
+                        if (onDesk(candidate)) {
+                            topmost = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (!topmost) {
+                    const auto &windows = manager->windows();
+                    for (auto it = windows.rbegin(); it != windows.rend() && !topmost; ++it)
+                        if (onDesk(*it))
+                            topmost = *it;
+                }
+                for (const Window *candidate = topmost; candidate;
+                     candidate = candidate->transientParent())
+                    if (candidate->stateType() == WindowStateType::Fullscreen)
+                        return true;
+                return false;
+            };
             const auto hidesAt = [&](int deskIndex) {
-                const bool fullscreen = coversDesk(deskIndex, WindowStateType::Fullscreen);
+                const bool fullscreen = fullscreenOnDesk(m_controller->deskAt(deskIndex));
                 if (window->role() == WindowRole::Panel)
                     return fullscreen;
                 return fullscreen
