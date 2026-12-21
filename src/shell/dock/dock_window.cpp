@@ -671,6 +671,20 @@ void DockWindow::pointerMoved(const ui::PointerEvent &event)
 
 void DockWindow::pointerLeft()
 {
+    // The magnified input band grows as the icons grow. A leave event that
+    // the larger band itself caused must not make the magnifier fade out
+    // and then re-track half a frame later, which appears as a tiny icon
+    // in/out (or click/leave) loop.
+    if (input::Seat *seat = m_shell->seat(); seat && !seat->cursorHiddenByTouch()) {
+        const base::PointF location = seat->pointerLocation() - base::PointF(m_windowRect.topLeft());
+        const base::Point point(int(std::floor(location.x())), int(std::floor(location.y())));
+        const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
+        if (inputBand(true).contains(point)
+            && m_magnifier.track(bottom ? location.x() : location.y())) {
+            magnificationMoved();
+            return;
+        }
+    }
     if (m_magnifier.leave())
         magnificationMoved();
 }
