@@ -1602,6 +1602,49 @@ TEST_F(DeskAnimationTest, ALiveSwitchKeepsTheBarsRisenWhileBendingAcrossEmptyDes
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
 }
 
+TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheDockAloneWhileThePointerRestsAtTheBottom)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    // The pointer rests at the very bottom, holding the dock up by itself.
+    input.onPointerMotionLogical(input::Timestamp(std::chrono::milliseconds(0)),
+                                 base::PointF(500, 799));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(base::Point(0, 0), dock->presentationOffset());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    // No rise for the dock; the menu bar still rises as usual.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
 {
     addDesks(1);

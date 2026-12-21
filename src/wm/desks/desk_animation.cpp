@@ -17,6 +17,7 @@
 #include "base/event_loop.h"
 #include "compositor/compositor.h"
 #include "core/main_loop.h"
+#include "input/seat.h"
 #include "scene/node.h"
 #include "scene/wallpaper_node.h"
 #include "scene/window_animation.h"
@@ -179,6 +180,21 @@ void DeskAnimationBase::applyLiveStrip(double position)
             // one they sink along with it. Everywhere else they stay
             // where they are.
             const base::Rect output = manager->outputBoundsFor(window);
+            if (window->role() == WindowRole::Dock && !output.isEmpty()) {
+                // The pointer resting at the very bottom is already
+                // holding the dock up: no rise or sink under it.
+                const base::PointF pointer =
+                        manager->seat() ? manager->seat()->pointerLocation() : base::PointF();
+                const base::Rect bounds = window->bounds();
+                const base::Rect dockZone(bounds.left(), bounds.top(), bounds.width(),
+                                          output.bottom() - bounds.top());
+                if (dockZone.contains(pointer.toPoint())
+                    || pointer.y() >= output.bottom() - DockLayoutManager::kRevealStripPx) {
+                    if (m_liveShellWindows.erase(window) != 0)
+                        layout->endStripRise(window);
+                    continue;
+                }
+            }
             const auto coversDesk = [&](int deskIndex, WindowStateType type) {
                 const Desk *desk = m_controller->deskAt(deskIndex);
                 return desk && std::any_of(manager->windows().begin(), manager->windows().end(),
