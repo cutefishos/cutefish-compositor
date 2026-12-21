@@ -401,7 +401,7 @@ TEST_F(OverviewTest, AutoHiddenDockStaysHiddenInOverview)
     EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(dock));
 }
 
-TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
+TEST_F(OverviewTest, TheMenuBarStaysVisibleAsOverviewBackground)
 {
     DockLayoutManager layout {&manager};
     Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
@@ -414,19 +414,14 @@ TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
 
     ASSERT_TRUE(overview->enter());
     paint();
-    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
-    EXPECT_GT(0, panel->presentationOffset().y());
-    EXPECT_LT(-30, panel->presentationOffset().y());
-    EXPECT_FALSE(panel->isPresentationHidden());
     settle();
     layout.advance(double(now));
-    EXPECT_EQ(base::Point(0, -30), panel->presentationOffset());
-    EXPECT_TRUE(panel->isPresentationHidden());
+    EXPECT_EQ(base::Point(), panel->presentationOffset());
+    EXPECT_FALSE(panel->isPresentationHidden());
     EXPECT_EQ(kOutput.top(), overview->bars().front().bounds.top());
     const base::Rect work = manager.outputAreas().front().workArea;
     EXPECT_EQ(std::round((work.top() + OverviewController::kBarPadding) / 2.0),
               overview->bars().front().desks.front().bounds.top());
-    EXPECT_NE(OverviewController::Hit::Type::Panel, overview->hitTest(base::PointF(500, 10)).type);
 
     overview->toggle();
     settle();

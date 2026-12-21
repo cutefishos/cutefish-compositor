@@ -522,12 +522,9 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
         offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
         hidden = rise->second <= 0.0;
     }
-    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
-        const base::Point away =
-                hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
-        offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
-        hidden = hidden || m_overviewProgress >= 1;
-    }
+    // The menu bar stays visible in overview and behaves like a macOS
+    // desktop bar, not a fullscreen-derived sliding panel.
+
     dock->setPresentationOffset(offset);
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
     dock->setPresentationHidden(hidden);

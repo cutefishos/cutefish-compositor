@@ -171,6 +171,17 @@ void DeskAnimationBase::applyLiveStrip(double position)
         }
         if (window->role() == WindowRole::Dock || window->role() == WindowRole::Panel) {
             DockLayoutManager *layout = manager->dockLayoutManager();
+            if (window->role() == WindowRole::Panel) {
+                // macOS-style menu bar: it is a part of the desk's
+                // background strip, so offset exactly like desktop
+                // wallpaper/icons and never sink or rise per fullscreen.
+                if (m_liveOriginDesk < 0)
+                    continue;
+                const int offset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
+                if (window->presentationOffset() != base::Point(offset, 0))
+                    window->setPresentationOffset(base::Point(offset, 0));
+                continue;
+            }
             if (!layout || m_liveOriginDesk < 0 || !m_controller->deskAt(m_endingDesk))
                 continue;
             // The bars take part in the strip only when their visibility

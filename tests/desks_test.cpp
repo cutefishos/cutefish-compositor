@@ -1279,7 +1279,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
     const int dockFirstY = dock->presentationOffset().y();
 
     // On the way over they rise the rest of the way home.
@@ -1294,7 +1293,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
 }
@@ -1332,7 +1330,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
     const int dockFirstY = dock->presentationOffset().y();
 
@@ -1347,7 +1344,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
 }
@@ -1390,7 +1386,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindow
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
     const int dockFirstY = dock->presentationOffset().y();
 
     now += 150;
@@ -1404,7 +1399,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindow
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
 }
@@ -1445,22 +1439,18 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
 
     now += 150;
     compositor.frameStarted(double(now));
     flush();
     EXPECT_LT(dock->presentationOffset().y(), 40);
     EXPECT_GT(dock->presentationOffset().y(), 0);
-    EXPECT_GT(panel->presentationOffset().y(), -32);
-    EXPECT_LT(panel->presentationOffset().y(), 0);
 
     now += 1000;
     compositor.frameStarted(double(now));
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
     EXPECT_TRUE(dock->isPresentationHidden());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
@@ -1498,7 +1488,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchStaysShownAboveAnInactiveFullscreenWindow)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
 
     now += 1000;
@@ -1635,14 +1624,12 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheDockAloneWhileThePointerRestsAtThe
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
 
     now += 1000;
     compositor.frameStarted(double(now));
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
 }
 
 TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
@@ -1664,7 +1651,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
     dockLayout.advance(1000);
     dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
     ASSERT_EQ(base::Point(0, 0), dock->presentationOffset());
-    ASSERT_EQ(base::Point(0, 0), panel->presentationOffset());
 
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
@@ -1672,7 +1658,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
 
@@ -1681,7 +1666,6 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
 }
 
 namespace {
