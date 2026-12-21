@@ -655,6 +655,10 @@ void LaunchpadView::updateSelection()
 
 void LaunchpadView::moveSelection(LaunchpadDirection direction)
 {
+    if (m_folder->isOpen()) {
+        m_folder->moveSelection(direction);
+        return;
+    }
     const int total = m_launchpad.applications().count();
     const int next = moveLaunchpadSelection(m_selectedIndex, m_currentPage, total, m_metrics.columns,
                                             m_metrics.pageCount, direction);
@@ -667,6 +671,10 @@ void LaunchpadView::moveSelection(LaunchpadDirection direction)
 void LaunchpadView::launchSelected()
 {
     flushSearch();
+    if (m_folder->isOpen()) {
+        m_folder->launchSelected();
+        return;
+    }
     LaunchpadModel &model = m_launchpad.applications();
     if (m_selectedIndex >= 0 && m_selectedIndex < model.count()
         && model.rows()[size_t(m_selectedIndex)].isFolder())
@@ -768,26 +776,17 @@ bool LaunchpadView::searchKey(uint32_t key)
 
 bool LaunchpadView::keyPress(const ui::KeyEvent &event)
 {
-    if (m_folder->isOpen()) {
-        switch (event.key) {
-        case ui::key::Escape:
-            m_folder->dismiss();
-            return true;
-        case ui::key::Left:
-        case ui::key::Right:
-        case ui::key::Up:
-        case ui::key::Down:
-        case ui::key::Return:
-        case ui::key::KeypadEnter:
-            return true;
-        default:
-            break;
-        }
+    const uint32_t modifiers = event.modifiers & ~uint32_t(ui::ShiftModifier);
+    if (m_folder->isOpen() && event.key == ui::key::Tab && modifiers == 0) {
+        if (m_folder->nameField()->hasFocus())
+            setFocus();
+        else
+            m_folder->editName();
+        return true;
     }
     switch (event.key) {
     case ui::key::Escape:
-        m_launchpad.hide();
-        return true;
+        return searchKey(event.key);
     case ui::key::Left:
         moveSelection(LaunchpadDirection::Left);
         return true;
@@ -807,7 +806,6 @@ bool LaunchpadView::keyPress(const ui::KeyEvent &event)
     default:
         break;
     }
-    const uint32_t modifiers = event.modifiers & ~uint32_t(ui::ShiftModifier);
     const uint32_t key = event.key;
     const bool letter = (key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z');
     const bool digit = (key >= '0' && key <= '9') || (key >= 0xffb0 && key <= 0xffb9);
@@ -952,24 +950,23 @@ void LaunchpadView::openMenu(LaunchpadCell *cell, ui::PointF windowPosition)
     } else {
         menu->addItem(tr("Open"), [&launchpad, id] { launchpad.applications().launch(id); });
         if (!isSearching()) {
-            if (model.folderOf(id).empty()) {
+            const std::string current = model.folderOf(id);
+            if (current.empty()) {
                 menu->addItem(tr("New Folder"), [this, &model, id] {
                     const std::string created = model.createFolder(id, newFolderName(model));
                     if (!created.empty())
                         openFolder(created, true);
                 });
-                std::vector<std::pair<std::string, std::string>> folders;
-                for (const LaunchpadItem &item : model.allItems()) {
-                    if (item.isFolder())
-                        folders.emplace_back(item.id, item.name);
-                }
-                if (!folders.empty()) {
-                    ui::Menu *moveTo = menu->addSubmenu(tr("Move to Folder"));
-                    for (const auto &[target, name] : folders)
-                        moveTo->addItem(name, [this, id, target] { merge(id, target); });
-                }
             } else {
                 menu->addItem(tr("Remove from Folder"), [&model, id] { model.removeFromFolder(id); });
+            }
+            ui::Menu *moveTo = nullptr;
+            for (const LaunchpadItem &item : model.allItems()) {
+                if (!item.isFolder() || item.id == current)
+                    continue;
+                if (!moveTo)
+                    moveTo = menu->addSubmenu(tr("Move to Folder"));
+                moveTo->addItem(item.name, [this, id, target = item.id] { merge(id, target); });
             }
         }
         menu->addItem(tr("Send to Desktop"), [&launchpad, id] { launchpad.applications().sendToDesktop(id); });

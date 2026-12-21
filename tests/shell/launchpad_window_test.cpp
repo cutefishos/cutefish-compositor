@@ -734,6 +734,138 @@ TEST_F(LaunchpadWindowTest, DraggedOutOfItsFolderAnApplicationLeavesIt)
     EXPECT_GT(model().findById("app01"), 0);
 }
 
+TEST_F(LaunchpadWindowTest, TheFolderMenuMovesAnAppToAnotherFolderAndSavesIt)
+{
+    directory.write("shell.conf", "[Launchpad]\norder=folder:1, folder:2\n"
+                    "Folder1/name=Tools\nFolder1/apps=app00, app01\n"
+                    "Folder2/name=Games\nFolder2/apps=app02, app03\n");
+    open(29);
+    launchpad().show();
+    frame();
+    view()->openFolder("folder:1");
+    frames(shell::LaunchpadFolderView::kOpenDuration + std::chrono::milliseconds(100));
+    auto *folder = view()->folderView();
+    const ui::RectF cell = folder->cellRect(0);
+    const ui::RectF icon = folder->cell("app00")->iconRect();
+    click(cell.x + icon.x + icon.width / 2, cell.y + icon.y + icon.height / 2, BTN_RIGHT);
+    frame();
+    ASSERT_TRUE(view()->isMenuOpen());
+    key(KEY_HOME);
+    key(KEY_DOWN);
+    key(KEY_DOWN);
+    key(KEY_RIGHT);
+    frame();
+    key(KEY_ENTER);
+    ASSERT_TRUE(test::runUntil([this] { return model().folderOf("app00") == "folder:2"; }));
+    EXPECT_FALSE(folder->isOpen());
+    EXPECT_EQ(nullptr, model().item("folder:1"));
+    EXPECT_EQ(0, model().findById("app01"));
+
+    model().save();
+    shell::waitForFileThread();
+    startShell(nullptr);
+    open(29);
+    EXPECT_EQ("folder:2", model().folderOf("app00"));
+    EXPECT_EQ(0, model().findById("app01"));
+    EXPECT_EQ(nullptr, model().item("folder:1"));
+}
+
+TEST_F(LaunchpadWindowTest, FolderSelectionContrastsWithThePanelAsTheWallpaperChanges)
+{
+    directory.write("shell.conf", "[Launchpad]\norder=folder:1\nFolder1/name=Tools\nFolder1/apps=app00, app01\n");
+    open(30);
+    auto background = wallpaper->background();
+    background.color = ui::Color::rgb(0xFFFFFF);
+    wallpaper->setBackground(background);
+    launchpad().show();
+    frame();
+    view()->openFolder("folder:1");
+    auto *folder = view()->folderView();
+    frames(shell::LaunchpadFolderView::kOpenDuration + std::chrono::milliseconds(100));
+    key(KEY_RIGHT);
+    const auto contrast = [&] {
+        frame();
+        const ui::Bitmap image = folder->grab(1);
+        const ui::RectF selection = folder->cell("app00")->selectionRect();
+        const auto level = [&](int index) {
+            const ui::RectF slot = folder->cellRect(index);
+            return int(image.pixel(int(slot.x + slot.width / 2), int(slot.y + selection.y + 3)) & 0xff);
+        };
+        return level(0) - level(1);
+    };
+    EXPECT_LT(contrast(), -30);
+    background.color = ui::Color::rgb(0x000000);
+    wallpaper->setBackground(background);
+    EXPECT_GT(contrast(), 30);
+}
+
+TEST_F(LaunchpadWindowTest, FolderKeysSelectAcrossPagesAndReturnLaunchesOnlyAVisibleSelection)
+{
+    directory.write("shell.conf", "[Launchpad]\norder=folder:1\nFolder1/name=Tools\n"
+                    "Folder1/apps=app00, app01, app02, app03, app04, app05, app06, app07, "
+                    "app08, app09, app10, app11, app12, app13\n");
+    open(18);
+    launchpad().show();
+    frame();
+    view()->openFolder("folder:1");
+    auto *folder = view()->folderView();
+    frames(shell::LaunchpadFolderView::kOpenDuration + std::chrono::milliseconds(100));
+    int launched = 0;
+    const auto subscription = model().applicationLaunched.connect([&launched] { ++launched; });
+    key(KEY_RIGHT);
+    EXPECT_TRUE(folder->cell("app00")->isSelected());
+    view()->closeFolder();
+    view()->openFolder("folder:1");
+    frame();
+    EXPECT_FALSE(folder->cell("app00")->isSelected());
+    key(KEY_ENTER);
+    EXPECT_EQ(0, launched);
+    key(KEY_RIGHT);
+    key(KEY_DOWN);
+    EXPECT_TRUE(folder->cell("app04")->isSelected());
+    key(KEY_TAB);
+    EXPECT_TRUE(folder->nameField()->hasFocus());
+    EXPECT_FALSE(folder->cell("app04")->isSelected());
+    key(KEY_Z);
+    key(KEY_ENTER);
+    EXPECT_TRUE(view()->searchField()->text().empty());
+    EXPECT_TRUE(folder->isOpen());
+    EXPECT_EQ(0, launched);
+    key(KEY_TAB);
+    input.onKey(at(clock++), KEY_LEFTSHIFT, true);
+    key(KEY_TAB);
+    input.onKey(at(clock++), KEY_LEFTSHIFT, false);
+    EXPECT_TRUE(view()->hasFocus());
+    key(KEY_RIGHT);
+    key(KEY_DOWN);
+    key(KEY_UP);
+    key(KEY_RIGHT);
+    key(KEY_RIGHT);
+    key(KEY_RIGHT);
+    EXPECT_TRUE(folder->cell("app03")->isSelected());
+    key(KEY_RIGHT);
+    EXPECT_EQ(1, folder->currentPage());
+    EXPECT_TRUE(folder->cell("app12")->isSelected());
+    EXPECT_FALSE(folder->cell("app03")->isSelected());
+    key(KEY_LEFT);
+    EXPECT_EQ(0, folder->currentPage());
+    EXPECT_TRUE(folder->cell("app03")->isSelected());
+    folder->goToPage(1);
+    key(KEY_ENTER);
+    EXPECT_EQ(0, launched);
+    folder->editName();
+    key(KEY_RIGHT);
+    key(KEY_ENTER);
+    EXPECT_EQ(0, launched);
+    EXPECT_TRUE(folder->isOpen());
+    key(KEY_DOWN);
+    key(KEY_RIGHT);
+    EXPECT_TRUE(folder->cell("app13")->isSelected());
+    key(KEY_ENTER);
+    EXPECT_EQ(1, launched);
+    EXPECT_FALSE(launchpad().isShown());
+}
+
 TEST_F(LaunchpadWindowTest, AFolderPastItsRowsPagesSidewaysWithDots)
 {
     directory.write("shell.conf", "[Launchpad]\norder=folder:1\nFolder1/name=Tools\nFolder1/apps=app00, app01, app02, app03, app04, app05, app06, app07, app08, app09, app10, app11, app12, app13\n");
