@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -304,10 +305,15 @@ void OverviewController::buildBars()
         // so the button under the pointer stays under the pointer.
         const double centered = (total() - room) / 2;
         const double minScroll = std::min(0.0, total() - room);
-        const double maxScroll = std::max(0.0, total() - room);
+        // While the pointer rests on the +, the row may slide left past
+        // the screen edge by as many added desks as it takes: the +
+        // stays exactly where it is until the pointer leaves it.
+        const bool plusAnchored = int(barIndex) == m_barAnchorBar && m_barAnchorPlus;
+        const double maxScroll = plusAnchored ? std::numeric_limits<double>::infinity()
+                                              : std::max(0.0, total() - room);
         double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : centered;
         if (int(barIndex) == m_barSlideBar)
-            scroll = m_barSlideRight ? minScroll : centered;
+            scroll = m_barSlideRight ? total() - room : centered;
         scroll = std::clamp(scroll, minScroll, maxScroll);
         if (revealChosen && chosen >= 0 && total() > room) {
             const double deskStart = chosen * (width + kBarSpacing);

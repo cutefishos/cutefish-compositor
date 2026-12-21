@@ -1263,6 +1263,15 @@ TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
     ASSERT_EQ(3u, desks->desks().size());
     EXPECT_EQ(plus, overview->bars()[0].newDesk);
 
+    // However many desks are added, the + stays put under the pointer
+    // and the row spills off the left edge of the screen instead.
+    for (int count = 4; count <= 9; ++count) {
+        click(plus.center());
+        ASSERT_EQ(static_cast<size_t>(count), desks->desks().size());
+        EXPECT_EQ(plus, overview->bars()[0].newDesk);
+    }
+    EXPECT_LT(overview->bars()[0].desks.front().bounds.left(), 0);
+
     // Anchored off-center while the pointer rests on the +...
     EXPECT_LT(overview->bars()[0].desks.front().bounds.left(),
               kOutput.right() - overview->bars()[0].newDesk.right());
