@@ -296,6 +296,45 @@ TEST_F(DisplayRuntimeTest, TransitionsCoverTheWholeDesktopAcrossLayoutChanges)
     }
 }
 
+TEST_F(DisplayRuntimeTest, ATransitionDoesNotRepaintTheOtherDisplay)
+{
+    int64_t now = 0;
+    auto *transition = static_cast<scene::ScreenTransitionNode *>(
+            scene.root()->addChild(std::make_unique<scene::ScreenTransitionNode>([&] {
+                return now;
+            })));
+    runtime->setScreenTransition(transition, {});
+    const uint8_t pixel[4] = {};
+
+    for (auto *active : {&first, &second}) {
+        auto *idle = active == &first ? &second : &first;
+        scene::ScreenTransitionNode::Outputs outputs;
+        outputs[active->name] = {renderer.createTexture({1, 1}, pixel, 4, render::PixelFormat::Bgrx8888),
+                                 90};
+        transition->start(std::move(outputs), {}, {}, 0);
+        auto config = request();
+        config.placements.front().offset = 0;
+        config.displays.back().scale = *compositor::OutputScale::fromNumerator(150);
+        ASSERT_TRUE(apply(config).succeeded);
+        const auto context = [](const compositor::Output &output) {
+            return render::OutputRenderContext {output.name,
+                                                {output.position, output.logicalSize()},
+                                                output.pixelSize, output.scale.value(), 0, 0, {}};
+        };
+        const auto rotating = context(*active);
+        const auto stationary = context(*idle);
+        renderer.setOutputContext(stationary);
+        scene.render(renderer);
+        renderer.setOutputContext(rotating);
+        scene.render(renderer);
+        now += 16;
+        EXPECT_TRUE(scene.hasDamage(rotating));
+        EXPECT_TRUE(scene.requiresFullRepaint(rotating.logicalViewport));
+        EXPECT_FALSE(scene.hasDamage(stationary));
+        EXPECT_FALSE(scene.requiresFullRepaint(stationary.logicalViewport));
+    }
+}
+
 TEST_F(DisplayRuntimeTest, ConsecutiveChangesPublishBeforeObserversAndDeliverAbsoluteClicks)
 {
     int notifications = 0;
