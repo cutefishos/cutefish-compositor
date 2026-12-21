@@ -1,5 +1,10 @@
 # Changelog
 
+## fork-2026.12.21d — 2026-12-21
+
+- fix(overview): anchor the + before creating the desk, not after (e17d22f)
+
+
 ## fork-2026.12.21c — 2026-12-21
 
 - fix(capture): paint shared windows complete regardless of desk state (18e0349)
