@@ -1,5 +1,11 @@
 # Changelog
 
+## fork-2026.12.21b — 2026-12-21
+
+- fix(clipboard): accept pointer enter serials when copying from a popup (c398a48)
+- fix(dock): wait for a usable work area during login display detection (8645efb)
+
+
 ## fork-2026.12.21 — 2026-12-21
 
 - fix(desks): drive the bar rise from the strip position, not the ending desk (8c633f8)
