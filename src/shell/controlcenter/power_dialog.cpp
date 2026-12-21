@@ -36,7 +36,7 @@ public:
     explicit Content(PowerDialog *dialog)
         : m_dialog(dialog)
     {
-        setTouchBehavior(ui::TouchBehavior::Drag);
+
         m_alert = addChild<ui::AlertView>();
         m_alert->setText(tr(kText));
         m_alert->cancel()->setText(tr("Cancel"));
