@@ -1283,6 +1283,26 @@ TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
     EXPECT_NEAR(overview->bars()[0].newDesk.right(), kOutput.right() - 24, 1);
 }
 
+TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerWhenTheRowStartsOverflowing)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int index = 0; index < 6; ++index)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    ASSERT_EQ(7u, desks->desks().size());
+    show();
+
+    // The first + click of the session is the one that first overflows
+    // the bar: the + must not jump then either.
+    const base::RectF plus = overview->bars()[0].newDesk;
+    click(plus.center());
+    ASSERT_EQ(8u, desks->desks().size());
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+
+    click(plus.center());
+    ASSERT_EQ(9u, desks->desks().size());
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+}
+
 TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)
 {
     makeWindow(base::Rect(100, 100, 500, 400));

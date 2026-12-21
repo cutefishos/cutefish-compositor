@@ -1125,18 +1125,20 @@ void OverviewController::release(const base::PointF &location)
     case Hit::Type::NewDesk:
         if (desks->canCreateDesks()) {
             // Keep the + under the pointer: the row shifts left by one
-            // slot and the new desk lands immediately left of it.
+            // slot and the new desk lands immediately left of it. The
+            // anchor is set before the desk is created, so the rebuild
+            // it triggers already runs unclamped on the first click of
+            // a session too (say, the one that first overflows the bar).
             if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())
-                && !m_bars[press.hit.bar].desks.empty()
-                && press.hit.bar < int(m_barScrolls.size()))
-                m_barScrolls[press.hit.bar] += m_bars[press.hit.bar].desks.front().bounds.width()
-                        + kBarSpacing;
-            desks->newDesk(DesksCreationRemovalSource::Button);
-            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())) {
+                && !m_bars[press.hit.bar].desks.empty()) {
                 m_barAnchorBar = press.hit.bar;
                 m_barAnchorPlus = true;
                 m_barAnchorRect = m_bars[press.hit.bar].newDesk;
+                if (press.hit.bar < int(m_barScrolls.size()))
+                    m_barScrolls[press.hit.bar] += m_bars[press.hit.bar].desks.front().bounds.width()
+                            + kBarSpacing;
             }
+            desks->newDesk(DesksCreationRemovalSource::Button);
         }
         break;
     case Hit::Type::Panel:
