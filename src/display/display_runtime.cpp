@@ -1213,9 +1213,9 @@ void DisplayRuntime::publish()
     windowManager.setOutputBounds(desktop);
     scene.setSize(desktop.size());
     if (screenTransition)
-        screenTransition->setGeometry(base::Rect(desktop.size()));
+        screenTransition->setGeometry(desktop);
     if (startupCover)
-        startupCover->setGeometry(base::Rect(desktop.size()));
+        startupCover->setGeometry(desktop);
     if (cursorRouter && backend) {
         std::vector<cutefish::cursor::OutputCursorRouter::Target> targets;
         for (int index = 0; index < models.size() && index < int(backend->allOutputs().size());
