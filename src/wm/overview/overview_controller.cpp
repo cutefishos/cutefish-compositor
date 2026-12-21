@@ -1099,19 +1099,25 @@ void OverviewController::release(const base::PointF &location)
                 m_barAnchorBar = press.hit.bar;
                 m_barAnchorPlus = false;
             }
-            // The neighbour's close button is already under the pointer;
-            // show it right away. A plain hit test would miss it when
-            // the pointer sits left of the button's center, outside the
-            // neighbour's preview, and rapid closing would stall.
-            Hit hover;
-            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())
-                && !m_bars[press.hit.bar].desks.empty()) {
-                hover.type = Hit::Type::DeskClose;
-                hover.bar = press.hit.bar;
-                hover.index = std::min(press.hit.index,
-                                       int(m_bars[press.hit.bar].desks.size()) - 1);
-                setHover(hover);
-                break;
+            // Whichever close button ended up under the pointer after
+            // the row shifted (the right neighbour, or the left one
+            // when the scroll clamp moved the row instead) shows right
+            // away. A plain hit test would miss it when the pointer
+            // sits left of the button's center, outside its preview,
+            // and rapid closing would stall.
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())) {
+                const auto &bar = m_bars[press.hit.bar];
+                bool found = false;
+                for (size_t index = 0; index < bar.desks.size() && !found; ++index) {
+                    if (!containsWithEdges(
+                                scene::OverviewDeskBarNode::closeButtonRect(bar.desks[index].bounds),
+                                location))
+                        continue;
+                    setHover(Hit {Hit::Type::DeskClose, int(index), press.hit.bar});
+                    found = true;
+                }
+                if (found)
+                    break;
             }
         }
         setHover(hitTest(location));
