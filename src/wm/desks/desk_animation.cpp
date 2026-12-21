@@ -377,6 +377,11 @@ void DeskAnimationBase::clearLiveStrip()
                 window->setPresentationOffset(base::Point());
             continue;
         }
+        if (window->role() == WindowRole::Panel) {
+            if (window->presentationOffset() != base::Point())
+                window->setPresentationOffset(base::Point());
+            continue;
+        }
         Desk *desk = m_controller->deskOf(window);
         if (!desk || !m_liveDesks.count(m_controller->deskIndex(desk)))
             continue;

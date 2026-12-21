@@ -1247,6 +1247,39 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDesktopIconsWithTheirDesks)
     EXPECT_TRUE(clones().empty());
 }
 
+TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
+{
+    addDesks(1);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_FALSE(panel->isPresentationHidden());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(panel->isPresentationHidden());
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
 {
     addDesks(1);
@@ -1269,7 +1302,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     dockLayout.advance(1000);
     dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
     ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
-    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
 
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
@@ -1377,7 +1410,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindow
     dockLayout.advance(1000);
     dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
     ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
-    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
 
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
@@ -1454,7 +1487,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     EXPECT_TRUE(dock->isPresentationHidden());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
-    EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+    EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
 }
 
 TEST_F(DeskAnimationTest, ALiveSwitchStaysShownAboveAnInactiveFullscreenWindow)
