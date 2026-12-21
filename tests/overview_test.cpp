@@ -1230,6 +1230,7 @@ TEST_F(OverviewTest, ClosingTheActiveDeskSwitchesAtOnceWithoutTheRemovalStrip)
     ASSERT_EQ(State::Shown, overview->state());
     EXPECT_TRUE(overview->items().empty());
 
+    moveTo(overview->bars()[0].desks[1].bounds.center());
     const base::RectF preview = overview->bars()[0].desks[1].bounds;
     moveTo(preview.center());
     click(scene::OverviewDeskBarNode::closeButtonRect(preview).center());
@@ -1265,10 +1266,9 @@ TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
     // Anchored off-center while the pointer rests on the +...
     EXPECT_LT(overview->bars()[0].desks.front().bounds.left(),
               kOutput.right() - overview->bars()[0].newDesk.right());
-    // ...and back to its natural centered place once it moves away.
+    // ...and far right once it moves away from the +.
     moveTo(base::PointF(100, 300));
-    EXPECT_NEAR(overview->bars()[0].desks.front().bounds.left(),
-                kOutput.right() - overview->bars()[0].newDesk.right(), 1);
+    EXPECT_NEAR(overview->bars()[0].newDesk.right(), kOutput.right() - 24, 1);
 }
 
 TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)

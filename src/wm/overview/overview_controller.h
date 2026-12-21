@@ -196,11 +196,14 @@ private:
     // scrolls (wheel over the bar) instead of shrinking its thumbnails.
     std::vector<double> m_barScrolls;
     // After a + or close click the row stays anchored so the same
-    // button remains under the pointer for the next click; when the
-    // pointer leaves the bar the row returns to its natural centered
-    // place.
+    // button remains under the pointer for the next click. Leaving the
+    // close anchor's bar recenters the row; leaving the + itself sends
+    // it far right. While the pointer is on the +, the + does not move.
     int m_barAnchorBar = -1;
-    int m_barRecenterBar = -1;
+    bool m_barAnchorPlus = false;
+    base::RectF m_barAnchorRect;
+    int m_barSlideBar = -1;
+    bool m_barSlideRight = false;
     int m_barChosenDesk = -2;
     std::vector<scene::OverviewDeskBarNode::Bar> m_bars;
     std::vector<std::vector<Desk *>> m_barDesks;
