@@ -268,6 +268,13 @@ void DockModel::clicked(const std::string &id)
         if (item->currentActive >= item->windows.size())
             item->currentActive = 0;
         m_windows.activate(item->windows[item->currentActive]);
+    } else if (item->windows.size() == 1 && item->isActive) {
+        // Clicking the focused single-window application minimizes it, as a second click toggles.
+        const TaskWindow *client = m_windows.window(item->windows.front());
+        if (client && !client->minimized)
+            m_windows.minimize(item->windows.front());
+        else
+            m_windows.activate(item->windows.front());
     } else if (item->windows.size() > 1) {
         if (++item->currentActive == item->windows.size())
             item->currentActive = 0;

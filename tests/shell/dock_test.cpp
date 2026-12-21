@@ -281,6 +281,29 @@ TEST_F(DockTest, FollowsRunningApplications)
     EXPECT_TRUE(model().at(1).windows.empty());
 }
 
+TEST_F(DockTest, ClickingTheFocusedSingleWindowApplicationMinimizesIt)
+{
+    start("[Dock]\nPinned=files\n");
+    const uint64_t window = open("files", "Home");
+    const std::string id = std::to_string(window);
+
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + id}));
+
+    windows.setActive(window);
+    ASSERT_TRUE(model().at(1).isActive);
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"minimize " + id}));
+
+    windows.change(window, [](shell::TaskWindow &w) { w.minimized = true; }, shell::kStateChange);
+    windows.setActive(0);
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + id}));
+}
+
 TEST_F(DockTest, KeepsApplicationsThatRunWithoutWindows)
 {
     start("[Dock]\nPinned=files\n");
