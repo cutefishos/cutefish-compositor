@@ -1,5 +1,19 @@
 # Changelog
 
+## fork-2026.12.21 — 2026-12-21
+
+- fix(desks): drive the bar rise from the strip position, not the ending desk (8c633f8)
+- fix(desks): slide the desktop icons in with their desk (bc8c2f1)
+- fix(overview): keep the clicked bar button under the pointer (251c13a)
+- fix(overview): recenter the desk bar when the pointer leaves it (2afb05c)
+- fix(overview): send the row far right when leaving the + button (00155d3)
+- fix(overview): let the bar spill left while the pointer rests on + (0435524)
+- fix(overview): center the row on leaving + when it fits, far right when it overflows (fdd1907)
+- fix(overview): show the next close button right after a close click (d7ed15e)
+- fix(overview): hover the close button actually under the pointer after a removal (112c1d7)
+- fix(desks): read fullscreen from the would-be active window, like the layout (76f98dd)
+
+
 ## fork-2026.12.20d — 2026-12-20
 
 - fix(auth): honor the hour cycle without a day period on login and lock screens (3fd64d2)
