@@ -66,6 +66,10 @@ protected:
     // in, so its first visible frames blit ready textures instead of
     // waking, uploading and blurring all at once.
     void warmDesk(int deskIndex);
+    // Captures the desktop icons window once per live strip, so a copy
+    // of it can slide in with every desk but the starting one instead
+    // of the icons popping in only when the strip lands.
+    void captureLiveDesktopWindows();
     void applyLiveStrip(double position);
     void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }
@@ -89,6 +93,12 @@ protected:
         std::map<int, scene::Node *> clones;
     };
     std::map<scene::WallpaperNode *, LiveWallpaper> m_liveWallpapers;
+    struct LiveDesktopWindow {
+        base::Rect bounds;
+        std::unique_ptr<render::Texture> texture;
+        std::map<int, scene::Node *> clones;
+    };
+    std::map<Window *, LiveDesktopWindow> m_liveDesktopWindows;
     // Dock/menu-bar windows whose rise (leaving a desk where they sit
     // sunk) or sink (arriving at one) the strip is driving this frame;
     // released when the strip ends. Everywhere else the bars simply

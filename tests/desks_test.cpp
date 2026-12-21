@@ -1211,6 +1211,42 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheWallpaperWithItsDesks)
     EXPECT_EQ(1u, wallpapers().size());
 }
 
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDesktopIconsWithTheirDesks)
+{
+    addDesks(1);
+    Window *desktop = makeWindow();
+    desktop->setBounds(kOutput);
+    desktop->setRole(WindowRole::Desktop);
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch desktop clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // First frame: the real icons still sit with the starting desk, and
+    // their copy waits one slot over, ready to slide in with the ending
+    // desk instead of popping in at the landing.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), desktop->presentationOffset());
+    ASSERT_EQ(1u, clones().size());
+    EXPECT_EQ(base::Rect(1050, 0, 1000, 800), clones()[0]->geometry());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), desktop->presentationOffset());
+    EXPECT_TRUE(clones().empty());
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
 {
     addDesks(1);

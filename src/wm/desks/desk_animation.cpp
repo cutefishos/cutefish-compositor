@@ -63,7 +63,50 @@ void DeskAnimationBase::beginLiveStrip(bool inOverview)
                 applyLiveStrip(m_node->stripPosition(frameTime));
         });
     }
+    if (!inOverview)
+        captureLiveDesktopWindows();
     applyLiveStrip(m_node->currentPosition());
+}
+
+void DeskAnimationBase::captureLiveDesktopWindows()
+{
+    if (!m_liveDesktopWindows.empty() || !m_controller->hasScreenshotter())
+        return;
+    WindowManager *manager = m_controller->windowManager();
+    for (Window *window : manager->windows()) {
+        if (window->role() != WindowRole::Desktop || !window->node() || window->bounds().isEmpty()
+            || !window->isVisible())
+            continue;
+        LiveDesktopWindow live;
+        live.bounds = window->bounds();
+        m_liveDesktopWindows.emplace(window, std::move(live));
+    }
+    if (m_liveDesktopWindows.empty())
+        return;
+    // One frozen picture per strip, slid in for every desk but the
+    // starting one (whose slot the real icons slide out with), the way
+    // the wallpaper layers already do.
+    m_controller->takeScreenshots([this](render::Renderer &renderer) {
+        const bool blurSuppressed = renderer.suppressBackgroundBlur;
+        renderer.suppressBackgroundBlur = true;
+        for (auto &[window, live] : m_liveDesktopWindows) {
+            if (live.texture)
+                continue;
+            const auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node());
+            if (!animation)
+                continue;
+            const base::Rect target(base::Point(), live.bounds.size());
+            const bool drawn = renderer.renderToTexture(live.texture, target, [&] {
+                renderer.clear({0, 0, 0, 0});
+                animation->renderPresented(renderer, {base::RectF(target), 1, 0, 0});
+            });
+            if (!drawn)
+                live.texture.reset();
+            else
+                live.texture->label = "desk switch desktop clone";
+        }
+        renderer.suppressBackgroundBlur = blurSuppressed;
+    });
 }
 
 void DeskAnimationBase::applyLiveStrip(double position)
@@ -86,12 +129,42 @@ void DeskAnimationBase::applyLiveStrip(double position)
         if (!manager->hasWindow(window))
             continue;
         if (window->role() == WindowRole::Desktop) {
-            // The desktop icons slide out with the desk the strip started on.
+            // The desktop icons slide out with the desk the strip started
+            // on, and a captured copy slides in for every other desk on
+            // the strip, so they are present throughout the switch
+            // instead of popping in when it lands.
             if (m_liveOriginDesk < 0)
                 continue;
             const int offset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
             if (window->presentationOffset() != base::Point(offset, 0))
                 window->setPresentationOffset(base::Point(offset, 0));
+            const auto found = m_liveDesktopWindows.find(window);
+            if (found == m_liveDesktopWindows.end() || !found->second.texture || !window->node()
+                || !window->node()->parent())
+                continue;
+            LiveDesktopWindow &live = found->second;
+            scene::Node *container = window->node()->parent();
+            for (int desk : m_liveDesks) {
+                if (desk == m_liveOriginDesk)
+                    continue;
+                auto [it, inserted] = live.clones.try_emplace(desk, nullptr);
+                if (inserted) {
+                    auto clone = std::make_unique<scene::TextureNode>(live.texture.get(),
+                                                                      "desk switch desktop clone");
+                    clone->setEventTargetingBlocked(true);
+                    it->second = static_cast<scene::Node *>(container->addChild(std::move(clone)));
+                    std::vector<scene::Node *> order = container->children();
+                    order.erase(std::remove(order.begin(), order.end(), it->second), order.end());
+                    const auto at = std::find(order.begin(), order.end(), window->node());
+                    if (at != order.end())
+                        order.insert(at, it->second);
+                    container->reorderChildren(order);
+                }
+                const int cloneOffset = offsetFor(window, m_node->slotOfDesk(desk));
+                const base::Rect geometry = live.bounds.translated(base::Point(cloneOffset, 0));
+                if (it->second && it->second->geometry() != geometry)
+                    it->second->setGeometry(geometry);
+            }
             continue;
         }
         if (window->role() == WindowRole::Dock || window->role() == WindowRole::Panel) {
@@ -216,6 +289,13 @@ void DeskAnimationBase::clearLiveStrip()
             layout->endStripRise(window);
     }
     m_liveShellWindows.clear();
+    for (auto &[window, live] : m_liveDesktopWindows) {
+        for (const auto &[desk, clone] : live.clones) {
+            if (clone && clone->parent())
+                clone->parent()->removeChild(clone);
+        }
+    }
+    m_liveDesktopWindows.clear();
     if (m_liveDesks.empty())
         return;
     for (auto &[node, live] : m_liveWallpapers) {
