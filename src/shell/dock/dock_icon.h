@@ -83,7 +83,7 @@ public:
     bool isDimmed() const { return (m_pressed || m_menuOpen) && !m_dragHidden; }
     bool isPointerOver() const { return m_hovered; }
     void setMenuOpen(bool open);
-    void setDraggable(bool draggable) { m_draggable = draggable; }
+    void setDraggable(bool draggable);
     void setDragHidden(bool hidden);
     bool isDragHidden() const { return m_dragHidden; }
     void setDropHover(bool hover);
@@ -98,6 +98,7 @@ protected:
     void pointerPress(const ui::PointerEvent &event) override;
     void pointerMove(const ui::PointerEvent &event) override;
     void pointerRelease(const ui::PointerEvent &event) override;
+    bool gesture(const ui::GestureEvent &event) override;
     void paint(ui::Painter &painter) override;
 
 private:

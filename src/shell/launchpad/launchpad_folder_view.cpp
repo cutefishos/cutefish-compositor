@@ -23,7 +23,9 @@
 
 namespace cutefish::shell {
 
-static const ui::Color kWhite {255, 255, 255, 255};
+static constexpr ui::Color kWhite {255, 255, 255, 255};
+static constexpr ui::Color kDimmer {0, 0, 0, 38};
+static constexpr ui::Color kPanelTint = kWhite.withAlpha(0.16);
 static constexpr double kNameScale = 2.0;
 static constexpr std::chrono::milliseconds kSlideDuration {300};
 static constexpr double kFlickThreshold = 10;
@@ -32,6 +34,15 @@ static constexpr double kFlickVelocity = 400;
 static int jsRound(double value)
 {
     return int(std::floor(value + 0.5));
+}
+
+static ui::Color panelBackdrop(ui::Color wallpaper)
+{
+    const auto channel = [](uint8_t value) {
+        const double dimmed = value * (1 - kDimmer.a / 255.0);
+        return uint8_t(std::lround(std::lerp(dimmed, 255.0, kPanelTint.a / 255.0)));
+    };
+    return {channel(wallpaper.r), channel(wallpaper.g), channel(wallpaper.b), 255};
 }
 
 class LaunchpadFolderView::NameField final : public ui::TextField
@@ -50,6 +61,12 @@ public:
     std::string original;
 
 protected:
+    void focusIn(ui::FocusReason reason) override
+    {
+        ui::TextField::focusIn(reason);
+        m_owner->select({});
+    }
+
     void focusOut() override
     {
         ui::TextField::focusOut();
@@ -106,7 +123,7 @@ protected:
     {
         painter.drawRoundedRect(localRect(),
                                 {double(jsRound(m_owner->m_metrics.iconSize * 0.3)), 0, ui::Corners::Continuous},
-                                kWhite.withAlpha(0.16));
+                                kPanelTint);
     }
 
 private:
@@ -125,7 +142,12 @@ LaunchpadFolderView::LaunchpadFolderView(LaunchpadView *view, LaunchpadModel &mo
     // Layered, so the folder goes above the pages' own layers.
     setLayered(true);
     setVisible(false);
-    m_wallpaperChanged = m_wallpaper.changed.connect([this] { requestPaint(); });
+    m_wallpaperChanged = m_wallpaper.changed.connect([this] {
+        const ui::Color backdrop = panelBackdrop(m_wallpaper.backdropColor());
+        for (const auto &[id, cell] : m_cells)
+            cell->setBackdrop(backdrop);
+        requestPaint();
+    });
     m_panel = addChild<Panel>(this);
     m_name = addChild<NameField>(this);
     m_grid = m_panel->addChild<ui::View>();
@@ -148,6 +170,10 @@ void LaunchpadFolderView::setMetrics(const LaunchpadMetrics &metrics)
     if (metrics == m_metrics)
         return;
     m_metrics = metrics;
+    if (m_currentPage >= pageTotal())
+        setCurrentPage(pageTotal() - 1, false);
+    if (selectedIndex() < 0)
+        select({});
     m_name->setFontSize(nameFontSize());
     m_indicator->setDotSize(metrics.indicatorDotSize);
     for (const auto &[id, cell] : m_cells)
@@ -218,6 +244,7 @@ void LaunchpadFolderView::close()
     commitName();
     m_folder.clear();
     m_detached = false;
+    m_selectedId.clear();
     m_order.clear();
     for (const auto &[id, cell] : m_cells)
         retire(cell->parent()->takeChild(cell));
@@ -259,6 +286,7 @@ void LaunchpadFolderView::sync()
     std::set<std::string> present;
     m_order.clear();
     const bool animate = m_view->animatesReorder();
+    const ui::Color backdrop = panelBackdrop(m_wallpaper.backdropColor());
     for (size_t i = 0; i < folder->children.size(); ++i) {
         const LaunchpadItem &item = folder->children[i];
         present.insert(item.id);
@@ -272,6 +300,7 @@ void LaunchpadFolderView::sync()
         cell->setItem(item);
         cell->setCount(m_badges.count(item.id));
         cell->setMetrics(m_metrics);
+        cell->setBackdrop(backdrop);
         cell->setSlot(0, int(i));
         cell->setDragging(item.id == m_view->draggedId());
         cell->moveTo(slotPosition(int(i)), animate && placed);
@@ -289,9 +318,51 @@ void LaunchpadFolderView::sync()
         m_currentPage = pageTotal() - 1;
         setContentX(m_currentPage * panelRect().width);
     }
+    if (selectedIndex() < 0)
+        select({});
     m_indicator->setDots(pageTotal(), m_currentPage, m_view->animatesReorder());
     requestLayout();
     requestPaint();
+}
+
+void LaunchpadFolderView::select(const std::string &id)
+{
+    if (id == m_selectedId)
+        return;
+    if (LaunchpadCell *previous = cell(m_selectedId))
+        previous->setSelected(false);
+    m_selectedId = id;
+    if (LaunchpadCell *current = cell(m_selectedId))
+        current->setSelected(true);
+}
+
+int LaunchpadFolderView::selectedIndex() const
+{
+    if (m_selectedId.empty())
+        return -1;
+    const auto it = std::find(m_order.begin(), m_order.end(), m_selectedId);
+    const int index = int(it - m_order.begin());
+    return it != m_order.end() && index / pageSize() == m_currentPage ? index : -1;
+}
+
+void LaunchpadFolderView::moveSelection(LaunchpadDirection direction)
+{
+    if (!isOpen() || m_name->hasFocus())
+        return;
+    const int next = moveLaunchpadSelection(selectedIndex(), m_currentPage, int(m_order.size()), columns(),
+                                            pageSize(), direction);
+    if (next < 0)
+        return;
+    goToPage(next / pageSize());
+    select(m_order[size_t(next)]);
+}
+
+void LaunchpadFolderView::launchSelected()
+{
+    if (!isOpen() || m_name->hasFocus() || selectedIndex() < 0)
+        return;
+    const std::string id = m_selectedId;
+    m_model.launch(id);
 }
 
 void LaunchpadFolderView::editName()
@@ -503,7 +574,10 @@ int LaunchpadFolderView::nearestPage() const
 
 void LaunchpadFolderView::setCurrentPage(int page, bool slide)
 {
-    m_currentPage = std::clamp(page, 0, pageTotal() - 1);
+    page = std::clamp(page, 0, pageTotal() - 1);
+    if (page != m_currentPage)
+        select({});
+    m_currentPage = page;
     m_indicator->setDots(pageTotal(), m_currentPage, slide);
     const double x = m_currentPage * panelRect().width;
     if (slide) {
@@ -652,7 +726,7 @@ void LaunchpadFolderView::paint(ui::Painter &painter)
 {
     const ui::RectF bounds = localRect();
     m_wallpaper.paint(painter, bounds);
-    painter.fillRect(bounds, ui::Color {0, 0, 0, 38});
+    painter.fillRect(bounds, kDimmer);
 }
 
 void LaunchpadFolderView::pointerPress(const ui::PointerEvent &event)

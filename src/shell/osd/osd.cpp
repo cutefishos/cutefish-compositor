@@ -395,6 +395,7 @@ void Osd::applyModuleGlass()
 {
     const std::optional<PresenceStyle> &style = shellStyle().osd.presence;
     const GlassPresence presence = style ? m_presence->state() : GlassPresence {};
+    m_window->surface()->setShadowOpacity(float(presence.shadowOpacity()));
     const ui::PointF start = m_module->mapToWindow({0, 0});
     const ui::PointF end = m_module->mapToWindow({m_module->geometry().width, m_module->geometry().height});
     render::BackdropItem module;

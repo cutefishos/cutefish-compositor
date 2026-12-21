@@ -58,6 +58,8 @@ public:
 
     void sync();
     void editName();
+    void moveSelection(LaunchpadDirection direction);
+    void launchSelected();
     ui::TextField *nameField() const;
 
     LaunchpadCell *cell(const std::string &id) const;
@@ -97,6 +99,8 @@ private:
     void applyPosition(ui::PointF position) override;
     void movingChanged(bool moving) override;
 
+    void select(const std::string &id);
+    int selectedIndex() const;
     int columns() const;
     int pageSize() const;
     double padding() const;
@@ -144,6 +148,7 @@ private:
     LaunchpadPageIndicator *m_indicator = nullptr;
     std::map<std::string, LaunchpadCell *> m_cells;
     std::vector<std::string> m_order;
+    std::string m_selectedId;
     LaunchpadTween m_fade;
 
     int m_currentPage = 0;

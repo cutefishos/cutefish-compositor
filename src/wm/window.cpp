@@ -211,6 +211,15 @@ void Window::onSurfaceCommit(compositor::Surface *surface)
     placeSheets();
 }
 
+void Window::onSurfaceFullscreenBarsChanged(compositor::Surface *surface)
+{
+    if (surface != m_rootSurface || stateType() != WindowStateType::Fullscreen)
+        return;
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowFullscreenBarsChanged(this);
+    });
+}
+
 void Window::onSurfaceWindowHintsChanged(compositor::Surface *surface)
 {
     if (surface != m_rootSurface)

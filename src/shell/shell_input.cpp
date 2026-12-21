@@ -300,7 +300,7 @@ public:
         return m_input->windowForSurface(surface) != nullptr;
     }
 
-    void onTouchDown(compositor::Surface *surface, input::Timestamp, int32_t id,
+    void onTouchDown(compositor::Surface *surface, input::Timestamp timestamp, int32_t id,
                      const base::PointF &location) override
     {
         ShellWindow *window = m_input->windowForSurface(surface);
@@ -308,10 +308,10 @@ public:
             return;
         m_input->m_touchPoints[id] = window;
         if (window->window())
-            window->window()->touchDown(id, {location.x(), location.y()});
+            window->window()->touchDown(id, {location.x(), location.y()}, timeMs(timestamp));
     }
 
-    void onTouchUp(input::Timestamp, int32_t id) override
+    void onTouchUp(input::Timestamp timestamp, int32_t id) override
     {
         const auto it = m_input->m_touchPoints.find(id);
         if (it == m_input->m_touchPoints.end())
@@ -319,14 +319,14 @@ public:
         ShellWindow *window = it->second;
         m_input->m_touchPoints.erase(it);
         if (window->window())
-            window->window()->touchUp(id);
+            window->window()->touchUp(id, timeMs(timestamp));
     }
 
-    void onTouchMotion(input::Timestamp, int32_t id, const base::PointF &location) override
+    void onTouchMotion(input::Timestamp timestamp, int32_t id, const base::PointF &location) override
     {
         const auto it = m_input->m_touchPoints.find(id);
         if (it != m_input->m_touchPoints.end() && it->second->window())
-            it->second->window()->touchMotion(id, {location.x(), location.y()});
+            it->second->window()->touchMotion(id, {location.x(), location.y()}, timeMs(timestamp));
     }
 
     void onTouchFrame() override {}

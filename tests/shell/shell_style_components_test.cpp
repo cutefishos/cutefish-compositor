@@ -14,6 +14,7 @@
 #include "compositor/surface.h"
 #include "decoration/decoration_theme.h"
 #include "display/display_manager.h"
+#include "fake_control_center_services.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -27,6 +28,8 @@
 #include "shell/dock/dock_tooltip.h"
 #include "shell/dock/dock_window.h"
 #include "shell/dock/trash_monitor.h"
+#include "shell/controlcenter/control_center.h"
+#include "shell/controlcenter/control_center_view.h"
 #include "shell/controlcenter/level_slider.h"
 #include "shell/controlcenter/tiles.h"
 #include "shell/controlcenter/panel_style.h"
@@ -197,6 +200,8 @@ protected:
         return style;
     }
 
+    void checkHungOsdPointer(bool withPresenceAndLens);
+
     void restyle(const ShellStyle &style)
     {
         shell::setShellStyle(style);
@@ -259,6 +264,28 @@ protected:
         return shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(dock->tooltip()->window()));
     }
 };
+
+TEST_F(ShellStyleComponentsTest, HoldingADockIconPicksItUpBeforeTheFingerMoves)
+{
+    auto *dock = openDock("[Dock]\nPinned=files, terminal\n");
+    auto *icon = dock->applicationIcon("terminal");
+    ASSERT_NE(nullptr, icon);
+    const base::PointF centre = centreOf(dock, icon);
+    const auto time = input::Timestamp(std::chrono::milliseconds(1000));
+    input.onTouchDown(time, 3, {centre.x() / kOutput.width(), centre.y() / kOutput.height()});
+    input.onTouchFrame(time);
+    EXPECT_FALSE(dock->isDraggingIcon());
+    ASSERT_TRUE(test::runUntil([this] { return seat.drag()->active(); }));
+    EXPECT_EQ(3, seat.drag()->touchId());
+    EXPECT_TRUE(dock->isDraggingIcon());
+    EXPECT_TRUE(icon->isDragHidden());
+    EXPECT_EQ(nullptr, dock->openMenu());
+    input.onTouchCancel(time + std::chrono::milliseconds(600));
+    EXPECT_FALSE(seat.drag()->active());
+    EXPECT_FALSE(dock->isDraggingIcon());
+    EXPECT_FALSE(dock->applicationIcon("terminal")->isDragHidden());
+    EXPECT_EQ(nullptr, dock->openMenu());
+}
 
 } // namespace
 
@@ -769,6 +796,64 @@ TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)
     osd->setBarItems(nullptr);
 }
 
+TEST_F(ShellStyleComponentsTest, TheControlCenterKeepsItsMarginAndShadowThroughAMorph)
+{
+    using Panel = shell::MenuBarPanels::Panel;
+    ShellStyle style;
+    style.controlCenter.details = DetailsStyle::FromModule;
+    style.controlCenter.presence = presence();
+    shell::ShellWindow bar(shell.get(), wm::WindowRole::Panel);
+    bar.setContentView(std::make_unique<ui::View>());
+    bar.setFocusPolicy(wm::FocusPolicy::NoFocus);
+    bar.setGeometry(base::Rect(0, 0, kOutput.width(), 32));
+    bar.setExclusiveZone(wm::ScreenEdge::Top, 32);
+    bar.show();
+    auto *center = shell->addComponent(
+            std::make_unique<shell::ControlCenter>(shell.get(), std::make_unique<test::FakeServices>(), nullptr));
+    frame();
+
+    struct Case {
+        ModulesStyle modules;
+        int width;
+        int margin;
+        bool left;
+    };
+    const Case cases[] = {
+        {ModulesStyle::Separate, 292, 16, true},
+        {ModulesStyle::Separate, 292, 16, false},
+        {ModulesStyle::Grouped, 330, 6, true},
+        {ModulesStyle::Grouped, 330, 6, false},
+    };
+    for (const auto &row : cases) {
+        style.controlCenter.modules = row.modules;
+        restyle(style);
+        const int anchor = row.left ? 0 : kOutput.width() - row.width - 4;
+        center->openPanel(Panel::ControlCenter, &bar, base::Rect(anchor, 0, 40, 32));
+        frame();
+        auto *window = center->popupWindow(Panel::ControlCenter);
+        const auto *surface = window->surface();
+        const int x = row.left ? row.margin : kOutput.width() - row.width - row.margin;
+        EXPECT_EQ(x, window->drawnBounds().x());
+        EXPECT_EQ(0, surface->shadowOpacity());
+        frames(std::chrono::milliseconds(400));
+        EXPECT_EQ(1, surface->shadowOpacity());
+
+        center->controlCenterView()->onSoundDetail();
+        frames(std::chrono::milliseconds(80));
+        auto *pager = center->controlCenterPager();
+        EXPECT_TRUE(pager->holdsMorphRoom());
+        EXPECT_EQ(0, pager->morphPanelRect().x);
+        EXPECT_EQ(x, window->drawnBounds().x());
+        EXPECT_EQ(row.width, window->drawnBounds().width());
+        center->closePanels();
+        frames(std::chrono::milliseconds(64));
+        EXPECT_GT(surface->shadowOpacity(), 0);
+        EXPECT_LT(surface->shadowOpacity(), 1);
+        frames(std::chrono::milliseconds(300));
+        test::runFor(std::chrono::milliseconds(5));
+    }
+}
+
 TEST_F(ShellStyleComponentsTest, BesideSeparateModulesAHungOsdIsLaidOutAsOneOfThem)
 {
     ShellStyle style = hung();
@@ -791,7 +876,9 @@ TEST_F(ShellStyleComponentsTest, BesideSeparateModulesAHungOsdIsLaidOutAsOneOfTh
     // a thin line with a speaker at each end.
     osd->volumeUp();
     ASSERT_TRUE(osd->isShown());
+    EXPECT_EQ(0, surface->shadowOpacity());
     frames(std::chrono::milliseconds(600));
+    EXPECT_EQ(1, surface->shadowOpacity());
     const base::Rect bounds = osd->window()->wmWindow()->bounds();
     EXPECT_EQ(base::Size(292, 64), bounds.size());
     EXPECT_EQ("Speakers", osd->title()->text());
@@ -819,6 +906,8 @@ TEST_F(ShellStyleComponentsTest, BesideSeparateModulesAHungOsdIsLaidOutAsOneOfTh
     osd->dismiss();
     frames(std::chrono::milliseconds(100));
     ASSERT_TRUE(osd->isClosing());
+    EXPECT_GT(surface->shadowOpacity(), 0);
+    EXPECT_LT(surface->shadowOpacity(), 1);
     ASSERT_EQ(1u, surface->backgroundBlurItems().size());
     const render::BackdropItem going = surface->backgroundBlurItems()[0];
     EXPECT_LT(going.rect.width(), 292);
@@ -882,9 +971,21 @@ TEST_F(ShellStyleComponentsTest, ALookChangeWhileTheOsdHangsLeavesItsItemDark)
 
 TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsTheLevel)
 {
+    checkHungOsdPointer(false);
+}
+
+TEST_F(ShellStyleComponentsTest, AHungOsdWithPresenceAndALensStaysUnderThePointerAndItsSliderSetsTheLevel)
+{
+    checkHungOsdPointer(true);
+}
+
+void ShellStyleComponentsTest::checkHungOsdPointer(bool withPresenceAndLens)
+{
     ShellStyle style = hung();
-    style.osd.presence = presence();
-    style.controlCenter.knob = KnobStyle::Lens;
+    if (withPresenceAndLens) {
+        style.osd.presence = presence();
+        style.controlCenter.knob = KnobStyle::Lens;
+    }
     restyle(style);
     auto levels = std::make_unique<SteppedLevels>();
     SteppedLevels *values = levels.get();
@@ -903,8 +1004,6 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     EXPECT_TRUE(osd->isShown());
     EXPECT_FALSE(osd->isClosing());
 
-    // Held, the slider sets the level, and its knob lifts into a lens as the
-    // Control Center's does.
     const ui::RectF slider = osd->slider()->geometry();
     const ui::PointF origin = osd->slider()->mapToWindow({0, 0});
     move(2, bounds.x() + origin.x + slider.width * 0.75, bounds.y() + origin.y + slider.height / 2);
@@ -913,13 +1012,14 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     ASSERT_TRUE(osd->slider()->isPressed());
     EXPECT_GT(values->m_volume, 0.7);
     EXPECT_LT(values->m_volume, 0.8);
-    EXPECT_EQ(1u, osd->window()->surface()->contentGlassItems().size());
+    EXPECT_EQ(withPresenceAndLens ? 1u : 0u, osd->window()->surface()->contentGlassItems().size());
 
-    // Gone mid-drag, as the bar opening something makes it, no release ever
-    // comes: it lets go by itself.
+    // Opening a bar item mid-drag dismisses the OSD without a button release.
     osd->dismiss();
-    EXPECT_TRUE(osd->isClosing());
-    frames(std::chrono::milliseconds(500));
+    if (withPresenceAndLens) {
+        EXPECT_TRUE(osd->isClosing());
+        frames(std::chrono::milliseconds(500));
+    }
     EXPECT_FALSE(osd->isShown());
     EXPECT_FALSE(osd->slider()->isPressed());
     EXPECT_EQ(0, osd->slider()->lift());
@@ -932,6 +1032,9 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     EXPECT_EQ(0, osd->slider()->knobOpacity());
     frames(gone);
     EXPECT_FALSE(osd->isShown());
+
+    if (!withPresenceAndLens)
+        return;
 
     // Asked for again as it goes, it turns back from where it is.
     osd->volumeUp();

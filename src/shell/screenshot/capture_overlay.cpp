@@ -108,6 +108,7 @@ public:
         : m_overlay(overlay)
         , m_capture(capture)
     {
+        setTouchBehavior(ui::TouchBehavior::Drag);
         setTracksHover(true);
         m_coordinates = addChild<OutlinedLabel>();
         m_coordinates->setFontSize(11);
@@ -457,9 +458,12 @@ protected:
             return;
         if (counting())
             return;
+        const bool cancelled = event.device == ui::PointerDevice::TouchScreen && !window()->pointerInside();
         const bool toClipboard = event.modifiers & ui::ControlModifier;
         const base::Rect screen = m_overlay->bounds();
         if (source() != ScreenCapture::Region) {
+            if (cancelled)
+                return;
             m_capture->clickAt(base::PointF(event.position.x + screen.x(), event.position.y + screen.y()).toPoint(),
                                m_overlay->outputName(), toClipboard);
             return;
@@ -475,7 +479,7 @@ protected:
             return;
         }
         const ui::RectF draft = std::exchange(m_draft, ui::RectF {});
-        if (draft.width >= 2 && draft.height >= 2)
+        if (!cancelled && draft.width >= 2 && draft.height >= 2)
             m_capture->finishSelection(globalRect(draft), toClipboard);
         requestPaint();
         updateCoordinates();

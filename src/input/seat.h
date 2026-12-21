@@ -296,6 +296,7 @@ private:
     };
 
     std::map<int32_t, DeliveredTouch> m_touchPoints;
+    std::optional<int32_t> m_dispatchingTouchMotion;
     uint64_t m_touchOrder = 0;
 
     SessionGate *m_sessionGate = nullptr;

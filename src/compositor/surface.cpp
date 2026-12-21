@@ -1355,6 +1355,21 @@ void Surface::setOpacity(float opacity)
     notifyWindowHintsChanged();
 }
 
+void Surface::setFullscreenBars(std::optional<int> height, bool push)
+{
+    const bool pushing = height && push;
+    if (m_hasFullscreenBars == height.has_value() && m_fullscreenBarsHeight == height.value_or(0)
+        && m_fullscreenBarsPush == pushing)
+        return;
+    m_hasFullscreenBars = height.has_value();
+    m_fullscreenBarsHeight = height.value_or(0);
+    m_fullscreenBarsPush = pushing;
+    for (auto *observer : std::vector<SurfaceObserver *>(m_observers)) {
+        if (hasSurfaceObserver(observer))
+            observer->onSurfaceFullscreenBarsChanged(this);
+    }
+}
+
 void Surface::notifyWindowHintsChanged()
 {
     for (auto *observer : std::vector<SurfaceObserver *>(m_observers)) {

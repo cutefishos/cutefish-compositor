@@ -740,6 +740,34 @@ TEST_F(DockLayoutTest, TopPanelTellsAFullscreenWindowAndPushesItWhenAsked)
     EXPECT_EQ(0, reveals.back().first);
 }
 
+TEST_F(DockLayoutTest, WithdrawingFullscreenBarsHidesThePanelUntilRequestedAgain)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    window->activate();
+    window->setFullscreen(true);
+    finishSlide();
+    window->rootSurface()->setFullscreenBars(40, true);
+    moveTo(base::PointF(500, 2));
+    waitForReveal();
+    finishSlide();
+    ASSERT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+    EXPECT_EQ(base::Point(0, 30), window->presentationOffset());
+
+    window->rootSurface()->setFullscreenBars(std::nullopt, false);
+    finishSlide();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(panel));
+    EXPECT_EQ(base::Point(), window->presentationOffset());
+    moveTo(base::PointF(501, 1));
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(panel));
+
+    window->rootSurface()->setFullscreenBars(0, false);
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+}
+
 TEST_F(DockLayoutTest, OnlyTheActiveFullscreenWindowIsPushedAndOnlyByTheBar)
 {
     Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));

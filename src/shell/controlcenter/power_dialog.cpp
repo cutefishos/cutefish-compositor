@@ -36,6 +36,7 @@ public:
     explicit Content(PowerDialog *dialog)
         : m_dialog(dialog)
     {
+        setTouchBehavior(ui::TouchBehavior::Drag);
         m_alert = addChild<ui::AlertView>();
         m_alert->setText(tr(kText));
         m_alert->cancel()->setText(tr("Cancel"));
@@ -94,7 +95,7 @@ protected:
             return;
         m_pressed = false;
         if (ShellWindow *window = m_dialog->window(); window && window->shellSurface())
-            window->shellSurface()->startMove();
+            window->shellSurface()->startMove(event.device == ui::PointerDevice::TouchScreen);
     }
 
     void pointerRelease(const ui::PointerEvent &) override { m_pressed = false; }

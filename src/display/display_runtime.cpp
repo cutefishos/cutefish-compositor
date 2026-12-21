@@ -1174,6 +1174,8 @@ void DisplayRuntime::publish()
     std::vector<base::Rect> topology;
     std::set<std::string> logicalViews;
     base::Rect desktop;
+    base::Rect rotating;
+    base::Rect carried;
     for (int index = 0; index < models.size(); ++index) {
         auto *model = models.at(index);
         const cutefish::display::DisplayId destination(models.at(index)->displayId);
@@ -1219,6 +1221,10 @@ void DisplayRuntime::publish()
             topology.push_back(bounds);
         }
         desktop = desktop.united(bounds);
+        if (screenTransition && screenTransition->hasFrameFor(model->name))
+            rotating = rotating.united(bounds);
+        if (startupCover && startupCover->hasFrameFor(model->name))
+            carried = carried.united(bounds);
         if (published && index < int(outputGlobals.size()) && !outputGlobals[index])
             outputGlobals[index] = cutefish::wayland::createOutputGlobal(waylandDisplay, model);
         if (published && index < int(outputGlobals.size()))
@@ -1240,9 +1246,9 @@ void DisplayRuntime::publish()
     windowManager.setOutputBounds(desktop);
     scene.setSize(desktop.size());
     if (screenTransition)
-        screenTransition->setGeometry(base::Rect(desktop.size()));
+        screenTransition->setGeometry(rotating.isEmpty() ? desktop : rotating);
     if (startupCover)
-        startupCover->setGeometry(base::Rect(desktop.size()));
+        startupCover->setGeometry(carried.isEmpty() ? desktop : carried);
     if (cursorRouter && backend) {
         std::vector<cutefish::cursor::OutputCursorRouter::Target> targets;
         for (int index = 0; index < models.size() && index < int(backend->allOutputs().size());

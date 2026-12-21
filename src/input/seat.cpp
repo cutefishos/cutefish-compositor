@@ -198,6 +198,7 @@ void Seat::onTouchMotion(Timestamp timestamp, int32_t id, const base::PointF &ro
     }
     if (auto it = m_touchPoints.find(id); it != m_touchPoints.end())
         it->second.location = rootLocation;
+    base::AutoReset dispatch(m_dispatchingTouchMotion, id);
     for (Touch *touch : std::vector<Touch *>(m_touches))
         touch->onTouchMotion(timestamp, id, rootLocation);
 }
@@ -231,6 +232,9 @@ std::optional<Seat::TouchPoint> Seat::touchPointOn(const compositor::Surface *ro
     std::optional<TouchPoint> newest;
     uint64_t newestOrder = 0;
     for (const auto &[id, point] : m_touchPoints) {
+        // An embedded window starts its drag synchronously from the moving contact.
+        if (m_dispatchingTouchMotion && id != *m_dispatchingTouchMotion)
+            continue;
         compositor::Surface *surface = point.surface ? *point.surface : nullptr;
         while (surface && surface != root)
             surface = surface->parentSurface();

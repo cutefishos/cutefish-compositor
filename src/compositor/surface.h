@@ -137,12 +137,7 @@ public:
     bool hasFullscreenBars() const { return m_hasFullscreenBars; }
     int fullscreenBarsHeight() const { return m_fullscreenBarsHeight; }
     bool fullscreenBarsPush() const { return m_fullscreenBarsPush; }
-    void setFullscreenBars(int height, bool push)
-    {
-        m_hasFullscreenBars = true;
-        m_fullscreenBarsHeight = height;
-        m_fullscreenBarsPush = push;
-    }
+    void setFullscreenBars(std::optional<int> height, bool push);
 
     struct MenuAddress {
         std::string service;
