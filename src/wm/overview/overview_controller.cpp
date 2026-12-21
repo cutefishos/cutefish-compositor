@@ -1099,6 +1099,20 @@ void OverviewController::release(const base::PointF &location)
                 m_barAnchorBar = press.hit.bar;
                 m_barAnchorPlus = false;
             }
+            // The neighbour's close button is already under the pointer;
+            // show it right away. A plain hit test would miss it when
+            // the pointer sits left of the button's center, outside the
+            // neighbour's preview, and rapid closing would stall.
+            Hit hover;
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())
+                && !m_bars[press.hit.bar].desks.empty()) {
+                hover.type = Hit::Type::DeskClose;
+                hover.bar = press.hit.bar;
+                hover.index = std::min(press.hit.index,
+                                       int(m_bars[press.hit.bar].desks.size()) - 1);
+                setHover(hover);
+                break;
+            }
         }
         setHover(hitTest(location));
         break;

@@ -1293,14 +1293,19 @@ TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)
     const base::RectF preview = overview->bars()[0].desks[1].bounds;
     moveTo(preview.center());
     const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
-    moveTo(button.center());
-    click(button.center());
+    // Click left of the button's center, outside the preview: the next
+    // close button must still appear under the pointer on its own.
+    const base::PointF leftOfButton(button.left() + 2, button.center().y());
+    moveTo(leftOfButton);
+    click(leftOfButton);
     ASSERT_EQ(2u, desks->desks().size());
 
     // The right neighbour slid into the removed desk's place: its close
-    // button is exactly where the pointer already is.
+    // button is exactly where the pointer already is, already shown.
     EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[1].bounds));
-    click(button.center());
+    EXPECT_TRUE(overview->bars()[0].desks[1].closeShown);
+    EXPECT_TRUE(overview->bars()[0].desks[1].closeHovered);
+    click(leftOfButton);
     EXPECT_EQ(1u, desks->desks().size());
 
     // Hand off the button and the row settles back to centered.
