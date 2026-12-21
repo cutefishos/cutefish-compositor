@@ -197,6 +197,8 @@ protected:
         return style;
     }
 
+    void checkHungOsdPointer(bool withPresenceAndLens);
+
     void restyle(const ShellStyle &style)
     {
         shell::setShellStyle(style);
@@ -882,9 +884,21 @@ TEST_F(ShellStyleComponentsTest, ALookChangeWhileTheOsdHangsLeavesItsItemDark)
 
 TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsTheLevel)
 {
+    checkHungOsdPointer(false);
+}
+
+TEST_F(ShellStyleComponentsTest, AHungOsdWithPresenceAndALensStaysUnderThePointerAndItsSliderSetsTheLevel)
+{
+    checkHungOsdPointer(true);
+}
+
+void ShellStyleComponentsTest::checkHungOsdPointer(bool withPresenceAndLens)
+{
     ShellStyle style = hung();
-    style.osd.presence = presence();
-    style.controlCenter.knob = KnobStyle::Lens;
+    if (withPresenceAndLens) {
+        style.osd.presence = presence();
+        style.controlCenter.knob = KnobStyle::Lens;
+    }
     restyle(style);
     auto levels = std::make_unique<SteppedLevels>();
     SteppedLevels *values = levels.get();
@@ -903,8 +917,6 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     EXPECT_TRUE(osd->isShown());
     EXPECT_FALSE(osd->isClosing());
 
-    // Held, the slider sets the level, and its knob lifts into a lens as the
-    // Control Center's does.
     const ui::RectF slider = osd->slider()->geometry();
     const ui::PointF origin = osd->slider()->mapToWindow({0, 0});
     move(2, bounds.x() + origin.x + slider.width * 0.75, bounds.y() + origin.y + slider.height / 2);
@@ -913,13 +925,14 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     ASSERT_TRUE(osd->slider()->isPressed());
     EXPECT_GT(values->m_volume, 0.7);
     EXPECT_LT(values->m_volume, 0.8);
-    EXPECT_EQ(1u, osd->window()->surface()->contentGlassItems().size());
+    EXPECT_EQ(withPresenceAndLens ? 1u : 0u, osd->window()->surface()->contentGlassItems().size());
 
-    // Gone mid-drag, as the bar opening something makes it, no release ever
-    // comes: it lets go by itself.
+    // Opening a bar item mid-drag dismisses the OSD without a button release.
     osd->dismiss();
-    EXPECT_TRUE(osd->isClosing());
-    frames(std::chrono::milliseconds(500));
+    if (withPresenceAndLens) {
+        EXPECT_TRUE(osd->isClosing());
+        frames(std::chrono::milliseconds(500));
+    }
     EXPECT_FALSE(osd->isShown());
     EXPECT_FALSE(osd->slider()->isPressed());
     EXPECT_EQ(0, osd->slider()->lift());
@@ -932,6 +945,9 @@ TEST_F(ShellStyleComponentsTest, AHungOsdStaysUnderThePointerAndItsSliderSetsThe
     EXPECT_EQ(0, osd->slider()->knobOpacity());
     frames(gone);
     EXPECT_FALSE(osd->isShown());
+
+    if (!withPresenceAndLens)
+        return;
 
     // Asked for again as it goes, it turns back from where it is.
     osd->volumeUp();
