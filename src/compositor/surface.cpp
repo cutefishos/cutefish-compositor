@@ -1247,11 +1247,11 @@ bool Surface::isFullyOpaque() const
     return opaqueRegion().contains(base::Rect(base::Point(0, 0), size));
 }
 
-void Surface::frameSubmitted(uint64_t generation)
+void Surface::frameSubmitted(uint64_t generation, bool captured)
 {
     if (m_hadSubSurfaceRole && !isMapped())
         return;
-    if (generation && (!isMapped() || !m_node || !m_node->isEffectivelyVisible()))
+    if (generation && (!isMapped() || !m_node || (!m_node->isEffectivelyVisible() && !captured)))
         return;
     if (m_state.frameCallbacks.empty())
         return;

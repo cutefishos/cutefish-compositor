@@ -955,6 +955,9 @@ bool CompositorShell::initWayland()
     imageCapture->setCaptureAllowed([this] {
         return m_sessionController.allowsCapture();
     });
+    m_compositor.setCaptureDriven([imageCapture](const compositor::Surface *surface) {
+        return surface && imageCapture->capturesNode(surface->node());
+    });
     m_seat.addObserver(this);
     m_sessionTeardown.setCaptureAbort([imageCapture] {
         imageCapture->failPending();

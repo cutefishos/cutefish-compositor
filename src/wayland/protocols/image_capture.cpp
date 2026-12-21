@@ -619,6 +619,20 @@ bool ImageCaptureManager::hasPending(const std::string &output) const
     });
 }
 
+bool ImageCaptureManager::capturesNode(const scene::Node *node) const
+{
+    for (const scene::Node *current = node; current; current = current->parent()) {
+        for (const auto &weak : m_state->sessions) {
+            const auto session = weak.lock();
+            if (session && !session->stopped && session->source && session->source->active
+                && session->source->kind == compositor::CaptureSource::Kind::Window
+                && session->source->node == current)
+                return true;
+        }
+    }
+    return false;
+}
+
 void ImageCaptureManager::renderPending(render::Renderer &renderer,
                                         const std::function<void(bool)> &paint)
 {

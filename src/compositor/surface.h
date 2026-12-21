@@ -402,7 +402,9 @@ public:
     bool updateTexture(render::Renderer &renderer);
 
     // Nonzero generations include only mapped, effectively visible surfaces.
-    void frameSubmitted(uint64_t generation = 0);
+    // `captured` surfaces keep submitting while not shown (see
+    // Compositor::setCaptureDriven).
+    void frameSubmitted(uint64_t generation = 0, bool captured = false);
     void frameDiscarded(uint64_t generation);
 
     std::shared_ptr<Surface *> lifetimeToken() const { return m_lifetime; }
