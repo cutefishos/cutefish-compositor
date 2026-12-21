@@ -1,5 +1,11 @@
 # Changelog
 
+## fork-2026.12.21c — 2026-12-21
+
+- fix(capture): paint shared windows complete regardless of desk state (18e0349)
+- fix(capture): keep frame callbacks flowing to captured hidden windows (4e7951c)
+
+
 ## fork-2026.12.21b — 2026-12-21
 
 - fix(clipboard): accept pointer enter serials when copying from a popup (c398a48)
