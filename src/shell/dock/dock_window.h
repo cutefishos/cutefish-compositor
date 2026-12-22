@@ -263,6 +263,10 @@ private:
     std::unique_ptr<DockTooltip> m_tooltip;
     DockIcon *m_tooltipOwner = nullptr;
     base::Timer m_tooltipHide;
+    // Hover churn at the magnified band's edge must not fade the
+    // magnification in and out: the leave only lands after this delay
+    // if the pointer does not come back first.
+    base::Timer m_magnifierLeave;
     std::unique_ptr<ui::Menu> m_menu;
     DockIcon *m_menuIcon = nullptr;
     bool m_menuOpen = false;

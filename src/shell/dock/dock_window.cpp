@@ -212,6 +212,7 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     , m_raiseTimer(core::mainLoop())
     , m_reorderTimer(core::mainLoop())
     , m_tooltipHide(core::mainLoop())
+    , m_magnifierLeave(core::mainLoop())
     , m_dockMenuWait(core::mainLoop())
     , m_strutSettle(core::mainLoop())
 {
@@ -241,6 +242,12 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     m_tooltipHide.setSingleShot(true);
     m_tooltipHide.setInterval(std::chrono::milliseconds(150));
     m_tooltipHide.onTimeout = [this] { hideTooltip(); };
+    m_magnifierLeave.setSingleShot(true);
+    m_magnifierLeave.setInterval(std::chrono::milliseconds(150));
+    m_magnifierLeave.onTimeout = [this] {
+        if (m_magnifier.leave())
+            magnificationMoved();
+    };
     m_dockMenuWait.setSingleShot(true);
     m_dockMenuWait.setInterval(std::chrono::milliseconds(150));
     m_strutSettle.setSingleShot(true);
@@ -664,6 +671,7 @@ void DockWindow::pointerMoved(const ui::PointerEvent &event)
         pointerLeft();
         return;
     }
+    m_magnifierLeave.stop();
     const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
     if (m_magnifier.track(bottom ? event.position.x : event.position.y))
         magnificationMoved();
@@ -671,7 +679,25 @@ void DockWindow::pointerMoved(const ui::PointerEvent &event)
 
 void DockWindow::pointerLeft()
 {
-    if (m_magnifier.leave())
+    // The magnified input band grows as the icons grow. A leave event that
+    // the larger band itself caused must not make the magnifier fade out
+    // and then re-track half a frame later, which appears as a tiny icon
+    // in/out flicker (and takes the tooltip with it).
+    if (input::Seat *seat = m_shell->seat(); seat && !seat->cursorHiddenByTouch()) {
+        const base::PointF location = seat->pointerLocation() - base::PointF(m_windowRect.topLeft());
+        const base::Point point(int(std::floor(location.x())), int(std::floor(location.y())));
+        const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
+        if (inputBand(true).contains(point)
+            && m_magnifier.track(bottom ? location.x() : location.y())) {
+            magnificationMoved();
+            return;
+        }
+    }
+    // Still out of the expanded band: give boundary churn a moment to
+    // come back before the magnification actually leaves.
+    if (m_magnifier.isTracking() || m_magnifier.isHeld())
+        m_magnifierLeave.start();
+    else if (m_magnifier.leave())
         magnificationMoved();
 }
 
