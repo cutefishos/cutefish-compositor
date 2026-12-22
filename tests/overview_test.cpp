@@ -73,7 +73,6 @@ public:
     bool renderToTexture(std::unique_ptr<render::Texture> &texture, const base::Rect &rect,
                          const std::function<void()> &paint) override
     {
-        ++textureCalls;
         const size_t before = calls.size();
         paint();
         if (!texture || texture->size() != rect.size())
@@ -86,7 +85,6 @@ public:
     }
 
     std::map<const render::Texture *, const render::Texture *> contents;
-    int textureCalls = 0;
 
     void drawBackgroundBlur(const base::Rect &bounds, int, const base::Rect &,
                             const render::GlassParams &, const ui::Path &, uint64_t) override
@@ -351,57 +349,7 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
-TEST_F(OverviewTest, FullscreenDoesNotHideTheDockInOverviewWhenAutoHideIsNever)
-{
-    DockLayoutManager layout {&manager};
-    Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
-    dock->setRole(WindowRole::Dock);
-    dock->setFocusPolicy(FocusPolicy::NoFocus);
-    Window *fullscreen = makeWindow(kOutput);
-    fullscreen->setFullscreen(true);
-    layout.advance(double(now));
-    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
-    ASSERT_TRUE(dock->isPresentationHidden());
-
-    ASSERT_TRUE(overview->enter());
-    paint();
-    const double overviewShownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
-    layout.advance(overviewShownAt);
-    layout.advance(overviewShownAt + DockLayoutManager::kSlideDurationMs);
-    EXPECT_EQ(base::Point(), dock->presentationOffset());
-    EXPECT_FALSE(dock->isPresentationHidden());
-    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(dock));
-
-    overview->exit();
-    settle();
-    layout.advance(double(now));
-    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
-    EXPECT_NE(base::Point(), dock->presentationOffset());
-    EXPECT_TRUE(dock->isPresentationHidden());
-}
-
-TEST_F(OverviewTest, AutoHiddenDockStaysHiddenInOverview)
-{
-    DockLayoutManager layout {&manager};
-    Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
-    dock->setRole(WindowRole::Dock);
-    dock->setFocusPolicy(FocusPolicy::NoFocus);
-    layout.setBehavior(DockAutoHideBehavior::Always);
-    layout.advance(double(now));
-    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
-    ASSERT_TRUE(dock->isPresentationHidden());
-
-    ASSERT_TRUE(overview->enter());
-    paint();
-    const double overviewShownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
-    layout.advance(overviewShownAt);
-    layout.advance(overviewShownAt + DockLayoutManager::kSlideDurationMs);
-    EXPECT_TRUE(dock->isPresentationHidden());
-    EXPECT_NE(base::Point(), dock->presentationOffset());
-    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(dock));
-}
-
-TEST_F(OverviewTest, TheMenuBarStaysVisibleAsOverviewBackground)
+TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
 {
     DockLayoutManager layout {&manager};
     Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
@@ -414,14 +362,19 @@ TEST_F(OverviewTest, TheMenuBarStaysVisibleAsOverviewBackground)
 
     ASSERT_TRUE(overview->enter());
     paint();
+    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
+    EXPECT_GT(0, panel->presentationOffset().y());
+    EXPECT_LT(-30, panel->presentationOffset().y());
+    EXPECT_FALSE(panel->isPresentationHidden());
     settle();
     layout.advance(double(now));
-    EXPECT_EQ(base::Point(), panel->presentationOffset());
-    EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_EQ(base::Point(0, -30), panel->presentationOffset());
+    EXPECT_TRUE(panel->isPresentationHidden());
     EXPECT_EQ(kOutput.top(), overview->bars().front().bounds.top());
     const base::Rect work = manager.outputAreas().front().workArea;
     EXPECT_EQ(std::round((work.top() + OverviewController::kBarPadding) / 2.0),
               overview->bars().front().desks.front().bounds.top());
+    EXPECT_NE(OverviewController::Hit::Type::Panel, overview->hitTest(base::PointF(500, 10)).type);
 
     overview->toggle();
     settle();
@@ -1396,24 +1349,6 @@ TEST_F(OverviewTest, ClosingTheLastDeskLeavesTheLeftCloseButtonUnderThePointer)
 
     // No right neighbour: the left one slid right into its place.
     EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[0].bounds));
-}
-
-TEST_F(OverviewTest, AHundredDesksDoNotRenderOffscreenBarPreviews)
-{
-    makeWindow(base::Rect(100, 100, 500, 400));
-    for (int index = 0; index < 99; ++index)
-        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
-    show();
-    settle();
-
-    renderer.textureCalls = 0;
-    paint();
-
-    // The bar is scrollable and 100 desks exist, but only visible bar
-    // thumbnails and leaving previews may render; offscreen thumbnails
-    // must not be captured or painted just because the model has them.
-    EXPECT_LT(renderer.textureCalls, 10);
-    EXPECT_EQ(100u, desks->desks().size());
 }
 
 TEST_F(OverviewTest, EvenOneDeskGetsAPreview)

@@ -203,7 +203,7 @@ DockIcon::~DockIcon() = default;
 void DockIcon::setDraggable(bool draggable)
 {
     m_draggable = draggable;
-
+    setTouchBehavior(draggable ? ui::TouchBehavior::HoldToDrag : ui::TouchBehavior::Automatic);
 }
 
 void DockIcon::setDragHidden(bool hidden)
@@ -626,7 +626,7 @@ void DockIcon::pointerPress(const ui::PointerEvent &event)
 
 bool DockIcon::gesture(const ui::GestureEvent &event)
 {
-    if (event.type != ui::GestureEvent::Type::HoldBegin || !m_draggable)
+    if (event.type != ui::GestureEvent::Type::LongPress || !m_draggable)
         return false;
     m_dock->iconDragRequested(this);
     return true;

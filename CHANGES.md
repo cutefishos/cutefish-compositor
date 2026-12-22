@@ -14,24 +14,6 @@
 - fix(display): limit transition repaints to participating displays (c621773)
 - feat(wayland): let clients withdraw fullscreen bar hints on the current surface (d78ba8b)
 - chore: local build 2026-12-21 17:20 (514c31b)
-- perf(overview): stop rendering offscreen desk thumbnails (08b3aef)
-- fix(build): adapt shell touch calls to the installed Cutefish toolkit API (bf8699e)
-
-
-## fork-2026.12.21e — 2026-12-21
-
-- fix(desks): leave the dock alone while the pointer rests at the bottom (d637c27)
-- test(compositor): restore default OSD and lens-free blur coverage (3a58afa)
-- feat(shell): route touchscreen gestures through desktop controls (fd83660)
-- feat(shell): drag Dock and Launchpad icons on long press (4c174fa)
-- perf(controlcenter): skip repaints when the icon tint is unchanged (48394ae)
-- fix(shell): keep panel margins and shadow opacity consistent during transitions (65185bb)
-- feat(launchpad): navigate folders by keyboard and move apps between folders (3e957ec)
-- fix(wayland): serialize InputMethodLauncher restarts and clean up failed launches (1df5827)
-- fix(display): preserve the desktop origin for startup and rotation transitions (4d64ee9)
-- fix(display): limit transition repaints to participating displays (c621773)
-- feat(wayland): let clients withdraw fullscreen bar hints on the current surface (d78ba8b)
-- chore: local build 2026-12-21 17:20 (514c31b)
 
 
 ## fork-2026.12.21e — 2026-12-21

@@ -36,7 +36,7 @@ public:
     explicit Frame(SecretDialog *dialog)
         : m_dialog(dialog)
     {
-
+        setTouchBehavior(ui::TouchBehavior::Drag);
         m_title = addChild<ui::Label>();
         m_title->setFontSize(kTextSize);
         m_title->setWeight(kDemiBold);

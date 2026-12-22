@@ -283,21 +283,11 @@ bool DockLayoutManager::isLaunchpadShowing(const base::Rect &output) const
 DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
                                                          const base::Rect &output) const
 {
-    // The menu bar is always desktop chrome, like a macOS menu bar:
-    // it never hides under fullscreen, and it still slides horizontally
-    // with the live desk strip.
-    if (dock->role() == WindowRole::Panel)
-        return DockVisibilityState::Visible;
-    WorkspaceState workspace = workspaceStateFor(output);
-    // In overview the fullscreen window is no longer what covers the
-    // workspace: the desk overview does. Let the dock's own visibility
-    // preference decide instead (Never shown, Always hidden, and
-    // WhenObstructed shown unless maximized).
-    if (dock->role() == WindowRole::Dock && m_overviewProgress > 0
-        && workspace == WorkspaceState::Fullscreen)
-        workspace = WorkspaceState::Default;
+    const WorkspaceState workspace = workspaceStateFor(output);
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
+    if (dock->role() == WindowRole::Panel)
+        return DockVisibilityState::Visible;
     switch (m_behavior) {
     case DockAutoHideBehavior::Never:
         return DockVisibilityState::Visible;
@@ -525,9 +515,12 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
         offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
         hidden = rise->second <= 0.0;
     }
-    // The menu bar stays visible in overview and behaves like a macOS
-    // desktop bar, not a fullscreen-derived sliding panel.
-
+    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
+        const base::Point away =
+                hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
+        offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
+        hidden = hidden || m_overviewProgress >= 1;
+    }
     dock->setPresentationOffset(offset);
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
     dock->setPresentationHidden(hidden);
@@ -547,8 +540,6 @@ void DockLayoutManager::advance(double frameTimeMs)
     m_overviewProgress = overview;
     bool sliding = false;
     for (auto &[dock, entry] : m_docks) {
-        if (overviewMoved)
-            updateDock(dock, *entry);
         if (!entry->sliding) {
             if (overviewMoved)
                 present(dock, *entry);
