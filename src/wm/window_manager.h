@@ -5,7 +5,6 @@
 #ifndef CUTEFISH_WM_WINDOW_MANAGER_H_
 #define CUTEFISH_WM_WINDOW_MANAGER_H_
 
-#include <optional>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -28,6 +27,7 @@
 #include "wm/activation.h"
 #include "wm/placement.h"
 #include "wm/stacking.h"
+#include "wm/stranded_windows.h"
 #include "wm/types.h"
 #include "wm/window_frame.h"
 #include "wm/window_modality_controller.h"
@@ -358,16 +358,6 @@ private:
     void notifyOutputsChanged();
     // Runs before anything fits windows to the new layout.
     void followDisplays();
-    // Windows moved off a display that went away, so they can return to it
-    // when it comes back.
-    struct StrandedWindow {
-        display::LogicalDisplay display;
-        base::Rect original;
-        base::Rect moved;
-        std::optional<base::Rect> restoreBounds;
-    };
-    void returnStrandedWindows(const std::vector<display::LogicalDisplay> &displays);
-    std::map<const Window *, StrandedWindow> m_strandedWindows;
     bool isInsidePopupGrabChain(compositor::Surface *surface) const;
     Window *popupGrabRoot() const;
     bool isPopupGrabMenuBar(const Window *window) const;
@@ -433,6 +423,7 @@ private:
     std::set<const Window *> m_hiddenDocks;
     std::map<compositor::Surface *, ShellWindowMetadata> m_shellMetadata;
     std::map<const Window *, std::string> m_windowOutputs;
+    StrandedWindows m_strandedWindows;
     struct RememberedPlacement {
         base::Rect bounds;
         base::Rect output;

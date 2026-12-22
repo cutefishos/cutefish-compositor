@@ -168,6 +168,7 @@ void WindowManager::setOutputBounds(const base::Rect &bounds)
     if (bounds == m_outputBounds)
         return;
     m_outputBounds = bounds;
+    const StrandedWindows::Relayout relayout(m_strandedWindows);
     followDisplays();
     setWorkArea(zonedWorkArea(m_outputBounds, m_outputBounds, {}, true));
     // With a display manager, its displaysChanged follows once windows are on the new outputs.
@@ -192,6 +193,7 @@ void WindowManager::setDisplayManager(display::DisplayManager *manager)
                 if (!m_displayManager->applied()
                     || m_displayManager->applied()->logicalDisplays.empty())
                     return;
+                const StrandedWindows::Relayout relayout(m_strandedWindows);
                 followDisplays();
                 const WMEvent event(WMEventType::WorkAreaChanged);
                 for (Window *window : std::vector<Window *>(m_stackingOrder)) {
@@ -239,11 +241,15 @@ void WindowManager::followDisplays()
             std::exchange(m_previousDisplays, displays);
     if (previous.empty())
         return;
-    returnStrandedWindows(displays);
+    const StrandedWindows::Relayout relayout(m_strandedWindows);
     const auto primary = std::find_if(displays.begin(), displays.end(),
                                       [](const auto &logical) { return logical.primary; });
     const display::LogicalDisplay &fallback =
             primary != displays.end() ? *primary : displays.front();
+    const auto fit = [&](const base::Rect &rect, const display::LogicalDisplay &to, const Window &window) {
+        const auto area = zonedWorkArea(to.workArea, to.bounds, to.waylandName, to.primary);
+        return fitInside(rect, area, window);
+    };
     const auto follow = [&](const base::Rect &rect, const Window &window) {
         const auto *from = displayAround(previous, rect);
         if (!from || from->bounds.isEmpty())
@@ -257,55 +263,38 @@ void WindowManager::followDisplays()
             offset = {int(float(offset.x()) / from->bounds.width() * to->bounds.width()),
                       int(float(offset.y()) / from->bounds.height() * to->bounds.height())};
         }
-        const auto area = zonedWorkArea(to->workArea, to->bounds, to->waylandName, to->primary);
-        return fitInside(base::Rect(to->bounds.topLeft() + offset, rect.size()), area, window);
+        return fit(base::Rect(to->bounds.topLeft() + offset, rect.size()), *to, window);
     };
-    std::map<const Window *, base::Rect> restoreBefore;
-    for (Window *window : m_stackingOrder) {
-        if (window->state() && window->state()->hasRestoreBounds())
-            restoreBefore.emplace(window, window->state()->restoreBounds());
-    }
     for (Window *window : std::vector<Window *>(m_stackingOrder)) {
         if (!hasWindow(window) || window->isShellWindow() || window->isPopup()
             || !window->state())
             continue;
-        const base::Rect original = window->bounds();
-        const display::LogicalDisplay *from = displayAround(previous, original);
-        const bool stranded = from && !from->bounds.isEmpty() && !successorOf(displays, *from);
-        window->setBounds(follow(original, *window));
+        const base::Rect bounds = window->bounds();
+        std::optional<base::Rect> restoreBounds;
         if (window->state()->hasRestoreBounds())
-            window->state()->setRestoreBounds(follow(window->state()->restoreBounds(), *window));
-        if (stranded && !m_strandedWindows.contains(window)) {
-            StrandedWindow entry{*from, original, window->bounds(), std::nullopt};
-            // The pre-move value, which follow() has already replaced.
-            if (const auto saved = restoreBefore.find(window); saved != restoreBefore.end())
-                entry.restoreBounds = saved->second;
-            m_strandedWindows.emplace(window, std::move(entry));
-        }
+            restoreBounds = window->state()->restoreBounds();
+        window->setBounds(follow(bounds, *window));
+        if (restoreBounds)
+            window->state()->setRestoreBounds(follow(*restoreBounds, *window));
+        const display::LogicalDisplay *from = displayAround(previous, bounds);
+        if (from && !from->bounds.isEmpty() && !successorOf(displays, *from))
+            m_strandedWindows.add(window, {*from, bounds, restoreBounds});
     }
-}
-
-void WindowManager::returnStrandedWindows(const std::vector<display::LogicalDisplay> &displays)
-{
-    for (auto it = m_strandedWindows.begin(); it != m_strandedWindows.end();) {
-        Window *window = const_cast<Window *>(it->first);
-        const StrandedWindow &entry = it->second;
-        if (!hasWindow(window) || !window->state()) {
-            it = m_strandedWindows.erase(it);
-            continue;
-        }
-        const display::LogicalDisplay *back = successorOf(displays, entry.display);
-        if (!back) {
-            ++it;
-            continue;
-        }
-        // The user moved it while the display was gone: leave it there.
-        if (window->bounds() == entry.moved && window->stateType() == WindowStateType::Normal)
-            window->setBounds(entry.original);
-        if (entry.restoreBounds && window->state()->hasRestoreBounds())
-            window->state()->setRestoreBounds(*entry.restoreBounds);
-        it = m_strandedWindows.erase(it);
-    }
+    // After every window followed its display: a returning one may move the others.
+    m_strandedWindows.takeReturning([&](Window *window, const StrandedWindows::Place &place) {
+        const display::LogicalDisplay *to = successorOf(displays, place.display);
+        if (!to)
+            return false;
+        const auto back = [&](const base::Rect &rect) {
+            const base::Rect moved = rect.translated(to->bounds.topLeft() - place.display.bounds.topLeft());
+            return to->bounds.size() == place.display.bounds.size() ? moved : fit(moved, *to, *window);
+        };
+        // The new work area then lays out a maximized, snapped or fullscreen window there.
+        window->setBounds(back(place.bounds));
+        if (window->state()->hasRestoreBounds())
+            window->state()->setRestoreBounds(back(place.restoreBounds.value_or(place.bounds)));
+        return true;
+    });
 }
 
 void WindowManager::notifyOutputsChanged()
@@ -554,6 +543,7 @@ void WindowManager::updateWorkAreas()
     if (maximized == m_maximizedOutputs)
         return;
     m_maximizedOutputs = std::move(maximized);
+    const StrandedWindows::Relayout relayout(m_strandedWindows);
     applyExclusiveZones();
     if (m_displayManager)
         notifyWorkAreaChanged();
@@ -572,6 +562,7 @@ void WindowManager::notifyWorkAreaChanged()
 void WindowManager::setExclusiveZone(const void *token, ScreenEdge edge, int thickness,
                                      const std::string &outputName, bool yieldsToMaximized)
 {
+    const StrandedWindows::Relayout relayout(m_strandedWindows);
     if (m_exclusiveZones.set(token, edge, thickness, outputName, yieldsToMaximized)) {
         applyExclusiveZones();
         if (!outputName.empty()) {
@@ -587,6 +578,7 @@ void WindowManager::setExclusiveZone(const void *token, ScreenEdge edge, int thi
 
 void WindowManager::clearExclusiveZone(const void *token)
 {
+    const StrandedWindows::Relayout relayout(m_strandedWindows);
     if (m_exclusiveZones.clear(token)) {
         applyExclusiveZones();
         if (m_displayManager) {
@@ -814,7 +806,7 @@ void WindowManager::destroyWindow(Window *window)
     rememberPlacement(window);
     m_windows.erase(it);
     m_windowOutputs.erase(window);
-    m_strandedWindows.erase(window);
+    m_strandedWindows.remove(window);
     m_stackingOrder.erase(std::remove(m_stackingOrder.begin(), m_stackingOrder.end(), window),
                           m_stackingOrder.end());
 
