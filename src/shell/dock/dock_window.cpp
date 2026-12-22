@@ -701,6 +701,7 @@ void DockWindow::pointerLeft()
     }
     // Still out of the expanded band: give boundary churn a moment to
     // come back before the magnification actually leaves.
+    m_tooltipHide.start();
     if (m_magnifier.isTracking() || m_magnifier.isHeld())
         m_magnifierLeave.start();
     else if (m_magnifier.leave())
