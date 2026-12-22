@@ -55,6 +55,11 @@ protected:
             if (m_owner->onKey && m_owner->onKey(event.key))
                 return true;
             break;
+        case ui::key::Left:
+        case ui::key::Right:
+            if (event.modifiers == ui::NoModifier && m_owner->onKey && m_owner->onKey(event.key))
+                return true;
+            break;
         default:
             break;
         }

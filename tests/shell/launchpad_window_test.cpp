@@ -371,6 +371,41 @@ TEST_F(LaunchpadWindowTest, TypingSearchesAndShowsNotFound)
     EXPECT_EQ("", search->text());
 }
 
+TEST_F(LaunchpadWindowTest, ArrowsMoveThroughTheResultsWhileSearching)
+{
+    open();
+    launchpad().show();
+    frame();
+    key(KEY_A);
+    ASSERT_TRUE(test::runUntil([this] { return view()->selectedIndex() == 0; }));
+    shell::LaunchpadSearchField *search = view()->searchField();
+    EXPECT_TRUE(search->hasFieldFocus());
+    EXPECT_EQ(0, view()->selectedIndex());
+    key(KEY_RIGHT);
+    key(KEY_RIGHT);
+    EXPECT_EQ(2, view()->selectedIndex());
+    key(KEY_LEFT);
+    EXPECT_EQ(1, view()->selectedIndex());
+
+    // The caret stayed at the end, and Shift still selects text.
+    key(KEY_P);
+    EXPECT_EQ("ap", search->text());
+    ASSERT_TRUE(test::runUntil([this] { return view()->selectedIndex() == 0; }));
+    input.onKey(at(clock), KEY_LEFTSHIFT, true);
+    key(KEY_LEFT);
+    input.onKey(at(clock), KEY_LEFTSHIFT, false);
+    EXPECT_EQ(0, view()->selectedIndex());
+    key(KEY_T);
+    EXPECT_EQ("at", search->text());
+
+    // Without results they are the caret's.
+    search->setText("qq");
+    ASSERT_TRUE(test::runUntil([this] { return model().count() == 0; }));
+    key(KEY_LEFT);
+    key(KEY_A);
+    EXPECT_EQ("qaq", search->text());
+}
+
 TEST_F(LaunchpadWindowTest, ClicksOutsideTheIconsHideAndRightClicksOpenTheMenu)
 {
     open();
