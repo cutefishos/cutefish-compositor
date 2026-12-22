@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
+#include <utility>
 #include <xcb/xfixes.h>
 
 #include "clipboard/stored_source.h"
@@ -205,20 +206,44 @@ void SelectionBridge::changed()
 {
     if (m_importing || !m_window || !m_controller)
         return;
-    if (m_save && !m_save->installing)
-        finishSave(false);
-    ++m_generation;
-    m_source.reset();
+    const bool isolated = m_controller->isIsolated();
+    const bool unblocked = std::exchange(m_wasIsolated, isolated) && !isolated;
+    const auto generation = ++m_generation;
     m_exportTargets.clear();
+    if (isolated) {
+        finishSave(false);
+        while (!m_transfers.empty()) {
+            const auto [window, property] = m_transfers.begin()->first;
+            finish(window, property);
+        }
+        // Keep the proxy's identity so a saved X source is not exported back after unlock.
+    } else if (m_save && !m_save->installing) {
+        finishSave(false);
+    }
+
     auto source = m_controller->source();
-    const auto generation = m_generation;
+    if (unblocked && source && source == m_source) {
+        // The old proxy cannot send at this generation. Replace it using the current X owner.
+        m_importing = true;
+        m_controller->sourceDestroyed(source.get());
+        m_importing = false;
+        source = m_controller->source();
+        if (generation != m_generation)
+            return;
+    }
+    if (!isolated)
+        m_source.reset();
     if (!source) {
-        // Do not clear a replacement owned by an X client.
         poll(xcb_get_selection_owner(m_connection, selection()).sequence,
-             [this, generation](void *p) {
-                 if (generation == m_generation && p
-                     && static_cast<xcb_get_selection_owner_reply_t *>(p)->owner == m_window)
+             [this, generation, unblocked](void *p) {
+                 if (generation != m_generation || !p)
+                     return;
+                 const auto owner = static_cast<xcb_get_selection_owner_reply_t *>(p)->owner;
+                 // Never clear a selection that belongs to another X client.
+                 if (owner == m_window)
                      xcb_set_selection_owner(m_connection, XCB_NONE, selection(), m_timestamp);
+                 else if (unblocked && owner)
+                     discover(XCB_CURRENT_TIME);
              });
         return;
     }
@@ -278,7 +303,8 @@ void SelectionBridge::discover(xcb_timestamp_t time)
 void SelectionBridge::receive(xcb_atom_t target, int fd, uint64_t generation,
                               std::function<void(bool)> completion, xcb_timestamp_t time)
 {
-    if (generation != m_generation || m_transfers.size() >= transferLimit
+    if (!m_controller || m_controller->isIsolated() || generation != m_generation
+        || m_transfers.size() >= transferLimit
         || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) {
         close(fd);
         return;
@@ -559,6 +585,10 @@ void SelectionBridge::readSave()
 
 void SelectionBridge::request(xcb_selection_request_event_t r)
 {
+    if (!m_controller || m_controller->isIsolated()) {
+        notify(r, false);
+        return;
+    }
     if (!r.property)
         r.property = r.target;
     if (m_kind == Kind::Clipboard && r.selection == atom("CLIPBOARD_MANAGER")) {
@@ -729,6 +759,8 @@ bool SelectionBridge::event(xcb_generic_event_t *generic)
         if (e->selection != selection())
             return false;
         m_timestamp = e->selection_timestamp;
+        if (!m_controller || m_controller->isIsolated())
+            return true;
         if (e->owner == m_window) {
             if (acquired)
                 acquired();

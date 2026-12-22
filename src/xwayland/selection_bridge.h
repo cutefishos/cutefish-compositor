@@ -78,6 +78,7 @@ private:
     xcb_timestamp_t m_timestamp = 0;
     xcb_timestamp_t m_managerTimestamp = 0;
     bool m_importing = false;
+    bool m_wasIsolated = false;
     std::map<std::string, xcb_atom_t> m_atoms;
     std::map<xcb_atom_t, std::string> m_exportTargets;
     std::shared_ptr<Source> m_source;
