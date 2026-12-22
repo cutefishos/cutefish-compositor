@@ -174,14 +174,18 @@ void DeskAnimationBase::applyLiveStrip(double position)
         if (!manager->hasWindow(window))
             continue;
         if (window->role() == WindowRole::Desktop || window->role() == WindowRole::Panel) {
-            // The desktop icons and the menu bar slide out with the desk
-            // the strip started on, and a captured copy slides in for
-            // every other desk on the strip: each desk has its own bar
-            // and icons throughout the switch instead of them popping
-            // in when it lands.
+            // The desktop icons slide out with the desk the strip started
+            // on, and a captured copy slides in for every other desk on
+            // the strip. The menu bar is the other way round: the real
+            // bar slides in with the ending desk (live content, home at
+            // the landing), and its captured copy slides out with the
+            // starting desk.
             if (m_liveOriginDesk < 0)
                 continue;
-            const int offset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
+            const bool menuBar = window->role() == WindowRole::Panel;
+            const int realDesk = menuBar && m_liveDesks.count(m_endingDesk) ? m_endingDesk
+                                                                             : m_liveOriginDesk;
+            const int offset = offsetFor(window, m_node->slotOfDesk(realDesk));
             if (window->presentationOffset() != base::Point(offset, 0))
                 window->setPresentationOffset(base::Point(offset, 0));
             const auto found = m_liveDesktopWindows.find(window);
@@ -192,11 +196,13 @@ void DeskAnimationBase::applyLiveStrip(double position)
             scene::Node *container = window->node()->parent();
             const base::Rect output = manager->outputBoundsFor(window);
             for (int desk : m_liveDesks) {
-                if (desk == m_liveOriginDesk)
+                // Icons: copies for every desk but the starting one.
+                // Menu bar: only the starting desk gets the fake copy;
+                // the real bar itself slides in with the ending desk.
+                if (menuBar ? desk != m_liveOriginDesk : desk == m_liveOriginDesk)
                     continue;
-                // A fullscreen desk has no menu bar of its own to slide in.
-                if (window->role() == WindowRole::Panel
-                    && fullscreenOnDesk(m_controller->deskAt(desk), output))
+                // A fullscreen desk has no menu bar of its own to fake.
+                if (menuBar && fullscreenOnDesk(m_controller->deskAt(desk), output))
                     continue;
                 auto [it, inserted] = live.clones.try_emplace(desk, nullptr);
                 if (inserted) {
