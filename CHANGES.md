@@ -1,5 +1,10 @@
 # Changelog
 
+## fork-2026.12.22c — 2026-12-22
+
+- fix(dock): ignore hold gestures with no button down (5b8425d)
+
+
 ## fork-2026.12.22b — 2026-12-22
 
 - fix(dock): debounce magnification leave against hover churn (ba29f23)
