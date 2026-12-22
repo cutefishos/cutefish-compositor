@@ -13,6 +13,7 @@
 #include "base/geometry.h"
 #include "base/signal.h"
 #include "shell/common/running_applications.h"
+#include "shell/dock/dock_folders.h"
 #include "shell/dock/dock_model.h"
 #include "shell/dock/dock_settings.h"
 #include "shell/dock/minimized_windows.h"
@@ -39,6 +40,7 @@ public:
     RunningApplications &running() { return m_running; }
     DockSettings &settings() { return m_settings; }
     MinimizedWindows &minimizedWindows() { return m_minimizedWindows; }
+    DockFolders &folders() { return m_folders; }
     TrashMonitor &trash() { return *m_trash; }
 
     // Empty without a view.
@@ -52,6 +54,7 @@ private:
     RunningApplications m_running;
     DockModel m_applications;
     MinimizedWindows m_minimizedWindows;
+    DockFolders m_folders;
     std::unique_ptr<TrashMonitor> m_trash;
     std::unique_ptr<base::dbus::Object> m_object;
     std::vector<base::Subscription> m_subscriptions;

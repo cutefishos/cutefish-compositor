@@ -19,6 +19,7 @@
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
+#include "shell/dock/dock_stack.h"
 #include "shell/dock/dock_tooltip.h"
 #include "shell/shell_drag.h"
 #include "shell/shell_host.h"
@@ -57,7 +58,7 @@ void DockWindow::iconHovered(DockIcon *icon, bool hovered)
 
 void DockWindow::showTooltip(DockIcon *icon)
 {
-    if (m_menuOpen || icon->toolTipText().empty())
+    if (m_menuOpen || (m_stack && m_stack->isOpen()) || icon->toolTipText().empty())
         return;
     m_tooltipOwner = icon;
     const ui::RectF slot = icon->geometry();
@@ -112,6 +113,10 @@ void DockWindow::iconClicked(DockIcon *icon, int button)
     case DockIcon::Kind::Minimized:
         if (button == int(ui::MouseButton::Left))
             m_dock->minimizedWindows().restore(icon->windowId());
+        break;
+    case DockIcon::Kind::Folder:
+        if (button == int(ui::MouseButton::Left))
+            folderClicked(icon);
         break;
     case DockIcon::Kind::Trash:
         if (button == int(ui::MouseButton::Left)) {
@@ -171,6 +176,9 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
         menu->addItem(tr("Close"), [&minimized, window] { minimized.close(window); });
         break;
     }
+    case DockIcon::Kind::Folder:
+        addFolderMenu(*menu, icon->key());
+        break;
     case DockIcon::Kind::Trash: {
         menu->addItem(tr("Open"), [bus] {
             callLaunchpad(bus, "hide");
@@ -319,9 +327,10 @@ void DockWindow::iconDragRequested(DockIcon *icon)
     drag.kind = icon->kind();
     drag.key = icon->key();
     drag.window = icon->windowId();
-    const bool application = drag.kind == DockIcon::Kind::Application;
     ui::DragSource source;
-    source.mimeTypes = {application ? kApplicationMime : kWindowMime};
+    source.mimeTypes = {drag.kind == DockIcon::Kind::Application ? kApplicationMime
+                                : drag.kind == DockIcon::Kind::Folder ? kFolderMime
+                                                                      : kWindowMime};
     source.data = [key = drag.key](const std::string &) { return key; };
     source.actions = ui::MoveAction;
     source.icon = std::move(image);
@@ -383,13 +392,18 @@ void DockWindow::onDragStarted()
     if (!m_drag || m_drag->started || drag->origin() != m_window->surface())
         return;
     m_drag->started = true;
-    if (m_drag->kind != DockIcon::Kind::Application)
+    if (m_drag->kind == DockIcon::Kind::Minimized)
         return;
-    DockIcon *icon = applicationIcon(m_drag->key);
+    const bool folder = m_drag->kind == DockIcon::Kind::Folder;
+    DockIcon *icon = folder ? folderIcon(m_drag->key) : applicationIcon(m_drag->key);
     drag->setPlainIdleCursor(true);
     drag->setReturnsHome(true);
     if (icon)
         drag->setHome(iconCentre(icon));
+    if (folder) {
+        m_folders->beginDrag(m_dock->folders().indexOf(m_drag->key));
+        return;
+    }
     m_applications->beginDrag(m_dock->applications().indexOf(m_drag->key));
     if (!m_drop.anchored)
         anchorApplicationArea();
@@ -397,12 +411,14 @@ void DockWindow::onDragStarted()
 
 void DockWindow::onDragMoved(const base::PointF &location)
 {
-    if (!m_drag || !m_drag->started || m_drag->kind != DockIcon::Kind::Application)
+    if (!m_drag || !m_drag->started || m_drag->kind == DockIcon::Kind::Minimized)
         return;
-    const DockModel &model = m_dock->applications();
-    const int row = model.indexOf(m_drag->key);
-    if (row < 0 || !model.at(row).isPinned || model.at(row).fixed)
-        return;
+    if (m_drag->kind == DockIcon::Kind::Application) {
+        const DockModel &model = m_dock->applications();
+        const int row = model.indexOf(m_drag->key);
+        if (row < 0 || !model.at(row).isPinned || model.at(row).fixed)
+            return;
+    }
     const double distance = distanceOffDock(location);
     const double thickness = m_metrics.thickness();
     if (distance > thickness * 1.5)
@@ -430,14 +446,20 @@ void DockWindow::onDragEnded()
     if (own && drag->isReturning()) {
         m_drag->removes = false;
         m_drag->returning = true;
-        const DockModel &model = m_dock->applications();
-        const int row = model.indexOf(m_drag->key);
-        m_applications->setDropSlot(m_applications->draggedRow(), row >= 0 && model.at(row).isPinned);
+        if (m_drag->kind == DockIcon::Kind::Folder) {
+            m_folders->setDropSlot(m_folders->draggedRow(), true);
+        } else {
+            const DockModel &model = m_dock->applications();
+            const int row = model.indexOf(m_drag->key);
+            m_applications->setDropSlot(m_applications->draggedRow(), row >= 0 && model.at(row).isPinned);
+        }
     } else if (own) {
         finishIconDrag();
     } else if (!m_drag && m_applications->isDragging()) {
         m_applications->endDrag();
     }
+    if (!m_drag)
+        leaveFolderArea();
     updateDropGap();
     resetDropTarget();
     if (!m_drag) {
@@ -453,11 +475,18 @@ void DockWindow::finishIconDrag()
     const IconDrag drag = *m_drag;
     m_drag.reset();
     DockIcon *icon = drag.kind == DockIcon::Kind::Application ? applicationIcon(drag.key)
-                                                              : minimizedIcon(drag.window);
+            : drag.kind == DockIcon::Kind::Folder                ? folderIcon(drag.key)
+                                                                  : minimizedIcon(drag.window);
     if (icon)
         icon->setDragHidden(false);
     m_magnifier.setSuppressed(false);
     resumeMagnification(false);
+    if (drag.kind == DockIcon::Kind::Folder) {
+        m_folders->endDrag();
+        if (drag.removeOnDrop)
+            m_dock->folders().remove(drag.key);
+        return;
+    }
     if (drag.kind != DockIcon::Kind::Application)
         return;
     m_applications->endDrag();
@@ -485,6 +514,7 @@ void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
     m_drop.application = offer->hasMimeType(kApplicationMime);
     m_drop.desktop = offer->hasMimeType(kDesktopMime);
     m_drop.window = offer->hasMimeType(kWindowMime);
+    m_drop.folder = offer->hasMimeType(kFolderMime) && m_drag && m_drag->kind == DockIcon::Kind::Folder;
     m_drop.files = offer->hasMimeType("text/uri-list");
     const auto readId = [this, offer](const char *mime, bool desktop) {
         offer->read(mime, [this, alive = m_alive, generation = m_drop.generation, desktop](std::string data) {
@@ -528,6 +558,12 @@ void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
                     },
                     [this](std::vector<std::string> types) {
                         m_drop.fileTypes = std::move(types);
+                        // Anything the dock does not hold yet can be kept in it.
+                        m_drop.keepable = !m_drop.paths.empty();
+                        for (const std::string &path : m_drop.paths) {
+                            if (m_dock->folders().indexOf(path) >= 0)
+                                m_drop.keepable = false;
+                        }
                         if (m_drop.offer)
                             m_shell->host()->drag()->refresh(m_drop.offer);
                     });
@@ -554,11 +590,17 @@ uint32_t DockWindow::dropMove(const ui::PointF &position)
             updateDropSlot();
         updateDropGap();
     }
-    setDropHovered(iconAt(position));
+    updateFolderDrop(position);
+    setDropHovered(m_drop.inFolderArea ? nullptr : iconAt(position));
     DockIcon *opener = fileDropApplication();
     if (m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Application)
         m_drop.hovered->setDropHover(opener != nullptr);
 
+    if (m_drop.inFolderArea && m_drop.folderSlot >= 0)
+        return ui::MoveAction;
+    if (m_drop.files && m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder
+        && m_dock->folders().takesFiles(m_drop.hovered->key()))
+        return ui::MoveAction;
     if (m_drop.inArea && m_drop.slot >= 0)
         return ui::MoveAction;
     if (opener)
@@ -573,6 +615,7 @@ uint32_t DockWindow::dropMove(const ui::PointF &position)
 void DockWindow::dropLeave()
 {
     setDropHovered(nullptr);
+    leaveFolderArea();
     if (m_drop.inArea) {
         m_drop.inArea = false;
         m_applications->setDropSlot(-1, false);
@@ -587,7 +630,13 @@ uint32_t DockWindow::dropAt(const ui::PointF &position)
 {
     m_drop.position = position;
     uint32_t action = ui::NoAction;
-    if (m_drop.inArea && m_drop.entered) {
+    if (m_drop.inFolderArea && m_drop.folderSlot >= 0) {
+        action = dropFolders();
+    } else if (m_drop.files && m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder
+               && m_dock->folders().takesFiles(m_drop.hovered->key())) {
+        DockFolders::moveInto(m_drop.hovered->key(), m_drop.paths, m_shell->bus());
+        action = ui::MoveAction;
+    } else if (m_drop.inArea && m_drop.entered) {
         m_drop.hasLastAlong = false;
         updateDropSlot();
         // The dropped icon takes the gap's place in the count.
@@ -664,6 +713,9 @@ void DockWindow::setDropHovered(DockIcon *icon)
     switch (icon->kind()) {
     case DockIcon::Kind::Trash:
         icon->setDropHover(true);
+        break;
+    case DockIcon::Kind::Folder:
+        icon->setDropHover(m_drop.files && m_dock->folders().takesFiles(icon->key()));
         break;
     case DockIcon::Kind::Application: {
         const DockModel &model = m_dock->applications();

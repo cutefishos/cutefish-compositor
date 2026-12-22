@@ -105,6 +105,7 @@ void DockWindow::rebuild()
     }
     m_minimizedIcons = std::move(windowIcons);
     m_minimized->setKeys(windowKeys);
+    rebuildFolders();
 
     m_trash->setIcon(m_dock->trash().isEmpty() ? "user-trash-empty" : "user-trash-full");
     prepareMagnification();
@@ -117,7 +118,8 @@ void DockWindow::updateMetrics(bool animate)
     const DockModel &applications = m_dock->applications();
     const Shell::Output *output = m_shell->output({});
     const bool bottom = settings.direction() == DockSettings::Bottom;
-    const int itemCount = applications.count() + (m_drop.gap ? 1 : 0) + 1 + m_dock->minimizedWindows().count();
+    const int itemCount = applications.count() + (m_drop.gap ? 1 : 0) + 1 + m_dock->minimizedWindows().count()
+            + m_dock->folders().count() + (m_drop.folderGap ? 1 : 0);
     const int bound = output ? (bottom ? output->bounds.width() : m_shell->workArea(*output).height()) : 0;
     const int separatorCount = applications.count() > applications.pinnedCount() ? 2 : 1;
     const auto fits = [&](const DockMetrics &metrics) {
@@ -138,6 +140,8 @@ void DockWindow::updateMetrics(bool animate)
         m_metrics = metrics;
         m_applications->setPitch(metrics.pitch(), animate);
         m_minimized->setPitch(metrics.pitch(), animate);
+        m_folders->setPitch(metrics.pitch(), animate);
+        m_folders->setItemSize(metrics.iconSize);
         m_applications->setItemSize(metrics.iconSize);
         m_minimized->setItemSize(metrics.iconSize);
         if (!animate)
@@ -175,7 +179,7 @@ void DockWindow::resize(bool animate)
     prepareMagnification();
     layoutItems();
     updateInputRegion();
-    if (!m_drop.gap)
+    if (!m_drop.gap && !m_drop.folderGap)
         updateStrut();
     if (m_windowRect.isEmpty() || !m_initialItemsReady)
         return;
@@ -187,6 +191,7 @@ void DockWindow::resize(bool animate)
     updateMinimizeTargets();
     m_applications->setAnimationsEnabled(true);
     m_minimized->setAnimationsEnabled(true);
+    m_folders->setAnimationsEnabled(m_dock->folders().isLoaded());
 }
 
 // Icons named by a path are read on the pool; the rest load as they are painted.
@@ -230,10 +235,12 @@ void DockWindow::updateLayoutStart()
             return target;
         return m_fromEnds + (target - m_fromEnds) * m_applications->resizeProgress();
     }();
-    m_minimizedStart = m_applications->length() + m_applications->trailingExtent();
+    m_foldersStart = m_applications->length() + m_applications->trailingExtent();
+    m_minimizedStart = m_foldersStart + m_folders->length();
     m_length = m_minimizedStart + m_minimized->length() + ends;
     const double resting = m_applications->targetLength() + m_applications->targetTrailingExtent()
-            + m_minimized->targetLength() + m_metrics.iconSize + 2 * m_metrics.lengthPadding;
+            + m_folders->targetLength() + m_minimized->targetLength() + m_metrics.iconSize
+            + 2 * m_metrics.lengthPadding;
     const auto restingStart = [this](double length) {
         return std::floor((m_surfaceLength - length) / 2);
     };
@@ -416,9 +423,43 @@ void DockWindow::layoutItems()
         it = m_applicationIcons.erase(it);
     }
 
+    const double settledFoldersStart = m_applications->targetLength() + m_applications->targetTrailingExtent();
+    std::set<std::string> shownFolders;
+    const std::set<std::string> stayingFolders = staying(*m_folders);
+    for (const DockPresentation::Entry &entry : m_folders->entries()) {
+        DockIcon *icon = folderIcon(entry.key);
+        if (!icon)
+            continue;
+        shownFolders.insert(entry.key);
+        if (entry.leaving) {
+            if (!stayingFolders.contains(entry.key))
+                leave(icon, m_folders->appearance(entry));
+            continue;
+        }
+        const double position = along(m_foldersStart + m_folders->position(entry),
+                                      settledFoldersStart + m_folders->targetPosition(entry))
+                + itemGrowth;
+        placeIcon(icon, position, m_folders->iconScale(entry), m_folders->appearance(entry));
+        icon->setEnabled(true);
+    }
+    for (auto it = m_folderIcons.begin(); it != m_folderIcons.end();) {
+        if (shownFolders.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        if (m_tooltipOwner == it->second)
+            hideTooltip();
+        if (m_menuIcon == it->second)
+            m_menuIcon = nullptr;
+        if (m_drop.hovered == it->second)
+            setDropHovered(nullptr);
+        retire(it->second);
+        it = m_folderIcons.erase(it);
+    }
+
     std::set<uint64_t> windows;
     const double minimizedStart = m_minimizedStart;
-    const double settledMinimizedStart = m_applications->targetLength() + m_applications->targetTrailingExtent();
+    const double settledMinimizedStart = settledFoldersStart + m_folders->targetLength();
     const std::set<std::string> stayingWindows = staying(*m_minimized);
     for (const DockPresentation::Entry &entry : m_minimized->entries()) {
         const uint64_t id = std::stoull(entry.key);
@@ -513,7 +554,7 @@ void DockWindow::announceGeometry()
 {
     // The size taken for a drop gap lasts only as long as the drag, and what
     // lays itself out around the dock may be the drag's source.
-    if (m_drop.gap || m_announcedGeometry == primaryGeometry())
+    if (m_drop.gap || m_drop.folderGap || m_announcedGeometry == primaryGeometry())
         return;
     m_announcedGeometry = primaryGeometry();
     m_dock->notifyPrimaryGeometryChanged();
@@ -536,7 +577,8 @@ void DockWindow::updatePanelRects(const base::Rect &rest, const base::Rect &draw
 base::Rect DockWindow::minimizedSlot(int index, int count) const
 {
     const double pitch = m_metrics.pitch();
-    const double settled = m_applications->targetLength() + m_applications->targetTrailingExtent();
+    const double settled = m_applications->targetLength() + m_applications->targetTrailingExtent()
+            + m_folders->targetLength();
     const double before = settled + index * pitch;
     const double start = std::floor((m_surfaceLength - (settled + count * pitch + m_metrics.iconSize
                                                         + 2 * m_metrics.lengthPadding))

@@ -21,6 +21,8 @@
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
+#include "shell/dock/dock_stack.h"
+#include "shell/dock/folder_thumbnails.h"
 #include "shell/dock/dock_tooltip.h"
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
@@ -230,6 +232,9 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     ui::Window *window = m_window->window();
     m_applications = std::make_unique<DockPresentation>(window);
     m_minimized = std::make_unique<DockPresentation>(window);
+    m_folders = std::make_unique<DockPresentation>(window);
+    m_folders->setOpensForNewIcons(true);
+    m_folders->onChanged = [this] { layoutItems(); };
     m_applications->setOpensForNewIcons(true);
     m_applications->onChanged = [this] { layoutItems(); };
     m_minimized->onChanged = [this] { layoutItems(); };
@@ -311,7 +316,7 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         resize(true);
     };
     for (ListModelSignals *model : std::initializer_list<ListModelSignals *> {
-                 &applications, &m_dock->minimizedWindows()}) {
+                 &applications, &m_dock->minimizedWindows(), &m_dock->folders()}) {
         m_subscriptions.push_back(model->rowsInserted.connect([changed](int, int) { changed(); }));
         m_subscriptions.push_back(model->rowsRemoved.connect([changed](int, int) { changed(); }));
         m_subscriptions.push_back(model->rowMoved.connect([changed](int, int) { changed(); }));
@@ -331,6 +336,14 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         m_initialItemsReady = true;
         rebuild();
         resize(false);
+    }));
+    m_subscriptions.push_back(m_dock->folders().loaded.connect([this] {
+        rebuild();
+        resize(false);
+    }));
+    m_subscriptions.push_back(m_dock->folders().entryAdded.connect([this](const std::string &path) {
+        if (DockIcon *icon = folderIcon(path))
+            icon->bounce();
     }));
     DockSettings &settings = m_dock->settings();
     m_subscriptions.push_back(settings.ready.connect([this] { resize(false); }));
@@ -411,10 +424,12 @@ DockWindow::~DockWindow()
     m_retired.clear();
     m_dock->primaryGeometry = nullptr;
     m_menu.reset();
+    m_stack.reset();
     m_tooltip.reset();
     m_magnificationFrames.reset();
     m_applications.reset();
     m_minimized.reset();
+    m_folders.reset();
     m_window.reset();
     m_dock.reset();
 }
@@ -599,6 +614,12 @@ std::vector<DockIcon *> DockWindow::icons() const
     std::vector<DockIcon *> result;
     for (const auto &[position, icon] : ordered)
         result.push_back(icon);
+    std::vector<std::pair<double, DockIcon *>> folders;
+    for (const auto &[path, icon] : m_folderIcons)
+        folders.push_back({icon->geometry().x + icon->geometry().y, icon});
+    std::sort(folders.begin(), folders.end());
+    for (const auto &[position, icon] : folders)
+        result.push_back(icon);
     std::vector<std::pair<double, DockIcon *>> minimized;
     for (const auto &[id, icon] : m_minimizedIcons)
         minimized.push_back({icon->geometry().x + icon->geometry().y, icon});
@@ -613,6 +634,12 @@ DockIcon *DockWindow::applicationIcon(const std::string &id) const
 {
     const auto it = m_applicationIcons.find(id);
     return it != m_applicationIcons.end() ? it->second : nullptr;
+}
+
+DockIcon *DockWindow::folderIcon(const std::string &path) const
+{
+    const auto it = m_folderIcons.find(path);
+    return it != m_folderIcons.end() ? it->second : nullptr;
 }
 
 DockIcon *DockWindow::minimizedIcon(uint64_t window) const
@@ -722,6 +749,8 @@ void DockWindow::prepareMagnification()
     for (const auto &[key, icon] : m_applicationIcons)
         icon->prepareMagnifiedSize(size);
     for (const auto &[id, icon] : m_minimizedIcons)
+        icon->prepareMagnifiedSize(size);
+    for (const auto &[path, icon] : m_folderIcons)
         icon->prepareMagnifiedSize(size);
     m_trash->prepareMagnifiedSize(size);
 }

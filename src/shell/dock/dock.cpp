@@ -21,6 +21,7 @@ Dock::Dock(dbus::Connection *bus, TaskManager &tasks, ApplicationLauncher &launc
     , m_running(bus, tasks)
     , m_applications(tasks, launcher, settingsPath, &m_running)
     , m_minimizedWindows(tasks.taskWindows(), m_applications, m_settings)
+    , m_folders(settingsPath)
     , m_trash(trash ? std::move(trash) : std::make_unique<TrashMonitor>())
 {
 }
