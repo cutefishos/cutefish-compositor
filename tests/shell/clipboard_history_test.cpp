@@ -154,6 +154,54 @@ TEST(ClipboardStoreTest, ReadsAndWritesItsHistory)
     EXPECT_FALSE(std::filesystem::exists(store.bodyPath(key)));
 }
 
+TEST(ClipboardStoreTest, ClearDiscardsPendingCopiesAndPreservesLaterCopies)
+{
+    test::TemporaryDirectory directory;
+    const ClipboardPayload old {{"text/plain", "old copy"}};
+    const ClipboardPayload repeated {{"text/plain", "copied twice"}};
+    const std::string path = directory.filePath("history");
+    {
+        ClipboardStore store(path);
+        ASSERT_TRUE(test::runUntil([&] { return store.isLoaded(); }));
+        ASSERT_TRUE(store.add(old));
+        ASSERT_TRUE(store.add(repeated));
+        store.clear();
+        EXPECT_TRUE(store.entries().empty());
+        ASSERT_TRUE(store.add(repeated));
+
+        shell::waitForFileThread();
+        ASSERT_TRUE(test::runUntil([&] { return !store.entries().empty(); }));
+        ASSERT_EQ(1u, store.entries().size());
+        EXPECT_EQ("copied twice", store.entries().front().text);
+        EXPECT_FALSE(std::filesystem::exists(store.bodyPath(ClipboardStore::keyFor(old))));
+        shell::waitForFileThread();
+    }
+    ClipboardStore reopened(path);
+    ASSERT_TRUE(test::runUntil([&] { return reopened.isLoaded(); }));
+    ASSERT_EQ(1u, reopened.entries().size());
+    EXPECT_EQ("copied twice", reopened.entries().front().text);
+}
+
+TEST(ClipboardStoreTest, ClearWhileLoadingDoesNotRestoreTheOldIndex)
+{
+    test::TemporaryDirectory directory;
+    const ClipboardPayload old {{"text/plain", "old copy"}};
+    const std::string path = directory.filePath("history");
+    {
+        ClipboardStore store(path);
+        ASSERT_TRUE(test::runUntil([&] { return store.isLoaded(); }));
+        ASSERT_TRUE(store.add(old));
+        ASSERT_TRUE(test::runUntil([&] { return !store.entries().empty(); }));
+        shell::waitForFileThread();
+    }
+    ClipboardStore reopened(path);
+    reopened.clear();
+    ASSERT_TRUE(test::runUntil([&] { return reopened.isLoaded(); }));
+    EXPECT_TRUE(reopened.entries().empty());
+    shell::waitForFileThread();
+    EXPECT_FALSE(std::filesystem::exists(reopened.bodyPath(ClipboardStore::keyFor(old))));
+}
+
 TEST(ClipboardMonitorTest, SourceCanWriteInStagesWithoutMakingTheReaderWait)
 {
     struct Source : clipboard::DataSource {

@@ -84,6 +84,7 @@ private:
     std::string m_directory;
     size_t m_limit;
     bool m_loaded = false;
+    uint64_t m_generation = 0;
     std::vector<ClipboardEntry> m_entries;
     std::set<std::string> m_writing;
     base::Job m_load;
