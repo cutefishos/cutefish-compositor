@@ -43,10 +43,13 @@ constexpr double kMenuArrowLength = 8;
 void DockWindow::iconHovered(DockIcon *icon, bool hovered)
 {
     if (hovered) {
+        m_hoveredIcon = icon;
         m_tooltipHide.stop();
         showTooltip(icon);
         return;
     }
+    if (m_hoveredIcon == icon)
+        m_hoveredIcon = nullptr;
     // The next item's enter arrives before this leave now that the slots
     // touch, and it already owns the tooltip.
     if (m_tooltipOwner == icon)

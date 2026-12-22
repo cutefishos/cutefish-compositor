@@ -672,6 +672,12 @@ void DockWindow::pointerMoved(const ui::PointerEvent &event)
         return;
     }
     m_magnifierLeave.stop();
+    // While the pointer stays over the same icon, keep the magnification
+    // focus where it landed: following every micro-move sweeps slot
+    // boundaries across the pointer and churns hover (the icon and its
+    // tooltip flicker). Crossing into another icon resumes tracking.
+    if (m_magnifier.isTracking() && m_hoveredIcon && iconAt(event.position) == m_hoveredIcon)
+        return;
     const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
     if (m_magnifier.track(bottom ? event.position.x : event.position.y))
         magnificationMoved();
