@@ -1247,6 +1247,52 @@ TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDesktopIconsWithTheirDesks)
     EXPECT_TRUE(clones().empty());
 }
 
+TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
+{
+    addDesks(1);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_TRUE(panel->isPresentationHidden());
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch desktop clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    // The real bar sits with the starting desk (hidden under its
+    // fullscreen window); its copy slides in with the ending desk.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    ASSERT_EQ(1u, clones().size());
+    EXPECT_EQ(base::Rect(1050, 0, 1000, 32), clones()[0]->geometry());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_TRUE(clones().empty());
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
 {
     addDesks(1);
@@ -1279,7 +1325,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     const int dockFirstY = dock->presentationOffset().y();
 
     // On the way over they rise the rest of the way home.
@@ -1390,7 +1436,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindow
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     const int dockFirstY = dock->presentationOffset().y();
 
     now += 150;
@@ -1452,15 +1498,15 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     flush();
     EXPECT_LT(dock->presentationOffset().y(), 40);
     EXPECT_GT(dock->presentationOffset().y(), 0);
-    EXPECT_GT(panel->presentationOffset().y(), -32);
-    EXPECT_LT(panel->presentationOffset().y(), 0);
+    EXPECT_GT(panel->presentationOffset().x(), -1050);
+    EXPECT_LT(panel->presentationOffset().x(), 0);
 
     now += 1000;
     compositor.frameStarted(double(now));
     paint();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_TRUE(dock->isPresentationHidden());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
@@ -1635,7 +1681,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheDockAloneWhileThePointerRestsAtThe
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
-    EXPECT_EQ(base::Point(0, -32), panel->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
 
     now += 1000;
     compositor.frameStarted(double(now));

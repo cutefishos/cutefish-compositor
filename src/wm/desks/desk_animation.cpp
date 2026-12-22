@@ -76,8 +76,10 @@ void DeskAnimationBase::captureLiveDesktopWindows()
         return;
     WindowManager *manager = m_controller->windowManager();
     for (Window *window : manager->windows()) {
-        if (window->role() != WindowRole::Desktop || !window->node() || window->bounds().isEmpty()
-            || !window->isVisible())
+        // The menu bar is captured too, even while fullscreen hides it:
+        // every desk gets its own bar sliding in, mac-style.
+        if ((window->role() != WindowRole::Desktop && window->role() != WindowRole::Panel)
+            || !window->node() || window->bounds().isEmpty())
             continue;
         LiveDesktopWindow live;
         live.bounds = window->bounds();
@@ -127,14 +129,56 @@ void DeskAnimationBase::applyLiveStrip(double position)
         const double distance = m_node->slotDistance(width > 0 ? width : 1);
         return int(std::lround((slot - position) * distance));
     };
+    const auto coversDesk = [&](int deskIndex, WindowStateType type, const base::Rect &output) {
+        const Desk *desk = m_controller->deskAt(deskIndex);
+        return desk && std::any_of(manager->windows().begin(), manager->windows().end(),
+                                   [&](Window *candidate) {
+                                       return candidate->stateType() == type
+                                               && m_controller->deskOf(candidate) == desk
+                                               && manager->outputBoundsFor(candidate) == output;
+                                   });
+    };
+    // What hides the bars on a desk is its would-be active window being
+    // fullscreen, not any fullscreen window merely existing there behind
+    // a normal one: the layout reads the workspace the same way.
+    const auto fullscreenOnDesk = [&](const Desk *desk, const base::Rect &output) {
+        if (!desk)
+            return false;
+        const auto onDesk = [&](const Window *candidate) {
+            return candidate && candidate->role() == WindowRole::Normal
+                    && !candidate->isPopup() && m_controller->deskOf(candidate) == desk
+                    && manager->outputBoundsFor(candidate) == output;
+        };
+        const Window *topmost = nullptr;
+        if (manager->mruWindowTracker()) {
+            for (Window *candidate : manager->mruWindowTracker()->buildMruWindowList()) {
+                if (onDesk(candidate)) {
+                    topmost = candidate;
+                    break;
+                }
+            }
+        }
+        if (!topmost) {
+            const auto &windows = manager->windows();
+            for (auto it = windows.rbegin(); it != windows.rend() && !topmost; ++it)
+                if (onDesk(*it))
+                    topmost = *it;
+        }
+        for (const Window *candidate = topmost; candidate;
+             candidate = candidate->transientParent())
+            if (candidate->stateType() == WindowStateType::Fullscreen)
+                return true;
+        return false;
+    };
     for (Window *window : std::vector<Window *>(manager->windows())) {
         if (!manager->hasWindow(window))
             continue;
-        if (window->role() == WindowRole::Desktop) {
-            // The desktop icons slide out with the desk the strip started
-            // on, and a captured copy slides in for every other desk on
-            // the strip, so they are present throughout the switch
-            // instead of popping in when it lands.
+        if (window->role() == WindowRole::Desktop || window->role() == WindowRole::Panel) {
+            // The desktop icons and the menu bar slide out with the desk
+            // the strip started on, and a captured copy slides in for
+            // every other desk on the strip: each desk has its own bar
+            // and icons throughout the switch instead of them popping
+            // in when it lands.
             if (m_liveOriginDesk < 0)
                 continue;
             const int offset = offsetFor(window, m_node->slotOfDesk(m_liveOriginDesk));
@@ -146,8 +190,13 @@ void DeskAnimationBase::applyLiveStrip(double position)
                 continue;
             LiveDesktopWindow &live = found->second;
             scene::Node *container = window->node()->parent();
+            const base::Rect output = manager->outputBoundsFor(window);
             for (int desk : m_liveDesks) {
                 if (desk == m_liveOriginDesk)
+                    continue;
+                // A fullscreen desk has no menu bar of its own to slide in.
+                if (window->role() == WindowRole::Panel
+                    && fullscreenOnDesk(m_controller->deskAt(desk), output))
                     continue;
                 auto [it, inserted] = live.clones.try_emplace(desk, nullptr);
                 if (inserted) {
@@ -169,7 +218,7 @@ void DeskAnimationBase::applyLiveStrip(double position)
             }
             continue;
         }
-        if (window->role() == WindowRole::Dock || window->role() == WindowRole::Panel) {
+        if (window->role() == WindowRole::Dock) {
             DockLayoutManager *layout = manager->dockLayoutManager();
             if (!layout || m_liveOriginDesk < 0 || !m_controller->deskAt(m_endingDesk))
                 continue;
@@ -195,55 +244,11 @@ void DeskAnimationBase::applyLiveStrip(double position)
                     continue;
                 }
             }
-            const auto coversDesk = [&](int deskIndex, WindowStateType type) {
-                const Desk *desk = m_controller->deskAt(deskIndex);
-                return desk && std::any_of(manager->windows().begin(), manager->windows().end(),
-                                           [&](Window *candidate) {
-                                               return candidate->stateType() == type
-                                                       && m_controller->deskOf(candidate) == desk
-                                                       && manager->outputBoundsFor(candidate) == output;
-                                           });
-            };
-            // What hides the bars on a desk is its would-be active
-            // window being fullscreen, not any fullscreen window merely
-            // existing there behind a normal one: the layout reads the
-            // workspace the same way.
-            const auto fullscreenOnDesk = [&](const Desk *desk) {
-                if (!desk)
-                    return false;
-                const auto onDesk = [&](const Window *candidate) {
-                    return candidate && candidate->role() == WindowRole::Normal
-                            && !candidate->isPopup() && m_controller->deskOf(candidate) == desk
-                            && manager->outputBoundsFor(candidate) == output;
-                };
-                const Window *topmost = nullptr;
-                if (manager->mruWindowTracker()) {
-                    for (Window *candidate : manager->mruWindowTracker()->buildMruWindowList()) {
-                        if (onDesk(candidate)) {
-                            topmost = candidate;
-                            break;
-                        }
-                    }
-                }
-                if (!topmost) {
-                    const auto &windows = manager->windows();
-                    for (auto it = windows.rbegin(); it != windows.rend() && !topmost; ++it)
-                        if (onDesk(*it))
-                            topmost = *it;
-                }
-                for (const Window *candidate = topmost; candidate;
-                     candidate = candidate->transientParent())
-                    if (candidate->stateType() == WindowStateType::Fullscreen)
-                        return true;
-                return false;
-            };
             const auto hidesAt = [&](int deskIndex) {
-                const bool fullscreen = fullscreenOnDesk(m_controller->deskAt(deskIndex));
-                if (window->role() == WindowRole::Panel)
-                    return fullscreen;
+                const bool fullscreen = fullscreenOnDesk(m_controller->deskAt(deskIndex), output);
                 return fullscreen
                         || layout->behavior() == DockAutoHideBehavior::Always
-                        || (coversDesk(deskIndex, WindowStateType::Maximized)
+                        || (coversDesk(deskIndex, WindowStateType::Maximized, output)
                             && layout->behavior() != DockAutoHideBehavior::Never);
             };
             // The rise is a function of the strip position alone: fully
@@ -361,7 +366,7 @@ void DeskAnimationBase::clearLiveStrip()
     for (Window *window : std::vector<Window *>(manager->windows())) {
         if (!manager->hasWindow(window))
             continue;
-        if (window->role() == WindowRole::Desktop) {
+        if (window->role() == WindowRole::Desktop || window->role() == WindowRole::Panel) {
             if (window->presentationOffset() != base::Point())
                 window->setPresentationOffset(base::Point());
             continue;

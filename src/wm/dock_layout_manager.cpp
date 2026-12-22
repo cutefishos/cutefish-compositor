@@ -283,7 +283,14 @@ bool DockLayoutManager::isLaunchpadShowing(const base::Rect &output) const
 DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
                                                          const base::Rect &output) const
 {
-    const WorkspaceState workspace = workspaceStateFor(output);
+    WorkspaceState workspace = workspaceStateFor(output);
+    // In overview the fullscreen window is no longer what covers the
+    // workspace: the desk overview does. Let the dock's own visibility
+    // preference decide instead (Never shown, Always hidden, and
+    // WhenObstructed shown unless maximized).
+    if (dock->role() == WindowRole::Dock && m_overviewProgress > 0
+        && workspace == WorkspaceState::Fullscreen)
+        workspace = WorkspaceState::Default;
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
     if (dock->role() == WindowRole::Panel)

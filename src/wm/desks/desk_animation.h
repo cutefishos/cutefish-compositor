@@ -66,9 +66,9 @@ protected:
     // in, so its first visible frames blit ready textures instead of
     // waking, uploading and blurring all at once.
     void warmDesk(int deskIndex);
-    // Captures the desktop icons window once per live strip, so a copy
-    // of it can slide in with every desk but the starting one instead
-    // of the icons popping in only when the strip lands.
+    // Captures the desktop icons and menu bar windows once per live
+    // strip, so a copy of each can slide in with every desk but the
+    // starting one instead of popping in only when the strip lands.
     void captureLiveDesktopWindows();
     void applyLiveStrip(double position);
     void clearLiveStrip();
