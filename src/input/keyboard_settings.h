@@ -60,6 +60,8 @@ public:
     // "pc" or "command".
     std::string shortcutConventionName() const;
 
+    bool numLock() const { return m_numLock; }
+
     void setRepeatEnabled(bool enabled);
     void setRepeatDelay(int milliseconds);
     void setRepeatInterval(int milliseconds);
@@ -67,6 +69,7 @@ public:
     bool setLayout(const std::string &name);
     // False for a name that is not a convention.
     bool setShortcutConvention(const std::string &name);
+    void setNumLock(bool enabled);
 
     base::Signal<> repeatEnabledChanged;
     base::Signal<> repeatDelayChanged;
@@ -88,6 +91,7 @@ private:
     std::string m_layout;
     std::string m_systemLayout;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
+    bool m_numLock = false;
     std::unique_ptr<DBusExport> m_object;
 };
 

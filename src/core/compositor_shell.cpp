@@ -380,6 +380,7 @@ void CompositorShell::initKeyboard()
             return m_seat.setKeyboardLayout(name);
         });
     } else if (!m_options.noDrm) {
+        m_seat.setNumLock(m_keyboardSettings.numLock());
         m_keyboardSettings.registerService();
         m_inputSubscriptions.push_back(
                 m_keyboardSettings.layoutChanged.connect([this] { shareKeyboardLayout(); }));
@@ -1505,6 +1506,12 @@ void CompositorShell::onCursorChanged()
 void CompositorShell::onCursorPositionChanged()
 {
     onCursorChanged();
+}
+
+void CompositorShell::onKeyboardModifierUpdated()
+{
+    if (!m_options.login && !m_options.noDrm)
+        m_keyboardSettings.setNumLock(m_seat.clientXkbTracker()->numLock());
 }
 
 void CompositorShell::onKeyboardLayoutUpdated()

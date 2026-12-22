@@ -82,6 +82,8 @@ public:
     // Keys held across the change stay held in the new state.
     bool setKeyboardLayout(const std::string &name);
 
+    void setNumLock(bool enabled);
+
     const KeyRepeatSettings &keyRepeatSettings() const { return m_keyRepeatSettings; }
 
     void setKeyRepeatSettings(const KeyRepeatSettings &settings);

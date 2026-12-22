@@ -96,6 +96,13 @@ bool Seat::setKeyboardLayout(const std::string &name)
     return true;
 }
 
+void Seat::setNumLock(bool enabled)
+{
+    const bool changed = m_xkbTracker->setNumLock(enabled);
+    if (m_clientXkbTracker->setNumLock(enabled) || changed)
+        notifyKeyboardModifiers();
+}
+
 void Seat::setKeyRepeatSettings(const KeyRepeatSettings &settings)
 {
     if (m_keyRepeatSettings == settings)

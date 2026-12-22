@@ -23,12 +23,7 @@ XkbTracker::XkbTracker()
     // environment; the layout comes from the keyboard settings alone.
     : m_context(xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES))
 {
-    if (!updateKeyboardLayoutInternal(nullptr))
-        return;
-
-    const xkb_mod_index_t num = xkb_keymap_mod_get_index(m_keymap.get(), XKB_MOD_NAME_NUM);
-    if (num != XKB_MOD_INVALID)
-        xkb_state_update_mask(m_state.get(), 0, 0, 1u << num, 0, 0, 0);
+    updateKeyboardLayoutInternal(nullptr);
 }
 
 XkbTracker::~XkbTracker() = default;
@@ -281,6 +276,34 @@ uint32_t XkbTracker::leds() const
             leds |= led;
     }
     return leds;
+}
+
+bool XkbTracker::numLock() const
+{
+    return m_state
+            && xkb_state_mod_name_is_active(m_state.get(), XKB_MOD_NAME_NUM, XKB_STATE_MODS_LOCKED)
+                    > 0;
+}
+
+bool XkbTracker::setNumLock(bool enabled)
+{
+    if (!m_keymap || !m_state)
+        return false;
+    const xkb_mod_index_t num = xkb_keymap_mod_get_index(m_keymap.get(), XKB_MOD_NAME_NUM);
+    if (num == XKB_MOD_INVALID)
+        return false;
+    xkb_state *state = m_state.get();
+    const xkb_mod_mask_t mask = 1u << num;
+    const xkb_mod_mask_t current = xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED);
+    const xkb_mod_mask_t updated = enabled ? (current | mask) : (current & ~mask);
+    if (updated == current)
+        return false;
+    xkb_state_update_mask(state, xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED),
+                          xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED), updated,
+                          xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_DEPRESSED),
+                          xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_LATCHED),
+                          xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_LOCKED));
+    return true;
 }
 
 bool XkbTracker::copyLocks(const XkbTracker &source)
