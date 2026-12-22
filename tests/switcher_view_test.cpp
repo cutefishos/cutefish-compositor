@@ -12,6 +12,7 @@
 #include "core/main_loop.h"
 #include "fake_renderer.h"
 #include "input/seat.h"
+#include "loop_test_util.h"
 #include "scene/node.h"
 #include "scene/scene.h"
 #include "shm_test_util.h"
@@ -154,6 +155,23 @@ TEST(SwitcherViewTest, DrawsARowCentredOnTheOutputAndFindsItsEntries)
     view.hideWindowCycle();
     EXPECT_TRUE(!view.windowCycleViewContains(base::PointF(bounds.center())));
     EXPECT_TRUE(view.renderImage().isNull());
+}
+
+TEST(SwitcherViewTest, StartupPreloadPreservesTheLiveSwitcher)
+{
+    Desktop desktop;
+    wm::Window *first = desktop.open("one", "");
+    wm::Window *second = desktop.open("two", "");
+    switcher::SwitcherView view(desktop.switcher, &desktop.manager, nullptr);
+    view.showWindowCycle({first, second}, 1, std::string());
+    const base::Rect selection = view.selectionBounds();
+    ASSERT_FALSE(selection.isEmpty());
+
+    view.preloadAfter(std::chrono::milliseconds(1));
+    test::runFor(std::chrono::milliseconds(25));
+
+    EXPECT_EQ(selection, view.selectionBounds());
+    EXPECT_EQ(1, view.windowCycleEntryAt(base::PointF(selection.center())));
 }
 
 TEST(SwitcherViewTest, AListOfAnotherLengthGetsATextureOfItsSize)
