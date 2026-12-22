@@ -1,5 +1,19 @@
 # Changelog
 
+## fork-2026.12.22 — 2026-12-22
+
+- fix(dock): keep magnification stable across the expanded input band (d4447d3)
+- fix(overview): keep the dock shown for the whole overview (2e09012)
+- fix(overview): ignore fullscreen obstruction for the dock, keep autohide preference (706a641)
+- fix(desks): keep the menu bar with the desktop strip (37e0f15)
+- fix(desks): keep the menu bar visible and reset it after live switches (97faa2b)
+- revert: roll back to fork-2026.12.21e state (ad1e8ca)
+- fix(build): adapt shell touch calls to the installed Cutefish toolkit API (29558f5)
+- revert(overview): render every desk thumbnail again, no offscreen culling (d45c25f)
+- fix(desks): give every desk its own sliding menu bar, mac-style (ac4bd0c)
+- fix(desks): slide the real menu bar in, its copy out (a6dbcfb)
+
+
 ## fork-2026.12.21e — 2026-12-21
 
 - fix(desks): leave the dock alone while the pointer rests at the bottom (d637c27)
