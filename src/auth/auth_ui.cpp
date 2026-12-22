@@ -10,6 +10,7 @@
 #include "auth/greetd_backend.h"
 #include "auth/login_sessions.h"
 #include "auth/pam_backend.h"
+#include "base/locale.h"
 #include "core/logging.h"
 #include "input/xkb_tracker.h"
 #include "scene/node.h"
@@ -167,6 +168,11 @@ AuthUi::AuthUi(session::SessionController *session, const input::XkbTracker *xkb
     if (base::dbus::Connection *bus = base::dbus::Connection::system(core::mainLoop())) {
         const base::dbus::Proxy manager(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
                                         "org.freedesktop.login1.Manager");
+        m_prepareForSleep = manager.onSignal("PrepareForSleep", [this](const base::dbus::Message &message) {
+            bool sleeping = false;
+            if (message.read(sleeping) && !sleeping && m_screen && m_session->isBlocked())
+                m_screen->tick();
+        });
         const std::optional<base::dbus::ObjectPath> path =
                 manager.call("GetSessionByPID", uint32_t(getpid())).value<base::dbus::ObjectPath>();
         if (path) {
@@ -216,6 +222,12 @@ void AuthUi::onSessionStateChanged(session::SessionState state)
 void AuthUi::onSessionOutputsChanged()
 {
     scheduleRefresh();
+}
+
+void AuthUi::onSessionSleepingChanged(bool sleeping)
+{
+    if (m_controller)
+        m_controller->setSleeping(sleeping);
 }
 
 void AuthUi::scheduleRefresh()
@@ -282,6 +294,7 @@ void AuthUi::refresh()
                 login ? AuthController::Login : AuthController::Lock,
                 m_injectedBackend ? m_injectedBackend : m_backend.get());
         m_controller->setPasswordRequired(m_passwordRequired);
+        m_controller->setSleeping(m_session->isSleeping());
         m_controller->prepare();
         m_controllerSubscriptions.push_back(
                 m_controller->stateChanged.connect([this] { m_repeatTimer.stop(); }));
@@ -289,6 +302,8 @@ void AuthUi::refresh()
         if (login) {
             if (!m_greeterLanguage)
                 m_greeterLanguage = currentLanguageEnvironment();
+            if (!m_greeterKeyboardLayout)
+                m_greeterKeyboardLayout = m_xkb ? m_xkb->layoutName() : std::string();
             const auto applyUser = [this, secure](bool crossfade) {
                 if (m_controller->typesUserName() || m_controller->userName().empty())
                     return;
@@ -296,6 +311,15 @@ void AuthUi::refresh()
                 secure->setSettingsFile(loginBackgroundFile(user), crossfade);
                 const auto language = loginLanguageEnvironment(user);
                 toolkit::application().setLanguageEnvironment(language ? *language : *m_greeterLanguage);
+                if (m_keyboardLayoutApplier) {
+                    const auto layout = loginKeyboardLayout(user);
+                    const std::string target = layout ? *layout : *m_greeterKeyboardLayout;
+                    if (!m_xkb || m_xkb->layoutName() != target) {
+                        if (!m_keyboardLayoutApplier(target) && layout
+                            && target != *m_greeterKeyboardLayout)
+                            m_keyboardLayoutApplier(*m_greeterKeyboardLayout);
+                    }
+                }
             };
             applyUser(false);
             m_controllerSubscriptions.push_back(
@@ -313,6 +337,18 @@ void AuthUi::refresh()
         auto screen = std::make_unique<AuthScreen>(m_window.get(), m_controller.get());
         m_screen = screen.get();
         m_window->setContentView(std::move(screen));
+        if (login) {
+            const auto updateClock = [this] {
+                std::optional<bool> format;
+                if (!m_controller->typesUserName() && !m_controller->userName().empty()) {
+                    const auto path = loginBackgroundFile(m_controller->userName());
+                    format = base::RegionalPreferences::read(path).twentyFourHour;
+                }
+                m_screen->setClockFormat(format);
+            };
+            updateClock();
+            m_controllerSubscriptions.push_back(m_controller->userChanged.connect(updateClock));
+        }
         m_screen->focusPassword();
         m_panel = std::make_unique<toolkit::PanelTexture>(m_window.get());
         m_window->onRenderRequested = [this] {

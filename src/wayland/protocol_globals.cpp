@@ -20,6 +20,7 @@
 #include "wayland/protocols/cutefish_computer_control.h"
 #include "wayland/protocols/cutefish_shell.h"
 #include "wayland/protocols/data_control.h"
+#include "wayland/protocols/ext_background_effect.h"
 #include "wayland/protocols/idle_notify.h"
 #include "wayland/protocols/foreign_toplevel_list.h"
 #include "wayland/protocols/gtk_shell.h"
@@ -107,6 +108,7 @@ bool ProtocolGlobals::registerCoreGlobals()
         || (m_deps.windowManager
             && !createXdgToplevelDragGlobal(display, m_deps.windowManager))
         || !createXdgImporterV2Global(display) || !createSurfaceBlurGlobal(display)
+        || !createBackgroundEffectGlobal(display)
         || !createWindowHintsGlobal(display, m_deps.windowManager) || !createAppMenuGlobal(display)
         || !createGtkShellGlobal(display)
         || !createMainMenuGlobal(display, m_seat.get()) || !createFractionalScaleGlobal(display)

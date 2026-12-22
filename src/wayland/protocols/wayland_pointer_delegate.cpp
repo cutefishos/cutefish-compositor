@@ -70,6 +70,9 @@ void WaylandPointerDelegate::onPointerEnter(compositor::Surface *surface,
                                   << "client" << client() << "serial" << serial << "surface"
                                   << surface;
     m_enterSerial = serial;
+    // A client may use the enter serial for Copy when a popup closes under the pointer.
+    if (m_selection)
+        m_selection->recordSerial(client(), serial);
     m_serialTracker->recordActivationSerial(serial, m_pointerResource);
     const base::PointF local = logicalToClient(location, clientScale(client()));
     wl_pointer_send_enter(m_pointerResource, serial, surfaceResource,

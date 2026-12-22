@@ -9,6 +9,8 @@
 
 #include "base/i18n.h"
 #include "core/main_loop.h"
+#include "shell/shell.h"
+#include "shell/common/app_launcher.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
 #include "toolkit/compositor_colors.h"
@@ -89,7 +91,7 @@ protected:
 
         const ui::RectF cardRect {0, 0, width, frame};
         paintFloatingGlassChrome(painter, cardRect, kRadius, ui::themeCorners(), 1.0);
-        if (m_row->card()->isHovered() && !m_row->dismissing) {
+        if (m_row->card()->isHoveredWithClose() && !m_row->dismissing) {
             painter.fillRoundedRect(cardRect, kRadius,
                                     dark ? rgba(1, 1, 1, 0.04) : rgba(1, 1, 1, 0.14),
                                     ui::themeCorners());
@@ -122,7 +124,9 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
     m_content = addChild<Content>(this);
     m_frame = m_content->addChild<CardFrame>();
     m_card = m_frame->addChild<NotificationCard>(window);
+    m_card->onLinkClicked = [shell = centre->m_shell](const std::string &uri) { shell->launcher().openUri(uri); };
     m_card->setSurfaceColor(cardInkColor());
+    m_card->setCloseHost(this, {kCardX, NotificationCard::kCloseOverhangY});
     for (auto &peek : m_peeks) {
         peek = std::make_unique<Tween>(window);
         peek->onChanged = [this] {
@@ -156,6 +160,7 @@ NotificationCentre::Row::Row(NotificationCentre *centre, ui::Window *window)
             m_centre->dismissRows([this](const Row &row) { return &row == this; });
     };
     m_card->onHoveredChanged = [this] { m_content->requestPaint(); };
+    m_card->onCloseChanged = [this] { m_centre->invalidateBackdrop(); };
     // Deferred: the layout pass writes what the target height reads.
     m_card->onImplicitHeightChanged = [this] { m_centre->scheduleLayout(); };
 
@@ -311,11 +316,22 @@ void NotificationCentre::Row::appendBackdrop(std::vector<render::BackdropItem> &
 
     if (leadRect.intersects(scrollClip))
         items.push_back({leadRect, kRadius * scale, float(opacity), false, scrollClip});
+
+    const ui::View *close = m_card->closeButton();
+    if (close->isVisible()) {
+        const base::RectF closeRect = viewWindowRect(close);
+        if (!closeRect.isEmpty() && closeRect.intersects(scrollClip))
+            items.push_back({closeRect, closeRect.height() / 2.0, float(opacity), true, scrollClip,
+                             closeButtonGlass()});
+    }
 }
 
 void NotificationCentre::Row::place()
 {
-    setGeometry({0, pixelAligned(m_y), double(kWidth), targetHeight()});
+    // Reaches up into the gap above, so the close button's overhang is inside
+    // the row without overlapping the row before it.
+    static_assert(kCardGap >= NotificationCard::kCloseOverhangY);
+    setGeometry({0, pixelAligned(m_y) - NotificationCard::kCloseOverhangY, double(kWidth), targetHeight()});
     placeContent();
 }
 
@@ -323,8 +339,11 @@ void NotificationCentre::Row::placeContent()
 {
     const double width = kCardWidth;
     const double height = m_card->implicitHeight(width) + peekCount() * kPeekStep;
-    m_content->setGeometry({kCardX, pixelAligned(m_contentY), width, height});
+    const double contentY = NotificationCard::kCloseOverhangY + pixelAligned(m_contentY);
+    m_content->setGeometry({kCardX, contentY, width, height});
     m_content->setOpacity(m_opacity.value());
+    m_card->setCloseOrigin({kCardX, contentY});
+    m_card->closeButton()->setOpacity(m_opacity.value());
     const double scale = m_scale.value();
     ui::Transform transform;
     if (scale != 1) {

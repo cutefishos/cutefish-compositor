@@ -79,6 +79,7 @@ public:
     bool isSliding(const Window *dock) const;
 
     void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
+    void onWindowFullscreenBarsChanged(Window *) override { update(); }
     void onWindowStateTypeChanged(Window *window, WindowStateType oldType) override;
     void onWindowVisibilityChanged(Window *window, bool visible) override;
     void onWindowTransientParentChanged(Window *window, Window *oldParent) override;
@@ -115,7 +116,6 @@ private:
     DockAutoHideState computeAutoHideState(const Window *dock, const Dock &entry,
                                            const base::Rect &output, bool revealing) const;
     bool isAwayForSession() const { return m_sessionStarting || m_sessionEnding; }
-    bool hasVisibleWindow(const base::Rect &output) const;
     const Window *topmostWindowFor(const base::Rect &output) const;
     Window *fullscreenWindowFor(const base::Rect &output) const;
     bool fullscreenCapturesPointer(const base::Rect &output) const;

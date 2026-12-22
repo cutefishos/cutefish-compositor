@@ -366,6 +366,7 @@ void InputManager::onTouchMotion(Timestamp timestamp, int32_t id, const base::Po
     const auto location = touchLocation(normalized);
     if (!location || !m_touchLocations.contains(id))
         return;
+    userActivity();
     m_touchLocations[id] = *location;
     if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput()) {
         m_seat->onTouchCancel();
@@ -392,6 +393,7 @@ void InputManager::onTouchUp(Timestamp timestamp, int32_t id)
         return;
     const base::PointF location = it->second;
     m_touchLocations.erase(it);
+    userActivity();
     if (m_secureTouch == id) {
         m_secureTouch.reset();
         if (auto *gate = m_seat->sessionGate(); gate && gate->secureInput())

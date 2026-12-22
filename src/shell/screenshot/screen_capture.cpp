@@ -111,6 +111,7 @@ ScreenCapture::ScreenCapture(Shell *shell, ScreenCaptureServices services)
     m_overlayExpiry.setSingleShot(true);
     m_overlayExpiry.onTimeout = [this] {
         m_overlays.clear();
+        m_shell->releaseFreedMemorySoon();
     };
     m_countdownTimer.setInterval(std::chrono::milliseconds(1000));
     m_countdownTimer.onTimeout = [this] {
@@ -365,6 +366,7 @@ void ScreenCapture::captureOutput(const std::string &output, bool cursor, Pictur
                                      [image = std::move(images.front())] { return image.encodePng(); },
                                      [this, done](std::optional<std::string> png) {
                                          std::erase_if(m_jobs, [](const base::Job &job) { return !job.isPending(); });
+                                         m_shell->releaseFreedMemorySoon();
                                          if (!png)
                                              done(std::nullopt, "The screenshot could not be encoded.");
                                          else
@@ -800,6 +802,7 @@ void ScreenCapture::deliverImages(std::vector<ui::Bitmap> images, std::vector<ba
         const bool placedAll = std::none_of(placed.begin(), placed.end(),
                                             [](const base::Rect &rect) { return rect.isEmpty(); });
         const ui::Bitmap image = pictures.size() > 1 && placedAll ? combine(pictures, placed) : pictures.front();
+        m_shell->releaseFreedMemorySoon();
         if (m_clipboard->setImage(image))
             m_notifier->notifyCopied(image);
         else
@@ -832,6 +835,7 @@ void ScreenCapture::saveImages(std::vector<ui::Bitmap> pictures)
                 return saved;
             },
             [this](std::vector<std::string> saved) {
+                m_shell->releaseFreedMemorySoon();
                 std::erase_if(m_jobs, [](const base::Job &job) { return !job.isPending(); });
                 if (onSaved)
                     onSaved(saved);

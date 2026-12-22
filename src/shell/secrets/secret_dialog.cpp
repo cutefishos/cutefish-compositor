@@ -36,6 +36,7 @@ public:
     explicit Frame(SecretDialog *dialog)
         : m_dialog(dialog)
     {
+        setTouchBehavior(ui::TouchBehavior::Drag);
         m_title = addChild<ui::Label>();
         m_title->setFontSize(kTextSize);
         m_title->setWeight(kDemiBold);
@@ -89,7 +90,7 @@ protected:
             return;
         m_pressed = false;
         if (ShellWindow *window = m_dialog->window(); window && window->shellSurface())
-            window->shellSurface()->startMove();
+            window->shellSurface()->startMove(event.device == ui::PointerDevice::TouchScreen);
     }
 
     void pointerRelease(const ui::PointerEvent &) override { m_pressed = false; }

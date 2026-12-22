@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cerrno>
 
-#include <fcntl.h>
 #include <sys/epoll.h>
 #include <unistd.h>
 
@@ -75,21 +74,21 @@ bool ClipboardMonitor::setSelection(const ClipboardPayload &payload, const std::
     types.push_back(kEntryType);
     types.push_back(kServicesType);
 
-    const std::string text = textOf(payload);
+    const auto text = std::make_shared<const std::string>(textOf(payload));
     for (const std::string &type : types) {
         if (source->formats().end() != std::find(source->formats().begin(), source->formats().end(), type))
             continue;
         source->offer(type);
         if (type == kEntryType) {
-            source->payloads[type] = key;
+            source->payloads[type] = std::make_shared<const std::string>(key);
         } else if (type == kServicesType) {
-            source->payloads[type] = "1";
+            source->payloads[type] = std::make_shared<const std::string>("1");
         } else if (isTextAlias(type)) {
             source->payloads[type] = text;
         } else {
             for (const auto &[format, data] : payload) {
                 if (format == type) {
-                    source->payloads[type] = data;
+                    source->payloads[type] = std::make_shared<const std::string>(data);
                     break;
                 }
             }
@@ -139,7 +138,7 @@ void ClipboardMonitor::readNext()
     m_pendingFormats.erase(m_pendingFormats.begin());
     const std::shared_ptr<clipboard::DataSource> source = m_source.lock();
     int fds[2];
-    if (!source || !source->alive() || pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) {
+    if (!source || !source->alive() || !clipboard::createSelectionPipe(fds)) {
         cancelRead();
         return;
     }

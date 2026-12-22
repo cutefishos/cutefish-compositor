@@ -17,6 +17,7 @@
 #include <utility>
 
 
+#include "scene/genie.h"
 #include "scene/motion.h"
 #include "scene/surface_node.h"
 #include "scene/window_visual_node.h"
@@ -149,6 +150,8 @@ WindowAnimation::Sample WindowAnimation::sample(Type type, const base::RectF &fr
 WindowAnimation::Sample WindowAnimation::current() const
 {
     double length = duration(m_type, m_from, m_to, m_style);
+    if (usesGenie())
+        length = genieLength();
     if (m_style == Style::Launchpad && m_type == Type::Close && m_framePeriod > 0)
         length = std::max(1.0, std::round(length / m_framePeriod)) * m_framePeriod;
     const double t = (m_started >= 0) ? (now() - m_started) / length : 0;
@@ -224,6 +227,9 @@ void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect 
             !interrupted && type == Type::Open ? 0 : previous.opacity;
     m_type = type;
     m_holding = false;
+    m_genieRisen = false;
+    m_genieRise = 0;
+    m_genieRiseKnown = false;
     m_minimizeAdjustments.clear();
     m_landingTexture.reset();
     m_snapshot = nullptr;
@@ -327,10 +333,18 @@ void WindowAnimation::readSnapshot(render::Renderer &renderer, bool landing) con
 
 void WindowAnimation::setMinimizeTarget(const base::Rect &target)
 {
+    // A running restore comes out of its slot wherever the slot is now.
+    if (m_genie && m_type == Type::Restore && m_running && !target.isEmpty()
+        && !base::fuzzyCompare(m_from, base::RectF(target))) {
+        m_from = target;
+        m_dockSlot = target;
+        changed();
+        return;
+    }
     if (m_type != Type::Minimize || (!m_running && !m_holding) || target.isEmpty()
         || base::fuzzyCompare(m_to, base::RectF(target)))
         return;
-    if (m_running && m_started >= 0) {
+    if (m_running && m_started >= 0 && !m_genie) {
         const double progress = current().progress;
         if (progress < 1) {
             m_minimizeAdjustments.push_back({base::RectF(target).topLeft() - m_to.topLeft(),
@@ -548,6 +562,112 @@ void WindowAnimation::draw(render::Renderer &renderer, render::Texture *texture,
     if (!renderer.drawsInto(target.toEnclosingRect()))
         return;
     renderer.drawTextureF(texture, target, value.opacity * alpha * renderer.opacityScale);
+}
+
+bool WindowAnimation::drawsAbovePanels() const
+{
+    if (!isDockTransition())
+        return false;
+    if (!usesGenie() || !m_running)
+        return true;
+    const double elapsed = genieElapsedMs();
+    double modelMs = 0;
+    const GenieSetup setup = steppedGenie(elapsed, &modelMs);
+    return genieOverDock(setup, modelMs);
+}
+
+bool WindowAnimation::usesGenie() const
+{
+    return m_genie && (m_type == Type::Minimize || m_type == Type::Restore);
+}
+
+GenieSetup WindowAnimation::genieSetup() const
+{
+    const bool restore = m_type == Type::Restore;
+    GenieSetup setup;
+    setup.restore = restore;
+    setup.frame = restore ? m_to : m_from;
+    setup.icon = restore ? m_from : m_to;
+    // The texture covers the frame and its shadow.
+    setup.drawn = m_textureBounds.isEmpty()
+            ? setup.frame
+            : targetRect(m_coverage, m_textureBounds, Sample {setup.frame, 1, 0});
+    setup.screen = m_genieScreen.isEmpty() ? setup.frame.united(setup.icon)
+                                               : base::RectF(m_genieScreen);
+    setup.durationMs = genieTravelMs();
+    setup.gridResolution = m_genieGrid;
+    setup.dock = base::RectF(m_genieDock);
+    return setup;
+}
+
+bool WindowAnimation::drawsGenie(const Sample &value) const
+{
+    return usesGenie() && m_running && m_texture && value.progress < 1 && !m_presentedAt
+            && !isPresentedHidden() && !presentedScaled() && !m_textureBounds.isEmpty();
+}
+
+double WindowAnimation::genieElapsedMs() const
+{
+    return m_started >= 0 ? std::max(now() - m_started, 0.0) : 0;
+}
+
+double WindowAnimation::genieTravelMs() const
+{
+    return std::max(m_genieDurationMs * motion::durationScale(), 1.0);
+}
+
+double WindowAnimation::genieLength() const
+{
+    return genieDuration(genieSetup());
+}
+
+GenieSetup WindowAnimation::steppedGenie(double elapsedMs, double *modelMs) const
+{
+    GenieSetup setup = genieSetup();
+    *modelMs = std::clamp(elapsedMs, 0.0, genieDuration(setup));
+    if (m_type == Type::Restore) {
+        // The rise the dock calls for once it has reacted to the restore.
+        if (!m_genieRiseKnown) {
+            m_genieRise = genieRise(setup);
+            m_genieRiseKnown = true;
+        }
+        setup.bump = m_genieRise;
+        return setup;
+    }
+    // A dock that went away meanwhile leaves the window rising to where it was headed.
+    if (!m_genieRisen && (!m_genieRiseKnown || m_genieRise > 0))
+        m_genieRise = std::max(m_genieRise, genieRise(setup));
+    m_genieRiseKnown = true;
+    setup.bump = m_genieRise;
+    if (m_genieRise == 0 || elapsedMs >= genieRiseMs(setup))
+        m_genieRisen = true;
+    return setup;
+}
+
+void WindowAnimation::drawGenie(render::Renderer &renderer, const Sample &value) const
+{
+    double modelMs = 0;
+    const GenieSetup setup = steppedGenie(genieElapsedMs(), &modelMs);
+    GenieFrame &frame = m_genieFrame;
+    genieFrame(setup, modelMs, frame);
+    if (frame.points.empty())
+        return;
+    double left = frame.points.front().x(), right = left;
+    double top = frame.points.front().y(), bottom = top;
+    for (const base::PointF &point : frame.points) {
+        left = std::min(left, point.x());
+        right = std::max(right, point.x());
+        top = std::min(top, point.y());
+        bottom = std::max(bottom, point.y());
+    }
+    if (!renderer.drawsInto(base::RectF(left, top, right - left, bottom - top).toEnclosingRect()))
+        return;
+    if (frame.clip)
+        renderer.pushRoundedClip(render::RoundedShape {*frame.clip});
+    renderer.drawTextureGrid(m_texture.get(), frame.points, frame.columns, frame.rows,
+                             value.opacity * renderer.opacityScale);
+    if (frame.clip)
+        renderer.popRoundedClip();
 }
 
 void WindowAnimation::drawCrossFade(render::Renderer &renderer, const Sample &value,

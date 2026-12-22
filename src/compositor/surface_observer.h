@@ -32,6 +32,8 @@ public:
 
     virtual void onSurfaceMenuChanged(Surface* surface) { }
 
+    virtual void onSurfaceFullscreenBarsChanged(Surface* surface) { }
+
     virtual void onSurfaceWindowHintsChanged(Surface* surface) { }
 
     // Validate cached state immediately before hierarchy application.

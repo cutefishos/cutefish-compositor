@@ -61,6 +61,7 @@ public:
     ~AuthUi() override;
     void onSessionStateChanged(session::SessionState state) override;
     void onSessionOutputsChanged() override;
+    void onSessionSleepingChanged(bool sleeping) override;
     bool onKey(input::Timestamp, uint32_t code, bool pressed) override;
     bool onPointerMotion(input::Timestamp, const base::PointF &position) override;
     bool onPointerButton(input::Timestamp, const base::PointF &position, uint32_t button,
@@ -96,6 +97,11 @@ public:
         m_convention = convention;
     }
 
+    void setKeyboardLayoutApplier(std::function<bool(const std::string &)> applier)
+    {
+        m_keyboardLayoutApplier = std::move(applier);
+    }
+
     // In panel coordinates.
     base::RectF fieldBounds() const;
     double fieldOpacity() const;
@@ -128,6 +134,7 @@ private:
     base::Timer m_repeatTimer;
     // logind's Lock for this session.
     base::dbus::Match m_lockRequested;
+    base::dbus::Match m_prepareForSleep;
     input::KeyRepeatSettings m_keyRepeat;
     input::ShortcutConvention m_convention = input::ShortcutConvention::Pc;
     uint32_t m_repeatCode = 0;
@@ -142,6 +149,8 @@ private:
     std::unique_ptr<AuthController> m_controller;
     std::vector<base::Subscription> m_controllerSubscriptions;
     std::optional<std::map<std::string, std::string>> m_greeterLanguage;
+    std::function<bool(const std::string &)> m_keyboardLayoutApplier;
+    std::optional<std::string> m_greeterKeyboardLayout;
     std::unique_ptr<ui::EmbeddedWindow> m_window;
     std::unique_ptr<toolkit::PanelTexture> m_panel;
     AuthScreen *m_screen = nullptr;

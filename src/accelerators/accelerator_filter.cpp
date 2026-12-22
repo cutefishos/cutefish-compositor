@@ -179,6 +179,10 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
 
     // Recorded first, so the history sees the key whatever happens to it afterwards.
     m_controller->history()->storeCurrentAccelerator(accelerator);
+    if (pressed && onKeyPressed)
+        onKeyPressed(accelerator);
+    else if (!pressed && onKeyReleased)
+        onKeyReleased(accelerator);
     m_controller->launchpadStateMachine()->onKey(accelerator.keysym(), pressed);
 
     // The way out of a window holding the pointer or the shortcuts; checked

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 
 #include "base/transform.h"
 
@@ -358,6 +359,63 @@ void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<Map
         drawTextureQuads(glTexture, quads, count, alpha);
 }
 
+void EglRenderer::drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points,
+                                  int columns, int rows, float alpha)
+{
+    auto *glTexture = dynamic_cast<GlTexture *>(texture);
+    const size_t count = size_t(columns + 1) * size_t(rows + 1);
+    if (!m_current || !glTexture || columns < 1 || rows < 1 || points.size() != count)
+        return;
+    if (count > std::numeric_limits<uint16_t>::max()) {
+        Renderer::drawTextureGrid(texture, points, columns, rows, alpha);
+        return;
+    }
+    // The texture's content, as drawTextureTransformed() maps it.
+    base::AffineTransform mapping;
+    if (!glTexture->contentPixels.isEmpty()) {
+        mapping.translate(glTexture->contentPixels.x() / glTexture->size().width(),
+                          glTexture->contentPixels.y() / glTexture->size().height());
+        mapping.scale(glTexture->contentPixels.width() / glTexture->size().width(),
+                      glTexture->contentPixels.height() / glTexture->size().height());
+    }
+
+    m_gridVertices.resize(count * 2);
+    for (size_t i = 0; i < count; i += 4) {
+        std::array<base::PointF, 4> corners;
+        for (size_t j = 0; j < 4; ++j)
+            corners[j] = points[std::min(i + j, count - 1)] - m_pass.offset();
+        float mapped[8];
+        quadFor(corners, mapped);
+        std::copy_n(mapped, std::min<size_t>(8, (count - i) * 2), m_gridVertices.begin() + ptrdiff_t(i * 2));
+    }
+    m_gridTexCoords.resize(count * 2);
+    for (int row = 0; row <= rows; ++row) {
+        for (int column = 0; column <= columns; ++column) {
+            const base::PointF uv = mapping.map(base::PointF(double(column) / columns, double(row) / rows));
+            const size_t i = size_t(row) * size_t(columns + 1) + size_t(column);
+            m_gridTexCoords[i * 2] = float(uv.x());
+            m_gridTexCoords[i * 2 + 1] = float(glTexture->inverted ? 1 - uv.y() : uv.y());
+        }
+    }
+    if (m_gridIndexColumns != columns || m_gridIndexRows != rows) {
+        m_gridIndexColumns = columns;
+        m_gridIndexRows = rows;
+        m_gridIndices.clear();
+        m_gridIndices.reserve(size_t(columns) * size_t(rows) * 6);
+        for (int row = 0; row < rows; ++row) {
+            for (int column = 0; column < columns; ++column) {
+                const auto at = [&](int c, int r) { return uint16_t(r * (columns + 1) + c); };
+                // The two triangles drawTextureQuads() makes of a quad.
+                for (const uint16_t index : {at(column, row), at(column + 1, row), at(column, row + 1),
+                                             at(column, row + 1), at(column + 1, row), at(column + 1, row + 1)})
+                    m_gridIndices.push_back(index);
+            }
+        }
+    }
+    drawTextureTriangles(glTexture, m_gridVertices.data(), m_gridTexCoords.data(), m_gridIndices.data(),
+                         int(m_gridIndices.size()), alpha);
+}
+
 void EglRenderer::alignTextureDraw(const Texture *texture, const base::RectF &target,
                                    const base::AffineTransform &mapping, base::RectF &aligned,
                                    base::AffineTransform &texelMapping) const
@@ -446,10 +504,6 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
 {
     if (!count)
         return;
-    const bool external = glTexture->target() == GL_TEXTURE_EXTERNAL_OES;
-    if (external && !m_externalProgram)
-        return;
-
     // Each quad as two triangles, the same two a strip of its corners makes.
     float vertices[16 * 12];
     float texCoords[16 * 12];
@@ -462,6 +516,15 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
             texCoords[filled++] = quads[q].texCoords[index * 2 + 1];
         }
     }
+    drawTextureTriangles(glTexture, vertices, texCoords, nullptr, filled / 2, alpha);
+}
+
+void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertices, const float *texCoords,
+                                       const uint16_t *indices, int count, float alpha)
+{
+    const bool external = glTexture->target() == GL_TEXTURE_EXTERNAL_OES;
+    if (external && !m_externalProgram)
+        return;
 
     const GlProgram &program = external ? m_externalProgram : m_textureProgram;
     TextureUniforms &uniforms = external ? m_externalUniforms : m_textureUniforms;
@@ -510,7 +573,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    glDrawArrays(GL_TRIANGLES, 0, filled / 2);
+    if (indices)
+        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
+    else
+        glDrawArrays(GL_TRIANGLES, 0, count);
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);

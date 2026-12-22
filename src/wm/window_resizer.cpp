@@ -139,7 +139,7 @@ base::Rect WindowResizer::calculateBoundsForDrag(const base::PointF &location) c
     }
 
     base::Rect bounds(origin, size);
-    adjustBoundsToEnsureMinimumVisibility(m_visibleArea, &bounds, m_workArea);
+    adjustBoundsToEnsureMinimumVisibility(m_visibleArea, &bounds, m_workArea, false);
     return bounds;
 }
 

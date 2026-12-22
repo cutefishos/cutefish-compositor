@@ -159,3 +159,35 @@ TEST(InputMethodLauncher, MissingProgramDoesNotLeaveAConnection)
             },
             5000));
 }
+
+TEST(InputMethodLauncher, MissingProgramFailsImmediatelyWithoutClientOrSignal)
+{
+    LauncherHarness h;
+    int runningChanges = 0;
+    const auto conn = h.launcher.runningChanged.connect([&] { ++runningChanges; });
+    h.launcher.setCommand({"/no/such/input-method"});
+    EXPECT_FALSE(h.launcher.isRunning());
+    EXPECT_EQ(h.launcher.processId(), 0);
+    EXPECT_EQ(runningChanges, 0);
+}
+
+TEST(InputMethodLauncher, RestartWaitsForPreviousProcessToExitBeforeSpawning)
+{
+    LauncherHarness h;
+    // Trap SIGTERM, delay briefly, log "exited", then exit; log "started" on launch.
+    const std::string script =
+            "trap \x27sleep 0.15; echo exited >> \"" + h.log + "\"; exit 0\x27 TERM; "
+            "echo started >> \"" + h.log + "\"; "
+            "while true; do sleep 0.05; done";
+    h.launcher.setCommand({"/bin/sh", "-c", script});
+    ASSERT_TRUE(h.until([&] { return lines(h.log) == Lines({"started"}); }, 5000));
+    h.launcher.restart();
+    // While the previous child is still exiting, no second process has started yet.
+    EXPECT_FALSE(h.launcher.isRunning());
+    ASSERT_TRUE(h.until(
+            [&] {
+                return lines(h.log) == Lines({"started", "exited", "started"})
+                        && h.launcher.isRunning();
+            },
+            5000));
+}

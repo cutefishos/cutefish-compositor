@@ -436,17 +436,23 @@ TEST_F(DockLayoutTest, FixedZoneStaysUnderMaximizedWindows)
     EXPECT_EQ(base::Rect(0, 0, 1000, 720), window->bounds());
 }
 
-TEST_F(DockLayoutTest, AlwaysHideStaysShownWithNothingToMakeRoomFor)
+// An empty desktop is no reason to show a dock set to hide.
+TEST_F(DockLayoutTest, AlwaysHideStaysHiddenWithNothingOnTheDesktop)
 {
     layout.setBehavior(DockAutoHideBehavior::Always);
     EXPECT_EQ(DockVisibilityState::AutoHide, layout.visibilityState(dock));
-    EXPECT_TRUE(isShown());
+    EXPECT_FALSE(isShown());
 
     Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    window->minimize();
+    waitForReveal();
     EXPECT_FALSE(isShown());
 
     manager.destroyWindow(window);
+    waitForReveal();
     EXPECT_FALSE(isShown());
+
+    moveTo(base::PointF(500, 799));
     waitForReveal();
     EXPECT_TRUE(isShown());
 }
@@ -556,17 +562,17 @@ TEST_F(DockLayoutTest, TooltipGoingWithThePointerWaitsForTheDelay)
 
 TEST_F(DockLayoutTest, AnythingButThePointerHidesAtOnce)
 {
-    layout.setBehavior(DockAutoHideBehavior::Always);
-    EXPECT_TRUE(isShown());
     makeWindow(base::Rect(100, 100, 300, 200));
+    EXPECT_TRUE(isShown());
+    layout.setBehavior(DockAutoHideBehavior::Always);
     EXPECT_FALSE(isShown());
 }
 
 TEST_F(DockLayoutTest, HiddenDockTakesNoInputWhileItSlidesAway)
 {
-    layout.setBehavior(DockAutoHideBehavior::Always);
-    EXPECT_FALSE(dock->node()->isEventTargetingBlocked());
     makeWindow(base::Rect(100, 100, 300, 200));
+    EXPECT_FALSE(dock->node()->isEventTargetingBlocked());
+    layout.setBehavior(DockAutoHideBehavior::Always);
     ASSERT_TRUE(layout.isSliding(dock));
     EXPECT_TRUE(dock->node()->isEventTargetingBlocked());
     finishSlide();
@@ -621,13 +627,13 @@ TEST_F(DockLayoutTest, SlideEasesToTheTargetAndParksOffScreen)
 
 TEST_F(DockLayoutTest, ReversingMidSlideStartsFromWhereTheDockIs)
 {
+    makeWindow(base::Rect(100, 100, 300, 200));
     layout.setBehavior(DockAutoHideBehavior::Always);
-    Window *window = makeWindow(base::Rect(100, 100, 300, 200));
     layout.advance(1000);
     layout.advance(1000 + DockLayoutManager::kSlideDurationMs / 2);
     const base::Point midway = dock->presentationOffset();
 
-    manager.destroyWindow(window);
+    moveTo(base::PointF(500, 799));
     waitForReveal();
     ASSERT_TRUE(isShown());
     layout.advance(2000);
@@ -732,6 +738,34 @@ TEST_F(DockLayoutTest, TopPanelTellsAFullscreenWindowAndPushesItWhenAsked)
 
     window->setFullscreen(false);
     EXPECT_EQ(0, reveals.back().first);
+}
+
+TEST_F(DockLayoutTest, WithdrawingFullscreenBarsHidesThePanelUntilRequestedAgain)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    window->activate();
+    window->setFullscreen(true);
+    finishSlide();
+    window->rootSurface()->setFullscreenBars(40, true);
+    moveTo(base::PointF(500, 2));
+    waitForReveal();
+    finishSlide();
+    ASSERT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+    EXPECT_EQ(base::Point(0, 30), window->presentationOffset());
+
+    window->rootSurface()->setFullscreenBars(std::nullopt, false);
+    finishSlide();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(panel));
+    EXPECT_EQ(base::Point(), window->presentationOffset());
+    moveTo(base::PointF(501, 1));
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(panel));
+
+    window->rootSurface()->setFullscreenBars(0, false);
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
 }
 
 TEST_F(DockLayoutTest, OnlyTheActiveFullscreenWindowIsPushedAndOnlyByTheBar)

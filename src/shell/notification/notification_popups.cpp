@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "core/main_loop.h"
+#include "shell/common/app_launcher.h"
 #include "shell/notification/notification_card.h"
 #include "shell/notification/notification_controls.h"
 #include "shell/notification/notification_models.h"
@@ -15,7 +16,10 @@
 #include "shell/shell.h"
 #include "shell/shell_data.h"
 #include "shell/shell_window.h"
+#include "base/region.h"
+#include "compositor/surface.h"
 #include "ui/embedded_window.h"
+#include "ui/path.h"
 #include "ui/theme.h"
 #include "wm/window_manager.h"
 #include "toolkit/compositor_colors.h"
@@ -38,8 +42,7 @@ public:
 protected:
     void layout() override
     {
-        for (const auto &child : children())
-            child->setGeometry(localRect());
+        m_banner->card()->setGeometry({kPadX, kPadY, double(kWidth), double(m_banner->height())});
     }
 
     void paint(ui::Painter &) override
@@ -71,7 +74,9 @@ NotificationPopups::Banner::Banner(NotificationPopups *popups, const Notificatio
     ui::Window *window = m_window->window();
     auto content = std::make_unique<Content>(this);
     m_card = content->addChild<NotificationCard>(window);
+    m_card->onLinkClicked = [shell](const std::string &uri) { shell->launcher().openUri(uri); };
     m_card->setSurfaceColor(bannerSurface());
+    m_card->setCloseHost(content.get(), {kPadX, kPadY});
     m_window->setContentView(std::move(content));
     m_card->setNotification(notification);
 
@@ -98,13 +103,14 @@ NotificationPopups::Banner::Banner(NotificationPopups *popups, const Notificatio
         model.close(bannerId);
     };
     m_card->onHoveredChanged = [this] { updateTimer(); };
+    m_card->onCloseChanged = [this] { updateGlass(); };
     m_card->onImplicitHeightChanged = [this] {
         if (height() != m_height)
             m_popups->schedulePositioning();
     };
 
     m_height = height();
-    m_window->setSize(base::Size(kWidth, m_height));
+    m_window->setSize(windowSize());
     updateGlass();
 }
 
@@ -142,6 +148,11 @@ bool NotificationPopups::Banner::isTimerRunning() const
     return m_timerRunning;
 }
 
+base::Size NotificationPopups::Banner::windowSize() const
+{
+    return base::Size(kWidth + kPadX, m_height + kPadY);
+}
+
 int NotificationPopups::Banner::height() const
 {
     return int(m_card->implicitHeight(kWidth));
@@ -149,7 +160,7 @@ int NotificationPopups::Banner::height() const
 
 void NotificationPopups::Banner::updateTimer()
 {
-    const bool running = m_shown && timeout().count() > 0 && !m_card->isHovered();
+    const bool running = m_shown && timeout().count() > 0 && !m_card->isHoveredWithClose();
     if (running == m_timerRunning)
         return;
     m_timerRunning = running;
@@ -162,8 +173,26 @@ void NotificationPopups::Banner::updateTimer()
 void NotificationPopups::Banner::updateGlass()
 {
     const bool dark = ui::Theme::current().darkMode;
-    m_window->setBackgroundBlur(base::Rect(0, 0, kWidth, m_height), int(kRadius),
-                                dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6));
+    std::vector<render::BackdropItem> items;
+    items.push_back({base::RectF(kPadX, kPadY, kWidth, m_height), kRadius, 1.0f, false, {}});
+    const ui::View *close = m_card->closeButton();
+    if (close->isVisible()) {
+        const ui::RectF rect = close->geometry();
+        items.push_back({base::RectF(rect.x, rect.y, rect.width, rect.height), rect.height / 2.0, 1.0f, true, {},
+                         closeButtonGlass()});
+    }
+    // The transparent padding passes input through to what is underneath.
+    base::Region input(base::Rect(kPadX, kPadY, kWidth, m_height));
+    if (close->isVisible()) {
+        const ui::RectF rect = close->geometry();
+        input |= base::Region(base::Rect(int(std::floor(rect.x)), int(std::floor(rect.y)),
+                                         int(std::ceil(rect.width)), int(std::ceil(rect.height))));
+    }
+    m_window->setInputRegion(input);
+    ui::Path body;
+    body.addRoundedRect({double(kPadX), double(kPadY), double(kWidth), double(m_height)}, kRadius, kRadius);
+    m_window->surface()->setBodyShape(body);
+    m_window->setBackgroundBlurItems(items, dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6));
 }
 
 void NotificationPopups::Banner::place(const base::Point &position)
@@ -171,7 +200,7 @@ void NotificationPopups::Banner::place(const base::Point &position)
     const int height = this->height();
     if (height != m_height) {
         m_height = height;
-        m_window->setSize(base::Size(kWidth, m_height));
+        m_window->setSize(windowSize());
         updateGlass();
     }
     if (!m_shown)
@@ -184,7 +213,7 @@ void NotificationPopups::Banner::place(const base::Point &position)
 
 void NotificationPopups::Banner::applyPosition()
 {
-    m_window->setPosition(base::Point(m_stack.x(), int(std::lround(m_stackY->value()))));
+    m_window->setPosition(base::Point(m_stack.x() - kPadX, int(std::lround(m_stackY->value())) - kPadY));
 }
 
 void NotificationPopups::Banner::setShown(bool shown)

@@ -291,6 +291,11 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
             icon->bounce();
     };
     m_dock->minimizedWindows().hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
+    // The slot closes gently behind a restore, which follows it.
+    m_dock->minimizedWindows().onRestore = [this](uint64_t id) {
+        m_minimized->setNextChange(kRestoreCollapseMs);
+        beginRestoreSteering(id);
+    };
     m_dock->primaryGeometry = [this] { return m_announcedGeometry; };
 
     const auto changed = [this] {
@@ -313,11 +318,11 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         for (const auto &[id, icon] : m_applicationIcons)
             icon->setCount(m_shell->badges().count(id));
     }));
+    m_initialItemsReady = applications.isLoaded();
     m_subscriptions.push_back(applications.loaded.connect([this] {
+        m_initialItemsReady = true;
         rebuild();
         resize(false);
-        m_applications->setAnimationsEnabled(true);
-        m_minimized->setAnimationsEnabled(true);
     }));
     DockSettings &settings = m_dock->settings();
     m_subscriptions.push_back(settings.ready.connect([this] { resize(false); }));
@@ -372,6 +377,9 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     m_subscriptions.push_back(windows.windowRemoved.connect([this](uint64_t id) {
         m_sentTargets.erase(id);
     }));
+    m_subscriptions.push_back(windows.restoreFinished.connect([this](uint64_t id) {
+        m_restoring.erase(id);
+    }));
     m_subscriptions.push_back(windows.minimizeLanded.connect([this](uint64_t id) {
         // The model reveals the thumbnail; the window manager stops drawing
         // the window once a frame with it is composed.
@@ -382,17 +390,15 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 
     rebuild();
     resize(false);
-    if (applications.isLoaded()) {
-        m_applications->setAnimationsEnabled(true);
-        m_minimized->setAnimationsEnabled(true);
-    }
-    m_window->show();
 }
 
 DockWindow::~DockWindow()
 {
     *m_alive = false;
+    m_dock->minimizedWindows().onRestore = nullptr;
+    m_restoring.clear();
     m_shell->windowManager()->setApplicationQuit({});
+    m_workAreaRetry.reset();
     m_subscriptions.clear();
     m_retired.clear();
     m_dock->primaryGeometry = nullptr;

@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "base/file.h"
+#include "base/paths.h"
 #include "base/settings.h"
 #include "dbus_test_client.h"
 #include "loop_test_util.h"
@@ -16,6 +18,7 @@
 #include "shell/dock/dock.h"
 #include "shell_test_util.h"
 #include "temporary_directory.h"
+#include "ui/theme.h"
 
 using namespace cutefish;
 namespace dbus = base::dbus;
@@ -160,6 +163,7 @@ TEST_F(DockTest, LoadsThePinsAndForgetsUninstalledOnes)
     EXPECT_EQ(settings.intValue("Dock/Direction"), 1);
     EXPECT_EQ(settings.intValue("Dock/Style"), 0);
     EXPECT_TRUE(settings.boolValue("Dock/MinimizedArea"));
+    EXPECT_EQ(settings.intValue("Dock/MinimizeEffect"), 0);
 }
 
 TEST_F(DockTest, KeepsAPinnedBundleWhileItIsGone)
@@ -195,6 +199,45 @@ TEST_F(DockTest, KeepsAPinnedBundleWhileItIsGone)
     EXPECT_EQ(launched.size(), 1u);
 }
 
+TEST_F(DockTest, ShowsTheWindowsOwnIconWithoutADesktopEntry)
+{
+    start("[Dock]\nPinned=files\n");
+    const uint64_t window = open("test.NoThemedIcon", "Tool");
+    EXPECT_EQ(model().at(2).iconName, "application-x-executable");
+
+    windows.change(window, [](shell::TaskWindow &info) { info.iconFile = "/run/icon.png"; }, shell::kIconChange);
+    EXPECT_EQ(model().at(2).iconName, "/run/icon.png");
+
+    windows.change(window, [](shell::TaskWindow &info) { info.iconFile.clear(); }, shell::kIconChange);
+    EXPECT_EQ(model().at(2).iconName, "application-x-executable");
+}
+
+TEST_F(DockTest, FollowsTheIconThemeWithoutADesktopEntry)
+{
+    const std::string icons = base::paths::dataHome() + "/icons";
+    std::filesystem::create_directories(icons);
+    base::file::TemporaryDirectory theme(icons);
+    ASSERT_TRUE(theme.isValid());
+    ASSERT_TRUE(base::file::writeAtomically(theme.path() + "/index.theme",
+                                           "[Icon Theme]\nDirectories=apps\n[apps]\nSize=54\nContext=Applications\n"));
+    ASSERT_TRUE(base::file::writeAtomically(theme.path() + "/apps/test.portable.svg",
+                                           R"(<svg xmlns="http://www.w3.org/2000/svg" width="54" height="54">)"
+                                           R"(<rect width="54" height="54"/></svg>)"));
+
+    start("[Dock]\nPinned=files\n");
+    open("test.Portable", "Tool");
+    EXPECT_EQ(model().at(2).iconName, "application-x-executable");
+
+    const ui::Theme original = ui::Theme::current();
+    ui::Theme themed = original;
+    themed.iconTheme = std::filesystem::path(theme.path()).filename().string();
+    ui::Theme::setCurrent(themed);
+    EXPECT_EQ(model().at(2).iconName, "test.portable");
+
+    ui::Theme::setCurrent(original);
+    EXPECT_EQ(model().at(2).iconName, "application-x-executable");
+}
+
 TEST_F(DockTest, StartsFromTheDefaultPinsWithoutAList)
 {
     applications.addSimple("cutefish-terminal", "Terminal");
@@ -210,11 +253,11 @@ TEST_F(DockTest, FollowsRunningApplications)
     start("[Dock]\nPinned=files\n");
     const uint64_t first = open("files", "Home");
     const uint64_t second = open("files", "Documents");
-    const uint64_t loose = open("unknown", "Tool");
-    EXPECT_EQ(ids(), (std::vector<std::string>{DockModel::kLaunchpadId, "files", "unknown"}));
+    const uint64_t loose = open("test.NoThemedIcon", "Tool");
+    EXPECT_EQ(ids(), (std::vector<std::string>{DockModel::kLaunchpadId, "files", "test.NoThemedIcon"}));
     EXPECT_EQ(model().at(1).windows, (std::vector<uint64_t>{first, second}));
     EXPECT_EQ(model().at(2).visibleName, "Tool");
-    EXPECT_EQ(model().at(2).iconName, "unknown");
+    EXPECT_EQ(model().at(2).iconName, "application-x-executable");
     EXPECT_FALSE(model().at(2).pinnable());
 
     windows.setActive(second);
@@ -423,8 +466,12 @@ TEST_F(DockTest, KeepsMinimizedWindowsBesideTheTrash)
     windows.requests.clear();
     minimized.restore(window);
     EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + std::to_string(window)}));
+    std::vector<uint64_t> restored;
+    minimized.onRestore = [&restored](uint64_t id) { restored.push_back(id); };
     windows.change(window, [](shell::TaskWindow &w) { w.minimized = false; }, shell::kStateChange);
     EXPECT_EQ(minimized.count(), 0);
+    EXPECT_EQ(restored, std::vector<uint64_t> {window});
+    minimized.onRestore = nullptr;
 
     windows.change(window, [](shell::TaskWindow &w) { w.minimized = true; }, shell::kStateChange);
     EXPECT_TRUE(test::runUntil([&] { return minimized.entries()[0].landed; }));

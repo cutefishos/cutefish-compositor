@@ -36,6 +36,7 @@ cutefish_add_test(wayland_protocol_test cutefish-compositor-core cutefish-waylan
     PkgConfig::WaylandClient)
 cutefish_add_test(xkb_tracker_test cutefish-input)
 cutefish_add_test(key_translator_test cutefish-input)
+cutefish_add_test(keyboard_modifier_layout_test cutefish-input)
 cutefish_add_test(input_test cutefish-input)
 cutefish_add_test(vt_switch_test cutefish-input)
 cutefish_add_test(computer_control_test cutefish-computer-control)
@@ -164,6 +165,8 @@ set_tests_properties(shadow_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFT
 
 cutefish_add_test(motion_test cutefish-scene)
 cutefish_add_test(window_animation_test cutefish-scene)
+cutefish_add_test(genie_test cutefish-scene)
+cutefish_add_test(effect_preferences_test cutefish-wm)
 cutefish_add_test(screen_transition_node_test cutefish-scene)
 cutefish_add_test(desk_switch_node_test cutefish-scene)
 cutefish_add_test(desks_test cutefish-wm)
@@ -191,6 +194,7 @@ cutefish_add_test(hardware_cursor_test cutefish-fake-drm cutefish-cursor cutefis
 
 cutefish_add_test(window_hints_protocol_test cutefish-wayland-shell PkgConfig::WaylandClient)
 cutefish_add_test(surface_blur_protocol_test cutefish-wayland-shell PkgConfig::WaylandClient)
+cutefish_add_test(ext_background_effect_protocol_test cutefish-wayland-shell PkgConfig::WaylandClient)
 
 cutefish_add_test(dnd_protocol_test cutefish-cursor cutefish-wayland-input
     cutefish-wayland-private-shell PkgConfig::WaylandClient)
@@ -268,6 +272,7 @@ set_tests_properties(window_visual_toolkit_test PROPERTIES TIMEOUT 70 RUN_SERIAL
 
 if(CUTEFISH_ENABLE_XWAYLAND)
     cutefish_add_test(xwayland_runtime_test cutefish-xwayland)
+    cutefish_add_test(window_icon_test cutefish-xwayland)
     cutefish_add_test(xwayland_test cutefish-xwayland cutefish-wayland-shell cutefish-wayland-input cutefish-render cutefish-decoration PkgConfig::WaylandClient)
     add_executable(xwayland-startup-fault manual/xwayland_startup_fault.cpp)
     target_compile_definitions(xwayland_test PRIVATE XWAYLAND_FAULT_PATH="$<TARGET_FILE:xwayland-startup-fault>")
@@ -284,6 +289,8 @@ cutefish_add_test(display_runtime_test cutefish-display-runtime cutefish-session
 cutefish_add_test(capture_pixel_test cutefish-render)
 cutefish_add_test(render_internals_test cutefish-render PkgConfig::Gbm PkgConfig::Libdrm)
 set_tests_properties(render_internals_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+cutefish_add_test(texture_grid_test cutefish-render)
+set_tests_properties(texture_grid_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 set_tests_properties(capture_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 cutefish_add_test(desk_switch_pixel_test cutefish-scene cutefish-render)
 set_tests_properties(desk_switch_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")

@@ -260,6 +260,24 @@ public:
         base::AffineTransform mapping;
     };
 
+    // `points` holds (columns + 1) * (rows + 1) logical positions, row by row; without mesh
+    // support the texture fills their bounds.
+    virtual void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points,
+                                 int columns, int rows, float alpha = 1.0f)
+    {
+        if (points.empty() || columns < 1 || rows < 1)
+            return;
+        double left = points.front().x(), right = left;
+        double top = points.front().y(), bottom = top;
+        for (const base::PointF &point : points) {
+            left = std::min(left, point.x());
+            right = std::max(right, point.x());
+            top = std::min(top, point.y());
+            bottom = std::max(bottom, point.y());
+        }
+        drawTextureF(texture, base::RectF(left, top, right - left, bottom - top), alpha);
+    }
+
     virtual void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
                                         float alpha)
     {

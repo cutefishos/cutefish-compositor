@@ -314,6 +314,46 @@ TEST_F(TouchTest, TheSeatFindsTheNewestPointOnAWindow)
     EXPECT_FALSE(seat.touchPointOn(child.get()));
 }
 
+TEST_F(TouchTest, ADragRequestedDuringMotionFollowsOnlyThatContactOnItsWindow)
+{
+    class DragDelegate : public FakeTouchDelegate
+    {
+    public:
+        explicit DragDelegate(Seat& seat)
+            : seat(seat)
+        {
+        }
+
+        void onTouchMotion(Timestamp, int32_t, const base::PointF&) override
+        {
+            moving = seat.touchPointOn(downs[0].surface);
+            unrelated = seat.touchPointOn(downs[2].surface);
+        }
+
+        Seat& seat;
+        std::optional<Seat::TouchPoint> moving;
+        std::optional<Seat::TouchPoint> unrelated;
+    };
+
+    auto dialog = compositor.createSurface();
+    map(dialog.get(), base::Point(0, 0), base::Size(100, 100));
+    auto other = compositor.createSurface();
+    map(other.get(), base::Point(200, 0), base::Size(100, 100));
+    DragDelegate delegate(seat);
+    Touch touch(&delegate, &seat);
+    seat.onTouchDown(at(1), 0, base::PointF(10, 10));
+    seat.onTouchDown(at(2), 1, base::PointF(50, 10));
+    seat.onTouchDown(at(3), 2, base::PointF(210, 10));
+    ASSERT_EQ(3u, delegate.downs.size());
+    seat.onTouchMotion(at(4), 0, base::PointF(30, 30));
+    ASSERT_TRUE(delegate.moving);
+    EXPECT_EQ(0, delegate.moving->id);
+    EXPECT_EQ(base::PointF(30, 30), delegate.moving->location);
+    EXPECT_FALSE(delegate.unrelated);
+    ASSERT_TRUE(seat.touchPointOn(dialog.get()));
+    EXPECT_EQ(1, seat.touchPointOn(dialog.get())->id);
+}
+
 TEST_F(TouchTest, TakingAPointCancelsTheClientsThatHaveIt)
 {
     auto first = compositor.createSurface();
@@ -447,6 +487,21 @@ TEST_F(TouchTest, ThePanelSpansTheDesktopWithoutDisplayConfiguration)
     ASSERT_EQ(1u, delegate.motions.size());
     EXPECT_EQ(base::PointF(200, 150), delegate.motions[0].second);
     EXPECT_EQ(Calls({"down", "frame", "motion", "up", "frame"}), delegate.calls);
+}
+
+TEST_F(TouchTest, ALongTouchDragKeepsTheSessionActive)
+{
+    InputManager manager(&seat);
+    manager.setBounds(base::Size(800, 600));
+    int activity = 0;
+    auto subscription = manager.userActivity.connect([&activity] { ++activity; });
+    manager.onTouchDown(at(1), 1, base::PointF(0.5, 0.5));
+    manager.onTouchMotion(at(60000), 1, base::PointF(0.6, 0.6));
+    manager.onTouchMotion(at(120000), 1, base::PointF(0.7, 0.7));
+    EXPECT_EQ(3, activity);
+    manager.onTouchUp(at(130000), 1);
+    manager.onTouchMotion(at(140000), 1, base::PointF(0.8, 0.8));
+    EXPECT_EQ(4, activity);
 }
 
 TEST_F(TouchTest, ATouchHidesTheCursorUntilTheMouseMoves)

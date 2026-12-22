@@ -48,6 +48,8 @@ public:
 
     bool isActive() const { return !m_outputs.empty(); }
 
+    bool hasFrameFor(const std::string &outputId) const { return m_outputs.contains(outputId); }
+
     bool isAnimating() const { return m_animationStarted >= 0; }
 
     void render(render::Renderer &renderer) const override;

@@ -34,7 +34,7 @@ class TileSlider;
 class ControlCenterView : public ui::View
 {
 public:
-    static constexpr double kWidth = 360;
+    static constexpr double kWidth = 330;
     static constexpr double kGap = 10;
     // Separate modules fill a grid four cells wide, edge to edge.
     static constexpr double kSeparateWidth = 4 * panel::kModuleCell + 3 * panel::kModuleGap;
@@ -58,6 +58,7 @@ public:
     ui::View *takeDetailSource() { return std::exchange(m_detailSource, nullptr); }
 
     CardItem *wirelessCard() const { return m_wireless; }
+    CardItem *ethernetCard() const { return m_ethernet; }
     CardItem *bluetoothCard() const { return m_bluetooth; }
     CardItem *darkModeCard() const { return m_darkMode; }
     CardItem *doNotDisturbCard() const { return m_doNotDisturb; }
@@ -69,6 +70,7 @@ public:
     TileSlider *soundSlider() const { return m_sound; }
 
     std::function<void()> onWirelessDetail;
+    std::function<void()> onEthernetDetail;
     std::function<void()> onBluetoothDetail;
     std::function<void()> onSoundDetail;
     std::function<void()> onHeightChanged;
@@ -77,6 +79,11 @@ protected:
     void layout() override;
 
 private:
+    static constexpr double kInnerWidth = kWidth - 2 * kGap;
+    static constexpr double kColumn = (kInnerWidth - kGap) / 2;
+    static constexpr double kRowStep = panel::kCardHeight + kGap;
+
+    void updateConnections();
     double layoutHeight() const;
     double separateHeight() const;
     void layoutSeparate();
@@ -87,6 +94,7 @@ private:
     DeviceUsersTile *m_users;
     CardItem *m_wireless;
     CardItem *m_bluetooth;
+    CardItem *m_ethernet;
     CardItem *m_darkMode;
     CardItem *m_doNotDisturb;
     CardItem *m_camera;
@@ -94,6 +102,9 @@ private:
     MediaTile *m_media;
     TileSlider *m_brightness;
     TileSlider *m_sound;
+    std::vector<CardItem *> m_connections;
+    double m_connectionExtent = 0;
+    std::unique_ptr<ui::Animation> m_resize;
     ui::View *m_detailSource = nullptr;
     bool m_darkModeShown = false;
     // As the look had it when this was made.
@@ -126,9 +137,8 @@ public:
     void showDetail(std::unique_ptr<StatusPanelView> page);
     void showMain();
 
-    double windowWidth() const;
+    double windowWidth() const { return m_main->width(); }
     double windowHeight(double scale) const;
-    double pageWidth() const;
 
     bool growsFromModule() const { return m_sheet != nullptr; }
     // A growing page's place and corner, from its module's (0) to its own
@@ -139,10 +149,6 @@ public:
     // While a page grows out of its module the window holds the modules and
     // the page at once, so it is not resized each frame.
     bool holdsMorphRoom() const;
-    ui::SizeF modulesSize(double scale) const;
-    ui::SizeF pageSize() const;
-    // Where the modules and the page start across that room.
-    void setMorphOrigins(double modulesX, double pageX);
     // The one panel's place in that room on its way from the modules' to the
     // page's.
     ui::RectF morphPanelRect() const;
@@ -173,8 +179,6 @@ private:
     ui::RectF sourceRect() const;
     double sourceRadius() const;
     double detailHeight() const;
-    double modulesX() const;
-    double pageX() const;
 
     ControlCenterView *m_main;
     // Clips a page as it grows out of its module; null where pages slide.
@@ -187,8 +191,6 @@ private:
     double m_progress = 0;
     double m_from = 0;
     double m_target = 0;
-    double m_modulesX = 0;
-    double m_pageX = 0;
 };
 
 } // namespace cutefish::shell

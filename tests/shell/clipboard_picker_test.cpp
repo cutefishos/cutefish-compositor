@@ -49,7 +49,7 @@ std::shared_ptr<clipboard::StoredSource> textSource(const std::string &text)
 {
     auto source = std::make_shared<clipboard::StoredSource>();
     source->offer("text/plain");
-    source->payloads["text/plain"] = text;
+    source->payloads["text/plain"] = std::make_shared<const std::string>(text);
     return source;
 }
 

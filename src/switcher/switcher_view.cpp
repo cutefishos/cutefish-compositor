@@ -247,9 +247,10 @@ private:
 };
 
 SwitcherView::SwitcherView(scene::Node *container, wm::WindowManager *manager,
-                           const decoration::Theme *theme)
+                           const decoration::Theme *theme, BundleLookup bundleLookup)
     : m_manager(manager)
     , m_theme(theme)
+    , m_bundleLookup(std::move(bundleLookup))
     , m_warmTimer(core::mainLoop())
     , m_preloadTimer(core::mainLoop())
 {
@@ -345,13 +346,23 @@ void SwitcherView::warmNext()
     wm::Window *window = m_manager->windowById(id);
     if (window && !window->skipTaskbar()) {
         m_applications.refresh();
-        const ApplicationInfo info =
-                m_applications.lookup(window->applicationId(), window->title());
+        const ApplicationInfo info = applicationInfo(window);
         preloadApplicationIcon(info.icon, iconPixels(outputFor({}).second));
     }
     // One window per turn of the event loop, so no frame waits for many.
     if (!m_warmQueue.empty())
         m_warmTimer.start(std::chrono::nanoseconds(0));
+}
+
+ApplicationInfo SwitcherView::applicationInfo(const wm::Window *window)
+{
+    const auto bundle = m_bundleLookup ? m_bundleLookup(window->id()) : std::nullopt;
+    ApplicationInfo info = bundle ? *bundle : m_applications.lookup(window->applicationId(), window->title());
+    if (info.icon.empty())
+        info.icon = kFallbackIcon;
+    if (info.icon == kFallbackIcon && !window->iconFile().empty())
+        info.icon = window->iconFile();
+    return info;
 }
 
 std::pair<base::Rect, double> SwitcherView::outputFor(const std::string &output) const
@@ -374,7 +385,7 @@ void SwitcherView::showWindowCycle(const std::vector<wm::Window *> &entries, int
     m_applications.refresh();
     std::vector<ApplicationInfo> list;
     for (wm::Window *window : entries)
-        list.push_back(m_applications.lookup(window->applicationId(), window->title()));
+        list.push_back(applicationInfo(window));
     const auto [area, scale] = outputFor(output);
     layout(list, selected, area, scale);
 

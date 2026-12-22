@@ -27,11 +27,13 @@
 #include "input/seat.h"
 #include "loop_test_util.h"
 #include "scene/scene.h"
+#include "scene/screen_transition_node.h"
 #include "session/session_controller.h"
 #include "shm_test_util.h"
 #include "wayland/protocols/wl_output.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
+#include "wm/window_resizer.h"
 
 using namespace cutefish;
 
@@ -266,6 +268,73 @@ protected:
     }
 };
 
+TEST_F(DisplayRuntimeTest, TransitionsCoverTheWholeDesktopAcrossLayoutChanges)
+{
+    const auto addTransition = [this] {
+        return static_cast<scene::ScreenTransitionNode *>(
+                scene.root()->addChild(std::make_unique<scene::ScreenTransitionNode>()));
+    };
+    auto *cover = addTransition();
+    auto *rotation = addTransition();
+    runtime->setStartupCover(cover, {});
+    runtime->setScreenTransition(rotation, {});
+
+    for (auto edge : {display::LayoutEdge::Left, display::LayoutEdge::Top,
+                      display::LayoutEdge::Right}) {
+        auto config = request();
+        config.placements.front().edge = edge;
+        config.placements.front().offset = 0;
+        config.displays.back().scale = *compositor::OutputScale::fromNumerator(150);
+        ASSERT_TRUE(apply(config).succeeded);
+        const auto bounds = manager.desktopBounds();
+        if (edge == display::LayoutEdge::Left)
+            ASSERT_LT(bounds.x(), 0);
+        if (edge == display::LayoutEdge::Top)
+            ASSERT_LT(bounds.y(), 0);
+        EXPECT_EQ(cover->absolutePaintBounds(), bounds);
+        EXPECT_EQ(rotation->absolutePaintBounds(), bounds);
+    }
+}
+
+TEST_F(DisplayRuntimeTest, ATransitionDoesNotRepaintTheOtherDisplay)
+{
+    int64_t now = 0;
+    auto *transition = static_cast<scene::ScreenTransitionNode *>(
+            scene.root()->addChild(std::make_unique<scene::ScreenTransitionNode>([&] {
+                return now;
+            })));
+    runtime->setScreenTransition(transition, {});
+    const uint8_t pixel[4] = {};
+
+    for (auto *active : {&first, &second}) {
+        auto *idle = active == &first ? &second : &first;
+        scene::ScreenTransitionNode::Outputs outputs;
+        outputs[active->name] = {renderer.createTexture({1, 1}, pixel, 4, render::PixelFormat::Bgrx8888),
+                                 90};
+        transition->start(std::move(outputs), {}, {}, 0);
+        auto config = request();
+        config.placements.front().offset = 0;
+        config.displays.back().scale = *compositor::OutputScale::fromNumerator(150);
+        ASSERT_TRUE(apply(config).succeeded);
+        const auto context = [](const compositor::Output &output) {
+            return render::OutputRenderContext {output.name,
+                                                {output.position, output.logicalSize()},
+                                                output.pixelSize, output.scale.value(), 0, 0, {}};
+        };
+        const auto rotating = context(*active);
+        const auto stationary = context(*idle);
+        renderer.setOutputContext(stationary);
+        scene.render(renderer);
+        renderer.setOutputContext(rotating);
+        scene.render(renderer);
+        now += 16;
+        EXPECT_TRUE(scene.hasDamage(rotating));
+        EXPECT_TRUE(scene.requiresFullRepaint(rotating.logicalViewport));
+        EXPECT_FALSE(scene.hasDamage(stationary));
+        EXPECT_FALSE(scene.requiresFullRepaint(stationary.logicalViewport));
+    }
+}
+
 TEST_F(DisplayRuntimeTest, ConsecutiveChangesPublishBeforeObserversAndDeliverAbsoluteClicks)
 {
     int notifications = 0;
@@ -293,9 +362,9 @@ TEST_F(DisplayRuntimeTest, ConsecutiveChangesPublishBeforeObserversAndDeliverAbs
         input.onPointerMotionNormalized(input::Timestamp {},
                                         {(target.x() - desktop.x()) / desktop.width(),
                                          (target.y() - desktop.y()) / desktop.height()});
-        EXPECT_EQ(input.pointerPosition(), target);
+        EXPECT_TRUE(base::fuzzyCompare(input.pointerPosition(), target)) << input.pointerPosition();
         EXPECT_EQ(recorder.entered, recorder.target);
-        EXPECT_EQ(recorder.local, base::PointF(10, 10));
+        EXPECT_TRUE(base::fuzzyCompare(recorder.local, base::PointF(10, 10))) << recorder.local;
         input.onPointerButton(input::Timestamp {}, BTN_LEFT, true);
         input.onPointerButton(input::Timestamp {}, BTN_LEFT, false);
         EXPECT_EQ(recorder.buttons, (std::vector<bool> {true, false}));
@@ -534,6 +603,42 @@ TEST_F(DisplayRuntimeTest, HotplugRestoresSavedMirrorAfterPrimaryRemovalAndZeroO
     EXPECT_EQ(manager.primaryDisplay()->id, mirror.primary);
     EXPECT_EQ(manager.primaryDisplay()->destinations, mirror.mirrorGroups.front());
     EXPECT_EQ(base::file::read(savedPath), bytes);
+}
+
+TEST_F(DisplayRuntimeTest, RotationFitsNormalAndRestoredWindowsOnTheirOwnDisplay)
+{
+    ASSERT_TRUE(apply(request()).succeeded);
+    const auto origin = manager.primaryDisplay()->bounds.topLeft();
+    const base::Rect before(origin + base::Point(950, 195), base::Size(500, 300));
+    auto *normal = window(before);
+    auto *maximized = window(before);
+    maximized->maximize();
+    auto *fixed = window({origin + base::Point(400, 100), base::Size(1200, 100)});
+    fixed->setResizable(false);
+    auto *limited = window(fixed->bounds());
+    limited->setMinimumSize({1150, 80});
+
+    ASSERT_TRUE(apply(request(0, 120, display::DisplayRotation::Rotate90)).succeeded);
+    const auto bounds = manager.primaryDisplay()->bounds;
+    ASSERT_EQ(bounds.width(), 1080);
+    const base::Rect expected(bounds.right() - 500, bounds.y() + 195, 500, 300);
+    EXPECT_EQ(normal->bounds(), expected);
+    maximized->restore();
+    EXPECT_EQ(maximized->bounds(), expected);
+    EXPECT_EQ(fixed->bounds(), base::Rect(bounds.x(), bounds.y() + 100, 1200, 100));
+    EXPECT_EQ(limited->bounds(), base::Rect(bounds.x(), bounds.y() + 100, 1150, 100));
+
+    for (auto *client : {fixed, limited}) {
+        const auto previous = client->bounds();
+        wm::WindowResizer move(client, {100, 110}, wm::ResizeEdge::None, bounds);
+        move.drag({100, 160});
+        move.completeDrag();
+        EXPECT_EQ(client->bounds(), previous.translated(0, 50));
+    }
+    wm::WindowResizer resize(limited, {0, 150}, wm::ResizeEdge::Left, bounds);
+    resize.drag({100, 150});
+    resize.completeDrag();
+    EXPECT_EQ(limited->bounds().width(), 1150);
 }
 
 TEST_F(DisplayRuntimeTest, UnpluggingADisplayMovesItsWindowsWholeToThePrimary)

@@ -5,11 +5,13 @@
 #ifndef CUTEFISH_CORE_COMPOSITOR_SHELL_H_
 #define CUTEFISH_CORE_COMPOSITOR_SHELL_H_
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "auth/auth_ui.h"
+#include "base/dbus.h"
 #include "base/signal.h"
 #include "base/timer.h"
 #include "compositor/compositor.h"
@@ -149,6 +151,7 @@ private:
     bool initWayland();
     bool initHeadless();
     void initKeyboard();
+    void shareKeyboardLayout();
     void initComputerControl();
     void initAccelerators();
     bool initDrm();
@@ -156,6 +159,8 @@ private:
     void initXwayland();
     void initShell();
     std::string shortcutText(const std::string &key, uint32_t modifiers, bool activeWindow);
+    std::function<bool(const std::string &, uint32_t)> shortcutMatcher(uint32_t keysym, uint32_t modifiers,
+                                                                        uint32_t evdevCode);
     shell::ScreenCaptureServices screenCaptureServices(shell::DockWindow *dockWindow, shell::Wallpaper *wallpaper);
     std::vector<compositor::Output *> outputModels() const;
     void publishDisplayState();
@@ -261,6 +266,7 @@ private:
     session::ScreenSaverService m_screenSaver;
     session::SleepLock m_sleepLock;
     input::KeyboardSettings m_keyboardSettings;
+    base::dbus::PendingCall m_keyboardLayoutShareCall;
     std::vector<base::Subscription> m_inputSubscriptions;
     std::unique_ptr<wm::DemoController> m_demoController;
     // Drawn inside the surface container, above the desks' windows.
@@ -321,6 +327,7 @@ private:
     void onSurfaceFocused(compositor::Surface *, compositor::Surface *) override { }
     void onCursorChanged() override;
     void onCursorPositionChanged() override;
+    void onKeyboardModifierUpdated() override;
     void onKeyboardLayoutUpdated() override;
     std::unique_ptr<wayland::Server> m_server;
     std::unique_ptr<wayland::LinuxDmabufGlobal> m_dmabufGlobal;

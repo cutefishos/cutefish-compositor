@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <utility>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "compositor/compositor.h"
 #include "core/main_loop.h"
 #include "compositor/surface.h"
+#include "fake_control_center_services.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -65,98 +67,7 @@ const base::Rect kOutput(0, 0, 1440, 960);
 constexpr int kMenuBar = 32;
 constexpr int kDock = 92;
 
-class FakeServices final : public shell::ControlCenterServices
-{
-public:
-    bool wirelessHardwareEnabled() const override { return hardware; }
-    bool wirelessEnabled() const override { return wireless; }
-    bool hotspotActive() const override { return hotspot; }
-    std::string hotspotName() const override { return "Laptop"; }
-    std::string wirelessName() const override { return wireless ? "Office 5G" : ""; }
-    std::string wirelessIcon() const override { return "network-wireless-connected-100"; }
-    bool wired() const override { return false; }
-    std::vector<shell::WirelessNetwork> wirelessNetworks() const override { return wireless ? networks : decltype(networks)(); }
-    void enableWireless(bool enable) override { wireless = enable; changed(); }
-    void requestScan() override { ++scans; }
-    void stopHotspot() override { hotspot = false; changed(); }
-    bool activateNetwork(const shell::WirelessNetwork &network) override
-    {
-        activated.push_back(network.name);
-        return network.security == shell::WirelessNetwork::Security::Password && network.connectionPath.empty();
-    }
-    bool bluetoothAvailable() const override { return true; }
-    bool bluetoothEnabled() const override { return bluetooth; }
-    void setBluetoothEnabled(bool enabled) override
-    {
-        // BlueZ reports other changes before the adapter's power.
-        if (!slowBluetooth)
-            bluetooth = enabled;
-        changed();
-    }
-    std::vector<shell::BluetoothDevice> bluetoothDevices() const override { return devices; }
-    void setBluetoothDeviceConnected(const std::string &path, bool connected) override
-    {
-        connections.emplace_back(path, connected);
-    }
-    void setDarkMode(bool dark) override { darkRequested = dark ? 1 : 0; }
-    bool doNotDisturb() const override { return dnd; }
-    void setDoNotDisturb(bool enabled) override { dnd = enabled; changed(); }
-    bool cameraEnabled() const override { return camera; }
-    void setCameraEnabled(bool enabled) override { camera = enabled; changed(); }
-    bool microphoneEnabled() const override { return microphone; }
-    void setMicrophoneEnabled(bool enabled) override { microphone = enabled; changed(); }
-    std::vector<shell::DeviceUser> deviceUsers() const override { return users; }
-    shell::MediaState media() const override { return mediaState; }
-    void mediaPrevious() override { media_.push_back("previous"); }
-    void mediaPlay() override { media_.push_back("play"); }
-    void mediaPause() override { media_.push_back("pause"); }
-    void mediaNext() override { media_.push_back("next"); }
-    bool brightnessEnabled() const override { return true; }
-    int brightness() const override { return brightnessValue; }
-    void setBrightness(int value) override { brightnessValue = value; ++brightnessWrites; }
-    bool hasSink() const override { return sink; }
-    double volume() const override { return volumeValue; }
-    bool muted() const override { return mutedValue; }
-    void setVolume(double volume) override { volumeValue = volume; }
-    void setMuted(bool muted) override { mutedValue = muted; }
-    std::vector<shell::AudioOutput> outputs() const override { return outputList; }
-    void setDefaultOutput(uint32_t id) override { defaultRequested = int(id); }
-    int chargePercent() const override { return 80; }
-    bool onBattery() const override { return false; }
-    std::string batteryStatus() const override { return "Charging paused at 80%"; }
-    std::vector<std::string> powerProfiles() const override { return profiles; }
-    std::string powerProfile() const override { return profile; }
-    void setPowerProfile(const std::string &value) override { profile = value; changed(); }
-    void openSettings(const std::vector<std::string> &arguments) override { settings.push_back(arguments); }
-
-    bool hardware = true;
-    bool wireless = true;
-    bool hotspot = false;
-    bool bluetooth = true;
-    bool slowBluetooth = false;
-    bool dnd = false;
-    bool camera = false;
-    bool microphone = false;
-    int darkRequested = -1;
-    int scans = 0;
-    int brightnessValue = 63;
-    int brightnessWrites = 0;
-    bool sink = true;
-    double volumeValue = 0.36;
-    bool mutedValue = false;
-    int defaultRequested = -1;
-    std::string profile = "balanced";
-    std::vector<std::string> profiles {"power-saver", "balanced"};
-    std::vector<shell::WirelessNetwork> networks;
-    std::vector<std::string> activated;
-    std::vector<shell::BluetoothDevice> devices;
-    std::vector<std::pair<std::string, bool>> connections;
-    std::vector<shell::DeviceUser> users;
-    shell::MediaState mediaState;
-    std::vector<std::string> media_;
-    std::vector<shell::AudioOutput> outputList {{1, "Speakers", true}, {2, "HDMI", false}};
-    std::vector<std::vector<std::string>> settings;
-};
+using FakeServices = test::FakeServices;
 
 shell::WirelessNetwork network(const std::string &name, shell::WirelessNetwork::State state,
                                shell::WirelessNetwork::Security security, const std::string &connection = {})
@@ -229,7 +140,16 @@ protected:
         seat.shutdown();
     }
 
-    void frame() { compositor.updateTextures(renderer); }
+    // The panels animate on the frame times this clock gives them, so a busy
+    // machine runs them no faster through frames() than an idle one.
+    double frameTime = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+
+    void frame()
+    {
+        renderer.frameTime = frameTime;
+        compositor.updateTextures(renderer);
+    }
 
     void restyle(const ShellStyle &style)
     {
@@ -243,6 +163,7 @@ protected:
     {
         for (std::chrono::milliseconds run {0}; run < duration; run += std::chrono::milliseconds(16)) {
             test::runFor(std::chrono::milliseconds(16));
+            frameTime += 16;
             frame();
         }
     }
@@ -345,10 +266,10 @@ TEST_F(ControlCenterTest, TheControlCentreHangsBelowTheBarWithThePanelGlass)
     EXPECT_TRUE(window->wmWindow()->isPopup());
     // 6 from the edge, 6 below the bar.
     const base::Rect bounds = window->drawnBounds();
-    EXPECT_EQ(base::Rect(1440 - 360 - 6, 38, 360, bounds.height()), bounds);
+    EXPECT_EQ(base::Rect(1440 - 330 - 6, 38, 330, bounds.height()), bounds);
     EXPECT_GT(bounds.height(), 400);
     EXPECT_TRUE(window->surface()->glass().enabled);
-    EXPECT_EQ(base::Rect(0, 0, 360, bounds.height()), window->surface()->backgroundBlurRect());
+    EXPECT_EQ(base::Rect(0, 0, 330, bounds.height()), window->surface()->backgroundBlurRect());
     EXPECT_EQ(16, window->surface()->backgroundBlurRadius());
 
     key(KEY_ESC);
@@ -389,7 +310,7 @@ TEST_F(ControlCenterTest, CardsToggleTheirServices)
     EXPECT_TRUE(view->doNotDisturbCard()->isChecked());
 
     const int before = center->popupWindow(Panel::ControlCenter)->drawnBounds().height();
-    services->hardware = false;
+    services->wifiAdapter = false;
     services->bluetooth = false;
     services->changed();
     test::runFor(std::chrono::milliseconds(5));
@@ -438,8 +359,7 @@ TEST_F(ControlCenterTest, TheWifiBluetoothAndSoundTilesOpenTheirPanelsAsDetailPa
     EXPECT_LT(pager->progress(), 1);
     EXPECT_GT(panel->opacity(), 0);
     EXPECT_LT(view->opacity(), 1);
-    EXPECT_LT(window->drawnBounds().width(), 360);
-    EXPECT_GT(window->drawnBounds().width(), 320);
+    EXPECT_EQ(330, window->drawnBounds().width());
     EXPECT_EQ(1440 - 6, window->drawnBounds().right());
     EXPECT_GT(window->drawnBounds().height(), std::min(mainHeight, int(std::lround(panel->shownBottom()))));
     EXPECT_LT(window->drawnBounds().height(), std::max(mainHeight, int(std::lround(panel->shownBottom()))));
@@ -449,10 +369,10 @@ TEST_F(ControlCenterTest, TheWifiBluetoothAndSoundTilesOpenTheirPanelsAsDetailPa
     EXPECT_TRUE(panel->transform().isIdentity());
     const int detailHeight = int(std::lround(panel->shownBottom()));
     EXPECT_NE(mainHeight, detailHeight);
-    EXPECT_EQ(base::Rect(1440 - 320 - 6, 38, 320, detailHeight), window->drawnBounds());
-    EXPECT_EQ(base::Rect(0, 0, 320, detailHeight), window->surface()->backgroundBlurRect());
+    EXPECT_EQ(base::Rect(1440 - 330 - 6, 38, 330, detailHeight), window->drawnBounds());
+    EXPECT_EQ(base::Rect(0, 0, 330, detailHeight), window->surface()->backgroundBlurRect());
     ASSERT_EQ(2u, panel->rows().size());
-    EXPECT_EQ(320 - 2 * 6, panel->rows()[0]->geometry().width);
+    EXPECT_EQ(330 - 2 * 6, panel->rows()[0]->geometry().width);
     expectFooterGaps(panel, panel->rows().back());
 
     key(KEY_ESC);
@@ -463,7 +383,7 @@ TEST_F(ControlCenterTest, TheWifiBluetoothAndSoundTilesOpenTheirPanelsAsDetailPa
     EXPECT_EQ(nullptr, pager->detailPage());
     EXPECT_TRUE(view->isVisible());
     EXPECT_EQ(1, view->opacity());
-    EXPECT_EQ(base::Rect(1440 - 360 - 6, 38, 360, mainHeight), window->drawnBounds());
+    EXPECT_EQ(base::Rect(1440 - 330 - 6, 38, 330, mainHeight), window->drawnBounds());
 
     shell::TileSlider *sound = view->soundSlider();
     EXPECT_TRUE(sound->hasDetail());
@@ -484,7 +404,7 @@ TEST_F(ControlCenterTest, TheWifiBluetoothAndSoundTilesOpenTheirPanelsAsDetailPa
     auto *volume = dynamic_cast<shell::VolumePanel *>(pager->detailPage());
     ASSERT_NE(nullptr, volume);
     ASSERT_EQ(2u, volume->rows().size());
-    EXPECT_EQ(320 - 2 * 6, volume->rows()[0]->geometry().width);
+    EXPECT_EQ(330 - 2 * 6, volume->rows()[0]->geometry().width);
     EXPECT_EQ(int(std::lround(volume->shownBottom())), window->drawnBounds().height());
     key(KEY_ESC);
     frames(std::chrono::milliseconds(420));
@@ -592,16 +512,14 @@ TEST_F(ControlCenterTest, TheWifiPanelListsNetworksAndJoinsThem)
     clickView(Panel::Network, panel->wirelessSwitch());
     test::runFor(std::chrono::milliseconds(5));
     EXPECT_FALSE(services->wireless);
-    test::runFor(std::chrono::milliseconds(100));
-    frame();
+    frames(std::chrono::milliseconds(100));
     EXPECT_LT(panel->shownBottom(), open);
     EXPECT_GT(panel->shownBottom(), panel->contentHeight());
     window = center->popupWindow(Panel::Network);
     const int shrinking = int(std::lround(panel->shownBottom()));
     EXPECT_EQ(shrinking, window->geometry().height());
     EXPECT_EQ(base::Rect(0, 0, 320, shrinking), window->surface()->backgroundBlurRect());
-    test::runFor(std::chrono::milliseconds(400));
-    frame();
+    frames(std::chrono::milliseconds(400));
     EXPECT_DOUBLE_EQ(panel->contentHeight(), panel->shownBottom());
     EXPECT_EQ(int(panel->contentHeight()), window->geometry().height());
 
@@ -772,10 +690,11 @@ TEST_F(ControlCenterTest, TheDeviceUsersTileShowsWhoUsesTheCamera)
     services->changed();
     test::runFor(std::chrono::milliseconds(5));
     frame();
-    // One row of 20 with 16 round it, and the gap below.
+    const ui::RectF users = view->deviceUsers()->geometry();
+    EXPECT_GT(users.height, 20 + 32);
     const int after = center->popupWindow(Panel::ControlCenter)->drawnBounds().height();
-    EXPECT_NEAR(before + 20 + 32 + 10, after, 1);
-    EXPECT_NEAR(cards.y + 62, view->wirelessCard()->geometry().y, 0.01);
+    EXPECT_NEAR(before + users.height + 10, after, 1);
+    EXPECT_DOUBLE_EQ(cards.y + users.height + 10, view->wirelessCard()->geometry().y);
     EXPECT_EQ("Camera is using the camera and microphone", shell::deviceUsageText(services->users.front()));
 }
 
@@ -1442,14 +1361,14 @@ TEST_F(ControlCenterTest, GroupedModulesDrawNoGlassOfTheirOwn)
     frame();
     shell::ShellWindow *window = center->popupWindow(Panel::ControlCenter);
     const base::Rect bounds = window->drawnBounds();
-    EXPECT_EQ(base::Rect(1440 - 360 - 6, 38, 360, bounds.height()), bounds);
+    EXPECT_EQ(base::Rect(1440 - 330 - 6, 38, 330, bounds.height()), bounds);
     EXPECT_TRUE(window->surface()->backgroundBlurItems().empty());
-    EXPECT_EQ(base::Rect(0, 0, 360, bounds.height()), window->surface()->backgroundBlurRect());
+    EXPECT_EQ(base::Rect(0, 0, 330, bounds.height()), window->surface()->backgroundBlurRect());
     EXPECT_EQ(shell::panel::panelGlass(), window->surface()->glass());
     EXPECT_EQ(0, window->surface()->glass().auraSpread);
     EXPECT_FALSE(center->controlCenterView()->isSeparate());
     EXPECT_EQ(shell::CardItem::Shape::Tile, center->controlCenterView()->darkModeCard()->shape());
-    EXPECT_EQ(ui::RectF(0, 0, 360, bounds.height()), center->controlCenterPager()->geometry());
+    EXPECT_EQ(ui::RectF(0, 0, 330, bounds.height()), center->controlCenterPager()->geometry());
 }
 
 TEST_F(ControlCenterTest, ALookKeepsTheControlCenterDarkWhateverTheAppearance)
@@ -1855,15 +1774,12 @@ TEST_F(ControlCenterTest, ADetailPageGrowsOutOfItsTileOnTheOnePanel)
     ASSERT_LT(pager->progress(), 1);
     // From the tile's place and corner towards the page's own, clipping the
     // page, whose contents fade in later than it grows.
-    // The window holds the modules and the page at once, each at its own
-    // place on the screen: the narrower page ends 40 in from the modules'
-    // left.
     const ui::RectF growing = pager->sheetRect();
-    EXPECT_GT(growing.x, tile.x);
-    EXPECT_LT(growing.x, 40);
+    EXPECT_LT(growing.x, tile.x);
+    EXPECT_GT(growing.x, 0);
     EXPECT_LT(growing.y, tile.y);
     EXPECT_GT(growing.width, tile.width);
-    EXPECT_LT(growing.width, 320);
+    EXPECT_LT(growing.width, 330);
     EXPECT_GT(growing.height, tile.height);
     EXPECT_GT(pager->sheetRadius(), 12);
     EXPECT_LT(pager->sheetRadius(), 16);
@@ -1881,51 +1797,50 @@ TEST_F(ControlCenterTest, ADetailPageGrowsOutOfItsTileOnTheOnePanel)
     // the window nor the blur behind it is made again each frame.
     const base::Rect room = window->drawnBounds();
     const base::Rect blurred = window->surface()->backgroundBlurRect();
-    EXPECT_EQ(360, room.width());
+    EXPECT_EQ(330, room.width());
     EXPECT_EQ(std::max(mainHeight, int(std::lround(page->shownBottom()))), room.height());
     EXPECT_EQ(base::Rect(0, 0, room.width(), room.height()), blurred);
     ASSERT_EQ(1u, window->surface()->backgroundBlurItems().size());
     const render::BackdropItem first = window->surface()->backgroundBlurItems()[0];
-    EXPECT_GT(first.rect.x(), 0);
-    EXPECT_LT(first.rect.width(), 360);
-    EXPECT_GT(first.rect.width(), 320);
+    EXPECT_EQ(0, first.rect.x());
+    EXPECT_EQ(330, first.rect.width());
     EXPECT_EQ(16, first.radius);
     frames(std::chrono::milliseconds(48));
     ASSERT_LT(pager->progress(), 1);
     EXPECT_EQ(room, window->drawnBounds());
     EXPECT_EQ(blurred, window->surface()->backgroundBlurRect());
     ASSERT_EQ(1u, window->surface()->backgroundBlurItems().size());
-    EXPECT_GT(window->surface()->backgroundBlurItems()[0].rect.x(), first.rect.x());
-    EXPECT_LT(window->surface()->backgroundBlurItems()[0].rect.width(), first.rect.width());
+    EXPECT_EQ(0, window->surface()->backgroundBlurItems()[0].rect.x());
+    EXPECT_EQ(330, window->surface()->backgroundBlurItems()[0].rect.width());
 
     frames(std::chrono::milliseconds(400));
     EXPECT_TRUE(window->surface()->backgroundBlurItems().empty());
-    EXPECT_EQ(base::Rect(0, 0, 320, window->drawnBounds().height()), window->surface()->backgroundBlurRect());
+    EXPECT_EQ(base::Rect(0, 0, 330, window->drawnBounds().height()), window->surface()->backgroundBlurRect());
     EXPECT_EQ(1, pager->progress());
-    EXPECT_EQ(ui::RectF(0, 0, 320, window->drawnBounds().height()), pager->sheetRect());
+    EXPECT_EQ(ui::RectF(0, 0, 330, window->drawnBounds().height()), pager->sheetRect());
     EXPECT_EQ(16, pager->sheetRadius());
     EXPECT_EQ(1, page->opacity());
     EXPECT_FALSE(view->isVisible());
-    EXPECT_EQ(320, window->drawnBounds().width());
+    EXPECT_EQ(330, window->drawnBounds().width());
 
     // Back into its tile.
     key(KEY_ESC);
     frames(std::chrono::milliseconds(100));
     ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
-    EXPECT_GT(pager->sheetRect().x, tile.x);
-    EXPECT_LT(pager->sheetRect().x, 40);
+    EXPECT_LT(pager->sheetRect().x, tile.x);
+    EXPECT_GT(pager->sheetRect().x, 0);
     EXPECT_EQ(room, window->drawnBounds());
     frames(std::chrono::milliseconds(400));
     EXPECT_EQ(nullptr, pager->detailPage());
     EXPECT_EQ(1, view->opacity());
-    EXPECT_EQ(base::Size(360, mainHeight), window->drawnBounds().size());
+    EXPECT_EQ(base::Size(330, mainHeight), window->drawnBounds().size());
 
     // A page no module asked for fades in at its own place.
     view->onSoundDetail();
     frames(std::chrono::milliseconds(100));
     ASSERT_LT(pager->progress(), 1);
-    EXPECT_EQ(40, pager->sheetRect().x);
-    EXPECT_EQ(320, pager->sheetRect().width);
+    EXPECT_EQ(0, pager->sheetRect().x);
+    EXPECT_EQ(330, pager->sheetRect().width);
     EXPECT_EQ(16, pager->sheetRadius());
 }
 
@@ -2103,4 +2018,88 @@ TEST_F(ControlCenterTest, GoingLetsGoOfAHeldSliderAndItsLens)
     EXPECT_TRUE(surface->contentGlassItems().empty());
     frames(std::chrono::milliseconds(400));
     release();
+}
+
+TEST_F(ControlCenterTest, DefaultPanelFollowsDeviceChangesWhileOpen)
+{
+    using Ethernet = shell::NetworkDevices::Ethernet;
+    services->mediaState.hasPlayer = true;
+    services->mediaState.playing = true;
+    services->mediaState.canControl = true;
+    services->mediaState.canPause = true;
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    auto *view = center->controlCenterView();
+    auto *window = center->popupWindow(Panel::ControlCenter);
+    const auto full = window->drawnBounds();
+    const double scaledHeight = view->windowHeight(1.75);
+    const auto sound = view->soundSlider()->geometry();
+    services->bluetoothAdapter = false;
+    services->changed();
+    frame();
+    EXPECT_EQ(sound, view->soundSlider()->geometry());
+    clickView(Panel::ControlCenter, view->media()->playButton());
+    services->wifiAdapter = false;
+    services->ethernet = Ethernet::Connecting;
+    services->changed();
+    frame();
+    EXPECT_EQ(full, window->drawnBounds());
+    EXPECT_FALSE(view->wirelessCard()->isVisible());
+    EXPECT_TRUE(view->ethernetCard()->isVisible());
+    const auto *ethernetIcon = view->ethernetCard()->artwork();
+    EXPECT_TRUE(ethernetIcon->isVisible());
+    EXPECT_TRUE(std::filesystem::is_regular_file(ethernetIcon->file()));
+    clickPlate(view->ethernetCard());
+    frames(std::chrono::milliseconds(420));
+    auto *page = dynamic_cast<shell::EthernetPanel *>(center->controlCenterPager()->detailPage());
+    ASSERT_NE(nullptr, page);
+    const double connecting = page->contentHeight();
+    services->ethernet = Ethernet::Connected;
+    services->ipv4 = "192.0.2.1";
+    services->ipv6 = "2001:db8::1";
+    services->changed();
+    frames(std::chrono::milliseconds(420));
+    EXPECT_GT(page->contentHeight(), connecting);
+    EXPECT_TRUE(view->ethernetCard()->isChecked());
+    EXPECT_EQ(shell::shellDataFile("controlcenter/dark/network-wired-symbolic.svg"), ethernetIcon->file());
+    EXPECT_TRUE(std::filesystem::is_regular_file(ethernetIcon->file()));
+    EXPECT_EQ(0, services->scans);
+    key(KEY_ESC);
+    frames(std::chrono::milliseconds(420));
+
+    services->ethernet = Ethernet::NoCarrier;
+    services->changed();
+    frames(std::chrono::milliseconds(80));
+    EXPECT_LT(window->drawnBounds().height(), full.height());
+    EXPECT_GT(window->drawnBounds().height(), full.height() - 66);
+    frames(std::chrono::milliseconds(420));
+    EXPECT_EQ(base::Rect(full.x(), full.y(), 330, full.height() - 66), window->drawnBounds());
+    EXPECT_EQ(base::Rect(0, 0, 330, full.height() - 66), window->surface()->backgroundBlurRect());
+    EXPECT_EQ(sound.y - 66, view->soundSlider()->geometry().y);
+    EXPECT_EQ(scaledHeight - 66, view->windowHeight(1.75));
+    clickView(Panel::ControlCenter, view->media()->playButton());
+
+    services->wifiAdapter = services->bluetoothAdapter = true;
+    services->changed();
+    frames(std::chrono::milliseconds(420));
+    EXPECT_EQ(full, window->drawnBounds());
+    EXPECT_EQ(sound, view->soundSlider()->geometry());
+    clickView(Panel::ControlCenter, view->media()->playButton());
+    EXPECT_EQ((std::vector<std::string> {"pause", "pause", "pause"}), services->media_);
+
+    services->wifiAdapter = false;
+    services->ethernet = Ethernet::Connected;
+    services->adjustable = services->sink = false;
+    services->changed();
+    frame();
+    EXPECT_FALSE(view->brightnessSlider()->isVisible());
+    EXPECT_FALSE(view->soundSlider()->isVisible());
+    EXPECT_TRUE(view->cameraCard()->isVisible());
+    EXPECT_TRUE(view->microphoneCard()->isVisible());
+    clickView(Panel::ControlCenter, view->ethernetCard());
+    frames(std::chrono::milliseconds(420));
+    ASSERT_NE(nullptr, center->controlCenterPager()->detailPage());
+    clickView(Panel::ControlCenter, center->controlCenterPager()->detailPage()->settingsLink());
+    ASSERT_FALSE(services->settings.empty());
+    EXPECT_EQ((std::vector<std::string> {"-m", "ethernet"}), services->settings.back());
 }

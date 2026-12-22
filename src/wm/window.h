@@ -70,6 +70,11 @@ public:
 
     void setApplicationId(const std::string &id);
 
+    // The application's picture the client gave, as a file; empty for none.
+    const std::string &iconFile() const { return m_iconFile; }
+
+    void setIconFile(const std::string &path);
+
     bool skipTaskbar() const;
 
     // 0 when unknown. Never a privilege check.
@@ -106,6 +111,10 @@ public:
 
     void beginMinimizeHandoff();
     void endMinimizeHandoff();
+    void notifyRestoreFinished();
+    Window *minimizedPanel() const;
+    // Windows minimizing into this panel follow it as it slides.
+    void notifyMinimizingWindows();
 
     static constexpr int kMinimizeHandoffTimeoutMs = 250;
 
@@ -156,6 +165,9 @@ public:
 
     // In output coordinates. Input follows it; bounds() does not.
     base::Point presentationOffset() const { return m_presentationOffset; }
+    // Where a sliding panel's offset is heading; its offset when not sliding.
+    base::Point presentationOffsetTarget() const { return m_presentationOffsetTarget; }
+    void setPresentationOffsetTarget(const base::Point &offset);
     void setPresentationOffset(const base::Point &offset);
 
     bool isPresentationHidden() const { return m_presentationHidden; }
@@ -292,6 +304,7 @@ public:
     // Deletes this window.
     void onSurfaceDestroying(compositor::Surface *surface) override;
     void onSurfaceCommit(compositor::Surface *surface) override;
+    void onSurfaceFullscreenBarsChanged(compositor::Surface *surface) override;
     void onSurfaceWindowHintsChanged(compositor::Surface *surface) override;
 
     void addObserver(WindowObserver *observer);
@@ -323,6 +336,7 @@ private:
     compositor::Surface *m_rootSurface = nullptr;
     std::string m_title;
     std::string m_applicationId;
+    std::string m_iconFile;
     int64_t m_processId = 0;
     WindowRole m_role = WindowRole::Normal;
     FocusPolicy m_focusPolicy = FocusPolicy::Normal;
@@ -349,6 +363,7 @@ private:
     base::Point m_surfaceOrigin;
     base::Rect m_surfaceTargetBounds;
     base::Point m_presentationOffset;
+    base::Point m_presentationOffsetTarget;
     bool m_presentationHidden = false;
     Insets m_clientExteriorInsets;
     Insets m_clientInputInsets;

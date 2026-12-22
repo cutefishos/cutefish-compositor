@@ -35,7 +35,9 @@ public:
     static constexpr double kThumbnailSize = 40;
     static constexpr double kActionHeight = 30;
     static constexpr double kActionSpacing = 8;
-    static constexpr double kCloseMargin = 10;
+    // How far the close button sticks out past the card's left and top edges.
+    static constexpr double kCloseOverhangX = 9;
+    static constexpr double kCloseOverhangY = 4;
     static constexpr int kMaxActions = 3;
 
     explicit NotificationCard(ui::Window *window);
@@ -55,6 +57,13 @@ public:
     ui::Color controlTint(int state) const;
     void disarmUnless(ui::PointF windowPoint);
     ClearButton *closeButton() const { return m_close; }
+    // The close button is not a child, so the card's own hover ends over it.
+    bool isHoveredWithClose() const;
+    // Moves the close button into host, which must reach past the card's corner
+    // so the part outside the card still receives the pointer. origin is the
+    // card's top-left in the host's coordinates.
+    void setCloseHost(ui::View *host, ui::PointF origin);
+    void setCloseOrigin(ui::PointF origin);
     // In the card's coordinates.
     std::vector<ui::RectF> actionRects() const;
 
@@ -63,9 +72,12 @@ public:
     bool showsThumbnail() const;
 
     std::function<void()> onClicked;
+    std::function<void(const std::string &)> onLinkClicked;
     std::function<void()> onCloseClicked;
     std::function<void(const std::string &key)> onActionClicked;
     std::function<void()> onHoveredChanged;
+    // The close button appeared, vanished or changed width.
+    std::function<void()> onCloseChanged;
     std::function<void()> onImplicitHeightChanged;
 
     bool acceptsPointer() const override { return true; }
@@ -83,8 +95,6 @@ private:
     struct Geometry {
         double textX = 0;
         double textWidth = 0;
-        double closeX = 0;
-        double closeY = 0;
         double titleY = -1;
         double titleHeight = 0;
         double appNameY = -1;
@@ -104,6 +114,8 @@ private:
     Geometry computeGeometry(double width) const;
     bool showsSubtitle() const;
     void updateClose();
+    void scheduleCloseUpdate();
+    void placeClose();
     void heightMayHaveChanged();
     void updateBody();
     ui::Color secondaryTextColor() const;
@@ -122,6 +134,8 @@ private:
     ui::Label *m_appName = nullptr;
     ui::Label *m_when = nullptr;
     ClearButton *m_close = nullptr;
+    ui::PointF m_closeOrigin;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
     ui::Label *m_title = nullptr;
     ui::Label *m_body = nullptr;
     ui::Label *m_more = nullptr;

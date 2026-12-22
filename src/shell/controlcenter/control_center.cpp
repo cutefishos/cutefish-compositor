@@ -280,9 +280,6 @@ base::Rect ControlCenter::controlCenterFrame(ShellWindow *bar, const base::Rect 
                        {panel::separateModules() ? ControlCenterView::kSeparateWidth : ControlCenterView::kWidth, 0});
     }
     const double scale = bar ? bar->scale() : 1;
-    // Room for a page's whole way out of its module at once.
-    if (pager->holdsMorphRoom())
-        return frameOf(bar, anchor, pager->modulesSize(scale)).united(frameOf(bar, anchor, pager->pageSize()));
     return frameOf(bar, anchor, {pager->windowWidth(), pager->windowHeight(scale)});
 }
 
@@ -297,10 +294,8 @@ base::Rect ControlCenter::frameOf(ShellWindow *bar, const base::Rect &anchor, co
     const int margin = int(separate ? panel::kModulesMargin : panel::kPopupMargin);
     const int width = int(size.width);
     const int height = int(size.height);
-    int x = barOrigin.x() + anchor.x() + 3;
-    if (x + width >= screen.x() + screen.width())
-        x = screen.x() + screen.width() - width - margin;
-    x = std::max(x, screen.x() + margin);
+    const int right = screen.x() + screen.width() - width - margin;
+    const int x = std::max(screen.x() + margin, std::min(barOrigin.x() + anchor.x() + 3, right));
     // The bar sits at the top of its own screen, which need not be at y 0.
     return base::Rect(x, screen.y() + kBarHeight + margin, width, height);
 }
@@ -349,9 +344,10 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
     case Panel::ControlCenter: {
         auto view = std::make_unique<ControlCenterView>(*m_services);
         open.controlCenter = view.get();
-        view->onWirelessDetail = [this] { showDetail(Panel::Network); };
-        view->onBluetoothDetail = [this] { showDetail(Panel::Bluetooth); };
-        view->onSoundDetail = [this] { showDetail(Panel::Volume); };
+        view->onWirelessDetail = [this] { showDetail(std::make_unique<NetworkPanel>(*m_services)); };
+        view->onEthernetDetail = [this] { showDetail(std::make_unique<EthernetPanel>(*m_services)); };
+        view->onBluetoothDetail = [this] { showDetail(std::make_unique<BluetoothPanel>(*m_services)); };
+        view->onSoundDetail = [this] { showDetail(std::make_unique<VolumePanel>(*m_services)); };
         auto pager = std::make_unique<ControlCenterPager>(std::move(view));
         open.pager = pager.get();
         pager->onSizeChanged = [this] { resizeControlCenter(); };
@@ -524,6 +520,7 @@ void ControlCenter::applyModulesGlass(Open &open)
     }
     const bool present = open.presence && shellStyle().controlCenter.presence;
     const GlassPresence presence = present ? open.presence->state() : GlassPresence {};
+    window->surface()->setShadowOpacity(float(presence.shadowOpacity()));
     std::vector<render::BackdropItem> items = open.pager->glass(presence);
     const render::GlassParams glass =
             presentBackdrop(separate ? panel::moduleBackdrop() : panel::controlCenterGlass(), presence);
@@ -645,11 +642,6 @@ void ControlCenter::resizeControlCenter()
     const base::Rect geometry = panelGeometry(Panel::ControlCenter, open.bar, open.anchor);
     const base::Rect frame = controlCenterFrame(open.bar, open.anchor);
     open.root->setMargins(frostMargins(open.bar, frame));
-    if (open.pager->holdsMorphRoom()) {
-        const double scale = open.bar ? open.bar->scale() : 1;
-        open.pager->setMorphOrigins(frameOf(open.bar, open.anchor, open.pager->modulesSize(scale)).x() - frame.x(),
-                                    frameOf(open.bar, open.anchor, open.pager->pageSize()).x() - frame.x());
-    }
     if (geometry == open.geometry)
         return;
     const bool moved = geometry.topLeft() != open.geometry.topLeft();
@@ -678,18 +670,11 @@ double ControlCenter::rowRadius(bool detail) const
                                  - status_panel::kBackgroundMargin);
 }
 
-void ControlCenter::showDetail(Panel panel)
+void ControlCenter::showDetail(std::unique_ptr<StatusPanelView> page)
 {
     Open &open = m_open[0];
     if (!open.pager)
         return;
-    std::unique_ptr<StatusPanelView> page;
-    if (panel == Panel::Network)
-        page = std::make_unique<NetworkPanel>(*m_services);
-    else if (panel == Panel::Volume)
-        page = std::make_unique<VolumePanel>(*m_services);
-    else
-        page = std::make_unique<BluetoothPanel>(*m_services);
     page->setRowRadius(rowRadius(true));
     page->onCloseRequested = [this] { close(Panel::ControlCenter); };
     page->setMaximumHeight(detailMaximumHeight());
@@ -725,6 +710,7 @@ void ControlCenter::close(Panel panel)
     }
     if (open.controlCenter) {
         open.controlCenter->onWirelessDetail = nullptr;
+        open.controlCenter->onEthernetDetail = nullptr;
         open.controlCenter->onBluetoothDetail = nullptr;
         open.controlCenter->onSoundDetail = nullptr;
     }

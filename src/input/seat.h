@@ -82,6 +82,8 @@ public:
     // Keys held across the change stay held in the new state.
     bool setKeyboardLayout(const std::string &name);
 
+    void setNumLock(bool enabled);
+
     const KeyRepeatSettings &keyRepeatSettings() const { return m_keyRepeatSettings; }
 
     void setKeyRepeatSettings(const KeyRepeatSettings &settings);
@@ -296,6 +298,7 @@ private:
     };
 
     std::map<int32_t, DeliveredTouch> m_touchPoints;
+    std::optional<int32_t> m_dispatchingTouchMotion;
     uint64_t m_touchOrder = 0;
 
     SessionGate *m_sessionGate = nullptr;

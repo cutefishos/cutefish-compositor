@@ -375,8 +375,38 @@ void CompositorShell::initKeyboard()
         return m_seat.setKeyboardLayout(name);
     });
 
-    if (!m_options.noDrm && !m_options.login)
+    if (m_options.login) {
+        m_authUi.setKeyboardLayoutApplier([this](const std::string &name) {
+            return m_seat.setKeyboardLayout(name);
+        });
+    } else if (!m_options.noDrm) {
+        m_seat.setNumLock(m_keyboardSettings.numLock());
         m_keyboardSettings.registerService();
+        m_inputSubscriptions.push_back(
+                m_keyboardSettings.layoutChanged.connect([this] { shareKeyboardLayout(); }));
+        shareKeyboardLayout();
+    }
+}
+
+void CompositorShell::shareKeyboardLayout()
+{
+    base::dbus::Connection *bus = base::dbus::Connection::system(mainLoop());
+    if (!bus)
+        return;
+    const base::dbus::Proxy manager(bus, "org.cutefish.DisplayManager",
+                                    "/org/cutefish/DisplayManager",
+                                    "org.cutefish.DisplayManager");
+    m_keyboardLayoutShareCall = manager.callAsync(
+            "SetKeyboardLayout",
+            [](const base::dbus::Reply &reply) {
+                if (reply.isError()
+                    && reply.error().name != "org.freedesktop.DBus.Error.ServiceUnknown") {
+                    CF_WARNING(cfInput)
+                            << "Cannot hand the keyboard layout to the login screen:"
+                            << reply.error().message;
+                }
+            },
+            m_keyboardSettings.savedLayout());
 }
 
 void CompositorShell::initComputerControl()
@@ -419,9 +449,14 @@ void CompositorShell::initAccelerators()
 {
     m_windowCycle = std::make_unique<wm::WindowCycleController>(
             &m_windowManager, m_windowManager.mruWindowTracker());
-    m_switcherView = std::make_unique<switcher::SwitcherView>(m_switcherContainer,
-                                                              &m_windowManager,
-                                                              &m_decorationTheme);
+    auto bundleLookup = [this](uint64_t id) -> std::optional<switcher::ApplicationInfo> {
+        const auto entry = m_shell ? m_shell->tasks().entryForWindow(id) : nullptr;
+        if (!entry || !entry->bundle)
+            return std::nullopt;
+        return switcher::ApplicationInfo {entry->name, entry->icon};
+    };
+    m_switcherView = std::make_unique<switcher::SwitcherView>(
+            m_switcherContainer, &m_windowManager, &m_decorationTheme, bundleLookup);
     m_windowCycle->setView(m_switcherView.get());
     if (!m_options.login) {
         m_switcherView->preloadAfter(std::chrono::milliseconds(kSwitcherPreloadDelayMs));
@@ -697,6 +732,20 @@ std::string CompositorShell::shortcutText(const std::string &key, uint32_t modif
                                           m_acceleratorConfiguration.get());
 }
 
+std::function<bool(const std::string &, uint32_t)> CompositorShell::shortcutMatcher(uint32_t keysym, uint32_t modifiers,
+                                                                                    uint32_t evdevCode)
+{
+    if (!accelerators::menuShortcutCanMatch(keysym, modifiers))
+        return {};
+    const wm::Window *window = m_windowManager.activation()->activeWindow();
+    const bool bindsCommand = window && m_security && m_security->bindsCommandKey(window->processId());
+    const bool terminal = window && input::isTerminal(window->applicationId()) && !bindsCommand;
+    const accelerators::PressedKey key = accelerators::pressedKey(*m_seat.xkbTracker(), keysym, modifiers, evdevCode);
+    auto press = std::make_shared<accelerators::MenuShortcutPress>(
+            m_seat.shortcutConvention(), terminal, bindsCommand, m_acceleratorConfiguration.get(), key);
+    return [press](const std::string &entry, uint32_t entryModifiers) { return press->matches(entry, entryModifiers); };
+}
+
 void CompositorShell::initShell()
 {
     if (m_options.login)
@@ -716,7 +765,20 @@ void CompositorShell::initShell()
     environment.shortcutText = [this](const std::string &key, uint32_t modifiers, bool activeWindow) {
         return shortcutText(key, modifiers, activeWindow);
     };
+    environment.shortcutMatcher = [this](uint32_t keysym, uint32_t modifiers, uint32_t evdevCode) {
+        return shortcutMatcher(keysym, modifiers, evdevCode);
+    };
     m_shell = std::make_unique<shell::Shell>(environment);
+    if (m_acceleratorFilter) {
+        m_acceleratorFilter->onKeyPressed = [this](const accelerators::Accelerator &accelerator) {
+            if (m_shell)
+                m_shell->keyPressed(accelerator.keysym(), accelerator.modifiers(), accelerator.evdevCode());
+        };
+        m_acceleratorFilter->onKeyReleased = [this](const accelerators::Accelerator &accelerator) {
+            if (m_shell)
+                m_shell->keyReleased(accelerator.evdevCode());
+        };
+    }
 
     // First, so the components that share its decode go before it.
     auto *wallpaper = m_shell->addComponent(std::make_unique<shell::Wallpaper>(m_shell.get()));
@@ -1444,6 +1506,12 @@ void CompositorShell::onCursorChanged()
 void CompositorShell::onCursorPositionChanged()
 {
     onCursorChanged();
+}
+
+void CompositorShell::onKeyboardModifierUpdated()
+{
+    if (!m_options.login && !m_options.noDrm)
+        m_keyboardSettings.setNumLock(m_seat.clientXkbTracker()->numLock());
 }
 
 void CompositorShell::onKeyboardLayoutUpdated()

@@ -161,6 +161,7 @@ TaskWindow WmTaskWindows::describe(wm::Window *window) const
     info.id = window->id();
     info.appId = window->applicationId();
     info.title = window->title();
+    info.iconFile = window->iconFile();
     info.pid = window->processId();
     info.parent = window->transientParent() ? window->transientParent()->id() : 0;
     info.geometry = window->bounds();
@@ -217,6 +218,8 @@ void WmTaskWindows::refresh(wm::Window *window)
         changes |= kParentChange;
     if (old.responsive != info.responsive)
         changes |= kResponsiveChange;
+    if (old.iconFile != info.iconFile)
+        changes |= kIconChange;
     if (!changes)
         return;
     it->second = std::move(info);
@@ -276,6 +279,11 @@ void WmTaskWindows::onWindowApplicationIdChanged(wm::Window *window)
     updateActiveWindow();
 }
 
+void WmTaskWindows::onWindowIconChanged(wm::Window *window)
+{
+    refresh(window);
+}
+
 void WmTaskWindows::onWindowTitleChanged(wm::Window *window)
 {
     refresh(window);
@@ -296,6 +304,12 @@ void WmTaskWindows::onWindowMinimizeLanded(wm::Window *window)
 {
     if (m_windows.count(window->id()))
         minimizeLanded(window->id());
+}
+
+void WmTaskWindows::onWindowRestoreFinished(wm::Window *window)
+{
+    if (m_windows.count(window->id()))
+        restoreFinished(window->id());
 }
 
 void WmTaskWindows::onWindowDestroying(wm::Window *window)

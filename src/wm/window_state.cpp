@@ -8,6 +8,7 @@
 
 #include "scene/window_animation.h"
 #include "wm/activation.h"
+#include "wm/effect_preferences.h"
 #include "wm/placement.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -18,6 +19,28 @@
 namespace cutefish::wm {
 
 namespace {
+
+// The panel's resting reach from its screen edge (its window may be taller, for magnified icons),
+// where its slide is heading.
+base::Rect drawnPanel(const Window *panel, const base::Rect &output)
+{
+    base::Rect bounds = panel->bounds();
+    const int reach = panel->edgeReach();
+    if (reach > 0) {
+        if (bounds.width() >= bounds.height()) {
+            if (bounds.top() - output.top() < output.bottom() - bounds.bottom())
+                bounds.setBottom(std::min(bounds.bottom(), bounds.top() + reach));
+            else
+                bounds.setTop(std::max(bounds.top(), bounds.bottom() - reach));
+        } else if (bounds.left() - output.left() < output.right() - bounds.right()) {
+            bounds.setRight(std::min(bounds.right(), bounds.left() + reach));
+        } else {
+            bounds.setLeft(std::max(bounds.left(), bounds.right() - reach));
+        }
+    }
+    return bounds.translated(panel->presentationOffsetTarget());
+}
+
 
 constexpr int kMinimizedSnapshotSize = 384;
 
@@ -119,7 +142,7 @@ void WindowState::onEvent(const WMEvent &event)
             base::Rect bounds = setBounds.requestedBounds();
             adjustBoundsToEnsureMinimumVisibility(
                     m_window->manager()->visibleAreaFor(m_window, bounds), &bounds,
-                    m_window->manager()->workAreaFor(m_window, bounds));
+                    m_window->manager()->workAreaFor(m_window, bounds), m_window->isResizable());
             setBoundsDirect(bounds);
         } else if (isMinimized()) {
             m_restoreBounds = setBounds.requestedBounds();
@@ -166,6 +189,23 @@ void WindowState::enterState(WindowStateType next)
         const base::WeakPtr<WindowManager> manager = weakManager(m_window);
         const uint64_t id = m_window->id();
         animation->setHoldAtEnd(next == WindowStateType::Minimized);
+        // shell.conf Dock/MinimizeEffect picks genie or scale; compositor.conf
+        // [Effects] GenieDuration (ms) and GenieGridResolution (logical px) tune it.
+        if (dock) {
+            animation->setAbovePanelsChanged([manager] {
+                if (manager)
+                    manager->runLater(std::chrono::milliseconds(0), [manager] {
+                        if (manager)
+                            manager->restackScene();
+                    });
+            });
+            const EffectPreferences &effects = effectPreferences();
+            const base::Rect output = m_window->manager()->outputBoundsFor(m_window);
+            const Window *panel = m_window->minimizedPanel();
+            const bool genie = m_window->manager()->minimizeEffect() == scene::MinimizeEffect::Genie;
+            animation->setGenie(genie, effects.genieDurationMs, effects.genieGridResolution, output,
+                                    panel ? drawnPanel(panel, output) : base::Rect());
+        }
         if (next == WindowStateType::Minimized) {
             animation->setFinishedCallback([manager, id] {
                 if (!manager)
@@ -176,11 +216,13 @@ void WindowState::enterState(WindowStateType next)
                 });
             });
         } else if (dock) {
-            animation->setFinishedCallback([manager] {
+            animation->setFinishedCallback([manager, id] {
                 if (!manager)
                     return;
-                manager->runLater(std::chrono::milliseconds(0), [manager] {
+                manager->runLater(std::chrono::milliseconds(0), [manager, id] {
                     manager->restackScene();
+                    if (Window *window = manager->windowById(id))
+                        window->notifyRestoreFinished();
                 });
             });
         } else {
@@ -200,6 +242,9 @@ void WindowState::enterState(WindowStateType next)
         animation->setHoldAtEnd(false);
         animation->setFinishedCallback({});
         animation->skip(scene::WindowAnimation::Type::Restore);
+        m_window->notifyRestoreFinished();
+    } else if (!animation && previous == WindowStateType::Minimized) {
+        m_window->notifyRestoreFinished();
     }
 
     // An empty history means there is nothing left to restore to.
@@ -216,8 +261,14 @@ void WindowState::updateMinimizeTarget()
 {
     const base::Rect target = m_window->minimizedGeometry();
     auto *animation = dynamic_cast<scene::WindowAnimation *>(m_window->node());
-    if (animation && isMinimized() && !target.isEmpty())
+    const bool restoring = animation && animation->isRunning()
+            && animation->type() == scene::WindowAnimation::Type::Restore;
+    if (animation && (isMinimized() || restoring) && !target.isEmpty())
         animation->setMinimizeTarget(target);
+    if (animation && animation->isRunning() && (isMinimized() || restoring)) {
+        if (const Window *panel = m_window->minimizedPanel())
+            animation->setGenieDock(drawnPanel(panel, m_window->manager()->outputBoundsFor(m_window)));
+    }
 }
 
 void WindowState::requestMinimizedSnapshot(scene::WindowAnimation *animation)
@@ -268,7 +319,7 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
             }
         }
         adjustBoundsToEnsureMinimumVisibility(manager->visibleAreaFor(m_window, bounds), &bounds,
-                                              normalWorkArea);
+                                              normalWorkArea, m_window->isResizable());
         setBoundsDirect(bounds);
         break;
     }

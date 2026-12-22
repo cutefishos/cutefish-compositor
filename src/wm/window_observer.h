@@ -18,6 +18,7 @@ public:
     virtual ~WindowObserver() = default;
 
     virtual void onWindowBoundsChanged(Window* window, const base::Rect& oldBounds) { }
+    virtual void onWindowFullscreenBarsChanged(Window* window) { }
     virtual void onWindowStateTypeChanged(Window* window, WindowStateType oldType) { }
     virtual void onWindowActivationChanged(Window* window, bool active) { }
     virtual void onWindowResizingChanged(Window* window, bool resizing) { }
@@ -28,6 +29,8 @@ public:
     virtual void onWindowResponsiveChanged(Window* window) { }
 
     virtual void onWindowApplicationIdChanged(Window* window) { }
+
+    virtual void onWindowIconChanged(Window* window) { }
 
     virtual void onWindowTitleChanged(Window* window) { }
 
@@ -42,6 +45,9 @@ public:
     virtual void onWindowMinimizedSnapshotChanged(Window* window) { }
 
     virtual void onWindowMinimizeLanded(Window* window) { }
+
+    // A restore from minimized has finished, its animation played or skipped.
+    virtual void onWindowRestoreFinished(Window* window) { }
 
     virtual void onWindowClientDecorationChanged(Window* window) { }
 

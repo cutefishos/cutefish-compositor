@@ -94,6 +94,22 @@ TEST(SwitcherViewTest, FindsEntriesByIdAndWindowClassAndRemembersMisses)
     EXPECT_EQ(cache.lookup("paint", "x").name, std::string("Paint"));
 }
 
+TEST(SwitcherViewTest, BundleMetadataOverridesCachedMissForItsWindowOnly)
+{
+    Desktop desktop;
+    auto *editor = desktop.open("org.example.Bundle", "Document");
+    auto *other = desktop.open("org.example.Bundle", "Other");
+    std::optional<switcher::ApplicationInfo> bundle;
+    switcher::SwitcherView view(desktop.switcher, &desktop.manager, nullptr, [&](uint64_t id) {
+        return id == editor->id() ? bundle : std::nullopt;
+    });
+    EXPECT_EQ(view.applicationInfo(editor).name, "org.example.Bundle");
+    bundle = switcher::ApplicationInfo {"Editor", "/Applications/Editor.app/Contents/Resources/Editor.icns"};
+    EXPECT_EQ(view.applicationInfo(editor).name, bundle->name);
+    EXPECT_EQ(view.applicationInfo(editor).icon, bundle->icon);
+    EXPECT_EQ(view.applicationInfo(other).icon, switcher::kFallbackIcon);
+}
+
 TEST(SwitcherViewTest, DrawsARowCentredOnTheOutputAndFindsItsEntries)
 {
     Desktop desktop;

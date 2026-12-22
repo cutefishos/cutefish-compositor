@@ -32,6 +32,9 @@ public:
         bool pending = false;
         bool revealing = false;
         bool opening = false;
+        // Set by setNextChange(); 0 for the usual timing.
+        double durationMs = 0;
+        bool easeInOut = false;
 
         void snap(double target);
         bool retarget(double target);
@@ -52,6 +55,8 @@ public:
     ~DockPresentation() override;
 
     void setKeys(const std::vector<std::string> &keys);
+    // The next key change animates over `durationMs`, easing in and out.
+    void setNextChange(double durationMs) { m_nextChangeMs = durationMs; }
     // -1 for none.
     void setSection(int row, double extent, bool animate);
     void setPitch(double pitch, bool animate);
@@ -123,6 +128,8 @@ private:
     Tween m_trailing;
     Tween m_resize;
     bool m_animationsEnabled = false;
+    double m_nextChangeMs = 0;
+    std::vector<std::string> m_keys;
     bool m_opensForNewIcons = false;
     bool m_opening = false;
     std::string m_dragKey;

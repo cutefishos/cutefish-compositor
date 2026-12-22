@@ -24,14 +24,39 @@
 
 namespace cutefish::wm {
 
+namespace {
+
+// A hidden dock is off the screen: its icons are taken to the edge it hides behind,
+// as a line one pixel thick, so a window pours into the edge and not past it. An icon
+// still partly on the screen is left whole: the genie's shape depends on its size.
+base::Rect landOnOutput(base::Rect rect, const base::Rect &output)
+{
+    if (output.isEmpty() || rect.isEmpty() || rect.intersects(output))
+        return rect;
+    if (rect.top() >= output.bottom())
+        rect = base::Rect(rect.x(), output.bottom() - 1, rect.width(), 1);
+    else if (rect.bottom() <= output.top())
+        rect = base::Rect(rect.x(), output.top(), rect.width(), 1);
+    if (rect.left() >= output.right())
+        rect = base::Rect(output.right() - 1, rect.y(), 1, rect.height());
+    else if (rect.right() <= output.left())
+        rect = base::Rect(output.left(), rect.y(), 1, rect.height());
+    return rect;
+}
+
+} // namespace
+
 base::Rect Window::minimizedGeometry() const
 {
     if (!m_minimizedGeometryPanel)
         return m_minimizedGeometry;
     for (const auto *panel : m_manager->windows()) {
+        // Where the panel is drawn, kept on the screen when the dock is hidden.
         if (panel->id() == m_minimizedGeometryPanel)
-            return display::DisplayManager::surfaceLocalToGlobal(m_minimizedGeometry,
-                                                                 panel->contentBounds().topLeft());
+            return landOnOutput(display::DisplayManager::surfaceLocalToGlobal(
+                                        m_minimizedGeometry,
+                                        panel->contentBounds().topLeft() + panel->presentationOffset()),
+                                m_manager->outputBoundsFor(panel));
     }
     return {};
 }
@@ -184,6 +209,15 @@ void Window::onSurfaceCommit(compositor::Surface *surface)
     });
     updateSurfaceTargetBounds();
     placeSheets();
+}
+
+void Window::onSurfaceFullscreenBarsChanged(compositor::Surface *surface)
+{
+    if (surface != m_rootSurface || stateType() != WindowStateType::Fullscreen)
+        return;
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowFullscreenBarsChanged(this);
+    });
 }
 
 void Window::onSurfaceWindowHintsChanged(compositor::Surface *surface)
@@ -360,6 +394,15 @@ void Window::setPresentationOffset(const base::Point &offset)
         return;
     m_presentationOffset = offset;
     updateSurfacePlacement();
+    notifyMinimizingWindows();
+}
+
+void Window::setPresentationOffsetTarget(const base::Point &offset)
+{
+    if (offset == m_presentationOffsetTarget)
+        return;
+    m_presentationOffsetTarget = offset;
+    notifyMinimizingWindows();
 }
 
 void Window::setPresentationHidden(bool hidden)
@@ -619,6 +662,34 @@ void Window::endMinimizeHandoff()
         m_manager->compositor()->scheduleRepaint();
 }
 
+void Window::notifyMinimizingWindows()
+{
+    if (!m_manager)
+        return;
+    for (Window *window : m_manager->windows()) {
+        if (window != this && window->m_minimizedGeometryPanel == m_id)
+            window->m_state->updateMinimizeTarget();
+    }
+}
+
+Window *Window::minimizedPanel() const
+{
+    if (!m_minimizedGeometryPanel || !m_manager)
+        return nullptr;
+    for (Window *panel : m_manager->windows()) {
+        if (panel->id() == m_minimizedGeometryPanel)
+            return panel;
+    }
+    return nullptr;
+}
+
+void Window::notifyRestoreFinished()
+{
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowRestoreFinished(this);
+    });
+}
+
 void Window::setTitle(const std::string &title)
 {
     if (title == m_title)
@@ -642,6 +713,16 @@ void Window::setApplicationId(const std::string &id)
     m_applicationId = id;
     forEachObserver(this, m_observers, [this](WindowObserver *observer) {
         observer->onWindowApplicationIdChanged(this);
+    });
+}
+
+void Window::setIconFile(const std::string &path)
+{
+    if (path == m_iconFile)
+        return;
+    m_iconFile = path;
+    forEachObserver(this, m_observers, [this](WindowObserver *observer) {
+        observer->onWindowIconChanged(this);
     });
 }
 

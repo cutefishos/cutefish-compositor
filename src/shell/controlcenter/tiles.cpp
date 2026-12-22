@@ -11,6 +11,7 @@
 #include "base/i18n.h"
 #include "base/url.h"
 #include "shell/controlcenter/panel_style.h"
+#include "shell/shell_style.h"
 #include "ui/animation.h"
 #include "ui/icon.h"
 #include "ui/geometry.h"
@@ -39,6 +40,8 @@ void SvgIcon::setFile(std::string file)
 
 void SvgIcon::setTint(std::optional<ui::Color> tint)
 {
+    if (m_tint == tint)
+        return;
     m_tint = tint;
     requestPaint();
 }
@@ -526,16 +529,20 @@ void MediaTile::updateArtwork()
     m_title->setColor(panel::ink(this));
     m_artist->setColor(panel::ink(this));
     m_cover->setFile(panel::artwork("media-cover", white));
-    m_previous->setFile(panel::artwork("media-skip-backward-symbolic", white));
-    m_play->setFile(panel::artwork(m_state.playing ? "media-playback-pause-symbolic"
-                                                   : "media-playback-start-symbolic",
-                                   white));
-    m_next->setFile(panel::artwork("media-skip-forward-symbolic", white));
-    for (IconButton *button : {m_previous, m_play, m_next}) {
+    const bool useDefaultIcons = !m_square && shellStyle().controlCenter.iconsDirectory.empty();
+    const auto setControl = [&](IconButton *button, const char *name) {
         button->setSurfaceColor(panel::tileInkColor(this));
-        // A separate module's buttons are in its ink.
-        button->setTint(m_square && white ? std::optional<ui::Color>(panel::moduleTextColor(this)) : std::nullopt);
-    }
+        if (useDefaultIcons) {
+            button->setFile(panel::artwork(name));
+            button->setTint(white ? kWhite.withAlpha(0.82) : kLightArtwork.withAlpha(0.74));
+        } else {
+            button->setFile(panel::artwork(name, white));
+            button->setTint(m_square && white ? std::optional<ui::Color>(panel::moduleTextColor(this)) : std::nullopt);
+        }
+    };
+    setControl(m_previous, "media-skip-backward-symbolic");
+    setControl(m_play, m_state.playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic");
+    setControl(m_next, "media-skip-forward-symbolic");
     if (m_square)
         m_title->setColor(panel::moduleTextColor(this));
 
@@ -568,30 +575,45 @@ static double squareArtRadius()
     return std::max(0.0, panel::mediaRadius() - MediaTile::kSquarePadding);
 }
 
-void MediaTile::layoutSquare()
+void MediaTile::layoutStacked()
 {
     const ui::Theme &theme = ui::Theme::current();
-    const double padding = kSquarePadding;
+    const double padding = m_square ? kSquarePadding : theme.largeSpacing;
     const double button = kSquareButtonSize;
     const double width = geometry().width;
-    const ui::RectF art {padding, padding, kArtSize, kArtSize};
-    m_cover->setGeometry(art);
-    m_art->setGeometry(art);
-    m_art->setSourceSize({kArtSize, kArtSize});
-    m_art->setCornerRadius(squareArtRadius(), ui::Corners::Continuous);
+    // The playback glyphs occupy the middle half of each hit target.
+    const double glyphInset = button / 4;
+    const double buttonInset = m_square ? padding / 2 : padding - glyphInset;
+    const double buttonY = geometry().height - buttonInset - button;
+    const double playX = (width - button) / 2;
+    const double step = m_square ? playX - padding : button + 8;
+    m_previous->setGeometry({playX - step, buttonY, button, button});
+    m_play->setGeometry({playX, buttonY, button, button});
+    m_next->setGeometry({playX + step, buttonY, button, button});
 
-    const double buttonY = geometry().height - padding / 2 - button;
-    const double step = (width - 2 * padding - button) / 2;
-    m_previous->setGeometry({padding, buttonY, button, button});
-    m_play->setGeometry({padding + step, buttonY, button, button});
-    m_next->setGeometry({padding + 2 * step, buttonY, button, button});
-
-    m_artist->setFontSize(theme.smallFontSize());
-    m_artist->setVisible(!m_artist->text().empty());
     const double textWidth = std::max(0.0, width - 2 * padding);
     const double titleHeight = m_title->sizeHint().height;
-    const double artistHeight = m_artist->isVisible() ? m_artist->sizeHint().height : 0;
-    const double top = art.y + art.height + theme.smallSpacing;
+    const double opticalOffset = m_square ? 0 : glyphInset / 2;
+    const double coverGap = theme.smallSpacing + opticalOffset;
+    const double textBottom = buttonY - theme.smallSpacing + opticalOffset;
+    const double artistHeight = m_artist->sizeHint().height;
+    m_title->setVisible(m_square || titleHeight <= textBottom);
+    m_artist->setVisible(!m_artist->text().empty() && (m_square || titleHeight + artistHeight <= textBottom));
+    const double latestTop = textBottom - titleHeight - (m_artist->isVisible() ? artistHeight : 0);
+    const double artSize = m_square ? kArtSize : std::clamp(latestTop - padding - coverGap, 0.0,
+                                                           CardItem::kHeight - 2 * padding);
+    const ui::RectF art {padding, padding, artSize, artSize};
+    m_cover->setGeometry(art);
+    m_art->setGeometry(art);
+    m_art->setCornerRadius(m_square ? squareArtRadius() : theme.smallRadius, ui::Corners::Continuous);
+
+    const double belowArt = art.y + art.height + coverGap;
+    double centered = (belowArt + latestTop) / 2;
+    if (!m_square && !m_state.hasPlayer) {
+        const auto ink = m_title->inkBoundingRect();
+        centered += titleHeight / 2 - (m_title->baselineOffset() + ink.y + ink.height / 2);
+    }
+    const double top = m_square ? belowArt : std::max(0.0, std::min(centered, latestTop));
     m_title->setGeometry({padding, top, textWidth, titleHeight});
     m_artist->setGeometry({padding, top + titleHeight, textWidth, artistHeight});
 }
@@ -600,29 +622,34 @@ void MediaTile::layout()
 {
     const ui::Theme &theme = ui::Theme::current();
     updateArtwork();
-    if (m_square) {
-        layoutSquare();
+    const double padding = theme.largeSpacing;
+    const double spacing = theme.smallSpacing;
+    const double buttonsWidth = 3 * kButtonSize + 2 * spacing;
+    const bool stacked = geometry().width < 2 * buttonsWidth + 2 * padding;
+    if (!m_square)
+        m_title->setWeight(stacked && m_state.hasPlayer ? panel::kModuleTitleWeight : 400);
+    m_artist->setFontSize(theme.smallFontSize());
+    m_art->setSourceSize({kArtSize, kArtSize});
+    if (m_square || stacked) {
+        layoutStacked();
         return;
     }
-    const double padding = theme.largeSpacing;
-    const double content = geometry().height - 2 * padding;
+
+    m_title->setVisible(true);
+    m_artist->setVisible(!m_artist->text().empty());
+    const double content = std::max(0.0, geometry().height - 2 * padding);
     const ui::RectF art {padding, padding, content, content};
     m_cover->setGeometry(art);
     m_art->setGeometry(art);
-    m_art->setSourceSize({content, content});
 
     const double iconInset = (kButtonSize - kButtonSize * 0.75) / 2;
     const double rightMargin = -iconInset - (kButtonSize - iconInset * 2) * 3.125 / 16 + 2;
-    const double spacing = theme.smallSpacing;
-    const double buttonsWidth = 3 * kButtonSize + 2 * spacing;
     const double buttonsX = geometry().width - padding - rightMargin - buttonsWidth;
     const double buttonY = padding + (content - kButtonSize) / 2;
     m_previous->setGeometry({buttonsX, buttonY, kButtonSize, kButtonSize});
     m_play->setGeometry({buttonsX + kButtonSize + spacing, buttonY, kButtonSize, kButtonSize});
     m_next->setGeometry({buttonsX + 2 * (kButtonSize + spacing), buttonY, kButtonSize, kButtonSize});
 
-    m_artist->setFontSize(theme.smallFontSize());
-    m_artist->setVisible(!m_artist->text().empty());
     const double x = art.x + art.width + padding;
     const double width = std::max(0.0, buttonsX - padding - x);
     const double titleHeight = m_title->sizeHint().height;

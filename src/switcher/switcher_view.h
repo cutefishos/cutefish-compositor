@@ -8,7 +8,9 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,8 +67,10 @@ public:
     // At full size; it shrinks with the cells.
     static constexpr double kSelectionRadius = 22;
 
+    using BundleLookup = std::function<std::optional<ApplicationInfo>(uint64_t)>;
+
     SwitcherView(scene::Node *container, wm::WindowManager *manager,
-                 const decoration::Theme *theme);
+                 const decoration::Theme *theme, BundleLookup bundleLookup = {});
     ~SwitcherView() override;
 
     // Builds the view tree ahead of the first switch, then renders the icon of every
@@ -84,6 +88,7 @@ public:
     bool windowCycleViewContains(const base::PointF &location) const override;
     int windowCycleEntryAt(const base::PointF &location) const override;
 
+    ApplicationInfo applicationInfo(const wm::Window *window);
     ui::Bitmap renderImage();
     render::Texture *panelTexture(render::Renderer &renderer);
     void releaseRenderResources();
@@ -107,6 +112,7 @@ private:
 
     wm::WindowManager *m_manager;
     const decoration::Theme *m_theme;
+    BundleLookup m_bundleLookup;
     ApplicationInfoCache m_applications;
     std::string m_iconTheme;
     std::deque<uint64_t> m_warmQueue;

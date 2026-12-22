@@ -31,6 +31,10 @@ public:
     static constexpr int kSpacing = 10;
     static constexpr double kMaximumScreenFill = 0.6;
     static constexpr double kRadius = 20;
+    // Window room above and left of the card for the close button's overhang.
+    // Also the room for the button's own shadow.
+    static constexpr int kPadX = 15;
+    static constexpr int kPadY = 10;
     static constexpr std::chrono::milliseconds kDefaultTimeout {7000};
     static constexpr std::chrono::milliseconds kMinimumTimeout {3000};
 
@@ -51,6 +55,7 @@ public:
         std::chrono::milliseconds timeout() const;
         bool isTimerRunning() const;
         int height() const;
+        base::Size windowSize() const;
         base::Point stackPosition() const { return m_stack; }
 
         void place(const base::Point &position);

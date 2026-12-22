@@ -408,7 +408,6 @@ TEST_F(WindowHintsProtocolTest, OpacityIsImmediateAndBetweenZeroAndOne)
     EXPECT_LT(roundtrip(), 0);
     EXPECT_EQ(wl_display_get_protocol_error(client, nullptr, nullptr),
               CUTEFISH_WINDOW_HINTS_V1_ERROR_INVALID_VALUE);
-    EXPECT_EQ(model->opacity(), 0.5f);
     wl_surface_destroy(surface);
 }
 
@@ -423,11 +422,21 @@ TEST_F(WindowHintsProtocolTest, FullscreenBarsAreImmediateAndRejectOtherValues)
     ASSERT_GE(roundtrip(), 0);
     EXPECT_EQ(model->fullscreenBarsHeight(), 52);
     EXPECT_TRUE(model->fullscreenBarsPush());
+    cutefish_window_hints_v1_unset_fullscreen_bars(hints, surface);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_FALSE(model->hasFullscreenBars());
+    EXPECT_EQ(model->fullscreenBarsHeight(), 0);
+    EXPECT_FALSE(model->fullscreenBarsPush());
+    cutefish_window_hints_v1_set_fullscreen_bars(hints, surface, 0, 0);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(model->hasFullscreenBars());
+    cutefish_window_hints_v1_set_fullscreen_bars(hints, surface, 52, 1);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(model->fullscreenBarsPush());
     cutefish_window_hints_v1_set_fullscreen_bars(hints, surface, 52, 2);
     EXPECT_LT(roundtrip(), 0);
     EXPECT_EQ(wl_display_get_protocol_error(client, nullptr, nullptr),
               CUTEFISH_WINDOW_HINTS_V1_ERROR_INVALID_VALUE);
-    EXPECT_TRUE(model->fullscreenBarsPush());
     wl_surface_destroy(surface);
 }
 

@@ -104,15 +104,13 @@ const display::LogicalDisplay *successorOf(const std::vector<display::LogicalDis
     return nullptr;
 }
 
-base::Rect fitInside(const base::Rect &rect, const base::Rect &area)
+base::Rect fitInside(const base::Rect &rect, const base::Rect &area, const Window &window)
 {
-    const int width = std::min(rect.width(), area.width());
-    const int height = std::min(rect.height(), area.height());
-    const int x = rect.x() < area.x() ? area.x()
-                                      : std::min(area.right(), rect.x() + width) - width;
-    const int y = rect.y() < area.y() ? area.y()
-                                      : std::min(area.bottom(), rect.y() + height) - height;
-    return {x, y, width, height};
+    const auto minimum = window.isResizable() ? window.minimumOuterSize() : rect.size();
+    const int width = std::min(rect.width(), std::max(minimum.width(), area.width()));
+    const int height = std::min(rect.height(), std::max(minimum.height(), area.height()));
+    return {std::max(area.x(), std::min(rect.x(), area.right() - width)),
+            std::max(area.y(), std::min(rect.y(), area.bottom() - height)), width, height};
 }
 
 bool takesInputAt(const Window &window, const base::PointF &location)
@@ -246,25 +244,21 @@ void WindowManager::followDisplays()
                                       [](const auto &logical) { return logical.primary; });
     const display::LogicalDisplay &fallback =
             primary != displays.end() ? *primary : displays.front();
-    const auto follow = [&](const base::Rect &rect) {
-        const display::LogicalDisplay *from = displayAround(previous, rect);
+    const auto follow = [&](const base::Rect &rect, const Window &window) {
+        const auto *from = displayAround(previous, rect);
         if (!from || from->bounds.isEmpty())
             return rect;
-        if (const display::LogicalDisplay *to = successorOf(displays, *from)) {
-            return rect.translated(to->bounds.x() - from->bounds.x(),
-                                   to->bounds.y() - from->bounds.y());
+        const auto *to = successorOf(displays, *from);
+        auto offset = rect.topLeft() - from->bounds.topLeft();
+        if (to && to->bounds.size() == from->bounds.size())
+            return rect.translated(to->bounds.topLeft() - from->bounds.topLeft());
+        if (!to) {
+            to = &fallback;
+            offset = {int(float(offset.x()) / from->bounds.width() * to->bounds.width()),
+                      int(float(offset.y()) / from->bounds.height() * to->bounds.height())};
         }
-        const base::Rect &to = fallback.bounds;
-        base::Rect moved = rect;
-        moved.moveTo(to.x()
-                             + int(float(rect.x() - from->bounds.x()) / from->bounds.width()
-                                   * to.width()),
-                     to.y()
-                             + int(float(rect.y() - from->bounds.y()) / from->bounds.height()
-                                   * to.height()));
-        return fitInside(moved,
-                         zonedWorkArea(fallback.workArea, fallback.bounds, fallback.waylandName,
-                                       fallback.primary));
+        const auto area = zonedWorkArea(to->workArea, to->bounds, to->waylandName, to->primary);
+        return fitInside(base::Rect(to->bounds.topLeft() + offset, rect.size()), area, window);
     };
     std::map<const Window *, base::Rect> restoreBefore;
     for (Window *window : m_stackingOrder) {
@@ -278,9 +272,9 @@ void WindowManager::followDisplays()
         const base::Rect original = window->bounds();
         const display::LogicalDisplay *from = displayAround(previous, original);
         const bool stranded = from && !from->bounds.isEmpty() && !successorOf(displays, *from);
-        window->setBounds(follow(original));
+        window->setBounds(follow(original, *window));
         if (window->state()->hasRestoreBounds())
-            window->state()->setRestoreBounds(follow(window->state()->restoreBounds()));
+            window->state()->setRestoreBounds(follow(window->state()->restoreBounds(), *window));
         if (stranded && !m_strandedWindows.contains(window)) {
             StrandedWindow entry{*from, original, window->bounds(), std::nullopt};
             // The pre-move value, which follow() has already replaced.
@@ -749,7 +743,7 @@ bool WindowManager::requestedPlacement(const Window *window, base::Rect *bounds)
     const Insets insets = window->frameInsets();
     bounds->moveTopLeft(*surface->requestedPosition() - base::Point(insets.left, insets.top));
     adjustBoundsToEnsureMinimumVisibility(visibleAreaFor(window, *bounds), bounds,
-                                          workAreaFor(window, *bounds));
+                                          workAreaFor(window, *bounds), window->isResizable());
     return true;
 }
 
@@ -966,6 +960,17 @@ void WindowManager::restackScene()
             && node != panelTop)
             dockTransitions.push_back(node);
     }
+    // A lifted window's frame may lie under the dock, which must keep the pointer to magnify.
+    for (Window *window : m_stackingOrder) {
+        scene::Node *node = window->node();
+        const bool lifted = node && std::find(dockTransitions.begin(), dockTransitions.end(), node)
+                != dockTransitions.end();
+        if (lifted && m_liftedOverDock.insert(window->id()).second)
+            node->setEventTargetingBlocked(true);
+        else if (!lifted && m_liftedOverDock.erase(window->id()) && node)
+            node->setEventTargetingBlocked(false);
+    }
+    std::erase_if(m_liftedOverDock, [this](uint64_t id) { return !windowById(id); });
     if (!dockTransitions.empty()) {
         order.erase(std::remove_if(order.begin(), order.end(),
                                    [&](scene::Node *node) {

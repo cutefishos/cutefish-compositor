@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/settings.h"
 #include "base/signal.h"
@@ -16,6 +17,13 @@
 namespace cutefish::input {
 
 class DBusExport;
+
+// Parses XKBLAYOUT / XKBVARIANT from /etc/default/keyboard or /etc/vconsole.conf
+// (first entry when comma-separated); empty when unconfigured or "us".
+std::string readSystemKeyboardLayout();
+// std::nullopt restores /etc/default/keyboard and /etc/vconsole.conf;
+// an empty vector disables reading system files.
+void setSystemKeyboardFilesForTesting(std::optional<std::vector<std::string>> files);
 
 class KeyboardSettings
 {
@@ -41,14 +49,18 @@ public:
 
     int repeatInterval() const { return m_repeatInterval; }
 
-    // "layout" or "layout-variant", e.g. "de-neo"; the xkb default when the
-    // user never picked one.
+    // "layout" or "layout-variant", e.g. "de-neo"; the system layout or xkb
+    // default when the user never picked one.
     std::string layout() const;
+    // The user's explicit override, or empty when inheriting the default.
+    const std::string &savedLayout() const { return m_layout; }
 
     ShortcutConvention shortcutConvention() const { return m_shortcutConvention; }
 
     // "pc" or "command".
     std::string shortcutConventionName() const;
+
+    bool numLock() const { return m_numLock; }
 
     void setRepeatEnabled(bool enabled);
     void setRepeatDelay(int milliseconds);
@@ -57,6 +69,7 @@ public:
     bool setLayout(const std::string &name);
     // False for a name that is not a convention.
     bool setShortcutConvention(const std::string &name);
+    void setNumLock(bool enabled);
 
     base::Signal<> repeatEnabledChanged;
     base::Signal<> repeatDelayChanged;
@@ -76,7 +89,9 @@ private:
     int m_repeatDelay = 0;
     int m_repeatInterval = 0;
     std::string m_layout;
+    std::string m_systemLayout;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
+    bool m_numLock = false;
     std::unique_ptr<DBusExport> m_object;
 };
 

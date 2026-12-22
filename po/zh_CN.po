@@ -754,3 +754,27 @@ msgstr "截取或录制屏幕、窗口或所选部分"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "screenshot;screen recording;capture;record;截图;截屏;屏幕录制;录屏;"
+
+#: src/shell/controlcenter/control_center_view.cpp src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr "以太网"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr "以太网设置"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr "已连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr "正在连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr "正在断开连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr "未连接"

@@ -61,40 +61,56 @@ TEST(XkbTrackerTest, CapsLockLatchesIntoTheLockedMask)
     EXPECT_EQ(XKB_KEY_A, tracker.keysym(KEY_A));
 }
 
-TEST(XkbTrackerTest, NumLockStartsOn)
+TEST(XkbTrackerTest, NumLockStartsOffAndCanBeSet)
 {
     XkbTracker tracker;
-    EXPECT_TRUE(tracker.modifierActive(XKB_MOD_NAME_NUM));
-    EXPECT_EQ(KeyboardLed::NumLock, tracker.leds());
-    EXPECT_EQ(XKB_KEY_KP_1, tracker.keysym(KEY_KP1));
+    EXPECT_FALSE(tracker.numLock());
+    EXPECT_FALSE(tracker.modifierActive(XKB_MOD_NAME_NUM));
+    EXPECT_EQ(0u, tracker.leds());
+    EXPECT_EQ(XKB_KEY_KP_End, tracker.keysym(KEY_KP1));
     EXPECT_EQ(0u, tracker.modifiers().depressed);
 
     tracker.updateKey(KEY_NUMLOCK, true);
     tracker.updateKey(KEY_NUMLOCK, false);
-    EXPECT_FALSE(tracker.modifierActive(XKB_MOD_NAME_NUM));
-    EXPECT_EQ(XKB_KEY_KP_End, tracker.keysym(KEY_KP1));
+    EXPECT_TRUE(tracker.numLock());
+    EXPECT_TRUE(tracker.modifierActive(XKB_MOD_NAME_NUM));
+    EXPECT_EQ(KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(XKB_KEY_KP_1, tracker.keysym(KEY_KP1));
+
+    tracker.updateKey(KEY_CAPSLOCK, true);
+    tracker.updateKey(KEY_CAPSLOCK, false);
+    tracker.updateKey(KEY_LEFTSHIFT, true);
+    EXPECT_FALSE(tracker.setNumLock(true));
+    EXPECT_TRUE(tracker.setNumLock(false));
+    EXPECT_FALSE(tracker.numLock());
+    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
+    EXPECT_TRUE(tracker.modifierPressed(XKB_MOD_NAME_SHIFT));
+    EXPECT_TRUE(tracker.setNumLock(true));
+    EXPECT_TRUE(tracker.numLock());
+    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
+    EXPECT_TRUE(tracker.modifierPressed(XKB_MOD_NAME_SHIFT));
 }
 
 TEST(XkbTrackerTest, TheLockLightsFollowTheLocks)
 {
     XkbTracker tracker;
-    EXPECT_EQ(KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(0u, tracker.leds());
 
     tracker.updateKey(KEY_CAPSLOCK, true);
     tracker.updateKey(KEY_CAPSLOCK, false);
-    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
     tracker.updateKey(KEY_NUMLOCK, true);
     tracker.updateKey(KEY_NUMLOCK, false);
-    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
+    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
 
     ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
-    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
+    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
     tracker.updateKey(KEY_NUMLOCK, true);
     tracker.updateKey(KEY_NUMLOCK, false);
-    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
     tracker.updateKey(KEY_CAPSLOCK, true);
     tracker.updateKey(KEY_CAPSLOCK, false);
-    EXPECT_EQ(KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(0u, tracker.leds());
 }
 
 TEST(XkbTrackerTest, CopyingLocksKeepsTheHeldModifiers)
@@ -107,12 +123,12 @@ TEST(XkbTrackerTest, CopyingLocksKeepsTheHeldModifiers)
 
     EXPECT_TRUE(tracker.copyLocks(source));
     EXPECT_FALSE(tracker.copyLocks(source));
-    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
     EXPECT_TRUE(tracker.modifierPressed(XKB_MOD_NAME_SHIFT));
 
     tracker.updateKey(KEY_LEFTSHIFT, false);
     EXPECT_FALSE(tracker.modifierPressed(XKB_MOD_NAME_SHIFT));
-    EXPECT_EQ(KeyboardLed::CapsLock | KeyboardLed::NumLock, tracker.leds());
+    EXPECT_EQ(KeyboardLed::CapsLock, tracker.leds());
 }
 
 TEST(XkbTrackerTest, ANamedLayoutReplacesTheKeymap)
@@ -198,4 +214,45 @@ TEST(XkbTrackerTest, AKeyStrokeAccountsForCapsLock)
     ASSERT_TRUE(upper);
     EXPECT_EQ(uint32_t(KEY_A), upper->key);
     EXPECT_TRUE(upper->modifiers.empty());
+}
+
+TEST(XkbTrackerTest, ALatinKeysymStandsInForAnotherScript)
+{
+    XkbTracker tracker;
+    EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
+    ASSERT_TRUE(tracker.updateKeyboardLayout("ru"));
+    EXPECT_NE(uint32_t(XKB_KEY_z), tracker.baseKeysym(KEY_Z));
+    EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
+    EXPECT_EQ(uint32_t(XKB_KEY_a), tracker.latinKeysym(KEY_A));
+
+    // A layout with Latin letters never borrows a US symbol.
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    EXPECT_EQ(uint32_t(XKB_KEY_ssharp), tracker.latinKeysym(KEY_MINUS));
+    EXPECT_EQ(uint32_t(XKB_KEY_udiaeresis), tracker.latinKeysym(KEY_LEFTBRACE));
+    ASSERT_TRUE(tracker.updateKeyboardLayout("fr"));
+    EXPECT_EQ(uint32_t(XKB_KEY_agrave), tracker.baseKeysym(KEY_0));
+    EXPECT_EQ(uint32_t(XKB_KEY_agrave), tracker.latinKeysym(KEY_0));
+    EXPECT_EQ(uint32_t(XKB_KEY_eacute), tracker.latinKeysym(KEY_2));
+    // And Cyrillic falls back again after them.
+    ASSERT_TRUE(tracker.updateKeyboardLayout("ru"));
+    EXPECT_EQ(uint32_t(XKB_KEY_z), tracker.latinKeysym(KEY_Z));
+}
+
+TEST(XkbTrackerTest, TheShiftedKeysymDoesNotDependOnWhatIsHeld)
+{
+    XkbTracker tracker;
+    EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.shiftedKeysym(KEY_EQUAL));
+    EXPECT_EQ(uint32_t(XKB_KEY_question), tracker.shiftedKeysym(KEY_SLASH));
+    EXPECT_EQ(uint32_t(XKB_KEY_a), tracker.shiftedKeysym(KEY_A));
+    EXPECT_EQ(uint32_t(XKB_KEY_equal), tracker.baseKeysym(KEY_EQUAL));
+
+    // Control alone held: the key still types equal, and its shifted symbol is plus.
+    tracker.updateKey(KEY_LEFTCTRL, true);
+    EXPECT_EQ(uint32_t(XKB_KEY_equal), tracker.keysym(KEY_EQUAL));
+    EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.shiftedKeysym(KEY_EQUAL));
+    tracker.updateKey(KEY_LEFTCTRL, false);
+
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de"));
+    EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.baseKeysym(KEY_RIGHTBRACE));
+    EXPECT_EQ(uint32_t(XKB_KEY_asterisk), tracker.shiftedKeysym(KEY_RIGHTBRACE));
 }

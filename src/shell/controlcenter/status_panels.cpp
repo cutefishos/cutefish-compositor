@@ -63,6 +63,72 @@ protected:
     }
 };
 
+std::string ethernetStatus(NetworkDevices::Ethernet state)
+{
+    using Ethernet = NetworkDevices::Ethernet;
+    switch (state) {
+    case Ethernet::Connected:
+        return tr("Connected");
+    case Ethernet::Connecting:
+        return tr("Connecting");
+    case Ethernet::Disconnecting:
+        return tr("Disconnecting");
+    default:
+        return tr("Disconnected");
+    }
+}
+
+EthernetPanel::EthernetPanel(ControlCenterServices &services)
+    : StatusPanelView(tr("Ethernet"), tr("Ethernet Settings"), "ethernet", services)
+{
+    m_ipv4 = body()->addChild<ui::Label>();
+    m_ipv6 = body()->addChild<ui::Label>();
+    m_ipv6->setWrap(true);
+    m_ipv6->setWrapAnywhere(true);
+    refresh();
+}
+
+void EthernetPanel::retranslate()
+{
+    setTitles(tr("Ethernet"), tr("Ethernet Settings"));
+    refresh();
+}
+
+void EthernetPanel::refresh()
+{
+    const NetworkDevices devices = services().networkDevices();
+    setTitleDetail(ethernetStatus(devices.ethernet));
+    m_ipv4->setText(devices.ipv4);
+    m_ipv6->setText(devices.ipv6);
+    m_ipv4->setVisible(!devices.ipv4.empty());
+    m_ipv6->setVisible(!devices.ipv6.empty());
+    setBodyVisible(m_ipv4->isVisible() || m_ipv6->isVisible());
+    contentChanged();
+}
+
+double EthernetPanel::bodyHeight() const
+{
+    double height = 0;
+    for (const auto *label : {m_ipv4, m_ipv6}) {
+        if (label->isVisible())
+            height += label->heightForWidth(panelWidth() - 2 * kHorizontalPadding);
+    }
+    return height;
+}
+
+void EthernetPanel::layoutBody(double top)
+{
+    const double width = panelWidth() - 2 * kHorizontalPadding;
+    for (auto *label : {m_ipv4, m_ipv6}) {
+        if (!label->isVisible())
+            continue;
+        label->setColor(panel::ink(this));
+        const double height = label->heightForWidth(width);
+        label->setGeometry({kHorizontalPadding, top, width, height});
+        top += height;
+    }
+}
+
 NetworkPanel::NetworkPanel(ControlCenterServices &services)
     : StatusPanelView(tr("Wi-Fi"), tr("Wi-Fi Settings"), "wlan", services)
 {

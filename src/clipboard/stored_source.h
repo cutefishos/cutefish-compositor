@@ -8,6 +8,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <string>
 
 #include "clipboard/selection.h"
@@ -17,7 +18,7 @@ namespace cutefish::clipboard {
 class StoredSource : public DataSource
 {
 public:
-    std::map<std::string, std::string> payloads;
+    std::map<std::string, std::shared_ptr<const std::string>> payloads;
 
     void send(const std::string &mime, int fd) override;
 };

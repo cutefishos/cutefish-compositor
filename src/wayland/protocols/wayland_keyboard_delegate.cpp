@@ -62,7 +62,8 @@ void WaylandKeyboardDelegate::onKeyboardEnter(compositor::Surface *surface,
         m_selection->recordSerial(client(), serial);
     wl_keyboard_send_enter(m_keyboardResource, serial, surfaceResource, &keys);
     wl_array_release(&keys);
-    wl_client_flush(client());
+    // A client may discard its modifier state on leave, even when the locks did not change.
+    sendKeyboardModifiers();
 }
 
 void WaylandKeyboardDelegate::onKeyboardLeave(compositor::Surface *surface)

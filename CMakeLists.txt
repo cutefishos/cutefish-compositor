@@ -146,6 +146,8 @@ cutefish_wayland_protocol(text-input-unstable-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/text-input/text-input-unstable-v1.xml)
 cutefish_wayland_protocol(text-input-unstable-v3
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/text-input/text-input-unstable-v3.xml)
+cutefish_wayland_protocol(ext-background-effect-v1
+    ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/ext-background-effect-v1.xml)
 cutefish_wayland_protocol(input-method-unstable-v2
     ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/input-method-unstable-v2.xml)
 cutefish_wayland_protocol(virtual-keyboard-unstable-v1
@@ -177,6 +179,7 @@ add_library(cutefish-protocols STATIC
     ${cutefish-main-menu-v1_SOURCES}
     ${cutefish-window-placement-v1_SOURCES}
     ${xdg-dialog-v1_SOURCES}
+    ${ext-background-effect-v1_SOURCES}
     ${xdg-foreign-unstable-v2_SOURCES}
     ${xdg-toplevel-drag-v1_SOURCES}
     ${cursor-shape-v1_SOURCES} ${tablet-v2_SOURCES} ${linux-dmabuf-v1_SOURCES}
@@ -296,6 +299,8 @@ add_library(cutefish-scene STATIC
     src/scene/slide_out_node.h
     src/scene/window_animation.cpp
     src/scene/window_animation_render.cpp
+    src/scene/genie.cpp
+    src/scene/genie.h
     src/scene/window_animation.h
     src/scene/node.cpp
     src/scene/node.h
@@ -406,6 +411,8 @@ add_library(cutefish-input STATIC
     src/input/xkb_tracker.h
     src/input/key_translator.cpp
     src/input/key_translator.h
+    src/input/keyboard_modifier_layout.cpp
+    src/input/keyboard_modifier_layout.h
     src/input/hit_test.cpp
     src/input/hit_test.h
     src/input/keyboard_delegate.h
@@ -468,6 +475,8 @@ add_library(cutefish-wm STATIC
     src/wm/wm_shadow_controller_delegate.cpp
     src/wm/wm_shadow_controller_delegate.h
     src/wm/window_state.cpp
+    src/wm/effect_preferences.cpp
+    src/wm/effect_preferences.h
     src/wm/window_state.h
     src/wm/activation.cpp
     src/wm/activation.h
@@ -693,6 +702,8 @@ add_library(cutefish-wayland-shell STATIC
     src/wayland/protocols/window_placement.h
     src/wayland/protocols/surface_blur.cpp
     src/wayland/protocols/surface_blur.h
+    src/wayland/protocols/ext_background_effect.cpp
+    src/wayland/protocols/ext_background_effect.h
     src/wayland/protocols/xdg_decoration.cpp
     src/wayland/protocols/xdg_decoration.h
     src/wayland/protocols/xdg_dialog.cpp
@@ -975,7 +986,7 @@ target_link_libraries(cutefish-displayctl PRIVATE cutefish-display-ipc Cutefish:
 option(CUTEFISH_ENABLE_XWAYLAND "Build the native Xwayland frontend" ON)
 if(CUTEFISH_ENABLE_XWAYLAND)
     find_package(Threads REQUIRED)
-    pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-xfixes xcb-shape xcb-sync)
+    pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-xfixes xcb-shape xcb-sync xcb-render)
     cutefish_wayland_protocol(xwayland-shell-v1
         ${WAYLAND_PROTOCOLS_DATADIR}/staging/xwayland-shell/xwayland-shell-v1.xml)
     cutefish_wayland_protocol(xwayland-keyboard-grab-unstable-v1
@@ -987,6 +998,8 @@ if(CUTEFISH_ENABLE_XWAYLAND)
         src/xwayland/xwayland_keyboard_grab.cpp
         src/xwayland/xwayland_server.cpp
         src/xwayland/xwm.cpp
+        src/xwayland/root_cursor.cpp
+        src/xwayland/window_icon.cpp
         src/xwayland/selection_bridge.cpp
         src/xwayland/dnd_bridge.cpp
         ${xwayland-shell-v1_SOURCES}
@@ -1004,6 +1017,7 @@ install(TARGETS cutefish-compositor cutefish-displayctl cutefish-screenshot RUNT
 install(FILES
     ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/input-method-unstable-v2.xml
     ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/virtual-keyboard-unstable-v1.xml
+    ${CUTEFISH_PRIVATE_PROTOCOL_DIR}/ext-background-effect-v1.xml
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/cutefish-compositor)
 install(FILES LICENSE LICENSE.chromium LICENSE.sommelier DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/cutefish-compositor)
 install(FILES ${DISPLAY_CONFIG_XML} DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/interfaces)

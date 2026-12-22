@@ -137,12 +137,7 @@ public:
     bool hasFullscreenBars() const { return m_hasFullscreenBars; }
     int fullscreenBarsHeight() const { return m_fullscreenBarsHeight; }
     bool fullscreenBarsPush() const { return m_fullscreenBarsPush; }
-    void setFullscreenBars(int height, bool push)
-    {
-        m_hasFullscreenBars = true;
-        m_fullscreenBarsHeight = height;
-        m_fullscreenBarsPush = push;
-    }
+    void setFullscreenBars(std::optional<int> height, bool push);
 
     struct MenuAddress {
         std::string service;
@@ -174,6 +169,14 @@ public:
     void abandonUnsubmittedPresentation(const render::PresentationSubmission &submission);
 
     void setBackgroundBlur(const base::Rect &rect, int radius);
+
+    // Blurs behind `region` (surface-local), shaped to it when it has several
+    // rectangles and kept within the surface's content.
+    void setBackgroundBlurRegion(const base::Region &region);
+
+    // True when the blur comes from a region; its shape is then only a mask
+    // and never the window's outline.
+    bool backgroundBlurIsRegion() const { return m_state.basicState.blurRegion.has_value(); }
 
     base::Rect backgroundBlurRect() const { return m_state.basicState.blurRect; }
 
@@ -418,6 +421,7 @@ private:
     bool placeSubSurface(Surface *child, Surface *reference, bool above);
     void applyCachedState();
     void updateSubSurfaceStacking();
+    void applyBackgroundBlurRegion();
     void updateMapping();
     void updateHitTestRegion();
     void notifyWindowHintsChanged();
@@ -446,6 +450,8 @@ private:
         base::Rect blurRect;
         int blurRadius = 0;
         ui::Path blurShape;
+        // Kept as the client gave it, so the blur follows the content's size.
+        std::optional<base::Region> blurRegion;
         std::vector<render::BackdropItem> blurItems;
         render::GlassParams glass;
         base::Rect subsurfaceBlurRect;

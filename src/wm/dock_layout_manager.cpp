@@ -271,14 +271,6 @@ bool DockLayoutManager::fullscreenCapturesPointer(const base::Rect &output) cons
     return fullscreen && m_manager->windowForSurface(constraint->constrainedSurface()) == fullscreen;
 }
 
-bool DockLayoutManager::hasVisibleWindow(const base::Rect &output) const
-{
-    const auto &windows = m_manager->windows();
-    return std::any_of(windows.begin(), windows.end(), [&](const Window *window) {
-        return isWorkspaceWindow(window) && m_manager->outputBoundsFor(window) == output;
-    });
-}
-
 bool DockLayoutManager::isLaunchpadShowing(const base::Rect &output) const
 {
     const auto &windows = m_manager->windows();
@@ -326,9 +318,6 @@ DockAutoHideState DockLayoutManager::computeAutoHideState(const Window *dock, co
         })) {
         return DockAutoHideState::Shown;
     }
-
-    if (!hasVisibleWindow(output))
-        return DockAutoHideState::Shown;
 
     if (dock->role() == WindowRole::Dock && fullscreenCapturesPointer(output))
         return DockAutoHideState::Hidden;
@@ -525,6 +514,7 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
         hidden = hidden || m_overviewProgress >= 1;
     }
     dock->setPresentationOffset(offset);
+    dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
     dock->setPresentationHidden(hidden);
     if (Window *pushed = m_manager->windowById(entry.pushed)) {
         const base::Rect output = m_manager->outputBoundsFor(dock);

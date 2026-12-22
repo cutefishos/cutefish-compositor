@@ -9,6 +9,8 @@
 
 #include "base/i18n.h"
 #include "shell/notification/notification_motion.h"
+#include "shell/shell_data.h"
+#include "toolkit/close_button_style.h"
 #include "ui/application.h"
 #include "ui/label.h"
 #include "ui/painter.h"
@@ -50,9 +52,19 @@ ui::Color pillFill(ui::Color surface, bool hovered, bool pressed)
     return inkOn(surface, pressed ? 0.16 : hovered ? 0.12 : 0.07);
 }
 
+render::GlassParams closeButtonGlass()
+{
+    render::GlassParams glass = ui::Theme::current().darkMode
+            ? popupGlass(0.17, 0.17, 0.19, toolkit::kCloseButtonGlassAlpha)
+            : popupGlass(1, 1, 1, toolkit::kCloseButtonGlassAlpha);
+    glass.blurSigma = glassFixed(toolkit::kCloseButtonBlurSigma);
+    return glass;
+}
+
 static constexpr double kFloatingShadowSigma = 8.0;
 static constexpr double kFloatingShadowOffset = 3.0;
 static constexpr double kPillShadowScale = 0.65;
+static constexpr double kCloseShadowScale = 0.25;
 
 void paintFloatingGlassChrome(ui::Painter &painter, const ui::RectF &rect, double radius,
                               ui::Corners corners, double shadowScale)
@@ -110,6 +122,7 @@ ClearButton::ClearButton(ui::Window *window, Kind kind)
     , m_confirm(kind == Kind::Clear)
     , m_progress(std::make_unique<Tween>(window, std::chrono::milliseconds(240), outCubic))
 {
+    setTracksHover(true);
     m_labelClip = addChild<ui::View>();
     m_labelClip->setClipsChildren(true);
     m_label = m_labelClip->addChild<ui::Label>(tr("Clear"));
@@ -142,7 +155,15 @@ void ClearButton::setFloatingGlass(bool floating)
 
 ui::RectF ClearButton::visualRect() const
 {
+    if (m_kind == Kind::CardClose)
+        return floatingGlassVisualRect(localRect(), kCloseShadowScale);
     return m_floatingGlass ? floatingGlassVisualRect(localRect(), kPillShadowScale) : localRect();
+}
+
+void ClearButton::hoverChanged()
+{
+    if (onHoverChanged)
+        onHoverChanged();
 }
 
 void ClearButton::setConfirm(bool confirm)
@@ -207,12 +228,16 @@ void ClearButton::updateLabel()
 void ClearButton::pointerEnter()
 {
     m_hovered = true;
+    if (m_kind == Kind::Clear)
+        setArmed(true);
     requestPaint();
 }
 
 void ClearButton::pointerLeave()
 {
     m_hovered = false;
+    if (m_kind == Kind::Clear)
+        setArmed(false);
     requestPaint();
 }
 
@@ -268,9 +293,16 @@ void ClearButton::paint(ui::Painter &painter)
             painter.fillRoundedRect(rect, radius, tint, ui::Corners::Circular);
     } else if (m_kind == Kind::Clear) {
         painter.drawSmoothRectangle(rect, radius, pillFill(theme.background, m_hovered, m_pressed));
-    } else if (m_tint) {
-        const ui::Color fill = m_tint(m_pressed ? 2 : m_hovered || progress() > 0 ? 1 : 0);
-        painter.drawSmoothRectangle(rect, radius, fill);
+    } else {
+        const bool raised = m_pressed || m_hovered || progress() > 0;
+        paintFloatingGlassChrome(painter, rect, radius, ui::Corners::Circular, kCloseShadowScale);
+        const toolkit::CloseButtonColor fill = toolkit::closeButtonFill(theme.darkMode, m_pressed, raised);
+        painter.fillRoundedRect(rect, radius, rgba(fill.red, fill.green, fill.blue, fill.alpha),
+                                ui::Corners::Circular);
+        const toolkit::CloseButtonColor border = toolkit::closeButtonBorder(theme.darkMode);
+        const ui::Rect device = painter.deviceRect(rect);
+        painter.strokeDeviceRoundedRect(device, device.height / 2.0,
+                                        rgba(border.red, border.green, border.blue, border.alpha), 1.0);
     }
 
     const double glyphOpacity = 1 - std::min(1.0, progress() / 0.5);

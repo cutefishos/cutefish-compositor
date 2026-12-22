@@ -125,6 +125,7 @@ AppMenusView::AppMenusView(Shell *shell, MenuBarAppMenusHost host)
                                               menuBar ? &menuBar->powerActions() : nullptr);
 
     m_subscriptions.push_back(m_model->switched.connect([this] {
+        endFlash();
         if (m_currentIndex > 0)
             close();
     }));
@@ -132,6 +133,8 @@ AppMenusView::AppMenusView(Shell *shell, MenuBarAppMenusHost host)
     m_subscriptions.push_back(
             m_model->activationRequested.connect([this](size_t row) { open(int(row), true); }));
     m_subscriptions.push_back(m_model->menuClosed.connect([this] { onMenuClosed(); }));
+    m_subscriptions.push_back(m_model->keyActivated.connect([this](size_t row) { flash(row); }));
+    m_subscriptions.push_back(m_model->keyReleased.connect([this] { endFlash(); }));
 
     if (const passwd *entry = getpwuid(getuid()))
         m_userColor = ui::Color::rgb(accounts::pictureColor(entry->pw_name));
@@ -223,9 +226,28 @@ void AppMenusView::rebuildEntries()
         else
             close();
     }
+    m_flashIndex = -1;
     for (size_t i = 0; i < m_entries.size(); ++i)
         m_entries[i]->setChecked(int(i) == m_currentIndex);
     requestLayout();
+}
+
+void AppMenusView::flash(size_t row)
+{
+    // A menu that is open holds the keyboard, so no key equivalent comes
+    // from the application meanwhile.
+    if (m_currentIndex != -1 || row >= m_entries.size())
+        return;
+    endFlash();
+    m_flashIndex = int(row);
+    m_entries[row]->setChecked(true);
+}
+
+void AppMenusView::endFlash()
+{
+    if (m_flashIndex >= 0 && size_t(m_flashIndex) < m_entries.size() && m_flashIndex != m_currentIndex)
+        m_entries[size_t(m_flashIndex)]->setChecked(false);
+    m_flashIndex = -1;
 }
 
 void AppMenusView::layout()
@@ -261,6 +283,7 @@ void AppMenusView::open(int index, bool keyboard)
         m_openMenu->close();
     m_switching = false;
 
+    endFlash();
     m_currentIndex = index;
     m_openMenu = menu;
     for (size_t i = 0; i < m_entries.size(); ++i)

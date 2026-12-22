@@ -616,11 +616,13 @@ TEST_F(ShellTest, TouchDrivesTheWindowItLandsOn)
 {
     auto *panel = shell->addComponent(std::make_unique<TestPanel>(shell.get()));
     frame();
+    panel->probe->setTouchBehavior(ui::TouchBehavior::Drag);
     input.onTouchDown(at(1), 0, {50.0 / 1000, 10.0 / 800});
     input.onTouchFrame(at(1));
-    EXPECT_TRUE(panel->probe->saw("press"));
+    EXPECT_FALSE(panel->probe->saw("press"));
     input.onTouchMotion(at(2), 0, {80.0 / 1000, 12.0 / 800});
     input.onTouchFrame(at(2));
+    EXPECT_TRUE(panel->probe->saw("press"));
     EXPECT_EQ(ui::PointF(80, 12), panel->probe->lastPosition);
     input.onTouchUp(at(3), 0);
     input.onTouchFrame(at(3));
