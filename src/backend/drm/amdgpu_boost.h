@@ -33,6 +33,7 @@ public:
     void compositorFrame();
     void expectAnimation();
     void setActive(bool active);
+    void setPerformanceProfile(bool performance);
 
 private:
     AmdgpuBoost(int fd, uint32_t context);
@@ -45,6 +46,7 @@ private:
     const int m_fd;
     const uint32_t m_context;
     GpuBoostPolicy m_policy;
+    bool m_performance = false;
     bool m_wanted = false;
     base::Timer m_release {core::mainLoop()};
 

@@ -51,6 +51,10 @@ struct wl_global;
 
 namespace cutefish {
 
+namespace powerprofiles {
+class PowerProfiles;
+}
+
 namespace backend {
 class DrmBackend;
 class HeadlessBackend;
@@ -155,6 +159,8 @@ private:
     void initComputerControl();
     void initAccelerators();
     bool initDrm();
+    void initPowerProfile();
+    void syncPerformanceProfile();
     bool initDisplay();
     void initXwayland();
     void initShell();
@@ -212,6 +218,9 @@ private:
     // Declared first so they outlive everything holding GL resources.
     std::unique_ptr<backend::LibseatSession> m_session;
     std::unique_ptr<backend::DrmBackend> m_backend;
+    std::unique_ptr<powerprofiles::PowerProfiles> m_powerProfiles;
+    base::dbus::NameWatch m_powerProfileOwner;
+    std::vector<base::Subscription> m_powerProfileSubscriptions;
     std::unique_ptr<backend::LibinputBackend> m_inputBackend;
     std::unique_ptr<display::CallbackNativeDisplayDelegate> m_displayDelegate;
     std::unique_ptr<display::DisplayConfigurationController> m_displayController;
