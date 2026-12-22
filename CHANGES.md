@@ -1,5 +1,12 @@
 # Changelog
 
+## fork-2026.12.22b — 2026-12-22
+
+- fix(dock): debounce magnification leave against hover churn (ba29f23)
+- fix(dock): keep magnification focus sticky while over one icon (6f054a9)
+- fix(dock): hide the tooltip only when the pointer leaves the dock (e233cbd)
+
+
 ## fork-2026.12.22 — 2026-12-22
 
 - fix(dock): keep magnification stable across the expanded input band (d4447d3)
