@@ -1108,7 +1108,6 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
     const double density = renderer.rasterScale();
     const double offset = snap(slideOffset(bar, progress), density);
     const float opacity = float(std::clamp(progress, 0.0, 1.0));
-    const base::Rect viewport = viewportOf(renderer, *this);
     bool moving = false;
 
     for (const Leaving &leaving : m_leaving) {
@@ -1116,8 +1115,6 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
             continue;
         moving = true;
         const base::RectF rect = snapped(leaving.rect.translated(0, offset), density);
-        if (!rect.intersects(viewport))
-            continue;
         const float fade = opacity * float(leaving.fade.value(now));
         if (leaving.desk)
             renderDesk(renderer, *leaving.desk, rect, leaving.scale, leaving.preview.get(), fade);
@@ -1152,11 +1149,6 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
                 placement = &it->second;
         }
         const base::RectF rect = place(placement, desk.bounds);
-        // Offscreen thumbnails (a long strip scrolled past) neither
-        // capture previews nor paint: with a hundred desks that is
-        // most of the bar's work, every frame.
-        if (!rect.intersects(viewport))
-            continue;
         updatePreview(renderer, bar, index, now);
         const auto preview = m_previews.find(previewKey(bar, desk.id));
         renderDesk(renderer, desk, rect, placement ? placement->scaleAt(now) : 1,
@@ -1167,12 +1159,10 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
     if (!bar.newDesk.isEmpty()) {
         const Placement *placement = motion ? &motion->newDesk : nullptr;
         const base::RectF rect = place(placement, bar.newDesk);
-        if (rect.intersects(viewport)) {
-            const double scale = placement ? placement->scaleAt(now) : 1;
-            renderNewDesk(renderer, snapped(scaledFromTop(rect, scale), density),
-                          bar.newDeskHighlighted,
-                          opacity * (placement ? placement->opacity(now) : 1));
-        }
+        const double scale = placement ? placement->scaleAt(now) : 1;
+        renderNewDesk(renderer, snapped(scaledFromTop(rect, scale), density),
+                      bar.newDeskHighlighted,
+                      opacity * (placement ? placement->opacity(now) : 1));
     }
     if (moving)
         notifyChanged();
