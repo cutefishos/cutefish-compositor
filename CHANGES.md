@@ -1,5 +1,10 @@
 # Changelog
 
+## fork-2026.12.23c — 2026-12-23
+
+- fix(desks): show the menu bar as a picture on every desk during the strip (b5389b7)
+
+
 ## fork-2026.12.23b — 2026-12-23
 
 - fix(overview): treat the workspace as empty for the dock in overview (005b27f)
