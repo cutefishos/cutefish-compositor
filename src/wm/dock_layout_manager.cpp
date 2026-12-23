@@ -496,8 +496,15 @@ void DockLayoutManager::updateReveal(Window *dock, Dock &entry)
 
 void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &offset)
 {
-    if (entry.sliding ? offset == entry.slideTo : offset == entry.offset)
+    if (entry.sliding ? offset == entry.slideTo : offset == entry.offset) {
+        // Already there and not moving: settle the parked flag instead
+        // of leaving a stale unparked state behind (e.g. after the
+        // overview handback synced the offset straight to the hidden
+        // placement).
+        if (!entry.sliding)
+            entry.parked = entry.autoHide == DockAutoHideState::Hidden;
         return;
+    }
     entry.slideFrom = entry.offset;
     entry.slideStarted = -1;
     entry.sliding = true;
@@ -589,6 +596,20 @@ void DockLayoutManager::advance(double frameTimeMs)
         // dock (see computeVisibility): recompute now, not whenever
         // the next activation or bounds signal happens along.
         if (overviewMoved) {
+            // Handback first: at progress 0 the entry goes back to the
+            // offset it had before the overview, so the recompute below
+            // starts any slide from there instead of replaying its own
+            // slide from a stale home offset after the lerp already
+            // brought the dock back down.
+            if (dock->role() == WindowRole::Dock && overview <= 0) {
+                if (const auto drive = m_overviewDrives.find(dock);
+                    drive != m_overviewDrives.end()) {
+                    entry->offset = drive->second.from;
+                    entry->sliding = false;
+                    entry->slideStarted = -1;
+                    m_overviewDrives.erase(drive);
+                }
+            }
             updateDock(dock, *entry);
             if (dock->role() == WindowRole::Dock) {
                 if (overview > 0 && !m_overviewDrives.count(dock)) {
@@ -600,16 +621,16 @@ void DockLayoutManager::advance(double frameTimeMs)
                                                                    entry->edge)};
                 }
                 if (overview >= 1) {
+                    // Sync the entry to the landed placement, but keep
+                    // the drive: closing the overview lerps back along
+                    // the same line instead of replaying a slide.
                     if (const auto drive = m_overviewDrives.find(dock);
                         drive != m_overviewDrives.end()) {
                         entry->offset = drive->second.to;
                         entry->sliding = false;
                         entry->slideStarted = -1;
                         entry->parked = drive->second.to != base::Point();
-                        m_overviewDrives.erase(drive);
                     }
-                } else if (overview <= 0) {
-                    m_overviewDrives.erase(dock);
                 }
             }
         }

@@ -381,7 +381,13 @@ TEST_F(OverviewTest, TheDockBehavesAsOnAnEmptyDeskInOverview)
     EXPECT_FALSE(dock->isPresentationHidden());
     EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(dock));
 
+    settle();
     overview->exit();
+    // Halfway out the dock is half-way back down, following the
+    // overview's own progress on the way out too.
+    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_LT(dock->presentationOffset().y(), 80);
     settle();
     layout.advance(double(now));
     layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
