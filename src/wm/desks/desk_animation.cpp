@@ -201,17 +201,7 @@ void DeskAnimationBase::applyLiveStrip(double position)
             const bool menuBar = window->role() == WindowRole::Panel;
             const int realDesk = menuBar && m_liveDesks.count(m_endingDesk) ? m_endingDesk
                                                                              : m_liveOriginDesk;
-            // The bar steps by the output width only, so the outgoing
-            // copy and the incoming real bar touch edge to edge: the
-            // inter-desk spacing gap would otherwise show as a black
-            // band at the bar's end for the whole slide.
-            const auto stripOffsetFor = [&](int slot) {
-                if (!menuBar)
-                    return offsetFor(window, slot);
-                const int width = manager->outputBoundsFor(window).width();
-                return int(std::lround((slot - position) * (width > 0 ? width : 1)));
-            };
-            int offset = stripOffsetFor(m_node->slotOfDesk(realDesk));
+            int offset = offsetFor(window, m_node->slotOfDesk(realDesk));
             if (menuBar) {
                 // Keep the glass shadow margins offscreen until the
                 // landing: crossing the screen mid-slide they read as a
@@ -262,10 +252,8 @@ void DeskAnimationBase::applyLiveStrip(double position)
                         order.insert(at, it->second);
                     container->reorderChildren(order);
                 }
-                const int cloneOffset = stripOffsetFor(m_node->slotOfDesk(desk));
-                base::Rect geometry = live.bounds.translated(base::Point(cloneOffset, 0));
-                if (menuBar)
-                    geometry.setWidth(window->bounds().width());
+                const int cloneOffset = offsetFor(window, m_node->slotOfDesk(desk));
+                const base::Rect geometry = live.bounds.translated(base::Point(cloneOffset, 0));
                 if (it->second && it->second->geometry() != geometry)
                     it->second->setGeometry(geometry);
             }

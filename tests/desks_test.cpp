@@ -1278,7 +1278,7 @@ TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
     // slides out with the starting one.
     compositor.frameStarted(double(now));
     flush();
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     ASSERT_EQ(1u, clones().size());
     EXPECT_EQ(panel->contentBounds(), clones()[0]->geometry());
 
@@ -1379,7 +1379,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     const int dockFirstY = dock->presentationOffset().y();
 
     // On the way over they rise the rest of the way home.
@@ -1439,7 +1439,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
     const int dockFirstY = dock->presentationOffset().y();
 
@@ -1497,7 +1497,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindow
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     const int dockFirstY = dock->presentationOffset().y();
 
     now += 150;
@@ -1552,7 +1552,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     // The fullscreen desk has no menu bar at any point of the approach.
     EXPECT_TRUE(panel->isPresentationHidden());
 
@@ -1609,7 +1609,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchStaysShownAboveAnInactiveFullscreenWindow)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
 
     now += 1000;
@@ -1746,7 +1746,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheDockAloneWhileThePointerRestsAtThe
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
 
     now += 1000;
     compositor.frameStarted(double(now));
@@ -1783,7 +1783,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
     compositor.frameStarted(double(now));
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
-    EXPECT_GE(panel->presentationOffset().x(), 1000);
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
 
