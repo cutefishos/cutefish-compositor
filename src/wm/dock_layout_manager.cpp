@@ -510,8 +510,18 @@ void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &of
     requestFrame();
 }
 
+void DockLayoutManager::setStripDriven(Window *dock, bool driven)
+{
+    if (driven)
+        m_stripDriven.insert(dock);
+    else
+        m_stripDriven.erase(dock);
+}
+
 void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
+    if (m_stripDriven.count(dock))
+        return;
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
     if (const auto rise = m_stripRise.find(dock); rise != m_stripRise.end()) {
@@ -636,6 +646,7 @@ void DockLayoutManager::onWindowRemoved(Window *window)
     }
     m_docks.erase(window);
     m_stripRise.erase(window);
+    m_stripDriven.erase(window);
     m_manager->setDockHidden(window, false);
     update();
 }

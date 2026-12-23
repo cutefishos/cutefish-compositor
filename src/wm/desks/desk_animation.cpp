@@ -111,6 +111,17 @@ void DeskAnimationBase::captureLiveDesktopWindows()
         }
         renderer.suppressBackgroundBlur = blurSuppressed;
     });
+    // The menu bar belongs to the strip for this switch: the layout
+    // must not place or hide it underneath, and a bar parked hidden
+    // under a fullscreen window has to show for its slide.
+    if (DockLayoutManager *layout = manager->dockLayoutManager()) {
+        for (auto &[window, live] : m_liveDesktopWindows) {
+            if (window->role() != WindowRole::Panel || !live.texture)
+                continue;
+            layout->setStripDriven(window, true);
+            window->setPresentationHidden(false);
+        }
+    }
 }
 
 void DeskAnimationBase::applyLiveStrip(double position)
@@ -196,10 +207,11 @@ void DeskAnimationBase::applyLiveStrip(double position)
             scene::Node *container = window->node()->parent();
             const base::Rect output = manager->outputBoundsFor(window);
             for (int desk : m_liveDesks) {
-                // Icons: copies for every desk but the starting one.
-                // Menu bar: only the starting desk gets the fake copy;
-                // the real bar itself slides in with the ending desk.
-                if (menuBar ? desk != m_liveOriginDesk : desk == m_liveOriginDesk)
+                // The real window carries its own desk's slot; every
+                // other desk on the strip gets the captured copy, so
+                // fast bends through intermediate desks still show
+                // their bars sliding past.
+                if (desk == realDesk)
                     continue;
                 // A fullscreen desk has no menu bar of its own to fake.
                 if (menuBar && fullscreenOnDesk(m_controller->deskAt(desk), output))
@@ -354,6 +366,10 @@ void DeskAnimationBase::clearLiveStrip()
         for (const auto &[desk, clone] : live.clones) {
             if (clone && clone->parent())
                 clone->parent()->removeChild(clone);
+        }
+        if (window->role() == WindowRole::Panel) {
+            if (DockLayoutManager *layout = m_controller->windowManager()->dockLayoutManager())
+                layout->setStripDriven(window, false);
         }
     }
     m_liveDesktopWindows.clear();

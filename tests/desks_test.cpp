@@ -1291,6 +1291,62 @@ TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
     EXPECT_TRUE(clones().empty());
 }
 
+TEST_F(DeskAnimationTest, TheMenuBarSlidesThroughIntermediateDesksWhenBending)
+{
+    addDesks(2);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    makeWindow();
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_FALSE(panel->isPresentationHidden());
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch desktop clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    ASSERT_EQ(1u, clones().size());
+    EXPECT_EQ(base::Rect(0, 0, 1000, 32), clones()[0]->geometry());
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+
+    // Bend through to the next desk: the intermediate desk keeps its
+    // own (copied) bar sliding past while the real bar heads on.
+    ASSERT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    bool intermediateVisible = false;
+    for (const scene::Node *clone : clones())
+        intermediateVisible |= clone->geometry().x() > 0 && clone->geometry().x() < 1050;
+    EXPECT_TRUE(intermediateVisible);
+
+    now += 2000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(2, desks->activeDeskIndex());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_TRUE(clones().empty());
+}
+
 TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
 {
     addDesks(1);

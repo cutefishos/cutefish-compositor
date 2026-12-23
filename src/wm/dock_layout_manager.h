@@ -11,6 +11,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <optional>
 #include <vector>
 
@@ -83,6 +84,10 @@ public:
     // active it, not the slide below, places the dock; ending it syncs
     // the slide state to wherever the rise had reached.
     void setStripRise(Window *dock, double fraction);
+    // While strip-driven (the menu bar during a live desk switch) the
+    // layout does not touch the window's presentation at all: the
+    // strip alone places it, so its slide never fights the layout's.
+    void setStripDriven(Window *dock, bool driven);
     void endStripRise(Window *dock);
     bool hasStripRise(const Window *dock) const;
 
@@ -141,6 +146,7 @@ private:
     bool m_sessionEnding = false;
     std::map<Window *, std::unique_ptr<Dock>> m_docks;
     std::map<Window *, double> m_stripRise;
+    std::set<Window *> m_stripDriven;
     std::optional<base::PointF> m_pointer;
     double m_overviewProgress = 0;
     std::vector<base::Subscription> m_managerSignals;
