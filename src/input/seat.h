@@ -18,6 +18,7 @@
 
 #include "clipboard/selection.h"
 #include "base/geometry.h"
+#include "base/signal.h"
 #include "compositor/surface_observer.h"
 #include "input/cursor_shape.h"
 #include "input/drag.h"
@@ -80,7 +81,10 @@ public:
     }
 
     // Keys held across the change stay held in the new state.
-    bool setKeyboardLayout(const std::string &name);
+    bool setKeyboardLayout(const std::string &name, const std::string &options = {});
+    bool setKeyboardGroup(uint32_t group);
+    // Effective group or the list of available keyboard layouts changed.
+    base::Signal<> keyboardGroupChanged;
 
     void setNumLock(bool enabled);
 
@@ -173,7 +177,7 @@ public:
 
     // Does not tell clients: dispatchKey() sends each key, then the modifiers it changed, since
     // clients read a modifier key's event against the state before it.
-    bool updateKeyState(uint32_t evdevCode, bool pressed);
+    bool updateKeyState(uint32_t evdevCode, bool pressed, uint32_t physicalCode);
     void notifyKeyboardModifiers();
     // After a key the clients never got: a Caps Lock toggled on the lock
     // screen must reach them and the lights too, or the two states drift.

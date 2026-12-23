@@ -202,6 +202,9 @@ TEST(KeyboardSettings, DBusPropertiesAndMethods)
     EXPECT_EQ(proxy.property<int32_t>("repeatDelay"), 250);
     EXPECT_EQ(proxy.property<int32_t>("repeatInterval"), 25);
     EXPECT_EQ(proxy.property<std::string>("layout"), "fr");
+    EXPECT_EQ(proxy.call("setLayouts", std::string("us,ru"), std::string("grp:lctrl_lshift_toggle")).value<bool>(), true);
+    EXPECT_EQ(proxy.property<std::string>("layout"), "us,ru");
+    EXPECT_EQ(proxy.property<std::string>("layoutSwitch"), "grp:lctrl_lshift_toggle");
     EXPECT_EQ(proxy.property<std::string>("shortcutConvention"), "pc");
 }
 
@@ -254,7 +257,7 @@ TEST(KeyboardSettings, ReadsSystemKeyboardLayoutFromDefaultKeyboard)
             "XKBVARIANT=\"oss,\"\n"));
     {
         SystemKeyboardFilesGuard guard({defaultKeyboard, vconsole});
-        EXPECT_EQ(readSystemKeyboardLayout(), "fr-oss");
+        EXPECT_EQ(readSystemKeyboardLayout(), "fr-oss,us");
     }
 
     ASSERT_TRUE(cutefish::base::file::writeAtomically(
@@ -263,7 +266,7 @@ TEST(KeyboardSettings, ReadsSystemKeyboardLayoutFromDefaultKeyboard)
             "XKBVARIANT=',intl'\n"));
     {
         SystemKeyboardFilesGuard guard({defaultKeyboard, vconsole});
-        EXPECT_EQ(readSystemKeyboardLayout(), "fr");
+        EXPECT_EQ(readSystemKeyboardLayout(), "fr,us-intl");
     }
 
     ASSERT_TRUE(cutefish::base::file::writeAtomically(
@@ -361,4 +364,60 @@ TEST(KeyboardSettings, NumLockDefaultsToOffAndPersists)
     EXPECT_FALSE(stored.contains("Keyboard/numLock"));
     KeyboardSettings cleared(file);
     EXPECT_FALSE(cleared.numLock());
+}
+
+TEST(KeyboardSettings, SystemGroupsTakePrecedenceOverLegacyLayoutWithoutOverwritingIt)
+{
+    TemporaryDirectory directory;
+    const auto keyboard = directory.filePath("keyboard");
+    const auto file = directory.filePath("compositor.conf");
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(keyboard,
+            "XKBLAYOUT=\"us,ru\" # two groups\nXKBVARIANT=,phonetic\n"
+            "XKBOPTIONS='grp:alt_shift_toggle,ctrl:nocaps'\n"));
+    SystemKeyboardFilesGuard guard({keyboard});
+    {
+        Settings stored(file);
+        stored.setValue("Keyboard/layout", "us");
+    }
+    KeyboardSettings settings(file);
+    std::string applied;
+    settings.setLayoutApplier([&](const std::string &name) {
+        applied = name;
+        return true;
+    });
+    EXPECT_EQ(applied, "us,ru-phonetic");
+    EXPECT_EQ(settings.xkbOptions(), "grp:alt_shift_toggle,ctrl:nocaps");
+    EXPECT_EQ(Settings(file).stringValue("Keyboard/layout"), "us");
+}
+
+TEST(KeyboardSettings, PersonalGroupsAndSwitchOverrideSystemAndResetTogether)
+{
+    TemporaryDirectory directory;
+    const auto keyboard = directory.filePath("keyboard");
+    const auto file = directory.filePath("compositor.conf");
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(keyboard,
+            "XKBLAYOUT=us,ru\nXKBOPTIONS=ctrl:nocaps,grp:lctrl_lshift_toggle\n"));
+    SystemKeyboardFilesGuard guard({keyboard});
+    {
+        KeyboardSettings settings(file);
+        settings.setLayoutApplier([](const std::string &name) { return name != "broken"; });
+        EXPECT_FALSE(settings.setLayouts("", ""));
+        EXPECT_FALSE(settings.setLayouts("de,de", ""));
+        EXPECT_FALSE(settings.setLayouts("us,ru,de,fr,es", ""));
+        EXPECT_FALSE(settings.setLayouts("us", "ctrl:swapcaps"));
+        EXPECT_FALSE(settings.setLayouts("broken", "grp:alt_shift_toggle"));
+        EXPECT_EQ(settings.layoutSwitch(), "grp:lctrl_lshift_toggle");
+        ASSERT_TRUE(settings.setLayouts("us,ru,de-neo", "grp:alt_shift_toggle"));
+        EXPECT_EQ(settings.xkbOptions(), "ctrl:nocaps,grp:alt_shift_toggle");
+    }
+    KeyboardSettings restored(file);
+    EXPECT_EQ(restored.layout(), "us,ru,de-neo");
+    EXPECT_EQ(restored.layoutSwitch(), "grp:alt_shift_toggle");
+    restored.setLayoutApplier([](const auto &) { return true; });
+    ASSERT_TRUE(restored.setLayouts("ru", ""));
+    EXPECT_EQ(restored.xkbOptions(), "ctrl:nocaps");
+    EXPECT_EQ(KeyboardSettings(file).layout(), "ru");
+    ASSERT_TRUE(restored.setLayout(""));
+    EXPECT_EQ(restored.layout(), "us,ru");
+    EXPECT_EQ(restored.layoutSwitch(), "grp:lctrl_lshift_toggle");
 }

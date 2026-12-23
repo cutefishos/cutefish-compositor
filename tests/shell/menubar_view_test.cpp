@@ -832,3 +832,31 @@ TEST(MenuPopupTest, LabelsLoseTheirMnemonics)
     EXPECT_EQ("Save_As", compositor::plainMenuLabel("Save__As"));
     EXPECT_EQ("Tom & Jerry", compositor::plainMenuLabel("Tom & Jerry"));
 }
+
+TEST_F(MenuBarViewTest, LayoutIndicatorTracksMenuAndKeyboardGroupChanges)
+{
+    auto *item = bar->keyboardLayout();
+    EXPECT_FALSE(item->isVisible());
+    ASSERT_TRUE(seat.setKeyboardLayout("us,ru", "grp:alt_shift_toggle"));
+    frame();
+    ASSERT_TRUE(item->isVisible());
+    EXPECT_EQ("EN", item->text());
+    const auto rect = onScreen(item);
+    click(rect.x + rect.width / 2, 16);
+    ASSERT_NE(nullptr, bar->controlMenu());
+    ASSERT_TRUE(bar->controlMenu()->isOpen());
+    key(KEY_DOWN);
+    key(KEY_DOWN);
+    key(KEY_ENTER);
+    EXPECT_FALSE(bar->controlMenu()->isOpen());
+    EXPECT_EQ("RU", item->text());
+    EXPECT_EQ(1u, seat.clientXkbTracker()->modifiers().group);
+
+    input.onKey(at(time += 20), KEY_LEFTALT, true);
+    key(KEY_LEFTSHIFT);
+    input.onKey(at(time += 20), KEY_LEFTALT, false);
+    EXPECT_EQ("EN", item->text());
+    EXPECT_EQ(0u, seat.clientXkbTracker()->modifiers().group);
+    ASSERT_TRUE(seat.setKeyboardLayout("ru"));
+    EXPECT_FALSE(item->isVisible());
+}

@@ -18,6 +18,8 @@
 #include "base/dbus.h"
 #include "base/i18n.h"
 #include "base/locale.h"
+#include "base/strings.h"
+#include "input/seat.h"
 #include "core/main_loop.h"
 #include "cutefish/powerprofiles/power_profiles.h"
 #include "shell/shell_window.h"
@@ -163,6 +165,14 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_tray->setName("tray");
     m_tray->onCountChanged = [this] { layoutRow(); };
 
+    m_keyboardLayout = m_root->addChild<BarTextItem>(this);
+    m_keyboardLayout->setName("keyboard-layout");
+    m_keyboardLayout->onClicked = [this](const ui::PointerEvent &) {
+        toggleControlMenu(m_keyboardLayout, std::nullopt);
+    };
+    if (auto *seat = shell->seat())
+        m_subscriptions.push_back(seat->keyboardGroupChanged.connect([this] { updateKeyboardLayout(); }));
+
     const auto statusIcon = [this](const char *name, Panel panel, std::optional<MenuBar::Control> control) {
         StatusIcon *icon = m_root->addChild<StatusIcon>(this);
         icon->setName(name);
@@ -182,7 +192,8 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_battery->setIconWidth(BarContext::kIconSize + 6);
     m_control = statusIcon("control", Panel::ControlCenter, std::nullopt);
     m_control->setIconName("control");
-    m_clock = m_root->addChild<ClockItem>(this);
+    m_clock = m_root->addChild<BarTextItem>(this, true);
+    m_clock->setName("clock");
     m_clock->onClicked = [this](const ui::PointerEvent &) { togglePanel(Panel::NotificationCenter); };
     m_clock->onPreferredWidthChanged = [this] { layoutRow(); };
 
@@ -219,6 +230,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     m_subscriptions.push_back(m_window->mappedChanged.connect([this] { updateLook(); }));
 
     updateGeometry();
+    updateKeyboardLayout();
     updateBattery();
     updateIndicators();
     updateLook();
@@ -333,6 +345,7 @@ void MenuBarWindow::updateLook()
     }
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
         icon->updateLook();
+    m_keyboardLayout->updateLook();
     m_clock->updateLook();
     m_recording->updateLook();
     m_agentControl->updateLook();
@@ -481,10 +494,27 @@ void MenuBarWindow::layoutRow()
     preferred(m_statusItems, m_statusItems->preferredWidth());
     m_tray->setVisible(m_tray->count() > 0);
     preferred(m_tray, m_tray->preferredWidth());
+    preferred(m_keyboardLayout, m_keyboardLayout->preferredWidth());
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
         preferred(icon, icon->preferredWidth());
     preferred(m_clock, m_clock->preferredWidth());
     m_root->requestLayout();
+}
+
+void MenuBarWindow::updateKeyboardLayout()
+{
+    const auto *seat = m_shell->seat();
+    const auto *xkb = seat ? seat->xkbTracker() : nullptr;
+    if (m_controlMenuIcon == m_keyboardLayout)
+        closeControlMenu();
+    const bool visible = xkb && xkb->layoutCount() > 1;
+    m_keyboardLayout->setVisible(visible);
+    if (visible) {
+        const auto layout = xkb->activeLayout();
+        const auto code = layout.substr(0, layout.find('-'));
+        m_keyboardLayout->setText(code == "us" ? "EN" : base::strings::toAsciiUpper(code));
+    }
+    layoutRow();
 }
 
 void MenuBarWindow::updateClock()
@@ -626,7 +656,7 @@ void MenuBarWindow::closePanels()
         panels->closePanels();
 }
 
-void MenuBarWindow::toggleControlMenu(StatusIcon *icon, MenuBar::Control control)
+void MenuBarWindow::toggleControlMenu(BarItem *icon, std::optional<MenuBar::Control> control)
 {
     const bool wasOpen = m_controlMenu && m_controlMenu->isOpen() && m_controlMenuIcon == icon;
     closePopups();
@@ -640,16 +670,27 @@ void MenuBarWindow::toggleControlMenu(StatusIcon *icon, MenuBar::Control control
     }
     m_controlMenu = std::make_unique<ui::Menu>();
     ui::Menu &menu = *m_controlMenu;
-    if (control == MenuBar::Control::Battery) {
-        Battery &battery = m_menuBar->battery();
-        const size_t percentage = menu.addItem(tr("Show Percentage"),
-                                               [&battery] { battery.setShowPercentage(!battery.showPercentage()); });
-        menu.setItemChecked(percentage, battery.showPercentage());
-        menu.addSeparator();
+    if (icon == m_keyboardLayout) {
+        auto *seat = m_shell->seat();
+        const auto *xkb = seat->xkbTracker();
+        for (uint32_t group = 0; group < xkb->layoutCount(); ++group) {
+            const auto index = menu.addItem(xkb->layoutDescription(group), [seat, group] {
+                seat->setKeyboardGroup(group);
+            });
+            menu.setItemChecked(index, group == xkb->modifiers().group);
+        }
+    } else if (control) {
+        if (control == MenuBar::Control::Battery) {
+            Battery &battery = m_menuBar->battery();
+            const size_t percentage = menu.addItem(tr("Show Percentage"),
+                                                   [&battery] { battery.setShowPercentage(!battery.showPercentage()); });
+            menu.setItemChecked(percentage, battery.showPercentage());
+            menu.addSeparator();
+        }
+        menu.addItem(tr("Remove"), [menuBar = m_menuBar.get(), control] { menuBar->setControlShown(*control, false); });
     }
-    menu.addItem(tr("Remove"), [menuBar = m_menuBar.get(), control] { menuBar->setControlShown(control, false); });
     menu.onClosed = [this] {
-        if (StatusIcon *icon = std::exchange(m_controlMenuIcon, nullptr))
+        if (BarItem *icon = std::exchange(m_controlMenuIcon, nullptr))
             icon->setContextMenuPressed(false);
     };
 
