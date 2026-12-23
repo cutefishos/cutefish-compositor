@@ -1274,13 +1274,21 @@ TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
 
-    // The real bar slides in with the ending desk; its fake copy
-    // slides out with the starting one.
+    // Both desks show the captured bar; the real window stays hidden
+    // for the whole strip and takes over at the landing.
     compositor.frameStarted(double(now));
     flush();
     EXPECT_GT(panel->presentationOffset().x(), 1000);
-    ASSERT_EQ(1u, clones().size());
-    EXPECT_EQ(panel->contentBounds(), clones()[0]->geometry());
+    EXPECT_TRUE(panel->isPresentationHidden());
+    ASSERT_EQ(2u, clones().size());
+    bool starting = false;
+    bool ending = false;
+    for (const scene::Node *clone : clones()) {
+        starting |= clone->geometry() == panel->contentBounds();
+        ending |= clone->geometry() == panel->contentBounds().translated(base::Point(1050, 0));
+    }
+    EXPECT_TRUE(starting);
+    EXPECT_TRUE(ending);
 
     now += 1000;
     compositor.frameStarted(double(now));
@@ -1320,8 +1328,11 @@ TEST_F(DeskAnimationTest, TheMenuBarSlidesThroughIntermediateDesksWhenBending)
 
     compositor.frameStarted(double(now));
     flush();
-    ASSERT_EQ(1u, clones().size());
-    EXPECT_EQ(panel->contentBounds(), clones()[0]->geometry());
+    ASSERT_EQ(2u, clones().size());
+    bool starting = false;
+    for (const scene::Node *clone : clones())
+        starting |= clone->geometry() == panel->contentBounds();
+    EXPECT_TRUE(starting);
 
     now += 150;
     compositor.frameStarted(double(now));

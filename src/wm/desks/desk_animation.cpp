@@ -195,7 +195,9 @@ void DeskAnimationBase::applyLiveStrip(double position)
             // the strip. The menu bar is the other way round: the real
             // bar slides in with the ending desk (live content, home at
             // the landing), and its captured copy slides out with the
-            // starting desk.
+            // starting desk. Both sides shown as captured pictures
+            // instead (below) so no live backdrop blur smears the bar's
+            // edge where it crosses the inter-desk gap.
             if (m_liveOriginDesk < 0)
                 continue;
             const bool menuBar = window->role() == WindowRole::Panel;
@@ -227,14 +229,21 @@ void DeskAnimationBase::applyLiveStrip(double position)
                 || !window->node()->parent())
                 continue;
             LiveDesktopWindow &live = found->second;
+            // With a captured copy carrying every desk on the strip,
+            // the live bar itself stays hidden until the landing: its
+            // backdrop blur would otherwise darken its edge where it
+            // crosses the gap between desks.
+            if (menuBar)
+                window->setPresentationHidden(true);
             scene::Node *container = window->node()->parent();
             const base::Rect output = manager->outputBoundsFor(window);
             for (int desk : m_liveDesks) {
                 // The real window carries its own desk's slot; every
                 // other desk on the strip gets the captured copy, so
                 // fast bends through intermediate desks still show
-                // their bars sliding past.
-                if (desk == realDesk)
+                // their bars sliding past. The menu bar is hidden for
+                // the whole strip, so every desk gets a copy.
+                if (!menuBar && desk == realDesk)
                     continue;
                 // A fullscreen desk has no menu bar of its own to fake.
                 if (menuBar && fullscreenOnDesk(m_controller->deskAt(desk), output))
