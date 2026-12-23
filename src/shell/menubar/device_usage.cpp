@@ -197,6 +197,7 @@ void PipeWireCapture::connectToDaemon()
         fail();
         return;
     }
+    m_reconnect.connected(std::chrono::steady_clock::now());
     pw_core_add_listener(m_core, &m_hooks->core, &kCoreEvents, this);
     m_registry = pw_core_get_registry(m_core, PW_VERSION_REGISTRY, 0);
     if (!m_registry) {
@@ -246,7 +247,7 @@ void PipeWireCapture::iterate()
 void PipeWireCapture::fail()
 {
     disconnectFromDaemon();
-    m_retry.start(std::chrono::seconds(1));
+    m_retry.start(m_reconnect.failed(std::chrono::steady_clock::now()));
 }
 
 void PipeWireCapture::addGlobal(uint32_t id, const char *type, uint32_t version, const void *dict)

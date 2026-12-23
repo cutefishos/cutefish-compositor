@@ -13,6 +13,7 @@
 
 #include "base/signal.h"
 #include "base/timer.h"
+#include "shell/menubar/pipewire_reconnect.h"
 
 struct pw_context;
 struct pw_core;
@@ -75,6 +76,7 @@ private:
     std::unique_ptr<Hooks> m_hooks;
     int m_watch = 0;
     base::Timer m_retry;
+    PipeWireReconnectBackoff m_reconnect;
     std::map<uint32_t, std::unique_ptr<Proxy>> m_proxies;
     // Link id to its output and input node.
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> m_links;
