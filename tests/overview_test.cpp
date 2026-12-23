@@ -351,6 +351,37 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
+TEST_F(OverviewTest, TheDockBehavesAsOnAnEmptyDeskInOverview)
+{
+    DockLayoutManager layout {&manager};
+    Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    Window *maximized = makeWindow(base::Rect(100, 100, 500, 400));
+    maximized->activate();
+    maximized->maximize();
+    layout.update();
+    layout.advance(double(now));
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    ASSERT_TRUE(dock->isPresentationHidden());
+
+    ASSERT_TRUE(overview->enter());
+    paint();
+    const double shownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
+    layout.advance(shownAt);
+    layout.advance(shownAt + DockLayoutManager::kSlideDurationMs);
+    EXPECT_EQ(base::Point(), dock->presentationOffset());
+    EXPECT_FALSE(dock->isPresentationHidden());
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(dock));
+
+    overview->exit();
+    settle();
+    layout.advance(double(now));
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    EXPECT_TRUE(dock->isPresentationHidden());
+}
+
 TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
 {
     DockLayoutManager layout {&manager};

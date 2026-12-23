@@ -284,12 +284,10 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
                                                          const base::Rect &output) const
 {
     WorkspaceState workspace = workspaceStateFor(output);
-    // In overview the fullscreen window is no longer what covers the
-    // workspace: the desk overview does. Let the dock's own visibility
-    // preference decide instead (Never shown, Always hidden, and
-    // WhenObstructed shown unless maximized).
-    if (dock->role() == WindowRole::Dock && m_overviewProgress > 0
-        && workspace == WorkspaceState::Fullscreen)
+    // In overview the dock behaves as on an empty desktop: fullscreen
+    // and maximized windows no longer obstruct it, only the dock's own
+    // visibility preference decides (Never shown, Always hidden).
+    if (dock->role() == WindowRole::Dock && m_overviewProgress > 0)
         workspace = WorkspaceState::Default;
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
@@ -580,6 +578,11 @@ void DockLayoutManager::advance(double frameTimeMs)
     m_overviewProgress = overview;
     bool sliding = false;
     for (auto &[dock, entry] : m_docks) {
+        // Entering or leaving the overview changes what obstructs the
+        // dock (see computeVisibility): recompute now, not whenever
+        // the next activation or bounds signal happens along.
+        if (overviewMoved)
+            updateDock(dock, *entry);
         if (!entry->sliding) {
             if (overviewMoved)
                 present(dock, *entry);
