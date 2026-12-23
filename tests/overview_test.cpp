@@ -73,6 +73,7 @@ public:
     bool renderToTexture(std::unique_ptr<render::Texture> &texture, const base::Rect &rect,
                          const std::function<void()> &paint) override
     {
+        ++textureCalls;
         const size_t before = calls.size();
         paint();
         if (!texture || texture->size() != rect.size())
@@ -85,6 +86,7 @@ public:
     }
 
     std::map<const render::Texture *, const render::Texture *> contents;
+    int textureCalls = 0;
 
     void drawBackgroundBlur(const base::Rect &bounds, int, const base::Rect &,
                             const render::GlassParams &, const ui::Path &, uint64_t) override
@@ -1349,6 +1351,24 @@ TEST_F(OverviewTest, ClosingTheLastDeskLeavesTheLeftCloseButtonUnderThePointer)
 
     // No right neighbour: the left one slid right into its place.
     EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[0].bounds));
+}
+
+TEST_F(OverviewTest, AHundredDesksDoNotRenderOffscreenBarPreviews)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int index = 0; index < 99; ++index)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+    settle();
+
+    renderer.textureCalls = 0;
+    paint();
+
+    // The bar is scrollable and 100 desks exist, but only visible bar
+    // thumbnails and leaving previews may render; offscreen thumbnails
+    // must not be captured or painted just because the model has them.
+    EXPECT_LT(renderer.textureCalls, 10);
+    EXPECT_EQ(100u, desks->desks().size());
 }
 
 TEST_F(OverviewTest, EvenOneDeskGetsAPreview)
