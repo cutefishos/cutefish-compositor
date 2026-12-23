@@ -1,5 +1,12 @@
 # Changelog
 
+## fork-2026.12.23b — 2026-12-23
+
+- fix(overview): treat the workspace as empty for the dock in overview (005b27f)
+- fix(overview): drive the dock's reveal by the overview progress itself (bf87123)
+- fix(overview): drive the dock out and back with the overview progress (0db0010)
+
+
 ## fork-2026.12.23 — 2026-12-23
 
 - perf(overview): stop rendering offscreen desk thumbnails (1f872bc)
