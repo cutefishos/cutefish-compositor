@@ -1280,7 +1280,7 @@ TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
     flush();
     EXPECT_GT(panel->presentationOffset().x(), 1000);
     ASSERT_EQ(1u, clones().size());
-    EXPECT_EQ(panel->contentBounds(), clones()[0]->geometry());
+    EXPECT_EQ(panel->bounds().adjusted(24, 0, -24, 0), clones()[0]->geometry());
 
     now += 1000;
     compositor.frameStarted(double(now));
@@ -1321,7 +1321,7 @@ TEST_F(DeskAnimationTest, TheMenuBarSlidesThroughIntermediateDesksWhenBending)
     compositor.frameStarted(double(now));
     flush();
     ASSERT_EQ(1u, clones().size());
-    EXPECT_EQ(panel->contentBounds(), clones()[0]->geometry());
+    EXPECT_EQ(panel->bounds().adjusted(24, 0, -24, 0), clones()[0]->geometry());
 
     now += 150;
     compositor.frameStarted(double(now));

@@ -30,6 +30,14 @@
 
 namespace cutefish::wm {
 
+namespace {
+// How far the menu bar's glass shadow reaches past its body, in
+// logical pixels each side. Mid-slide those margins cross the screen
+// as a faint smudge at the bar's ends, so captures crop them and the
+// real bar starts one margin further out (fading to exact at landing).
+constexpr int kMenuGlassMargin = 24;
+} // namespace
+
 DeskAnimationBase::DeskAnimationBase(DesksController *controller, int endingDesk,
                                      bool isContinuousGestureAnimation)
     : m_controller(controller)
@@ -82,10 +90,15 @@ void DeskAnimationBase::captureLiveDesktopWindows()
             || !window->node() || window->bounds().isEmpty())
             continue;
         LiveDesktopWindow live;
-        // The menu bar's clone crops to the client area: the glass
-        // shadow margins outside it would cross the screen mid-slide
-        // as a faint smudge at the bar's end.
-        live.bounds = window->role() == WindowRole::Panel ? window->contentBounds() : window->bounds();
+        if (window->role() == WindowRole::Panel) {
+            // Crop the glass shadow margins off the clone: crossing the
+            // screen mid-slide they read as a smudge at the bar's end.
+            live.bounds = window->contentBounds().adjusted(kMenuGlassMargin, 0, -kMenuGlassMargin, 0);
+            if (live.bounds.isEmpty() || live.bounds.width() <= 2 * kMenuGlassMargin)
+                live.bounds = window->contentBounds();
+        } else {
+            live.bounds = window->bounds();
+        }
         if (live.bounds.isEmpty())
             live.bounds = window->bounds();
         m_liveDesktopWindows.emplace(window, std::move(live));
@@ -211,9 +224,9 @@ void DeskAnimationBase::applyLiveStrip(double position)
                 const double away =
                         std::clamp(std::abs(position - m_node->slotOfDesk(realDesk)), 0.0, 1.0);
                 if (offset > 0)
-                    offset += int(std::lround(insets.left * away));
+                    offset += int(std::lround(std::max(insets.left, kMenuGlassMargin) * away));
                 else if (offset < 0)
-                    offset -= int(std::lround(insets.right * away));
+                    offset -= int(std::lround(std::max(insets.right, kMenuGlassMargin) * away));
             }
             if (window->presentationOffset() != base::Point(offset, 0))
                 window->setPresentationOffset(base::Point(offset, 0));
