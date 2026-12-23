@@ -1,5 +1,12 @@
 # Changelog
 
+## fork-2026.12.23d — 2026-12-23
+
+- fix(input): start with Num Lock off and remember its last state (1883b4a)
+- fix(shell): move through the launchpad results with Left and Right while searching (#76) (c40fd8a)
+- chore: local build 2026-12-23 11:42 (cd02dbe)
+
+
 ## fork-2026.12.23c — 2026-12-23
 
 - fix(desks): show the menu bar as a picture on every desk during the strip (b5389b7)
