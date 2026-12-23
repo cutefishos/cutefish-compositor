@@ -70,6 +70,9 @@ protected:
     // strip, so a copy of each can slide in with every desk but the
     // starting one instead of popping in only when the strip lands.
     void captureLiveDesktopWindows();
+    // Whether the desk's would-be active window is fullscreen, which is
+    // what hides the menu bar there (see the layout's own reading).
+    bool fullscreenOnDesk(const Desk *desk, const base::Rect &output) const;
     void applyLiveStrip(double position);
     void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }

@@ -124,6 +124,37 @@ void DeskAnimationBase::captureLiveDesktopWindows()
     }
 }
 
+bool DeskAnimationBase::fullscreenOnDesk(const Desk *desk, const base::Rect &output) const
+{
+    if (!desk)
+        return false;
+    WindowManager *manager = m_controller->windowManager();
+    const auto onDesk = [&](const Window *candidate) {
+        return candidate && candidate->role() == WindowRole::Normal && !candidate->isPopup()
+                && m_controller->deskOf(candidate) == desk
+                && manager->outputBoundsFor(candidate) == output;
+    };
+    const Window *topmost = nullptr;
+    if (manager->mruWindowTracker()) {
+        for (Window *candidate : manager->mruWindowTracker()->buildMruWindowList()) {
+            if (onDesk(candidate)) {
+                topmost = candidate;
+                break;
+            }
+        }
+    }
+    if (!topmost) {
+        const auto &windows = manager->windows();
+        for (auto it = windows.rbegin(); it != windows.rend() && !topmost; ++it)
+            if (onDesk(*it))
+                topmost = *it;
+    }
+    for (const Window *candidate = topmost; candidate; candidate = candidate->transientParent())
+        if (candidate->stateType() == WindowStateType::Fullscreen)
+            return true;
+    return false;
+}
+
 void DeskAnimationBase::applyLiveStrip(double position)
 {
     if (!m_node || !m_node->isLive())
@@ -149,38 +180,7 @@ void DeskAnimationBase::applyLiveStrip(double position)
                                                && manager->outputBoundsFor(candidate) == output;
                                    });
     };
-    // What hides the bars on a desk is its would-be active window being
-    // fullscreen, not any fullscreen window merely existing there behind
-    // a normal one: the layout reads the workspace the same way.
-    const auto fullscreenOnDesk = [&](const Desk *desk, const base::Rect &output) {
-        if (!desk)
-            return false;
-        const auto onDesk = [&](const Window *candidate) {
-            return candidate && candidate->role() == WindowRole::Normal
-                    && !candidate->isPopup() && m_controller->deskOf(candidate) == desk
-                    && manager->outputBoundsFor(candidate) == output;
-        };
-        const Window *topmost = nullptr;
-        if (manager->mruWindowTracker()) {
-            for (Window *candidate : manager->mruWindowTracker()->buildMruWindowList()) {
-                if (onDesk(candidate)) {
-                    topmost = candidate;
-                    break;
-                }
-            }
-        }
-        if (!topmost) {
-            const auto &windows = manager->windows();
-            for (auto it = windows.rbegin(); it != windows.rend() && !topmost; ++it)
-                if (onDesk(*it))
-                    topmost = *it;
-        }
-        for (const Window *candidate = topmost; candidate;
-             candidate = candidate->transientParent())
-            if (candidate->stateType() == WindowStateType::Fullscreen)
-                return true;
-        return false;
-    };
+    // fullscreenOnDesk: see the method below.
     for (Window *window : std::vector<Window *>(manager->windows())) {
         if (!manager->hasWindow(window))
             continue;
@@ -373,8 +373,11 @@ void DeskAnimationBase::clearLiveStrip()
                 clone->parent()->removeChild(clone);
         }
         if (window->role() == WindowRole::Panel) {
-            if (DockLayoutManager *layout = m_controller->windowManager()->dockLayoutManager())
-                layout->setStripDriven(window, false);
+            if (DockLayoutManager *layout = m_controller->windowManager()->dockLayoutManager()) {
+                const bool shown = !fullscreenOnDesk(m_controller->deskAt(m_endingDesk),
+                                                     m_controller->windowManager()->outputBoundsFor(window));
+                layout->endStripDriven(window, shown);
+            }
         }
     }
     m_liveDesktopWindows.clear();

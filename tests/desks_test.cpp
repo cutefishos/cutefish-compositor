@@ -1397,6 +1397,13 @@ TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
     EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_FALSE(dockLayout.hasStripRise(panel));
+
+    // The layout taking back over must not replay its slide from the
+    // stale hidden offset: the bar stays home, no blink at the landing.
+    dockLayout.update();
+    dockLayout.advance(double(now));
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(panel->isPresentationHidden());
 }
 
 TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)

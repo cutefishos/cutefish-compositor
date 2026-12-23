@@ -88,6 +88,10 @@ public:
     // layout does not touch the window's presentation at all: the
     // strip alone places it, so its slide never fights the layout's.
     void setStripDriven(Window *dock, bool driven);
+    // Ends strip driving, syncing the entry to the placement the strip
+    // landed on (shown home, or sunk hidden) so the layout's next
+    // present does not replay its slide from a stale offset.
+    void endStripDriven(Window *dock, bool shown);
     void endStripRise(Window *dock);
     bool hasStripRise(const Window *dock) const;
 

@@ -518,6 +518,29 @@ void DockLayoutManager::setStripDriven(Window *dock, bool driven)
         m_stripDriven.erase(dock);
 }
 
+void DockLayoutManager::endStripDriven(Window *dock, bool shown)
+{
+    m_stripDriven.erase(dock);
+    Dock *entry = dockFor(dock);
+    if (!entry || !m_manager->hasWindow(dock))
+        return;
+    entry->sliding = false;
+    entry->slideStarted = -1;
+    if (shown) {
+        entry->autoHide = DockAutoHideState::Shown;
+        entry->offset = base::Point();
+        entry->slideTo = base::Point();
+        entry->parked = false;
+    } else {
+        entry->autoHide = DockAutoHideState::Hidden;
+        entry->offset = hiddenOffset(reachedBounds(dock, entry->edge),
+                                     m_manager->outputBoundsFor(dock), entry->edge);
+        entry->slideTo = entry->offset;
+        entry->parked = true;
+    }
+    present(dock, *entry);
+}
+
 void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
     if (m_stripDriven.count(dock))
