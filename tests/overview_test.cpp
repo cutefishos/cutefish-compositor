@@ -1444,6 +1444,39 @@ TEST_F(OverviewTest, ClosingNearTheRightEdgeKeepsTheNextCloseButtonUnderThePoint
               scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[18].bounds));
 }
 
+TEST_F(OverviewTest, SwitchingDesksWhileExitingStillAnimates)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    // On the way out, immediately switch desks: the switch must slide
+    // the real desks instead of landing instantly through the
+    // departing overview.
+    overview->exit();
+    ASSERT_EQ(OverviewController::State::Exiting, overview->state());
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(switchNode->isLive());
+    EXPECT_EQ(OverviewController::State::Hidden, overview->state());
+
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
+    ASSERT_EQ(desk(1), desks->activeDesk());
+}
+
 TEST_F(OverviewTest, EvenOneDeskGetsAPreview)
 {
     makeWindow(base::Rect(100, 100, 500, 400));

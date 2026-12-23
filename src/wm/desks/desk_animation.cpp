@@ -595,6 +595,11 @@ bool DeskActivationAnimation::startNode()
         if (!m_node->isActive())
             return false;
         OverviewController *overview = m_controller->windowManager()->overview();
+        // An overview that is already on its way out must not carry the
+        // switch: finish it now and slide the real desks instead, or
+        // the switch lands without any animation at all.
+        if (overview && overview->state() == OverviewController::State::Exiting)
+            overview->exitImmediately();
         beginLiveStrip(m_source != DesksSwitchSource::MiniViewButton && overview
                        && overview->isActive());
         return true;
