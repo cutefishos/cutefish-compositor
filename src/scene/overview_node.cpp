@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <set>
+#include <unordered_map>
 #include <utility>
 
 #include "base/geometry.h"
@@ -117,12 +119,30 @@ std::pair<std::string, uintptr_t> previewKey(const OverviewDeskBarNode::Bar &bar
             desk};
 }
 
-std::vector<OverviewDeskBarNode::Desk>::const_iterator
-findDesk(const std::vector<OverviewDeskBarNode::Desk> &desks, uintptr_t id)
+bool sameDesk(const OverviewDeskBarNode::Desk &a, const OverviewDeskBarNode::Desk &b)
 {
-    return std::find_if(desks.begin(), desks.end(), [id](const OverviewDeskBarNode::Desk &desk) {
-        return desk.id == id;
-    });
+    return a.bounds == b.bounds && a.name == b.name && a.active == b.active
+            && a.highlighted == b.highlighted && a.pressed == b.pressed && a.dragged == b.dragged
+            && a.closeShown == b.closeShown && a.closeHovered == b.closeHovered
+            && a.closePressed == b.closePressed && a.id == b.id;
+}
+
+bool sameBars(const std::vector<OverviewDeskBarNode::Bar> &a,
+              const std::vector<OverviewDeskBarNode::Bar> &b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto &x = a[i];
+        const auto &y = b[i];
+        if (x.output != y.output || x.bounds != y.bounds || x.newDesk != y.newDesk
+            || x.newDeskHighlighted != y.newDeskHighlighted || x.desks.size() != y.desks.size())
+            return false;
+        for (size_t d = 0; d < x.desks.size(); ++d)
+            if (!sameDesk(x.desks[d], y.desks[d]))
+                return false;
+    }
+    return true;
 }
 
 base::RectF snappedFrom(const base::RectF &rect, const base::RectF &rest, double scale)
@@ -867,6 +887,12 @@ void OverviewDeskBarNode::Placement::moveTo(const base::RectF &oldTo, const base
 
 void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
 {
+    // Called on every hover update; with many desks the diff below
+    // (and its preview-key formatting) per mouse event saturates the
+    // main loop and input lags behind the hand. Identical bars are
+    // the overwhelmingly common case here.
+    if (sameBars(m_bars, bars))
+        return;
     const double now = m_overview->clockTime();
     std::vector<BarMotion> motions(bars.size());
     for (size_t index = 0; index < bars.size(); ++index) {
@@ -888,10 +914,16 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
             return leaving;
         };
 
+        std::unordered_map<uintptr_t, const Desk *> oldById;
+        for (const Desk &desk : old->desks)
+            oldById.emplace(desk.id, &desk);
+        std::unordered_map<uintptr_t, const Desk *> newById;
+        for (const Desk &desk : bar.desks)
+            newById.emplace(desk.id, &desk);
         for (const Desk &desk : bar.desks) {
-            const auto before = findDesk(old->desks, desk.id);
+            const auto before = oldById.find(desk.id);
             Placement &placement = motion.desks[desk.id];
-            if (before == old->desks.end()) {
+            if (before == oldById.end()) {
                 placement = Placement::appearing(now);
                 continue;
             }
@@ -899,10 +931,10 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
             if (desk.dragged)
                 placement = {};
             else
-                placement.moveTo(before->bounds, desk.bounds, now);
+                placement.moveTo(before->second->bounds, desk.bounds, now);
         }
         for (const Desk &desk : old->desks) {
-            if (findDesk(bar.desks, desk.id) != bar.desks.end())
+            if (newById.count(desk.id))
                 continue;
             Leaving leaving = leave(was.desks[desk.id], desk.bounds);
             leaving.desk = desk;
@@ -930,13 +962,12 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
         });
     });
     if (!bars.empty()) {
-        std::erase_if(m_previews, [&](const auto &entry) {
-            return std::none_of(bars.begin(), bars.end(), [&](const Bar &bar) {
-                return std::any_of(bar.desks.begin(), bar.desks.end(), [&](const Desk &desk) {
-                    return previewKey(bar, desk.id) == entry.first;
-                });
-            });
-        });
+        std::set<std::pair<std::string, uintptr_t>> wanted;
+        for (const Bar &bar : bars)
+            for (const Desk &desk : bar.desks)
+                wanted.insert(previewKey(bar, desk.id));
+        std::erase_if(m_previews,
+                      [&](const auto &entry) { return !wanted.contains(entry.first); });
     }
     m_bars = std::move(bars);
     m_motions = std::move(motions);
