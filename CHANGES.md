@@ -1,5 +1,20 @@
 # Changelog
 
+## fork-2026.12.23 — 2026-12-23
+
+- perf(overview): stop rendering offscreen desk thumbnails (1f872bc)
+- perf(overview): skip the bar diff when nothing changed (129873e)
+- fix(overview): keep the next close button under the pointer at the right edge (03fccd7)
+- fix(desks): give every desk on the strip its own menu bar copy (b9c0149)
+- fix(desks): never show the menu bar when arriving at a fullscreen desk (a0c6b85)
+- fix(desks): sync the layout when the strip hands the menu bar back (7bd54ba)
+- fix(desks): keep the menu bar glass shadow margins offscreen mid-slide (a3ece3c)
+- fix(desks): butt the menu bar copies edge-to-edge, no black gap band (2a0f2c4)
+- revert(desks): restore the inter-desk gap for the menu bar (3b5b8d0)
+- fix(desks): keep the menu bar glass shadow margins offscreen mid-slide (8dbe3e9)
+- revert(desks): undo the menu shadow margin shift and crop (e0508de)
+
+
 ## fork-2026.12.22c — 2026-12-22
 
 - fix(dock): ignore hold gestures with no button down (5b8425d)
