@@ -82,7 +82,12 @@ void DeskAnimationBase::captureLiveDesktopWindows()
             || !window->node() || window->bounds().isEmpty())
             continue;
         LiveDesktopWindow live;
-        live.bounds = window->bounds();
+        // The menu bar's clone crops to the client area: the glass
+        // shadow margins outside it would cross the screen mid-slide
+        // as a faint smudge at the bar's end.
+        live.bounds = window->role() == WindowRole::Panel ? window->contentBounds() : window->bounds();
+        if (live.bounds.isEmpty())
+            live.bounds = window->bounds();
         m_liveDesktopWindows.emplace(window, std::move(live));
     }
     if (m_liveDesktopWindows.empty())
@@ -196,7 +201,20 @@ void DeskAnimationBase::applyLiveStrip(double position)
             const bool menuBar = window->role() == WindowRole::Panel;
             const int realDesk = menuBar && m_liveDesks.count(m_endingDesk) ? m_endingDesk
                                                                              : m_liveOriginDesk;
-            const int offset = offsetFor(window, m_node->slotOfDesk(realDesk));
+            int offset = offsetFor(window, m_node->slotOfDesk(realDesk));
+            if (menuBar) {
+                // Keep the glass shadow margins offscreen until the
+                // landing: crossing the screen mid-slide they read as a
+                // faint smudge at the bar's end. The extra inset fades
+                // out as the strip arrives, so the landing is exact.
+                const Insets insets = window->frameInsets();
+                const double away =
+                        std::clamp(std::abs(position - m_node->slotOfDesk(realDesk)), 0.0, 1.0);
+                if (offset > 0)
+                    offset += int(std::lround(insets.left * away));
+                else if (offset < 0)
+                    offset -= int(std::lround(insets.right * away));
+            }
             if (window->presentationOffset() != base::Point(offset, 0))
                 window->setPresentationOffset(base::Point(offset, 0));
             // A fullscreen ending desk has no menu bar at any point of
