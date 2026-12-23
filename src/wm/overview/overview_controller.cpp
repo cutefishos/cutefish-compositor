@@ -305,12 +305,14 @@ void OverviewController::buildBars()
         // so the button under the pointer stays under the pointer.
         const double centered = (total() - room) / 2;
         const double minScroll = std::min(0.0, total() - room);
-        // While the pointer rests on the +, the row may slide left past
-        // the screen edge by as many added desks as it takes: the +
-        // stays exactly where it is until the pointer leaves it.
-        const bool plusAnchored = int(barIndex) == m_barAnchorBar && m_barAnchorPlus;
-        const double maxScroll = plusAnchored ? std::numeric_limits<double>::infinity()
-                                              : std::max(0.0, total() - room);
+        // While a bar button is anchored under the pointer (+ or a
+        // close button), the row may slide past the screen edge by as
+        // many added desks as it takes (+), or leave a gap at the right
+        // edge as desks are deleted from there (close): the button
+        // under the pointer does not move until the pointer leaves.
+        const bool anchored = int(barIndex) == m_barAnchorBar;
+        const double maxScroll = anchored ? std::numeric_limits<double>::infinity()
+                                          : std::max(0.0, total() - room);
         double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : centered;
         if (int(barIndex) == m_barSlideBar)
             // Leaving the +: a row that fits centers; one that
@@ -1088,6 +1090,12 @@ void OverviewController::release(const base::PointF &location)
             // under the pointer, ready for the next click. Any other
             // removal already lands the right neighbour's button there
             // as the row recomputes from the same left edge.
+            // Anchor before the removal, so the rebuild it triggers
+            // already runs unclamped at the right edge too.
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())) {
+                m_barAnchorBar = press.hit.bar;
+                m_barAnchorPlus = false;
+            }
             if (press.hit.index == int(m_barDesks[press.hit.bar].size()) - 1
                 && press.hit.bar < int(m_bars.size()) && !m_bars[press.hit.bar].desks.empty()
                 && press.hit.bar < int(m_barScrolls.size()))
@@ -1095,10 +1103,6 @@ void OverviewController::release(const base::PointF &location)
                         + kBarSpacing;
             if (Desk *desk = m_barDesks[press.hit.bar][press.hit.index])
                 desks->removeDesk(desk, DesksCreationRemovalSource::Button);
-            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())) {
-                m_barAnchorBar = press.hit.bar;
-                m_barAnchorPlus = false;
-            }
             // Whichever close button ended up under the pointer after
             // the row shifted (the right neighbour, or the left one
             // when the scroll clamp moved the row instead) shows right

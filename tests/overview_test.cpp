@@ -1371,6 +1371,36 @@ TEST_F(OverviewTest, AHundredDesksDoNotRenderOffscreenBarPreviews)
     EXPECT_EQ(100u, desks->desks().size());
 }
 
+TEST_F(OverviewTest, ClosingNearTheRightEdgeKeepsTheNextCloseButtonUnderThePointer)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int index = 0; index < 20; ++index)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+    // Scroll to the very end: the last desk's right edge is at the room's.
+    desks->activateDesk(desk(20), DesksSwitchSource::DeskRestored);
+    ASSERT_LE(overview->bars()[0].desks[20].bounds.right(), 1000);
+
+    // Start deleting a bit left of the rightmost desk.
+    const base::RectF preview = overview->bars()[0].desks[18].bounds;
+    moveTo(preview.center());
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    const base::PointF leftOfButton(button.left() + 2, button.center().y());
+    moveTo(leftOfButton);
+    click(leftOfButton);
+    ASSERT_EQ(20u, desks->desks().size());
+
+    // The right neighbour's close button is exactly where the pointer is,
+    // even though the row end has reached the screen edge.
+    EXPECT_EQ(button,
+              scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[18].bounds));
+    EXPECT_TRUE(overview->bars()[0].desks[18].closeHovered);
+    click(leftOfButton);
+    EXPECT_EQ(19u, desks->desks().size());
+    EXPECT_EQ(button,
+              scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[18].bounds));
+}
+
 TEST_F(OverviewTest, EvenOneDeskGetsAPreview)
 {
     makeWindow(base::Rect(100, 100, 500, 400));
