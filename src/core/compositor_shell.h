@@ -327,6 +327,7 @@ private:
     void onSurfaceFocused(compositor::Surface *, compositor::Surface *) override { }
     void onCursorChanged() override;
     void onCursorPositionChanged() override;
+    void onKeyboardModifierUpdated() override;
     void onKeyboardLayoutUpdated() override;
     std::unique_ptr<wayland::Server> m_server;
     std::unique_ptr<wayland::LinuxDmabufGlobal> m_dmabufGlobal;

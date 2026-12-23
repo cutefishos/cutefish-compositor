@@ -147,6 +147,7 @@ KeyboardSettings::KeyboardSettings(const std::string &settingsFile)
     m_systemLayout = readSystemKeyboardLayout();
     if (m_settings.stringValue("Keyboard/shortcutConvention") == pcConvention)
         m_shortcutConvention = ShortcutConvention::Pc;
+    m_numLock = m_settings.boolValue("Keyboard/numLock", false);
 }
 
 KeyboardSettings::~KeyboardSettings() = default;
@@ -317,6 +318,14 @@ bool KeyboardSettings::setShortcutConvention(const std::string &name)
          convention == ShortcutConvention::Command ? std::nullopt : std::optional(name));
     notify(shortcutConventionChanged, "shortcutConventionChanged");
     return true;
+}
+
+void KeyboardSettings::setNumLock(bool enabled)
+{
+    if (m_numLock == enabled)
+        return;
+    m_numLock = enabled;
+    save("numLock", enabled ? std::optional(true) : std::nullopt);
 }
 
 } // namespace cutefish::input

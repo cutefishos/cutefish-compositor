@@ -75,6 +75,9 @@ public:
     // The lock lights the state has on, as KeyboardLed bits.
     uint32_t leds() const;
 
+    bool numLock() const;
+    bool setNumLock(bool enabled);
+
     // Takes the locked modifiers and layout of `source`, which must run the
     // same keymap. Returns whether anything changed.
     bool copyLocks(const XkbTracker &source);

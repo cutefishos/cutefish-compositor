@@ -765,6 +765,13 @@ bool LaunchpadView::searchKey(uint32_t key)
         flushSearch();
         moveSelection(LaunchpadDirection::Down);
         return true;
+    case ui::key::Left:
+    case ui::key::Right:
+        flushSearch();
+        if (m_launchpad.applications().count() == 0)
+            return false;
+        moveSelection(key == ui::key::Left ? LaunchpadDirection::Left : LaunchpadDirection::Right);
+        return true;
     case ui::key::Return:
     case ui::key::KeypadEnter:
         launchSelected();

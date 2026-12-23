@@ -339,3 +339,26 @@ TEST(KeyboardSettings, InvalidSystemKeyboardLayoutFallsBackToDefault)
     EXPECT_EQ(changes, 1);
     EXPECT_EQ(settings.layout(), "us");
 }
+
+TEST(KeyboardSettings, NumLockDefaultsToOffAndPersists)
+{
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string file = directory.filePath("compositor.conf");
+    {
+        KeyboardSettings settings(file);
+        EXPECT_FALSE(settings.numLock());
+        settings.setNumLock(true);
+        EXPECT_TRUE(settings.numLock());
+    }
+    {
+        KeyboardSettings restored(file);
+        EXPECT_TRUE(restored.numLock());
+        restored.setNumLock(false);
+        EXPECT_FALSE(restored.numLock());
+    }
+    Settings stored(file);
+    EXPECT_FALSE(stored.contains("Keyboard/numLock"));
+    KeyboardSettings cleared(file);
+    EXPECT_FALSE(cleared.numLock());
+}
