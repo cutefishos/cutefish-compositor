@@ -1546,6 +1546,8 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     flush();
     EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
     EXPECT_EQ(base::Point(1050, 0), panel->presentationOffset());
+    // The fullscreen desk has no menu bar at any point of the approach.
+    EXPECT_TRUE(panel->isPresentationHidden());
 
     now += 150;
     compositor.frameStarted(double(now));
@@ -1554,6 +1556,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     EXPECT_GT(dock->presentationOffset().y(), 0);
     EXPECT_GT(panel->presentationOffset().x(), 0);
     EXPECT_LT(panel->presentationOffset().x(), 1050);
+    EXPECT_TRUE(panel->isPresentationHidden());
 
     now += 1000;
     compositor.frameStarted(double(now));
@@ -1561,6 +1564,7 @@ TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
     EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_TRUE(panel->isPresentationHidden());
     EXPECT_TRUE(dock->isPresentationHidden());
     EXPECT_FALSE(dockLayout.hasStripRise(dock));
     EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));

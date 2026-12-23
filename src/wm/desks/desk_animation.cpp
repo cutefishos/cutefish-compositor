@@ -199,6 +199,11 @@ void DeskAnimationBase::applyLiveStrip(double position)
             const int offset = offsetFor(window, m_node->slotOfDesk(realDesk));
             if (window->presentationOffset() != base::Point(offset, 0))
                 window->setPresentationOffset(base::Point(offset, 0));
+            // A fullscreen ending desk has no menu bar at any point of
+            // the approach, not just after landing.
+            if (menuBar)
+                window->setPresentationHidden(fullscreenOnDesk(
+                        m_controller->deskAt(m_endingDesk), manager->outputBoundsFor(window)));
             const auto found = m_liveDesktopWindows.find(window);
             if (found == m_liveDesktopWindows.end() || !found->second.texture || !window->node()
                 || !window->node()->parent())
