@@ -368,6 +368,12 @@ TEST_F(OverviewTest, TheDockBehavesAsOnAnEmptyDeskInOverview)
 
     ASSERT_TRUE(overview->enter());
     paint();
+    // Halfway through the overview transition the dock is half-way up:
+    // its reveal follows the overview's own progress 1:1.
+    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_LT(dock->presentationOffset().y(), 80);
+    EXPECT_FALSE(dock->isPresentationHidden());
     const double shownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
     layout.advance(shownAt);
     layout.advance(shownAt + DockLayoutManager::kSlideDurationMs);

@@ -151,6 +151,15 @@ private:
     std::map<Window *, std::unique_ptr<Dock>> m_docks;
     std::map<Window *, double> m_stripRise;
     std::set<Window *> m_stripDriven;
+    // While the overview is opening or closing, each dock's offset is
+    // interpolated between where it was before the overview and its
+    // empty-desk target, by the overview's own progress: a touchpad
+    // swipe half-way shows the dock half-way, 1:1.
+    struct OverviewDrive {
+        base::Point from;
+        base::Point to;
+    };
+    std::map<Window *, OverviewDrive> m_overviewDrives;
     std::optional<base::PointF> m_pointer;
     double m_overviewProgress = 0;
     std::vector<base::Subscription> m_managerSignals;

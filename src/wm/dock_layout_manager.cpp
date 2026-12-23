@@ -553,7 +553,14 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
         offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
         hidden = rise->second <= 0.0;
     }
-    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
+    if (const auto drive = m_overviewDrives.find(dock); drive != m_overviewDrives.end()) {
+        const base::Point sunk = hiddenOffset(reachedBounds(dock, entry.edge),
+                                              m_manager->outputBoundsFor(dock), entry.edge);
+        offset = (base::PointF(drive->second.from)
+                  + base::PointF(drive->second.to - drive->second.from) * m_overviewProgress)
+                         .toPoint();
+        hidden = offset == sunk;
+    } else if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
         const base::Point away =
                 hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
         offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
@@ -581,8 +588,31 @@ void DockLayoutManager::advance(double frameTimeMs)
         // Entering or leaving the overview changes what obstructs the
         // dock (see computeVisibility): recompute now, not whenever
         // the next activation or bounds signal happens along.
-        if (overviewMoved)
+        if (overviewMoved) {
             updateDock(dock, *entry);
+            if (dock->role() == WindowRole::Dock) {
+                if (overview > 0 && !m_overviewDrives.count(dock)) {
+                    const bool shown = entry->visibility == DockVisibilityState::Visible;
+                    m_overviewDrives[dock] = {entry->offset,
+                                              shown ? base::Point()
+                                                    : hiddenOffset(reachedBounds(dock, entry->edge),
+                                                                   m_manager->outputBoundsFor(dock),
+                                                                   entry->edge)};
+                }
+                if (overview >= 1) {
+                    if (const auto drive = m_overviewDrives.find(dock);
+                        drive != m_overviewDrives.end()) {
+                        entry->offset = drive->second.to;
+                        entry->sliding = false;
+                        entry->slideStarted = -1;
+                        entry->parked = drive->second.to != base::Point();
+                        m_overviewDrives.erase(drive);
+                    }
+                } else if (overview <= 0) {
+                    m_overviewDrives.erase(dock);
+                }
+            }
+        }
         if (!entry->sliding) {
             if (overviewMoved)
                 present(dock, *entry);
@@ -673,6 +703,7 @@ void DockLayoutManager::onWindowRemoved(Window *window)
     m_docks.erase(window);
     m_stripRise.erase(window);
     m_stripDriven.erase(window);
+    m_overviewDrives.erase(window);
     m_manager->setDockHidden(window, false);
     update();
 }
