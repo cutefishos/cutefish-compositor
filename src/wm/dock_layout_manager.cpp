@@ -45,6 +45,15 @@ bool isFullscreenOrOverFullscreen(const Window *window)
     return false;
 }
 
+bool isMaximizedOrOverMaximized(const Window *window)
+{
+    for (; window; window = window->transientParent()) {
+        if (window->stateType() == WindowStateType::Maximized)
+            return true;
+    }
+    return false;
+}
+
 ScreenEdge edgeFor(const base::Rect &bounds, const base::Rect &output)
 {
     if (bounds.width() >= bounds.height()) {
@@ -247,7 +256,7 @@ WorkspaceState DockLayoutManager::workspaceStateFor(const base::Rect &output) co
     if (topmost && isFullscreenOrOverFullscreen(topmost))
         return WorkspaceState::Fullscreen;
 
-    if (m_manager->hasMaximizedWindow(output))
+    if (topmost && isMaximizedOrOverMaximized(topmost))
         return WorkspaceState::Maximized;
     return WorkspaceState::Default;
 }
@@ -293,9 +302,15 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
         return DockVisibilityState::Visible;
     case DockAutoHideBehavior::Always:
         return DockVisibilityState::AutoHide;
-    case DockAutoHideBehavior::WhenObstructed:
-        return workspace == WorkspaceState::Maximized ? DockVisibilityState::AutoHide
-                                                      : DockVisibilityState::Visible;
+    case DockAutoHideBehavior::WhenObstructed: {
+        if (workspace == WorkspaceState::Maximized)
+            return DockVisibilityState::AutoHide;
+        const Window *topmost = topmostWindowFor(output);
+        if (topmost && !topmost->isDragged() && !dock->bounds().isEmpty()
+            && topmost->bounds().intersects(dock->bounds()))
+            return DockVisibilityState::AutoHide;
+        return DockVisibilityState::Visible;
+    }
     }
     return DockVisibilityState::Visible;
 }
@@ -586,6 +601,11 @@ void DockLayoutManager::onPointerMoved(const base::PointF &location)
 }
 
 void DockLayoutManager::onWindowBoundsChanged(Window *, const base::Rect &)
+{
+    update();
+}
+
+void DockLayoutManager::onWindowDragStateChanged(Window *, bool)
 {
     update();
 }

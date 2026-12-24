@@ -18,6 +18,7 @@
 #include "scene/scene.h"
 #include "shm_test_util.h"
 #include "wm/dock_layout_manager.h"
+#include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 
@@ -397,6 +398,42 @@ TEST_F(DockLayoutTest, WhenObstructedFollowsMaximizedWindows)
     EXPECT_FALSE(isShown());
     window->minimize();
     EXPECT_TRUE(isShown());
+}
+
+TEST_F(DockLayoutTest, WhenObstructedFollowsTheActiveWindow)
+{
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    Window *maximized = makeWindow(base::Rect(100, 100, 300, 200));
+    maximized->maximize();
+    EXPECT_FALSE(isShown());
+
+    // An active normal window not covering the dock brings the dock back.
+    Window *front = makeWindow(base::Rect(100, 100, 300, 200));
+    front->activate();
+    EXPECT_EQ(WorkspaceState::Default, layout.workspaceStateFor(kOutput));
+    EXPECT_EQ(DockVisibilityState::Visible, layout.visibilityState(dock));
+    EXPECT_TRUE(isShown());
+
+    // Dragging the active normal window over the dock keeps the dock visible until released.
+    seat.onPointerMotion(input::Timestamp(std::chrono::milliseconds(1)), base::PointF(200, 120));
+    ASSERT_TRUE(manager.eventHandler()->beginMove(front, seat.pointerLocation()));
+    front->setBounds(base::Rect(100, 600, 300, 190));
+    EXPECT_EQ(DockVisibilityState::Visible, layout.visibilityState(dock));
+    EXPECT_TRUE(isShown());
+
+    // Releasing over the dock hides it.
+    ASSERT_TRUE(manager.eventHandler()->onPointerButtonReleased());
+    EXPECT_EQ(DockVisibilityState::AutoHide, layout.visibilityState(dock));
+    EXPECT_FALSE(isShown());
+
+    // Moving it back off the dock shows the dock.
+    front->setBounds(base::Rect(100, 100, 300, 200));
+    EXPECT_TRUE(isShown());
+
+    // Activating the maximized window hides the dock.
+    maximized->activate();
+    EXPECT_EQ(WorkspaceState::Maximized, layout.workspaceStateFor(kOutput));
+    EXPECT_FALSE(isShown());
 }
 
 TEST_F(DockLayoutTest, YieldingZoneLeavesTheWorkAreaToMaximizedWindows)
