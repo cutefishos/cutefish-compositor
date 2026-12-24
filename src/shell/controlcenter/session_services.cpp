@@ -24,6 +24,9 @@
 #include "cutefish/networkmanager/variants.h"
 #include "cutefish/powerprofiles/power_profiles.h"
 #include "cutefish/upower/battery_status.h"
+#include "base/i18n.h"
+#include "display/display_manager.h"
+#include "display/display_mode_switch.h"
 #include "shell/common/pending_calls.h"
 #include "shell/notification/notification_settings.h"
 #include "shell/shell.h"
@@ -65,6 +68,8 @@ public:
         , m_audio(std::make_unique<audio::AudioModel>(audio::AudioObject::Sink, audio::Backend::shared()))
         , m_appearance(shell->bus(), "org.cutefish.Services", "/org/cutefish/Services/Appearance",
                        "org.cutefish.Services.Appearance")
+        , m_displayConfig(shell->bus(), "org.cutefish.DisplayConfig", "/org/cutefish/DisplayConfig1",
+                          "org.cutefish.DisplayConfig1")
         , m_privacy(dbus::Connection::system(), kPrivacyService, kPrivacyPath, kPrivacyInterface)
     {
         const auto notify = [this] { scheduleChanged(); };
@@ -106,6 +111,8 @@ public:
         m_subscriptions.push_back(m_menuBar.battery().changed.connect(notify));
         m_subscriptions.push_back(m_menuBar.powerProfiles().profilesChanged.connect(notify));
         m_subscriptions.push_back(m_menuBar.powerProfiles().activeProfileChanged.connect(notify));
+        if (display::DisplayManager *displays = m_shell->displayManager())
+            m_subscriptions.push_back(displays->displaysChanged.connect([this](uint64_t, uint64_t) { scheduleChanged(); }));
 
         m_matches.push_back(m_privacy.onSignal("cameraEnabledChanged", [this](const dbus::Message &message) {
             bool enabled = true;
@@ -398,6 +405,62 @@ public:
     int brightness() const override { return m_menuBar.brightness().value(); }
     void setBrightness(int value) override { m_menuBar.brightness().setValue(value); }
 
+    bool hasExternalDisplay() const override
+    {
+        const display::DisplayManager *manager = m_shell->displayManager();
+        return manager && manager->hardware()
+                && display::hasInternalAndExternalDisplays(*manager->hardware());
+    }
+
+    std::string displayMode() const override
+    {
+        const display::DisplayManager *manager = m_shell->displayManager();
+        if (!manager || !manager->hardware() || !manager->applied())
+            return {};
+        const auto mode = display::currentExternalDisplayMode(*manager->hardware(), *manager->applied());
+        return mode ? display::externalDisplayModeName(*mode) : std::string();
+    }
+
+    std::vector<DisplaySummary> displays() const override
+    {
+        std::vector<DisplaySummary> result;
+        const display::DisplayManager *manager = m_shell->displayManager();
+        if (!manager || !manager->hardware() || !manager->applied())
+            return result;
+        const auto &hardware = *manager->hardware();
+        const auto &applied = *manager->applied();
+        for (const auto &physical : hardware.displays) {
+            DisplaySummary summary;
+            summary.id = physical.sessionId.value();
+            summary.connector = physical.connectorName;
+            summary.internal = physical.connectionType == display::DisplayConnectionType::Internal;
+            if (summary.internal) {
+                summary.name = i18n::tr("Built-in Display");
+            } else if (!physical.model.empty()) {
+                summary.name = physical.model;
+            } else {
+                summary.name = physical.connectorName;
+            }
+            if (!physical.devicePath.empty() && physical.devicePath != "virtual")
+                summary.gpu = std::filesystem::path(physical.devicePath).filename().string();
+            for (const auto &logical : applied.logicalDisplays) {
+                if (logical.hasDestination(physical.sessionId)) {
+                    summary.enabled = true;
+                    summary.primary = logical.primary;
+                    break;
+                }
+            }
+            result.push_back(std::move(summary));
+        }
+        return result;
+    }
+
+    void setDisplayMode(const std::string &mode) override
+    {
+        if (m_displayConfig.isValid())
+            m_displayConfig.send("SetDisplayMode", mode);
+    }
+
     std::shared_ptr<audio::AudioObject> sink() const { return m_audio->defaultNode(); }
     bool hasSink() const override { return sink() != nullptr; }
 
@@ -528,6 +591,7 @@ private:
     std::unique_ptr<bluez::DevicesModel> m_pairedDevices;
     std::unique_ptr<audio::AudioModel> m_audio;
     dbus::Proxy m_appearance;
+    dbus::Proxy m_displayConfig;
     dbus::Proxy m_privacy;
     PendingCalls m_calls;
     base::Job m_privacyState;

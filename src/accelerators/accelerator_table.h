@@ -49,6 +49,8 @@ inline constexpr auto kAcceleratorData = std::to_array<AcceleratorData>({
         {true, XKB_KEY_Right, MetaDown, AcceleratorAction::WindowCycleSnapRight},
         {true, XKB_KEY_F4, AltDown, AcceleratorAction::CloseWindow},
         {true, XKB_KEY_m, MetaDown | AltDown, AcceleratorAction::MoveActiveWindowBetweenDisplays},
+        {true, XKB_KEY_p, MetaDown, AcceleratorAction::SwitchDisplayMode},
+        {true, XKB_KEY_XF86Display, NoModifier, AcceleratorAction::SwitchDisplayMode},
         {true, XKB_KEY_Tab, MetaDown, AcceleratorAction::ToggleOverview},
         {true, XKB_KEY_XF86LaunchA, NoModifier, AcceleratorAction::ToggleOverview},
 
@@ -109,6 +111,7 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
         {true, XKB_KEY_Right, ControlDown | MetaDown, AcceleratorAction::WindowCycleSnapRight},
         {true, XKB_KEY_m, ControlDown | MetaDown,
          AcceleratorAction::MoveActiveWindowBetweenDisplays},
+        {true, XKB_KEY_XF86Display, NoModifier, AcceleratorAction::SwitchDisplayMode},
         {true, XKB_KEY_Up, ControlDown, AcceleratorAction::ToggleOverview},
         {true, XKB_KEY_XF86LaunchA, NoModifier, AcceleratorAction::ToggleOverview},
 

@@ -67,11 +67,13 @@ public:
     DeviceUsersTile *deviceUsers() const { return m_users; }
     MediaTile *media() const { return m_media; }
     TileSlider *brightnessSlider() const { return m_brightness; }
+    CardItem *displayCard() const { return m_displayCard; }
     TileSlider *soundSlider() const { return m_sound; }
 
     std::function<void()> onWirelessDetail;
     std::function<void()> onEthernetDetail;
     std::function<void()> onBluetoothDetail;
+    std::function<void()> onDisplayDetail;
     std::function<void()> onSoundDetail;
     std::function<void()> onHeightChanged;
 
@@ -101,6 +103,7 @@ private:
     CardItem *m_microphone;
     MediaTile *m_media;
     TileSlider *m_brightness;
+    CardItem *m_displayCard;
     TileSlider *m_sound;
     std::vector<CardItem *> m_connections;
     double m_connectionExtent = 0;

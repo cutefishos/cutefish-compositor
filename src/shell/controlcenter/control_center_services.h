@@ -104,6 +104,19 @@ struct DeviceUser {
     bool operator==(const DeviceUser &) const = default;
 };
 
+struct DisplaySummary {
+    std::string id;
+    std::string name;
+    std::string connector;
+    // e.g. "card0" or "card1" when multiple GPUs are present.
+    std::string gpu;
+    bool internal = false;
+    bool enabled = false;
+    bool primary = false;
+
+    bool operator==(const DisplaySummary &) const = default;
+};
+
 // Setters return at once; the change comes back through `changed`.
 class ControlCenterServices
 {
@@ -150,6 +163,13 @@ public:
     virtual bool brightnessEnabled() const = 0;
     virtual int brightness() const = 0;
     virtual void setBrightness(int value) = 0;
+
+    // External display switching (Windows/macOS style).
+    virtual bool hasExternalDisplay() const { return false; }
+    // One of "internal-only", "mirror", "extend", "external-only", or empty.
+    virtual std::string displayMode() const { return {}; }
+    virtual std::vector<DisplaySummary> displays() const { return {}; }
+    virtual void setDisplayMode(const std::string &) {}
 
     // Volume on PipeWire's cubic scale, 1 being normal.
     virtual bool hasSink() const = 0;

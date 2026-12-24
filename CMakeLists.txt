@@ -220,6 +220,8 @@ add_library(cutefish-display STATIC
     src/display/display_topology_coordinator.h
     src/display/display_manager.cpp
     src/display/display_manager.h
+    src/display/display_mode_switch.cpp
+    src/display/display_mode_switch.h
     src/display/display_preferences.cpp
     src/display/display_preferences.h
     src/display/display_layout.cpp

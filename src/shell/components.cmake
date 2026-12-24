@@ -158,7 +158,7 @@ add_library(cutefish-shell-controlcenter STATIC
     src/shell/menubar/menu_bar_panels.h
 )
 target_link_libraries(cutefish-shell-controlcenter PUBLIC cutefish-shell
-    cutefish-shell-menubar cutefish-shell-notification Cutefish::NetworkManagerClient
+    cutefish-display cutefish-shell-menubar cutefish-shell-notification Cutefish::NetworkManagerClient
     Cutefish::BluezClient Cutefish::AudioClient)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-controlcenter)
 add_library(cutefish-shell-bar-items STATIC

@@ -376,4 +376,10 @@ void toggleAssignToAllDesks(const CommandContext &context)
     desks->setVisibleOnAllDesks(window, !desks->isVisibleOnAllDesks(window));
 }
 
+void switchDisplayMode(const CommandContext &context)
+{
+    if (context.delegate)
+        context.delegate->switchDisplayMode();
+}
+
 } // namespace cutefish::accelerators::commands

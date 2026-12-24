@@ -347,6 +347,7 @@ void ControlCenter::openPanel(Panel panel, ShellWindow *bar, const base::Rect &a
         view->onWirelessDetail = [this] { showDetail(std::make_unique<NetworkPanel>(*m_services)); };
         view->onEthernetDetail = [this] { showDetail(std::make_unique<EthernetPanel>(*m_services)); };
         view->onBluetoothDetail = [this] { showDetail(std::make_unique<BluetoothPanel>(*m_services)); };
+        view->onDisplayDetail = [this] { showDetail(std::make_unique<DisplayPanel>(*m_services)); };
         view->onSoundDetail = [this] { showDetail(std::make_unique<VolumePanel>(*m_services)); };
         auto pager = std::make_unique<ControlCenterPager>(std::move(view));
         open.pager = pager.get();
@@ -712,6 +713,7 @@ void ControlCenter::close(Panel panel)
         open.controlCenter->onWirelessDetail = nullptr;
         open.controlCenter->onEthernetDetail = nullptr;
         open.controlCenter->onBluetoothDetail = nullptr;
+        open.controlCenter->onDisplayDetail = nullptr;
         open.controlCenter->onSoundDetail = nullptr;
     }
     if (open.pager) {

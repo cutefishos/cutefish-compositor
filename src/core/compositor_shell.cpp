@@ -43,6 +43,7 @@
 #include "decoration/overview_window_frame.h"
 #include "decoration/window_visual_style.h"
 #include "display/callback_native_display_delegate.h"
+#include "display/display_mode_switch.h"
 #include "display/display_configuration_controller.h"
 #include "display/display_preferences.h"
 #include "display/display_topology_coordinator.h"
@@ -1393,6 +1394,27 @@ bool CompositorShell::initDisplay()
             [this](double strength, std::chrono::milliseconds duration) {
                 m_nightLight->animateTo(strength, duration);
             });
+    if (m_acceleratorDelegate) {
+        m_acceleratorDelegate->cycleDisplayMode = [this] {
+            const auto hardware = m_displayManager.hardware();
+            const auto applied = m_displayManager.applied();
+            if (!hardware || !applied || !display::hasInternalAndExternalDisplays(*hardware))
+                return;
+            const display::ExternalDisplayMode current =
+                    display::currentExternalDisplayMode(*hardware, *applied)
+                            .value_or(display::ExternalDisplayMode::InternalOnly);
+            display::ExternalDisplayMode target = current;
+            std::optional<display::DisplayConfiguration> config;
+            for (int i = 0; i < 4 && !config; ++i) {
+                target = display::nextExternalDisplayMode(target);
+                if (target == current)
+                    break;
+                config = display::buildExternalDisplayConfiguration(*hardware, *applied, target);
+            }
+            if (config && m_displayController)
+                m_displayController->apply(*config, "shortcut", 0);
+        };
+    }
     if (!m_displayService->registerService(m_options.displayConfigService))
         CF_WARNING(cfWayland) << "Native display configuration D-Bus service is unavailable";
     return true;

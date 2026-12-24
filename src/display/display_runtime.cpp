@@ -701,10 +701,12 @@ void DisplayRuntime::bindFrames()
 ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &configuration,
                                               NativeDisplayDelegate::ConfigureMode mode)
 {
+    backend::DrmDeviceApi *lastFailedDevice = nullptr;
     const auto exact = [&](const DisplayConfiguration &candidate,
                            NativeDisplayDelegate::ConfigureMode phase) {
+        lastFailedDevice = nullptr;
         auto result = nativeConfigure ? nativeConfigure(candidate, phase)
-                                      : configureExact(candidate, phase);
+                                      : configureExact(candidate, phase, &lastFailedDevice);
         if (!result.succeeded && result.error.code == DisplayErrorCode::RevertFailed
             && displayManager.applied())
             requireNativeRecovery();
@@ -801,7 +803,7 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
                 int resources = 0;
                 while (!last.succeeded && last.error.code == DisplayErrorCode::TestFailed
                        && current() && testRounds < 7 && resources < 3 && backend
-                       && backend->tryNextConfigurationResources()) {
+                       && backend->tryNextConfigurationResources(lastFailedDevice)) {
                     if (!current())
                         break;
                     bindFrames();
@@ -905,8 +907,11 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
 }
 
 ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &configuration,
-                                                   NativeDisplayDelegate::ConfigureMode mode)
+                                                   NativeDisplayDelegate::ConfigureMode mode,
+                                                   backend::DrmDeviceApi **outFailedDevice)
 {
+    if (outFailedDevice)
+        *outFailedDevice = nullptr;
     const uint64_t revision = displayManager.applied() ? displayManager.applied()->revision : 0;
     const auto result = cutefish::display::DisplayConfigurationValidator::validateExtended(
             *displayManager.hardware(), revision, configuration);
@@ -945,6 +950,10 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                 const bool blanked =
                         request.enabled && isPoweredOff(id) && output->requiresSoftwareBlanking();
                 const bool enabled = request.enabled && (!isPoweredOff(id) || blanked);
+                // Do not send a redundant disable atomic commit to an output
+                // (e.g. a secondary dGPU) that is already off and stays off.
+                if (!output->isEnabled() && !enabled)
+                    continue;
                 changed |= output->isEnabled() != enabled || output->isBlanked() != blanked
                         || output->size() != request.mode.pixelSize
                         || output->mode().clock != selected.clock
@@ -962,6 +971,8 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                     changes,
                     mode == cutefish::display::NativeDisplayDelegate::ConfigureMode::TestOnly,
                     &status, &diagnostic, &failedDevice)) {
+            if (outFailedDevice)
+                *outFailedDevice = failedDevice;
             std::vector<DisplayId> affected;
             const auto outputs = backend->allOutputs();
             for (size_t i = 0; i < outputs.size(); ++i)
