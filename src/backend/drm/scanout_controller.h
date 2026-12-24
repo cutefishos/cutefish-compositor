@@ -73,6 +73,11 @@ public:
 
     bool hasPrimaryPlane() const { return m_primaryPlane != nullptr; }
 
+    bool primarySupportsInFence() const
+    {
+        return m_primaryPlane && m_primaryPlane->properties.id("IN_FENCE_FD") != 0;
+    }
+
     // Drops the topmost overlay until TEST_ONLY passes; returns the planes
     // primary first, or just `composited`.
     std::vector<PlaneContent> validate(const scene::OverlayPlan &plan,

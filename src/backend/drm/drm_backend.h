@@ -22,6 +22,7 @@ class EglRenderer;
 namespace cutefish::backend {
 
 class AmdgpuBoost;
+class CrossGpuBlitter;
 class DrmDevice;
 class DrmDeviceApi;
 class DrmOutput;
@@ -41,7 +42,7 @@ public:
     bool open(const std::string &devicePath = {});
 
     bool createOutputs();
-    bool tryNextConfigurationResources();
+    bool tryNextConfigurationResources(DrmDeviceApi *failedDevice = nullptr);
     bool reprobe();
     void retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event);
 
@@ -77,6 +78,9 @@ public:
     // Valid between open() and destruction.
     DrmDeviceApi *device() const;
 
+    // Persistent secondary-GPU blitter created lazily and reused across reprobes.
+    CrossGpuBlitter *crossGpuBlitter();
+
     DrmOutput *primaryOutput() const
     {
         const auto outputs = allOutputs();
@@ -111,6 +115,8 @@ private:
     bool m_autoDevices = false;
     int m_routeAlternative = 0;
     bool m_linearAttempt = false;
+    bool m_gpuCopyAttempt = false;
+    bool m_cpuCopyAttempt = false;
     std::vector<std::unique_ptr<DrmBackend>> m_devices;
     std::vector<std::unique_ptr<DrmBackend>> m_retiredDevices;
 
@@ -122,6 +128,7 @@ private:
 
     std::unique_ptr<DrmDevice> m_device;
     std::unique_ptr<AmdgpuBoost> m_boost;
+    std::unique_ptr<CrossGpuBlitter> m_blitter;
     gbm_device *m_gbm = nullptr;
     uint32_t m_format = 0;
 

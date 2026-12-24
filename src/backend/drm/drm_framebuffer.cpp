@@ -90,6 +90,8 @@ DrmFramebuffer::~DrmFramebuffer()
         releaseHandle(m_device, handle);
     if (m_importedBo)
         gbm_bo_destroy(m_importedBo);
+    if (m_dumbMapped)
+        m_device->unmapDumbBuffer(m_dumbMapped, m_dumbSize);
     if (m_dumbHandle)
         m_device->destroyDumbBuffer(m_dumbHandle);
 }
@@ -180,13 +182,14 @@ bool DrmFramebuffer::fill(const uint8_t *pixels, uint32_t stride)
 {
     if (!pixels || stride < uint64_t(m_size.width()) * 4)
         return false;
-    void *mapped = m_device->mapDumbBuffer(m_dumbHandle, m_dumbSize);
-    if (!mapped)
+    // Keep the dumb buffer persistently mapped to avoid per-frame mmap/munmap TLB churn.
+    if (!m_dumbMapped)
+        m_dumbMapped = m_device->mapDumbBuffer(m_dumbHandle, m_dumbSize);
+    if (!m_dumbMapped)
         return false;
     for (int row = 0; row < m_size.height(); ++row)
-        std::memcpy(static_cast<uint8_t *>(mapped) + size_t(row) * m_dumbStride,
+        std::memcpy(static_cast<uint8_t *>(m_dumbMapped) + size_t(row) * m_dumbStride,
                     pixels + size_t(row) * stride, size_t(m_size.width()) * 4);
-    m_device->unmapDumbBuffer(mapped, m_dumbSize);
     return true;
 }
 

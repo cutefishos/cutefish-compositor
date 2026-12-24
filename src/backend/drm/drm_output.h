@@ -45,6 +45,7 @@ class Renderer;
 
 namespace cutefish::backend {
 
+class CrossGpuBlitter;
 class DrmBackend;
 class DrmCursor;
 class DrmDeviceApi;
@@ -156,7 +157,15 @@ public:
 
     bool requiresSoftwareBlanking() const;
 
+    enum class ForeignTransferMode {
+        Auto,
+        GpuCopy,
+        CpuCopy,
+    };
+
     void setLinearBuffers(bool linear) { m_linearBuffers = linear; }
+    void setForeignTransferMode(ForeignTransferMode mode) { m_foreignTransfer = mode; }
+    ForeignTransferMode foreignTransferMode() const { return m_foreignTransfer; }
     gbm_surface *createSurface(const base::Size &size) const;
 
     struct Configuration {
@@ -298,7 +307,8 @@ private:
         SubmittedFrame submitted;
     };
 
-    std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface);
+    std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface, int inFenceFd = -1,
+                                                        bool useOutFence = false);
     void commitQueued();
     // Returns their tokens for frameDiscarded once the caller's state is
     // consistent.
@@ -380,6 +390,7 @@ private:
     bool m_enabled = false;
     bool m_blanked = false;
     bool m_linearBuffers = false;
+    ForeignTransferMode m_foreignTransfer = ForeignTransferMode::Auto;
     bool m_transferUnavailable = false;
     int m_transferRoute = -1;
     bool m_retiring = false;

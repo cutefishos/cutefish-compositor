@@ -807,6 +807,8 @@ set_target_properties(cutefish-render PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(cutefish-backend STATIC
     src/backend/drm/amdgpu_boost.cpp
     src/backend/drm/amdgpu_boost.h
+    src/backend/drm/cross_gpu_blitter.cpp
+    src/backend/drm/cross_gpu_blitter.h
     src/backend/drm/drm_commit_coordinator.cpp
     src/backend/drm/drm_commit_coordinator.h
     src/backend/drm/drm_configuration_planner.cpp

@@ -80,6 +80,7 @@ private:
     uint32_t m_dumbHandle = 0;
     uint32_t m_dumbStride = 0;
     uint64_t m_dumbSize = 0;
+    void *m_dumbMapped = nullptr;
 };
 
 } // namespace cutefish::backend
