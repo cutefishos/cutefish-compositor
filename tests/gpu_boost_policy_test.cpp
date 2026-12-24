@@ -57,16 +57,30 @@ TEST(GpuBoostPolicyTest, FramesHoldUntilTheyStopForTheLinger)
     EXPECT_FALSE(policy.holds(now + GpuBoostPolicy::kLinger));
 }
 
-TEST(GpuBoostPolicyTest, AFrameWhileHeldKeepsTheHold)
+TEST(GpuBoostPolicyTest, OneOffRedrawsDoNotExtendTheHold)
 {
     GpuBoostPolicy policy;
     const GpuBoostPolicy::Time start {};
     policy.compositorFrame(start);
     policy.compositorFrame(start + 20ms);
-    const auto next = start + 20ms + GpuBoostPolicy::kLinger / 2;
-    policy.compositorFrame(next);
-    EXPECT_TRUE(policy.holds(start + 20ms + GpuBoostPolicy::kLinger));
-    EXPECT_FALSE(policy.holds(next + GpuBoostPolicy::kLinger));
+    const auto release = start + 20ms + GpuBoostPolicy::kLinger;
+    // A blinking caret, whose interval is shorter than the linger.
+    policy.compositorFrame(start + 495ms);
+    EXPECT_TRUE(policy.holds(start + 495ms));
+    EXPECT_EQ(policy.releaseTime(), release);
+    policy.compositorFrame(start + 970ms);
+    EXPECT_FALSE(policy.holds(start + 970ms));
+}
+
+TEST(GpuBoostPolicyTest, AnAnimationDuringTheLingerExtendsTheHold)
+{
+    GpuBoostPolicy policy;
+    const GpuBoostPolicy::Time start {};
+    policy.compositorFrame(start);
+    policy.compositorFrame(start + 20ms);
+    policy.compositorFrame(start + 300ms);
+    policy.compositorFrame(start + 316ms);
+    EXPECT_EQ(policy.releaseTime(), start + 316ms + GpuBoostPolicy::kLinger);
 }
 
 TEST(GpuBoostPolicyTest, AnInactiveSessionReleasesAndIgnoresFrames)
@@ -97,6 +111,7 @@ TEST(GpuBoostPolicyTest, AnExpectedAnimationHoldsBeforeItsFirstFrame)
     EXPECT_TRUE(policy.holds(start));
     EXPECT_EQ(policy.releaseTime(), start + GpuBoostPolicy::kLinger);
     policy.compositorFrame(start + 300ms);
+    policy.compositorFrame(start + 316ms);
     EXPECT_TRUE(policy.holds(start + GpuBoostPolicy::kLinger));
     policy.setActive(false);
     policy.expectAnimation(start + 400ms);

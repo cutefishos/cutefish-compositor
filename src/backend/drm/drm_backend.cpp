@@ -790,6 +790,18 @@ void DrmBackend::setPerformanceProfile(bool performance)
         m_boost->setPerformanceProfile(performance);
 }
 
+void DrmBackend::setSessionBlocked(bool blocked)
+{
+    if (m_boost)
+        m_boost->setSessionBlocked(blocked);
+}
+
+void DrmBackend::setSleeping(bool sleeping)
+{
+    if (m_boost)
+        m_boost->setSleeping(sleeping);
+}
+
 void DrmBackend::onSessionActiveChanged(bool active)
 {
     if (m_boost)

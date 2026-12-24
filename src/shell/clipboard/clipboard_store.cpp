@@ -144,15 +144,17 @@ ClipboardStore::ClipboardStore(std::string directory, size_t limit)
                 }
                 return entries;
             },
-            [this](std::vector<ClipboardEntry> entries) {
+            [this, generation = m_generation](std::vector<ClipboardEntry> entries) {
                 // Copies made while the index was read are newer.
                 const bool copiedMeanwhile = !m_entries.empty();
-                for (ClipboardEntry &entry : entries) {
-                    if (indexOf(entry.key) < 0)
-                        m_entries.push_back(std::move(entry));
+                if (generation == m_generation) {
+                    for (ClipboardEntry &entry : entries) {
+                        if (indexOf(entry.key) < 0)
+                            m_entries.push_back(std::move(entry));
+                    }
+                    if (m_entries.size() > m_limit)
+                        m_entries.resize(m_limit);
                 }
-                if (m_entries.size() > m_limit)
-                    m_entries.resize(m_limit);
                 m_loaded = true;
                 if (copiedMeanwhile)
                     save();
@@ -306,7 +308,9 @@ bool ClipboardStore::add(const ClipboardPayload &payload, std::optional<int64_t>
                 // Copies hold whatever the user copied: only the user may read them.
                 return chmod(path.c_str(), 0600) == 0;
             },
-            [this, entry](bool written) {
+            [this, entry, generation = m_generation](bool written) {
+                if (generation != m_generation)
+                    return;
                 m_writing.erase(entry.key);
                 if (!written || indexOf(entry.key) >= 0)
                     return;
@@ -352,18 +356,25 @@ void ClipboardStore::remove(const std::string &key)
 
 void ClipboardStore::clear()
 {
-    if (m_entries.empty())
-        return;
+    ++m_generation;
+    m_writing.clear();
     std::vector<std::string> paths;
     for (const ClipboardEntry &entry : m_entries)
         paths.push_back(bodyPath(entry.key));
     m_entries.clear();
-    fileThread().post([paths] {
+    // The file thread runs this after already queued writes and before any
+    // new adds, including a new copy of the same contents.
+    fileThread().post([directory = m_directory, paths = std::move(paths)] {
         std::error_code error;
+        fs::remove(directory + '/' + kIndexName, error);
         for (const std::string &path : paths)
             fs::remove(path, error);
+        for (const auto &item : fs::directory_iterator(directory, error)) {
+            std::error_code itemError;
+            if (isBodyName(item.path().filename().string()) && item.is_regular_file(itemError))
+                fs::remove(item.path(), itemError);
+        }
     });
-    save();
     changed();
 }
 
@@ -411,7 +422,11 @@ ClipboardPayload ClipboardStore::readBody(const std::string &path)
 void ClipboardStore::payload(const std::string &key, std::function<void(ClipboardPayload)> done)
 {
     std::erase_if(m_jobs, [](const base::Job &job) { return !job.isPending(); });
-    m_jobs.push_back(runOnFileThread([path = bodyPath(key)] { return readBody(path); }, std::move(done)));
+    m_jobs.push_back(runOnFileThread(
+            [path = bodyPath(key)] { return readBody(path); },
+            [this, generation = m_generation, done = std::move(done)](ClipboardPayload body) {
+                done(generation == m_generation ? std::move(body) : ClipboardPayload{});
+            }));
 }
 
 } // namespace cutefish::shell

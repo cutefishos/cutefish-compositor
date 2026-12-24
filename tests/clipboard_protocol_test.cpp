@@ -438,6 +438,62 @@ TEST(ClipboardProtocol, ATouchSerialAuthorizesTheSelection)
     h.sync(a);
 }
 
+TEST(ClipboardProtocol, PointerLeaveSerialAuthorizesTheSelection)
+{
+    Harness h;
+    auto& a = h.addClient();
+    map(h, a);
+    h.focus(a);
+
+    h.seat.onPointerMotion({}, {10, 10});
+    ASSERT_TRUE(h.until([&] {
+        return a.pointerEnterSerial != 0;
+    }));
+    h.sync(a);
+    const uint32_t enter = a.pointerEnterSerial;
+
+    h.seat.onPointerMotion({}, {500, 500});
+    ASSERT_TRUE(h.until([&] {
+        return a.pointerLeaveSerial != 0;
+    }));
+    h.sync(a);
+    ASSERT_NE(enter, a.pointerLeaveSerial);
+
+    // A client may cache the serial of the latest pointer event. A leave can become
+    // the last event before a copy completes, so it must authorize too.
+    wl_data_device_set_selection(a.devices.front(), a.source({{"text/plain", "context menu"}}),
+                                 a.pointerLeaveSerial);
+    h.sync(a);
+    EXPECT_TRUE(h.seat.selection()->source());
+}
+
+TEST(ClipboardProtocol, KeyboardLeaveSerialAuthorizesTheSelection)
+{
+    Harness h;
+    auto& a = h.addClient();
+    map(h, a);
+    h.focus(a);
+
+    auto* second = wl_compositor_create_surface(a.compositor);
+    h.sync(a);
+    auto* resource = wl_client_get_object(
+            a.serverClient, wl_proxy_get_id(reinterpret_cast<wl_proxy*>(second)));
+    auto* secondSurface = wayland::getUserDataAs<compositor::Surface>(resource);
+    ASSERT_NE(nullptr, secondSurface);
+
+    h.seat.setFocusedSurface(secondSurface);
+    ASSERT_TRUE(h.until([&] {
+        return a.keyboardLeaveSerial != 0;
+    }));
+    h.sync(a);
+
+    wl_data_device_set_selection(a.devices.front(), a.source({{"text/plain", "context menu"}}),
+                                 a.keyboardLeaveSerial);
+    h.sync(a);
+    EXPECT_TRUE(h.seat.selection()->source());
+    wl_surface_destroy(second);
+}
+
 TEST(ClipboardProtocol, PrimarySelectionSerialsAreOrderedApartFromTheClipboard)
 {
     Harness h;

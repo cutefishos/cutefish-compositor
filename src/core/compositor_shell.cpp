@@ -228,6 +228,26 @@ void CompositorShell::SecureScanoutPolicy::onSessionStateChanged(session::Sessio
         m_runtime->withdrawSecurePresentation();
 }
 
+CompositorShell::GpuSleepPolicy::GpuSleepPolicy(
+        const std::unique_ptr<backend::DrmBackend> &backend)
+    : m_backend(backend)
+{
+}
+
+void CompositorShell::GpuSleepPolicy::onSessionStateChanged(session::SessionState state)
+{
+    // Closing the lid locks before logind announces sleep, and a clock given
+    // back only then is too late for suspend-to-idle on some machines.
+    if (m_backend)
+        m_backend->setSessionBlocked(session::isSessionBlocked(state));
+}
+
+void CompositorShell::GpuSleepPolicy::onSessionSleepingChanged(bool sleeping)
+{
+    if (m_backend)
+        m_backend->setSleeping(sleeping);
+}
+
 void CompositorShell::IdleInhibitionPolicy::setInhibition(wayland::IdleInhibition *inhibition)
 {
     m_inhibition = inhibition ? inhibition->weakPtr() : nullptr;
@@ -584,6 +604,7 @@ bool CompositorShell::init()
         m_cursor.refresh();
     });
     m_sessionController.addObserver(&m_secureScanoutPolicy);
+    m_sessionController.addObserver(&m_gpuSleepPolicy);
     m_sessionController.addObserver(&m_idleInhibitionPolicy);
     m_sessionController.addObserver(&m_computerControlPolicy);
     m_authCursor = m_authUi.cursorShapeChanged.connect([this](input::CursorShape shape) {
@@ -593,8 +614,8 @@ bool CompositorShell::init()
         return m_seat.cursorPosition();
     });
     m_screenSaver.registerService();
-    if (!m_options.noDrm && !m_options.login)
-        m_sleepLock.start();
+    if (!m_options.noDrm)
+        m_sleepLock.start(!m_options.login);
     m_seat.setSessionGate(&m_sessionController);
     m_windowManager.setSessionGate(&m_sessionController);
     m_secureOutputsUpdate = m_displayManager.displaysChanged.connect([this](uint64_t, uint64_t) {
@@ -1220,6 +1241,8 @@ bool CompositorShell::initDrm()
         return false;
     if (!m_backend->initRenderer() || !m_backend->refreshDevices())
         return false;
+    // The policy was told the first state before the backend existed.
+    m_gpuSleepPolicy.onSessionStateChanged(m_sessionController.state());
 
     // linux-dmabuf can only be advertised once the renderer exists: what it
     // advertises is exactly what this EGL/GBM stack can import.

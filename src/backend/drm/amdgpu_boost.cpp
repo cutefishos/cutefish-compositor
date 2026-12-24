@@ -4,12 +4,21 @@
 
 #include "backend/drm/amdgpu_boost.h"
 
+#include <chrono>
+#include <cstdint>
+#include <utility>
+
 #include <amdgpu_drm.h>
 #include <xf86drm.h>
+
+#include "core/logging.h"
 
 namespace cutefish::backend {
 
 namespace {
+
+// Bounds the wait for the driver, so a stuck ioctl does not freeze the session.
+constexpr auto kReleaseTimeout = std::chrono::seconds(1);
 
 int contextOp(int fd, uint32_t op, uint32_t context, uint32_t flags, uint32_t *allocated = nullptr)
 {
@@ -46,12 +55,19 @@ std::unique_ptr<AmdgpuBoost> AmdgpuBoost::create(int fd)
     uint32_t context = 0;
     if (contextOp(fd, AMDGPU_CTX_OP_ALLOC_CTX, 0, 0, &context) != 0)
         return nullptr;
-    return std::unique_ptr<AmdgpuBoost>(new AmdgpuBoost(fd, context));
+    const std::shared_ptr<void> owner(nullptr, [fd, context](void *) {
+        contextOp(fd, AMDGPU_CTX_OP_FREE_CTX, context, 0);
+    });
+    return std::make_unique<AmdgpuBoost>([fd, context, owner](bool peak) {
+        // Fails with EBUSY while another context holds a pstate; frames then
+        // run at the clock they get.
+        contextOp(fd, AMDGPU_CTX_OP_SET_STABLE_PSTATE, context,
+                  peak ? AMDGPU_CTX_STABLE_PSTATE_PEAK : AMDGPU_CTX_STABLE_PSTATE_NONE);
+    });
 }
 
-AmdgpuBoost::AmdgpuBoost(int fd, uint32_t context)
-    : m_fd(fd)
-    , m_context(context)
+AmdgpuBoost::AmdgpuBoost(std::function<void(bool)> setPeak)
+    : m_setPeak(std::move(setPeak))
 {
     m_release.setSingleShot(true);
     m_release.onTimeout = [this] { onReleaseTimeout(); };
@@ -66,7 +82,6 @@ AmdgpuBoost::~AmdgpuBoost()
     }
     m_changed.notify_one();
     m_thread.join();
-    contextOp(m_fd, AMDGPU_CTX_OP_FREE_CTX, m_context, 0);
 }
 
 void AmdgpuBoost::compositorFrame()
@@ -94,6 +109,31 @@ void AmdgpuBoost::update(GpuBoostPolicy::Time now)
 
 void AmdgpuBoost::setActive(bool active)
 {
+    m_active = active;
+    updateActive();
+}
+
+void AmdgpuBoost::setSessionBlocked(bool blocked)
+{
+    m_sessionBlocked = blocked;
+    updateActive();
+}
+
+void AmdgpuBoost::setSleeping(bool sleeping)
+{
+    m_sleeping = sleeping;
+    updateActive();
+    if (!sleeping)
+        return;
+
+    std::unique_lock lock(m_mutex);
+    if (!m_settled.wait_for(lock, kReleaseTimeout, [this] { return !m_applying && !m_applied; }))
+        CF_WARNING(cfDrm) << "The GPU still holds its peak clock while going to sleep";
+}
+
+void AmdgpuBoost::updateActive()
+{
+    const bool active = m_active && !m_sleeping && !m_sessionBlocked;
     m_policy.setActive(active);
     if (!active) {
         m_release.stop();
@@ -137,19 +177,19 @@ void AmdgpuBoost::want(bool peak)
 
 void AmdgpuBoost::run()
 {
-    bool applied = false;
     std::unique_lock lock(m_mutex);
     while (true) {
-        m_changed.wait(lock, [&] { return m_quit || m_peak != applied; });
+        m_changed.wait(lock, [this] { return m_quit || m_peak != m_applied; });
         if (m_quit)
             return;
-        applied = m_peak;
+        const bool peak = m_peak;
+        m_applying = true;
         lock.unlock();
-        // Fails with EBUSY while another context holds a pstate; frames then
-        // run at the clock they get.
-        contextOp(m_fd, AMDGPU_CTX_OP_SET_STABLE_PSTATE, m_context,
-                  applied ? AMDGPU_CTX_STABLE_PSTATE_PEAK : AMDGPU_CTX_STABLE_PSTATE_NONE);
+        m_setPeak(peak);
         lock.lock();
+        m_applying = false;
+        m_applied = peak;
+        m_settled.notify_all();
     }
 }
 

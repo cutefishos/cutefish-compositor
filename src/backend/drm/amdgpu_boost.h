@@ -6,7 +6,7 @@
 #define CUTEFISH_BACKEND_DRM_AMDGPU_BOOST_H_
 
 #include <condition_variable>
-#include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -25,6 +25,9 @@ public:
     // Null when the device refuses a context, or the peak pstate would run
     // its fan at full speed.
     static std::unique_ptr<AmdgpuBoost> create(int fd);
+    // Calls setPeak on a thread of its own, since the pstate ioctl blocks for
+    // milliseconds.
+    explicit AmdgpuBoost(std::function<void(bool)> setPeak);
     ~AmdgpuBoost();
 
     AmdgpuBoost(const AmdgpuBoost &) = delete;
@@ -34,27 +37,33 @@ public:
     void expectAnimation();
     void setActive(bool active);
     void setPerformanceProfile(bool performance);
+    // Returns with the peak pstate given back when sleeping: holding it keeps
+    // the GPU out of GFXOFF, which suspend-to-idle relies on.
+    void setSleeping(bool sleeping);
+    void setSessionBlocked(bool blocked);
 
 private:
-    AmdgpuBoost(int fd, uint32_t context);
-
+    void updateActive();
     void update(GpuBoostPolicy::Time now);
     void onReleaseTimeout();
     void want(bool peak);
     void run();
 
-    const int m_fd;
-    const uint32_t m_context;
+    const std::function<void(bool)> m_setPeak;
     GpuBoostPolicy m_policy;
     bool m_performance = false;
+    bool m_active = true;
+    bool m_sleeping = false;
+    bool m_sessionBlocked = false;
     bool m_wanted = false;
     base::Timer m_release {core::mainLoop()};
 
-    // The pstate ioctl blocks for milliseconds, so it runs on a thread of its
-    // own.
     std::mutex m_mutex;
     std::condition_variable m_changed;
+    std::condition_variable m_settled;
     bool m_peak = false;
+    bool m_applied = false;
+    bool m_applying = false;
     bool m_quit = false;
     std::thread m_thread;
 };

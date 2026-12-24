@@ -213,6 +213,18 @@ private:
         computer_control::Controller *m_controller = nullptr;
     };
 
+    // The GPU gives its clock back before logind is told that sleep may go on.
+    class GpuSleepPolicy : public session::SessionObserver
+    {
+    public:
+        explicit GpuSleepPolicy(const std::unique_ptr<backend::DrmBackend> &backend);
+        void onSessionStateChanged(session::SessionState state) override;
+        void onSessionSleepingChanged(bool sleeping) override;
+
+    private:
+        const std::unique_ptr<backend::DrmBackend> &m_backend;
+    };
+
     const CompositorOptions m_options;
 
     // Declared first so they outlive everything holding GL resources.
@@ -268,6 +280,7 @@ private:
     session::SessionTeardown m_sessionTeardown;
     session::SessionController m_sessionController;
     SecureScanoutPolicy m_secureScanoutPolicy;
+    GpuSleepPolicy m_gpuSleepPolicy {m_backend};
     IdleInhibitionPolicy m_idleInhibitionPolicy;
     ComputerControlPolicy m_computerControlPolicy;
     auth::AuthUi m_authUi;
