@@ -207,8 +207,22 @@ void DockWindow::callLaunchpad(base::dbus::Connection *bus, const char *method)
 }
 
 DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
+    : DockWindow(shell, std::move(dock), nullptr, {})
+{
+}
+
+DockWindow::DockWindow(Shell *shell, Dock *dock, std::string outputName)
+    : DockWindow(shell, nullptr, dock, std::move(outputName))
+{
+}
+
+DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> ownedDock, Dock *borrowedDock,
+                       std::string outputName)
     : m_shell(shell)
-    , m_dock(std::move(dock))
+    , m_ownedDock(std::move(ownedDock))
+    , m_dock(m_ownedDock ? m_ownedDock.get() : borrowedDock)
+    , m_outputName(std::move(outputName))
+    , m_primary(m_ownedDock != nullptr)
     , m_raiseTimer(core::mainLoop())
     , m_reorderTimer(core::mainLoop())
     , m_tooltipHide(core::mainLoop())
@@ -284,19 +298,29 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 
     DockModel &applications = m_dock->applications();
     base::dbus::Connection *bus = m_shell->bus();
-    applications.hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
-    applications.toggleLaunchpad = [bus] { callLaunchpad(bus, "toggle"); };
-    applications.launched = [this](const std::string &id) {
-        if (DockIcon *icon = applicationIcon(id))
-            icon->bounce();
-    };
-    m_dock->minimizedWindows().hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
-    // The slot closes gently behind a restore, which follows it.
-    m_dock->minimizedWindows().onRestore = [this](uint64_t id) {
-        m_minimized->setNextChange(kRestoreCollapseMs);
-        beginRestoreSteering(id);
-    };
-    m_dock->primaryGeometry = [this] { return m_announcedGeometry; };
+    if (m_primary) {
+        applications.hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
+        applications.toggleLaunchpad = [bus] { callLaunchpad(bus, "toggle"); };
+        applications.launched = [this](const std::string &id) {
+            if (DockIcon *icon = applicationIcon(id))
+                icon->bounce();
+            for (const auto &secondary : m_secondaryDocks) {
+                if (DockIcon *icon = secondary->applicationIcon(id))
+                    icon->bounce();
+            }
+        };
+        m_dock->minimizedWindows().hideLaunchpad = [bus] { callLaunchpad(bus, "hide"); };
+        // The slot closes gently behind a restore, which follows it.
+        m_dock->minimizedWindows().onRestore = [this](uint64_t id) {
+            m_minimized->setNextChange(kRestoreCollapseMs);
+            beginRestoreSteering(id);
+            for (const auto &secondary : m_secondaryDocks) {
+                secondary->m_minimized->setNextChange(kRestoreCollapseMs);
+                secondary->beginRestoreSteering(id);
+            }
+        };
+        m_dock->primaryGeometry = [this] { return m_announcedGeometry; };
+    }
 
     const auto changed = [this] {
         rebuild();
@@ -356,15 +380,21 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     }));
     m_subscriptions.push_back(m_dock->trash().emptyChanged.connect([this] { rebuild(); }));
     m_subscriptions.push_back(ui::Application::instance()->languageChanged.connect([this] { retranslate(); }));
-    m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { resize(false); }));
+    m_subscriptions.push_back(m_shell->outputsChanged.connect([this] {
+        resize(false);
+        if (m_primary)
+            syncSecondaryDocks();
+    }));
     m_subscriptions.push_back(m_shell->windowManager()->exclusiveZonesChanged.connect([this] {
         if (windowRect(windowThickness()) != m_windowRect)
             resize(false);
     }));
 
-    m_shell->windowManager()->setApplicationQuit([this](wm::Window *window) {
-        return m_dock->running().quit(m_shell->tasks().applicationOf(window->id()));
-    });
+    if (m_primary) {
+        m_shell->windowManager()->setApplicationQuit([this](wm::Window *window) {
+            return m_dock->running().quit(m_shell->tasks().applicationOf(window->id()));
+        });
+    }
 
     TaskWindows &windows = m_shell->taskWindows();
     m_subscriptions.push_back(windows.windowAdded.connect([this](uint64_t) {
@@ -390,25 +420,64 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 
     rebuild();
     resize(false);
+    if (m_primary)
+        syncSecondaryDocks();
 }
 
 DockWindow::~DockWindow()
 {
     *m_alive = false;
-    m_dock->minimizedWindows().onRestore = nullptr;
+    m_secondaryDocks.clear();
+    if (m_primary) {
+        m_dock->minimizedWindows().onRestore = nullptr;
+        m_shell->windowManager()->setApplicationQuit({});
+        m_dock->primaryGeometry = nullptr;
+    }
     m_restoring.clear();
-    m_shell->windowManager()->setApplicationQuit({});
     m_workAreaRetry.reset();
     m_subscriptions.clear();
     m_retired.clear();
-    m_dock->primaryGeometry = nullptr;
     m_menu.reset();
     m_tooltip.reset();
     m_magnificationFrames.reset();
     m_applications.reset();
     m_minimized.reset();
     m_window.reset();
-    m_dock.reset();
+    m_ownedDock.reset();
+}
+
+const Shell::Output *DockWindow::targetOutput() const
+{
+    return m_outputName.empty() ? m_shell->output({}) : m_shell->output(m_outputName);
+}
+
+void DockWindow::syncSecondaryDocks()
+{
+    if (!m_primary)
+        return;
+    const Shell::Output *primary = m_shell->output({});
+    std::vector<const Shell::Output *> extras;
+    for (const Shell::Output &output : m_shell->outputs()) {
+        if (primary && output.name == primary->name)
+            continue;
+        if (!output.name.empty())
+            extras.push_back(&output);
+    }
+
+    std::erase_if(m_secondaryDocks, [&](const std::unique_ptr<DockWindow> &dock) {
+        return !dock || std::none_of(extras.begin(), extras.end(), [&](const Shell::Output *out) {
+            return dock->outputName() == out->name;
+        });
+    });
+
+    for (const Shell::Output *output : extras) {
+        const bool exists = std::any_of(m_secondaryDocks.begin(), m_secondaryDocks.end(),
+                                        [&](const std::unique_ptr<DockWindow> &dock) {
+                                            return dock && dock->outputName() == output->name;
+                                        });
+        if (!exists)
+            m_secondaryDocks.emplace_back(new DockWindow(m_shell, m_dock, output->name));
+    }
 }
 
 double DockWindow::pixelRatio() const
@@ -437,7 +506,7 @@ double DockWindow::cornerRadius() const
 
 base::Rect DockWindow::windowRect(int thickness) const
 {
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = targetOutput();
     if (!output)
         return {};
     const base::Rect screen = output->bounds;
@@ -499,7 +568,7 @@ int DockWindow::magnifiedReach() const
 
 int DockWindow::windowAcross(int thickness) const
 {
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = targetOutput();
     const int step = output ? deviceStep(output->scale) : 1;
     return (thickness + edgeGap() + step - 1) / step * step;
 }
@@ -750,7 +819,7 @@ void DockWindow::updateGlass()
 void DockWindow::updateStrut()
 {
     const DockSettings &settings = m_dock->settings();
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = targetOutput();
     if (!output)
         return;
     const int thickness = m_metrics.thickness() + edgeGap() + 1;

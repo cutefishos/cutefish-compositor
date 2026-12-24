@@ -263,3 +263,24 @@ TEST_F(MultiDisplayShellSurfaceTest, WindowsStayOnTheirDisplayWhenThePrimaryChan
     EXPECT_EQ(base::Rect(-900, 100, 400, 300), onPrimary->window()->bounds());
     EXPECT_EQ(base::Rect(100, 200, 200, 100), onSecondary->window()->bounds());
 }
+
+TEST_F(MultiDisplayShellSurfaceTest, PreferredLaunchOutputOverridesActiveWindowAndIsConsumed)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *activeOnPrimary = mapApp("files", base::Size(400, 300));
+    manager.activation()->activate(activeOnPrimary->window());
+    ASSERT_TRUE(kPrimary.contains(activeOnPrimary->window()->bounds().center()));
+
+    // User launches from Launchpad/Dock on the secondary display even though
+    // an existing app window is active on the primary display.
+    manager.setPreferredLaunchOutput(kSecondary);
+    ShellSurface *launched = mapApp("terminal", base::Size(400, 300));
+    EXPECT_TRUE(kSecondary.contains(launched->window()->bounds().center()))
+            << launched->window()->bounds();
+
+    // Once consumed, the next window falls back to the active window's display.
+    manager.activation()->activate(activeOnPrimary->window());
+    ShellSurface *fallback = mapApp("notes", base::Size(400, 300));
+    EXPECT_TRUE(kPrimary.contains(fallback->window()->bounds().center()))
+            << fallback->window()->bounds();
+}

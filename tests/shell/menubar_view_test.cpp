@@ -14,8 +14,10 @@
 
 #include "compositor/compositor.h"
 #include "compositor/menu_model.h"
+#include "compositor/output_scale.h"
 #include "compositor/surface.h"
 #include "dbus_test_client.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -831,4 +833,92 @@ TEST(MenuPopupTest, LabelsLoseTheirMnemonics)
     EXPECT_EQ("File", compositor::plainMenuLabel("_File"));
     EXPECT_EQ("Save_As", compositor::plainMenuLabel("Save__As"));
     EXPECT_EQ("Tom & Jerry", compositor::plainMenuLabel("Tom & Jerry"));
+}
+
+TEST_F(MenuBarViewTest, SecondaryBarShowsMenubarControlsOnExtendedOutput)
+{
+    display::DisplayManager displays;
+    const display::DisplayId idA("eDP-1");
+    const display::DisplayId idB("HDMI-A-1");
+    auto snap = [](const display::DisplayId &id, const char *name, base::Size size) {
+        display::DisplaySnapshot s;
+        s.sessionId = id;
+        s.persistentKey = std::string("edid-") + name;
+        s.portKey = std::string("port-") + name;
+        s.connectorName = name;
+        s.devicePath = "/dev/dri/card0";
+        s.physicalSizeMm = {600, 340};
+        s.modes = {{size, 60000, 148500, size.width() + 100, size.height() + 50, 0, "mode", true}};
+        s.currentMode = s.modes.front();
+        return s;
+    };
+    const base::Rect primary(0, 0, 1440, 960);
+    const base::Rect secondary(1440, 0, 1920, 1080);
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1,
+                                          {snap(idA, "eDP-1", primary.size()),
+                                           snap(idB, "HDMI-A-1", secondary.size())}}));
+    auto logical = [](const display::DisplayId &id, const char *name, base::Rect bounds, bool isPrimary) {
+        return display::LogicalDisplay {id, {id}, name, bounds, bounds,
+                                        *compositor::OutputScale::fromNumerator(120),
+                                        display::DisplayRotation::Normal, isPrimary};
+    };
+    manager.setDisplayManager(&displays);
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 1, {},
+             {logical(idA, "eDP-1", primary, true), logical(idB, "HDMI-A-1", secondary, false)},
+             {{idB, idA, display::LayoutEdge::Right, 0}}}));
+    FakeIndicators indicators;
+    indicators.m_audio = {true, false, 0.5};
+    indicators.m_network.wirelessHwEnabled = true;
+    indicators.m_network.wirelessEnabled = true;
+    indicators.m_bluetooth.available = true;
+    bar->setIndicators(&indicators);
+    frame();
+
+    std::vector<shell::ShellWindow *> panelWindows;
+    for (shell::ShellWindow *w : shell->windows()) {
+        if (w->wmWindow() && w->wmWindow()->role() == wm::WindowRole::Panel)
+            panelWindows.push_back(w);
+    }
+    ASSERT_EQ(2u, panelWindows.size());
+    auto it = std::find_if(panelWindows.begin(), panelWindows.end(),
+                           [](const shell::ShellWindow *w) { return w->outputName() == "HDMI-A-1"; });
+    ASSERT_NE(panelWindows.end(), it);
+    shell::ShellWindow *extBar = *it;
+    EXPECT_EQ(base::Rect(1440, 0, 1920, shell::MenuBarWindow::kHeight), extBar->geometry());
+    ui::View *root = extBar->window()->contentView();
+    ASSERT_NE(nullptr, root);
+    const auto findChild = [root](const std::string &name) -> ui::View * {
+        for (const auto &child : root->children()) {
+            if (child->name() == name)
+                return child.get();
+        }
+        return nullptr;
+    };
+    ASSERT_NE(nullptr, findChild("app-menus"));
+    ASSERT_NE(nullptr, findChild("volume"));
+    EXPECT_TRUE(findChild("volume")->isVisible());
+    ASSERT_NE(nullptr, findChild("bluetooth"));
+    EXPECT_FALSE(findChild("bluetooth")->isVisible());
+    bar->menuBar().setControlShown(shell::MenuBar::Control::Bluetooth, true);
+    frame();
+    EXPECT_TRUE(findChild("bluetooth")->isVisible());
+    ASSERT_NE(nullptr, findChild("network"));
+    EXPECT_TRUE(findChild("network")->isVisible());
+    ASSERT_NE(nullptr, findChild("control"));
+    EXPECT_TRUE(findChild("control")->isVisible());
+    ASSERT_NE(nullptr, findChild("clock"));
+    EXPECT_TRUE(findChild("clock")->isVisible());
+
+    // Unplugging removes the secondary bar.
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logical(idA, "eDP-1", primary, true)}, {}}));
+    frame();
+    int panels = 0;
+    for (shell::ShellWindow *w : shell->windows()) {
+        if (w->wmWindow() && w->wmWindow()->role() == wm::WindowRole::Panel)
+            ++panels;
+    }
+    EXPECT_EQ(1, panels);
+    manager.setDisplayManager(nullptr);
 }

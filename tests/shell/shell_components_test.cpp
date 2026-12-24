@@ -13,6 +13,7 @@
 #include "compositor/output_scale.h"
 #include "compositor/surface.h"
 #include "dbus_test_client.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/drag.h"
 #include "input/input_manager.h"
@@ -1834,4 +1835,66 @@ TEST_F(ShellComponentsTest, AClosedShellWindowLeavesTheSceneWithTheNextFrame)
     ASSERT_TRUE(scene.hasDamage(renderer.outputContext()));
     scene.render(renderer);
     EXPECT_EQ(before, surfaceContainer->children().size());
+}
+
+TEST_F(ShellComponentsTest, DockCreatesSecondaryDockOnExtendedOutput)
+{
+    display::DisplayManager displays;
+    const display::DisplayId idA("eDP-1");
+    const display::DisplayId idB("HDMI-A-1");
+    auto snap = [](const display::DisplayId &id, const char *name, base::Size size) {
+        display::DisplaySnapshot s;
+        s.sessionId = id;
+        s.persistentKey = std::string("edid-") + name;
+        s.portKey = std::string("port-") + name;
+        s.connectorName = name;
+        s.devicePath = "/dev/dri/card0";
+        s.physicalSizeMm = {600, 340};
+        s.modes = {{size, 60000, 148500, size.width() + 100, size.height() + 50, 0, "mode", true}};
+        s.currentMode = s.modes.front();
+        return s;
+    };
+    const base::Rect primary(0, 0, 1440, 960);
+    const base::Rect secondary(1440, 0, 1920, 1080);
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1,
+                                          {snap(idA, "eDP-1", primary.size()),
+                                           snap(idB, "HDMI-A-1", secondary.size())}}));
+    auto logical = [](const display::DisplayId &id, const char *name, base::Rect bounds, bool isPrimary) {
+        return display::LogicalDisplay {id, {id}, name, bounds, bounds,
+                                        *compositor::OutputScale::fromNumerator(120),
+                                        display::DisplayRotation::Normal, isPrimary};
+    };
+    manager.setDisplayManager(&displays);
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 1, {},
+             {logical(idA, "eDP-1", primary, true), logical(idB, "HDMI-A-1", secondary, false)},
+             {{idB, idA, display::LayoutEdge::Right, 0}}}));
+
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n");
+    ASSERT_NE(nullptr, dock);
+    frame();
+
+    std::vector<shell::ShellWindow *> dockWindows;
+    for (shell::ShellWindow *w : shell->windows()) {
+        if (w->wmWindow() && w->wmWindow()->role() == wm::WindowRole::Dock)
+            dockWindows.push_back(w);
+    }
+    ASSERT_EQ(2u, dockWindows.size());
+    auto it = std::find_if(dockWindows.begin(), dockWindows.end(),
+                           [](const shell::ShellWindow *w) { return w->outputName() == "HDMI-A-1"; });
+    ASSERT_NE(dockWindows.end(), it);
+    EXPECT_TRUE(secondary.contains((*it)->geometry().center())) << (*it)->geometry();
+    EXPECT_EQ(secondary.bottom(), (*it)->geometry().bottom());
+
+    // Unplugging removes the secondary dock.
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logical(idA, "eDP-1", primary, true)}, {}}));
+    frame();
+    int docks = 0;
+    for (shell::ShellWindow *w : shell->windows()) {
+        if (w->wmWindow() && w->wmWindow()->role() == wm::WindowRole::Dock)
+            ++docks;
+    }
+    EXPECT_EQ(1, docks);
+    manager.setDisplayManager(nullptr);
 }

@@ -102,6 +102,12 @@ void DockWindow::iconClicked(DockIcon *icon, int button)
 {
     switch (icon->kind()) {
     case DockIcon::Kind::Application:
+        if (icon->key() != DockModel::kLaunchpadId) {
+            if (const Shell::Output *output = targetOutput()) {
+                if (wm::WindowManager *manager = m_shell->windowManager())
+                    manager->setPreferredLaunchOutput(output->bounds);
+            }
+        }
         if (button == int(ui::MouseButton::Left))
             m_dock->applications().clicked(icon->key());
         else if (button == int(ui::MouseButton::Middle))
@@ -269,7 +275,7 @@ void DockWindow::popupMenu(DockIcon *icon, std::unique_ptr<ui::Menu> menu)
                      centre);
     m_menu->setArrowSize(kMenuArrowWidth, kMenuArrowLength);
     m_menu->setContinuousCorners(true);
-    if (const Shell::Output *output = m_shell->output({})) {
+    if (const Shell::Output *output = targetOutput()) {
         base::Rect area = m_shell->workArea(*output);
         area.translate(-m_windowRect.x(), -m_windowRect.y());
         m_menu->setAvailableGeometry(

@@ -81,7 +81,7 @@ void DockTooltip::place(const std::string &text, const base::PointF &target, dou
     const double height = std::ceil(textSize.height + theme.largeSpacing + (across ? 0 : bubble.arrowLength));
 
     const base::Rect window = m_dock->window()->geometry();
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = m_dock->targetOutput();
     base::Rect available = output ? m_shell->workArea(*output) : base::Rect();
     available.translate(-window.x(), -window.y());
     const double gap = theme.smallSpacing + (across ? bubble.arrowLength : 0);

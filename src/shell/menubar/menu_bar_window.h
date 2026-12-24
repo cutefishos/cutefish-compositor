@@ -55,7 +55,10 @@ public:
     // A null setAppMenus() takes the app menus out, before their component
     // goes.
     MenuBarAppMenusHost appMenusHost();
+    MenuBarAppMenusHost appMenusHostFor(ShellWindow *bar);
     void setAppMenus(std::unique_ptr<MenuBarAppMenus> appMenus);
+    void setSecondaryAppMenusFactory(
+            std::function<std::unique_ptr<MenuBarAppMenus>(MenuBarAppMenusHost)> factory);
 
     void addPanels(MenuBarPanels *panels);
     void removePanels(MenuBarPanels *panels);
@@ -93,14 +96,32 @@ public:
 
 private:
     class Root;
+    struct SecondaryBar {
+        std::unique_ptr<ShellWindow> window;
+        ui::View *root = nullptr;
+        ui::View *menuSlot = nullptr;
+        MenuBarAppMenus *appMenus = nullptr;
+        StatusIcon *volume = nullptr;
+        StatusIcon *bluetooth = nullptr;
+        StatusIcon *network = nullptr;
+        StatusIcon *battery = nullptr;
+        StatusIcon *control = nullptr;
+        ClockItem *clock = nullptr;
+    };
 
     void updateGeometry();
+    void updateSecondaryBars(const Shell::Output *primary);
+    void updateSecondaryBarAppearance(SecondaryBar &bar);
+    void layoutSecondaryBar(SecondaryBar &bar);
+    void applyBatteryTo(StatusIcon *batteryIcon);
+    void applyIndicatorsTo(StatusIcon *volume, StatusIcon *bluetooth, StatusIcon *network);
     void updateLook();
     void updateIndicators();
     void updateBattery();
     void layoutRow();
     void armClock();
-    void toggleControlMenu(StatusIcon *icon, MenuBar::Control control);
+    void togglePanelOn(MenuBarPanels::Panel panel, ShellWindow *bar, BarItem *item);
+    void toggleControlMenu(StatusIcon *icon, MenuBar::Control control, ShellWindow *bar = nullptr);
     void closeControlMenu();
     MenuBarPanels *panelsFor(MenuBarPanels::Panel panel) const;
     BarItem *itemFor(MenuBarPanels::Panel panel) const;
@@ -108,6 +129,7 @@ private:
     void updatePlateBlur();
     void updateStatusItemLimits();
     ui::RectF availableGeometry() const;
+    ui::RectF availableGeometryFor(const ShellWindow *bar) const;
 
     Shell *m_shell;
     std::unique_ptr<MenuBar> m_menuBar;
@@ -117,9 +139,12 @@ private:
     std::unique_ptr<VpnNotifier> m_vpnNotifier;
     base::Subscription m_deviceUsageChanged;
     std::unique_ptr<ShellWindow> m_window;
+    std::vector<SecondaryBar> m_secondaryBars;
     Root *m_root = nullptr;
     ui::View *m_menuSlot = nullptr;
     MenuBarAppMenus *m_appMenus = nullptr;
+    std::function<std::unique_ptr<MenuBarAppMenus>(MenuBarAppMenusHost)> m_secondaryAppMenusFactory;
+    ShellWindow *m_panelBar = nullptr;
     StopItem *m_recording = nullptr;
     StopItem *m_agentControl = nullptr;
     StatusItemsView *m_statusItems = nullptr;
@@ -143,6 +168,7 @@ private:
     int m_clockFd = -1;
     int m_clockWatch = 0;
     bool m_lightContents = false;
+    std::string m_clockText;
     ui::Color m_fill {0, 0, 0, 0};
     // In window coordinates; empty for none.
     ui::RectF m_blurPlate;

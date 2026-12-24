@@ -36,6 +36,7 @@ public:
 private:
     void showWindow();
     void hideWindow();
+    const Shell::Output *targetOutput() const;
     void updateGeometry();
     void activeChanged();
     bool keepsShownWhileInactive() const;

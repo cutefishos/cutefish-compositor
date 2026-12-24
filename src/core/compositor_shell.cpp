@@ -837,6 +837,9 @@ void CompositorShell::initShell()
                 [bar](bool active) { bar->setAgentControl(active); });
     }
     bar->setAppMenus(std::make_unique<shell::AppMenusView>(m_shell.get(), bar->appMenusHost()));
+    bar->setSecondaryAppMenusFactory([this](shell::MenuBarAppMenusHost host) {
+        return std::make_unique<shell::AppMenusView>(m_shell.get(), std::move(host), false);
+    });
     bar->setRecording(screenshot->isRecording());
     bar->onStopRecording = [screenshot] { screenshot->stopRecording(); };
     m_shellSubscriptions.push_back(screenshot->recordingChanged.connect(

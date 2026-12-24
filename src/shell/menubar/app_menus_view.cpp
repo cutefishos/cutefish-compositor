@@ -116,13 +116,13 @@ private:
     ui::ImageView *m_avatar = nullptr;
 };
 
-AppMenusView::AppMenusView(Shell *shell, MenuBarAppMenusHost host)
+AppMenusView::AppMenusView(Shell *shell, MenuBarAppMenusHost host, bool handleKeys)
     : m_host(std::move(host))
 {
     setName("app-menus-view");
     MenuBar *menuBar = m_host.menuBar;
     m_model = std::make_unique<AppMenusModel>(shell, menuBar ? &menuBar->appMenuRegistrar() : nullptr,
-                                              menuBar ? &menuBar->powerActions() : nullptr);
+                                              menuBar ? &menuBar->powerActions() : nullptr, handleKeys);
 
     m_subscriptions.push_back(m_model->switched.connect([this] {
         endFlash();

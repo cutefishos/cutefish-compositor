@@ -246,6 +246,7 @@ MenuBarWindow::~MenuBarWindow()
     m_backdrop->follow(nullptr);
     if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr)
         items->setBar(nullptr, nullptr);
+    m_secondaryBars.clear();
     m_window.reset();
     if (m_clockWatch)
         core::mainLoop()->unwatch(m_clockWatch);
@@ -263,6 +264,162 @@ void MenuBarWindow::updateGeometry()
     m_window->setExclusiveZone(wm::ScreenEdge::Top, kHeight);
     updateStatusItemLimits();
     updatePlateBlur();
+    updateSecondaryBars(output);
+}
+
+void MenuBarWindow::updateSecondaryBarAppearance(SecondaryBar &bar)
+{
+    if (!bar.window)
+        return;
+    bar.window->window()->setBackgroundColor(m_fill);
+    if (bar.appMenus)
+        bar.appMenus->barChanged();
+    for (StatusIcon *icon : {bar.volume, bar.bluetooth, bar.network, bar.battery, bar.control}) {
+        if (icon)
+            icon->updateLook();
+    }
+    if (bar.clock)
+        bar.clock->updateLook();
+    if (m_menuBar->isBackgroundShown()) {
+        const base::Size size = bar.window->geometry().size();
+        bar.window->setBackgroundBlur(base::Rect(0, 0, size.width(), size.height()), 0);
+    } else {
+        bar.window->setBackgroundBlur(base::Rect(), 0);
+    }
+}
+
+void MenuBarWindow::layoutSecondaryBar(SecondaryBar &bar)
+{
+    if (!bar.root)
+        return;
+    const auto preferred = [](ui::View *view, double width) {
+        if (!view)
+            return;
+        ui::LayoutHints hints;
+        hints.preferredWidth = width;
+        hints.fillHeight = true;
+        if (view->layoutHints().preferredWidth != width || !view->layoutHints().fillHeight)
+            view->setLayoutHints(hints);
+    };
+    for (StatusIcon *icon : {bar.volume, bar.bluetooth, bar.network, bar.battery, bar.control}) {
+        if (icon)
+            preferred(icon, icon->preferredWidth());
+    }
+    if (bar.clock)
+        preferred(bar.clock, bar.clock->preferredWidth());
+    bar.root->requestLayout();
+}
+
+void MenuBarWindow::updateSecondaryBars(const Shell::Output *primary)
+{
+    std::vector<const Shell::Output *> extras;
+    for (const Shell::Output &output : m_shell->outputs()) {
+        if (primary && output.name == primary->name)
+            continue;
+        extras.push_back(&output);
+    }
+
+    // Remove bars for outputs that are no longer present.
+    std::erase_if(m_secondaryBars, [&](const SecondaryBar &bar) {
+        const bool remove = !bar.window || std::none_of(extras.begin(), extras.end(), [&](const Shell::Output *out) {
+            return bar.window->outputName() == out->name;
+        });
+        if (remove && bar.window.get() == m_panelBar)
+            m_panelBar = nullptr;
+        return remove;
+    });
+
+    for (const Shell::Output *output : extras) {
+        auto it = std::find_if(m_secondaryBars.begin(), m_secondaryBars.end(),
+                               [&](const SecondaryBar &bar) {
+                                   return bar.window && bar.window->outputName() == output->name;
+                               });
+        if (it == m_secondaryBars.end()) {
+            SecondaryBar bar;
+            bar.window = std::make_unique<ShellWindow>(m_shell, wm::WindowRole::Panel);
+            bar.window->setFocusPolicy(wm::FocusPolicy::NoFocus);
+            bar.window->window()->setBackgroundColor(m_fill);
+            auto root = std::make_unique<ui::RowLayout>();
+            root->setName("menubar-secondary");
+            root->setSpacing(0);
+
+            auto *menuSlot = root->addChild<MenuSlot>();
+            menuSlot->setName("app-menus");
+            ui::LayoutHints fill;
+            fill.fillWidth = true;
+            fill.fillHeight = true;
+            menuSlot->setLayoutHints(fill);
+            menuSlot->setClipsChildren(true);
+
+            ShellWindow *barWindow = bar.window.get();
+            if (m_secondaryAppMenusFactory) {
+                if (auto appMenus = m_secondaryAppMenusFactory(appMenusHostFor(barWindow))) {
+                    bar.appMenus = appMenus.get();
+                    menuSlot->addChild(std::move(appMenus));
+                }
+            }
+
+            const auto addIcon = [this, &root, barWindow](const char *name, Panel panel,
+                                                          std::optional<MenuBar::Control> control) {
+                StatusIcon *icon = root->addChild<StatusIcon>(this);
+                icon->setName(name);
+                icon->onClicked = [this, barWindow, icon, panel, control](const ui::PointerEvent &event) {
+                    if (event.button == ui::MouseButton::Right && control)
+                        toggleControlMenu(icon, *control, barWindow);
+                    else
+                        togglePanelOn(panel, barWindow, icon);
+                };
+                icon->onPreferredWidthChanged = [this, barWindow] {
+                    for (SecondaryBar &entry : m_secondaryBars) {
+                        if (entry.window.get() == barWindow) {
+                            layoutSecondaryBar(entry);
+                            break;
+                        }
+                    }
+                };
+                return icon;
+            };
+            bar.volume = addIcon("volume", Panel::Volume, MenuBar::Control::Sound);
+            bar.bluetooth = addIcon("bluetooth", Panel::Bluetooth, MenuBar::Control::Bluetooth);
+            bar.network = addIcon("network", Panel::Network, MenuBar::Control::WiFi);
+            bar.battery = addIcon("battery", Panel::Battery, MenuBar::Control::Battery);
+            bar.battery->setIconWidth(BarContext::kIconSize + 6);
+            bar.control = addIcon("control", Panel::ControlCenter, std::nullopt);
+            bar.control->setIconName("control");
+            ClockItem *clock = root->addChild<ClockItem>(this);
+            if (!m_clockText.empty())
+                clock->setText(m_clockText);
+            clock->onClicked = [this, barWindow, clock](const ui::PointerEvent &) {
+                togglePanelOn(Panel::NotificationCenter, barWindow, clock);
+            };
+            clock->onPreferredWidthChanged = [this, barWindow] {
+                for (SecondaryBar &entry : m_secondaryBars) {
+                    if (entry.window.get() == barWindow) {
+                        layoutSecondaryBar(entry);
+                        break;
+                    }
+                }
+            };
+            bar.root = root.get();
+            bar.menuSlot = menuSlot;
+            bar.clock = clock;
+            bar.window->setContentView(std::move(root));
+            m_secondaryBars.push_back(std::move(bar));
+            it = std::prev(m_secondaryBars.end());
+            applyBatteryTo(it->battery);
+            applyIndicatorsTo(it->volume, it->bluetooth, it->network);
+            layoutSecondaryBar(*it);
+        }
+        it->window->setOutput(output->name);
+        it->window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(),
+                                           output->bounds.width(), kHeight));
+        it->window->setExclusiveZone(wm::ScreenEdge::Top, kHeight);
+        if (!m_clockText.empty() && it->clock)
+            it->clock->setText(m_clockText);
+        updateSecondaryBarAppearance(*it);
+        layoutSecondaryBar(*it);
+        it->window->show();
+    }
 }
 
 void MenuBarWindow::updateStatusItemLimits()
@@ -336,6 +493,8 @@ void MenuBarWindow::updateLook()
     m_clock->updateLook();
     m_recording->updateLook();
     m_agentControl->updateLook();
+    for (SecondaryBar &bar : m_secondaryBars)
+        updateSecondaryBarAppearance(bar);
 }
 
 void MenuBarWindow::platePainted()
@@ -395,14 +554,25 @@ void MenuBarWindow::updatePlateBlur()
     m_window->setBackgroundBlur(rect, int(std::lround(radius)), {}, shape);
 }
 
-void MenuBarWindow::updateBattery()
+void MenuBarWindow::applyBatteryTo(StatusIcon *batteryIcon)
 {
+    if (!batteryIcon)
+        return;
     const Battery &battery = m_menuBar->battery();
     const bool powerSaver = m_menuBar->powerProfiles().activeProfile() == "power-saver";
-    m_battery->showBattery(battery, battery.showPercentage(), powerSaver);
+    batteryIcon->showBattery(battery, battery.showPercentage(), powerSaver);
     if (!m_menuBar->isControlShown(MenuBar::Control::Battery))
-        m_battery->setVisible(false);
+        batteryIcon->setVisible(false);
+}
+
+void MenuBarWindow::updateBattery()
+{
+    applyBatteryTo(m_battery);
     layoutRow();
+    for (SecondaryBar &bar : m_secondaryBars) {
+        applyBatteryTo(bar.battery);
+        layoutSecondaryBar(bar);
+    }
 }
 
 void MenuBarWindow::setIndicators(MenuBarIndicators *indicators)
@@ -414,25 +584,38 @@ void MenuBarWindow::setIndicators(MenuBarIndicators *indicators)
     updateIndicators();
 }
 
-void MenuBarWindow::updateIndicators()
+void MenuBarWindow::applyIndicatorsTo(StatusIcon *volume, StatusIcon *bluetooth, StatusIcon *network)
 {
     const MenuBarIndicators::Audio audio = m_indicators ? m_indicators->audio() : MenuBarIndicators::Audio();
-    m_volume->setVisible(audio.hasSink && m_menuBar->isControlShown(MenuBar::Control::Sound));
-    const double level = audio.hasSink ? audio.volume * 100.0 : -1;
-    const char *volumeIcon = level <= 0 ? "audio-volume-muted-symbolic"
-            : level <= 25              ? "audio-volume-low-symbolic"
-            : level <= 75              ? "audio-volume-medium-symbolic"
-                                       : "audio-volume-high-symbolic";
-    m_volume->setIconName(audio.hasSink && !audio.muted ? volumeIcon : "audio-volume-muted-symbolic");
+    if (volume) {
+        volume->setVisible(audio.hasSink && m_menuBar->isControlShown(MenuBar::Control::Sound));
+        const double level = audio.hasSink ? audio.volume * 100.0 : -1;
+        const char *volumeIcon = level <= 0 ? "audio-volume-muted-symbolic"
+                : level <= 25              ? "audio-volume-low-symbolic"
+                : level <= 75              ? "audio-volume-medium-symbolic"
+                                           : "audio-volume-high-symbolic";
+        volume->setIconName(audio.hasSink && !audio.muted ? volumeIcon : "audio-volume-muted-symbolic");
+    }
+    if (network) {
+        network->showNetwork(m_indicators ? m_indicators->network() : MenuBarIndicators::Network());
+        if (!m_menuBar->isControlShown(MenuBar::Control::WiFi))
+            network->setVisible(false);
+    }
+    if (bluetooth) {
+        bluetooth->showBluetooth(m_indicators ? m_indicators->bluetooth() : MenuBarIndicators::Bluetooth());
+        if (!m_menuBar->isControlShown(MenuBar::Control::Bluetooth))
+            bluetooth->setVisible(false);
+    }
+}
 
-    m_network->showNetwork(m_indicators ? m_indicators->network() : MenuBarIndicators::Network());
-    if (!m_menuBar->isControlShown(MenuBar::Control::WiFi))
-        m_network->setVisible(false);
-    m_bluetooth->showBluetooth(m_indicators ? m_indicators->bluetooth() : MenuBarIndicators::Bluetooth());
-    if (!m_menuBar->isControlShown(MenuBar::Control::Bluetooth))
-        m_bluetooth->setVisible(false);
-
+void MenuBarWindow::updateIndicators()
+{
+    applyIndicatorsTo(m_volume, m_bluetooth, m_network);
     layoutRow();
+    for (SecondaryBar &bar : m_secondaryBars) {
+        applyIndicatorsTo(bar.volume, bar.bluetooth, bar.network);
+        layoutSecondaryBar(bar);
+    }
 }
 
 void MenuBarWindow::setDeviceUsage(std::unique_ptr<DeviceUsage> usage)
@@ -492,7 +675,13 @@ void MenuBarWindow::updateClock()
     const auto now = std::chrono::system_clock::now();
     const int64_t seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     const base::Locale locale(m_menuBar->timeLocale());
-    m_clock->setText(locale.toString(base::DateTime::fromSecondsSinceEpoch(seconds), m_menuBar->timeFormat()));
+    m_clockText =
+            locale.toString(base::DateTime::fromSecondsSinceEpoch(seconds), m_menuBar->timeFormat());
+    m_clock->setText(m_clockText);
+    for (SecondaryBar &bar : m_secondaryBars) {
+        if (bar.clock)
+            bar.clock->setText(m_clockText);
+    }
     armClock();
 }
 
@@ -557,12 +746,25 @@ BarItem *MenuBarWindow::itemFor(Panel panel) const
 
 void MenuBarWindow::updateChecked()
 {
+    const bool onPrimary = !m_panelBar || m_panelBar == m_window.get();
     for (Panel panel : {Panel::ControlCenter, Panel::Network, Panel::Bluetooth, Panel::Volume, Panel::Battery,
                         Panel::NotificationCenter}) {
         MenuBarPanels *panels = panelsFor(panel);
+        const bool isOpen = panels && panels->isOpen(panel);
         const bool level = (panel == Panel::Volume && m_levelItem == Item::Sound)
                 || (panel == Panel::ControlCenter && m_levelItem == Item::ControlCenter);
-        itemFor(panel)->setChecked(level || (panels && panels->isOpen(panel)));
+        itemFor(panel)->setChecked(level || (isOpen && onPrimary));
+        for (SecondaryBar &bar : m_secondaryBars) {
+            BarItem *item = panel == Panel::ControlCenter      ? static_cast<BarItem *>(bar.control)
+                    : panel == Panel::Network                  ? static_cast<BarItem *>(bar.network)
+                    : panel == Panel::Bluetooth                ? static_cast<BarItem *>(bar.bluetooth)
+                    : panel == Panel::Volume                   ? static_cast<BarItem *>(bar.volume)
+                    : panel == Panel::Battery                  ? static_cast<BarItem *>(bar.battery)
+                    : panel == Panel::NotificationCenter       ? static_cast<BarItem *>(bar.clock)
+                                                               : nullptr;
+            if (item)
+                item->setChecked(isOpen && bar.window.get() == m_panelBar);
+        }
     }
 }
 
@@ -604,29 +806,35 @@ void MenuBarWindow::showLevel(std::optional<Item> item)
     updateChecked();
 }
 
-void MenuBarWindow::togglePanel(Panel panel)
+void MenuBarWindow::togglePanelOn(Panel panel, ShellWindow *bar, BarItem *item)
 {
     MenuBarPanels *panels = panelsFor(panel);
-    if (!panels)
+    if (!panels || !bar || !item)
         return;
-    const bool wasOpen = panels->isOpen(panel);
+    const bool wasOpen = panels->isOpen(panel) && (m_panelBar == bar || (!m_panelBar && bar == m_window.get()));
     closePopups();
     if (wasOpen)
         return;
-    BarItem *item = itemFor(panel);
+    m_panelBar = bar;
     const ui::PointF origin = item->mapToWindow({0, 0});
     const base::Rect anchor(int(std::lround(origin.x)), int(std::lround(origin.y)),
                             int(std::lround(item->geometry().width)), int(std::lround(item->geometry().height)));
-    panels->openPanel(panel, m_window.get(), anchor);
+    panels->openPanel(panel, bar, anchor);
+}
+
+void MenuBarWindow::togglePanel(Panel panel)
+{
+    togglePanelOn(panel, m_window.get(), itemFor(panel));
 }
 
 void MenuBarWindow::closePanels()
 {
+    m_panelBar = nullptr;
     for (MenuBarPanels *panels : m_panels)
         panels->closePanels();
 }
 
-void MenuBarWindow::toggleControlMenu(StatusIcon *icon, MenuBar::Control control)
+void MenuBarWindow::toggleControlMenu(StatusIcon *icon, MenuBar::Control control, ShellWindow *bar)
 {
     const bool wasOpen = m_controlMenu && m_controlMenu->isOpen() && m_controlMenuIcon == icon;
     closePopups();
@@ -655,7 +863,7 @@ void MenuBarWindow::toggleControlMenu(StatusIcon *icon, MenuBar::Control control
 
     m_controlMenuIcon = icon;
     icon->setContextMenuPressed(true);
-    menu.setAvailableGeometry(availableGeometry());
+    menu.setAvailableGeometry(availableGeometryFor(bar ? bar : m_window.get()));
     menu.popupAt(icon->window(), icon->mapToWindow({icon->leftInset(), icon->geometry().height + kMenuGap}));
 }
 
@@ -673,10 +881,14 @@ void MenuBarWindow::closePopups()
     closeControlMenu();
     if (m_appMenus)
         m_appMenus->closeMenu();
+    for (SecondaryBar &bar : m_secondaryBars) {
+        if (bar.appMenus)
+            bar.appMenus->closeMenu();
+    }
     m_tray->closeMenu();
 }
 
-MenuBarAppMenusHost MenuBarWindow::appMenusHost()
+MenuBarAppMenusHost MenuBarWindow::appMenusHostFor(ShellWindow *bar)
 {
     MenuBarAppMenusHost host;
     host.bar = this;
@@ -686,8 +898,38 @@ MenuBarAppMenusHost MenuBarWindow::appMenusHost()
         closeControlMenu();
     };
     host.closeTrayMenu = [this] { m_tray->closeMenu(); };
-    host.availableGeometry = [this] { return availableGeometry(); };
+    host.availableGeometry = [this, bar] { return availableGeometryFor(bar); };
     return host;
+}
+
+MenuBarAppMenusHost MenuBarWindow::appMenusHost()
+{
+    return appMenusHostFor(m_window.get());
+}
+
+void MenuBarWindow::setSecondaryAppMenusFactory(
+        std::function<std::unique_ptr<MenuBarAppMenus>(MenuBarAppMenusHost)> factory)
+{
+    m_secondaryAppMenusFactory = std::move(factory);
+    for (SecondaryBar &bar : m_secondaryBars) {
+        if (!bar.menuSlot)
+            continue;
+        if (bar.appMenus) {
+            bar.appMenus->closeMenu();
+            bar.appMenus->setVisible(false);
+            std::shared_ptr<ui::View> retired(bar.menuSlot->takeChild(bar.appMenus));
+            core::mainLoop()->post([retired] {});
+            bar.appMenus = nullptr;
+        }
+        if (m_secondaryAppMenusFactory) {
+            if (auto appMenus = m_secondaryAppMenusFactory(appMenusHostFor(bar.window.get()))) {
+                bar.appMenus = appMenus.get();
+                bar.menuSlot->addChild(std::move(appMenus));
+                bar.appMenus->barChanged();
+                bar.menuSlot->requestLayout();
+            }
+        }
+    }
 }
 
 void MenuBarWindow::setAppMenus(std::unique_ptr<MenuBarAppMenus> appMenus)
@@ -707,17 +949,22 @@ void MenuBarWindow::setAppMenus(std::unique_ptr<MenuBarAppMenus> appMenus)
     m_menuSlot->requestLayout();
 }
 
-ui::RectF MenuBarWindow::availableGeometry() const
+ui::RectF MenuBarWindow::availableGeometryFor(const ShellWindow *bar) const
 {
-    const Shell::Output *output = m_shell->output(m_window->outputName());
+    const Shell::Output *output = bar ? m_shell->output(bar->outputName()) : nullptr;
     if (!output)
         return {};
     // The bar spans the whole output width, so only a top or bottom dock limits its menus.
     const base::Rect area = m_shell->workArea(*output);
     const base::Rect bounds = output->bounds;
-    const base::Point origin = m_window->geometry().topLeft();
+    const base::Point origin = bar->geometry().topLeft();
     return {double(bounds.x() - origin.x()), double(area.y() - origin.y()), double(bounds.width()),
             double(area.height())};
+}
+
+ui::RectF MenuBarWindow::availableGeometry() const
+{
+    return availableGeometryFor(m_window.get());
 }
 
 } // namespace cutefish::shell

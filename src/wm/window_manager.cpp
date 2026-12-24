@@ -373,8 +373,21 @@ base::Rect WindowManager::visibleAreaFor(const Window *window, const base::Rect 
     return area;
 }
 
+void WindowManager::setPreferredLaunchOutput(const base::Rect &outputBounds)
+{
+    m_preferredLaunchOutput = outputBounds;
+    m_preferredLaunchOutputUntil = outputBounds.isEmpty()
+            ? std::chrono::steady_clock::time_point {}
+            : std::chrono::steady_clock::now() + std::chrono::seconds(10);
+}
+
 base::Rect WindowManager::outputForNewWindow() const
 {
+    if (!m_preferredLaunchOutput.isEmpty()
+        && std::chrono::steady_clock::now() < m_preferredLaunchOutputUntil) {
+        if (!placementWorkAreaForOutput(m_preferredLaunchOutput).isEmpty())
+            return m_preferredLaunchOutput;
+    }
     if (Window *active = m_activation.activeWindow();
         active && !active->isShellWindow() && !active->isPopup()) {
         return outputBoundsFor(active);
@@ -660,14 +673,22 @@ Window *WindowManager::createWindow(compositor::Surface *rootSurface, const Wind
         requestedPlacement(window, &bounds);
         window->setBounds(bounds);
     } else {
-        base::Rect workArea = placementWorkAreaForOutput(init.output);
-        if (workArea.isEmpty())
-            workArea = placementWorkAreaForOutput(outputForNewWindow());
+        const bool preferredActive = !m_preferredLaunchOutput.isEmpty()
+                && std::chrono::steady_clock::now() < m_preferredLaunchOutputUntil;
+        base::Rect targetOutput = init.output;
+        if (targetOutput.isEmpty())
+            targetOutput = outputForNewWindow();
+        const bool usedPreferred = preferredActive && targetOutput == m_preferredLaunchOutput;
+        base::Rect workArea = placementWorkAreaForOutput(targetOutput);
         if (workArea.isEmpty())
             workArea = workAreaFor(window);
         window->setBounds(m_placement.place(window->frameInsets().outset(size), workArea));
         if (init.positionManaged)
-            window->setBounds(boundsForNewWindow(window, window->bounds()));
+            window->setBounds(boundsForNewWindow(window, window->bounds(), !usedPreferred));
+        if (usedPreferred) {
+            m_preferredLaunchOutput = base::Rect();
+            m_preferredLaunchOutputUntil = {};
+        }
     }
 
     // Before anything is drawn or announced.
@@ -683,6 +704,12 @@ Window *WindowManager::createWindow(compositor::Surface *rootSurface, const Wind
 
 base::Rect WindowManager::boundsForNewWindow(const Window *window, base::Rect bounds) const
 {
+    return boundsForNewWindow(window, bounds, true);
+}
+
+base::Rect WindowManager::boundsForNewWindow(const Window *window, base::Rect bounds,
+                                             bool allowRestore) const
+{
     const compositor::Surface *surface = window->rootSurface();
     if (surface && surface->placementAnchor()) {
         const compositor::PlacementAnchor &anchor = *surface->placementAnchor();
@@ -691,7 +718,7 @@ base::Rect WindowManager::boundsForNewWindow(const Window *window, base::Rect bo
         if (!workArea.isEmpty())
             return placeAtAnchor(bounds.size(), anchor, workArea);
     }
-    if (!requestedPlacement(window, &bounds) && !restorePlacement(window, &bounds))
+    if (!requestedPlacement(window, &bounds) && (!allowRestore || !restorePlacement(window, &bounds)))
         bounds = window_positioner::boundsForNewWindow(window, bounds);
     return bounds;
 }
