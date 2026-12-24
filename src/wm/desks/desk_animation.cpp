@@ -106,7 +106,15 @@ void DeskAnimationBase::captureLiveDesktopWindows()
             if (!animation)
                 continue;
             if (window->role() == WindowRole::Panel) {
-                for (int desk : m_node->stripDesks())
+                // Capture the starting desk first: by the time the
+                // ending desk is activated for its picture, the app
+                // menus already describe the ending desk, and the
+                // starting desk's picture can no longer be taken.
+                std::vector<int> desks(m_node->stripDesks().begin(), m_node->stripDesks().end());
+                std::sort(desks.begin(), desks.end(), [&](int a, int b) {
+                    return (a == m_liveOriginDesk) > (b == m_liveOriginDesk);
+                });
+                for (int desk : desks)
                     if (!live.deskTextures.count(desk))
                         live.deskTextures[desk] =
                                 captureMenuBarForDesk(desk, live.bounds, renderer);
@@ -197,6 +205,11 @@ std::unique_ptr<render::Texture> DeskAnimationBase::captureMenuBarForDesk(int de
     // be cleared and no clones would survive to be drawn).
     if (target && target != previous)
         activateDeskDuringAnimation(target, false);
+    // The app-menu model rebuilds its rows on activation through a
+    // posted, coalesced update: render the bar only once the event
+    // loop has settled it for this desk, or the picture keeps the
+    // previous desk's menus (the origin desk's comes out empty).
+    core::mainLoop()->dispatch();
     panel->setPresentationHidden(false);
     std::unique_ptr<render::Texture> texture;
     const base::Rect targetRect(base::Point(), bounds.size());
