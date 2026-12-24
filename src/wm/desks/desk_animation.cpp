@@ -192,8 +192,11 @@ std::unique_ptr<render::Texture> DeskAnimationBase::captureMenuBarForDesk(int de
     Desk *target = m_controller->deskAt(deskIndex);
     Desk *previous = m_controller->activeDesk();
     const bool savedHidden = panel->isPresentationHidden();
+    // Internal activation only: activateDesk would launch a new strip
+    // animation mid-switch and clobber this one (its live desks would
+    // be cleared and no clones would survive to be drawn).
     if (target && target != previous)
-        manager->desks()->activateDesk(target, DesksSwitchSource::ApiSwitch);
+        activateDeskDuringAnimation(target, false);
     panel->setPresentationHidden(false);
     std::unique_ptr<render::Texture> texture;
     const base::Rect targetRect(base::Point(), bounds.size());
@@ -202,7 +205,7 @@ std::unique_ptr<render::Texture> DeskAnimationBase::captureMenuBarForDesk(int de
         animation->renderPresented(renderer, {base::RectF(targetRect), 1, 0, 0});
     });
     if (previous && previous != target)
-        manager->desks()->activateDesk(previous, DesksSwitchSource::ApiSwitch);
+        activateDeskDuringAnimation(previous, false);
     panel->setPresentationHidden(savedHidden);
     if (!drawn) {
         texture.reset();
