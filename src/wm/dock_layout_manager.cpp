@@ -306,9 +306,11 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
         if (workspace == WorkspaceState::Maximized)
             return DockVisibilityState::AutoHide;
         const Window *topmost = topmostWindowFor(output);
-        if (topmost && !topmost->isDragged() && !dock->bounds().isEmpty()
-            && topmost->bounds().intersects(dock->bounds()))
-            return DockVisibilityState::AutoHide;
+        if (topmost && !topmost->isDragged()) {
+            const base::Rect hitArea = reachedBounds(dock, edgeFor(dock->bounds(), output));
+            if (!hitArea.isEmpty() && topmost->bounds().intersects(hitArea))
+                return DockVisibilityState::AutoHide;
+        }
         return DockVisibilityState::Visible;
     }
     }
