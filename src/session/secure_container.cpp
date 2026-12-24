@@ -160,12 +160,14 @@ public:
                   std::function<void()> onLoaded)
         : Node("lock-wallpaper")
         , m_container(container)
+        , m_path(container->picture())
+        , m_deviceSize(devicePixels(output))
         , m_fadesIn(fadesIn)
         , m_onLoaded(std::move(onLoaded))
         , m_covered(core::mainLoop())
     {
         const base::Size size = output.bounds.size();
-        const base::Size target = devicePixels(output);
+        const base::Size target = m_deviceSize;
         setGeometry(base::Rect(size));
         const SecureContainer::PictureLoader &loader = container->pictureLoader();
         const std::string picture = container->picture();
@@ -192,6 +194,30 @@ public:
     const ui::Bitmap &image() const { return m_image; }
 
     const std::shared_ptr<scene::WallpaperPicture> &shared() const { return m_shared; }
+
+    void reloadShared(const std::string &path)
+    {
+        const auto &loader = m_container->pictureLoader();
+        if (!loader || path != m_path)
+            return;
+        m_loader.cancel();
+        m_request = loader(path, geometry().size(), m_deviceSize, [this](const auto &picture) {
+            // Keep the last good image until its replacement is ready. This
+            // updates only the shield picture, never the panel or the lock state.
+            if (picture) {
+                m_shared = picture;
+                m_image = {};
+                m_texture.reset();
+            }
+            if (!m_loaded) {
+                loaded();
+            } else if (picture) {
+                notifyChanged();
+                if (m_onLoaded)
+                    m_onLoaded();
+            }
+        });
+    }
 
     void releaseOwnTexture() { m_texture.reset(); }
 
@@ -261,6 +287,8 @@ private:
     }
 
     const SecureContainer *m_container;
+    const std::string m_path;
+    const base::Size m_deviceSize;
     const bool m_fadesIn;
     std::function<void()> m_onLoaded;
     base::Job m_loader;
@@ -407,6 +435,18 @@ void SecureContainer::requestAnimationFrame() const
         shield->notifyChanged();
     for (const auto *panel : m_auth->children())
         panel->notifyChanged();
+}
+
+void SecureContainer::refreshSharedPicture(const std::string &selected)
+{
+    if (selected.empty() || selected != m_picture)
+        return;
+    for (const auto *shield : m_shieldRects) {
+        for (scene::Node *child : shield->children()) {
+            if (auto *node = dynamic_cast<WallpaperNode *>(child))
+                node->reloadShared(selected);
+        }
+    }
 }
 
 void SecureContainer::setOutputs(const std::vector<SecureOutput> &outputs)

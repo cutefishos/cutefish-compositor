@@ -804,10 +804,7 @@ void CompositorShell::initShell()
     // First, so the components that share its decode go before it.
     auto *wallpaper = m_shell->addComponent(std::make_unique<shell::Wallpaper>(m_shell.get()));
     m_wallpaper = wallpaper;
-    m_secureScene.setPictureLoader([wallpaper](const std::string &path, const base::Size &size,
-                                               const base::Size &deviceSize, auto done) {
-        return wallpaper->loadPicture(path, size, deviceSize, std::move(done));
-    });
+    wallpaper->followSession(&m_sessionController);
     auto *osd = m_shell->addComponent(std::make_unique<shell::Osd>(
             m_shell.get(), shell::createSessionOsdLevels(environment.bus)));
     auto dock = std::make_unique<shell::Dock>(environment.bus, m_shell->tasks(), m_shell->launcher(),
@@ -1474,7 +1471,8 @@ CompositorShell::~CompositorShell()
     m_switcherView.reset();
     // Its windows' input client goes before the seat shuts down, and their
     // textures before the renderer.
-    m_secureScene.setPictureLoader({});
+    if (m_wallpaper)
+        m_wallpaper->followSession(nullptr);
     m_wallpaper = nullptr;
     m_shell.reset();
     m_windowCycle.reset();

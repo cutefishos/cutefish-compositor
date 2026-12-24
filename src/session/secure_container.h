@@ -101,6 +101,8 @@ public:
             std::function<void(const std::shared_ptr<scene::WallpaperPicture> &)> done)>;
     void setPictureLoader(PictureLoader loader) { m_pictureLoader = std::move(loader); }
     const PictureLoader &pictureLoader() const { return m_pictureLoader; }
+    // The registered still changed its phase, not its selected path.
+    void refreshSharedPicture(const std::string &selected);
     // Empty for the plain colour.
     const std::string &picture() const { return m_picture; }
 

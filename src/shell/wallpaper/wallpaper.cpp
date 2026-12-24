@@ -8,7 +8,16 @@
 #include <cmath>
 #include <optional>
 
+#include <ctime>
+#include <filesystem>
+
+#include <cutefish/wallpaper/heic_asset.h>
+
+#include "base/file_watcher.h"
+#include "base/paths.h"
 #include "base/settings.h"
+#include "base/timer.h"
+#include "session/session_controller.h"
 #include "base/strings.h"
 #include "base/url.h"
 #include "compositor/capture_source.h"
@@ -116,13 +125,27 @@ struct Wallpaper::Screen {
     bool showingColor = false;
 };
 
-Wallpaper::Wallpaper(Shell *shell, std::string cacheDirectory, std::string servicesSettings)
+struct Wallpaper::Phases {
+    explicit Phases(cutefish::wallpaper::Asset registered) : asset(std::move(registered)) {}
+    cutefish::wallpaper::Asset asset;
+    std::string current;
+    base::FileWatch location, files;
+    std::unique_ptr<base::Timer> clock;
+};
+
+Wallpaper::Wallpaper(Shell *shell, std::string cacheDirectory, std::string servicesSettings,
+                     std::string managedRoot)
     : m_shell(shell)
     , m_cache(std::move(cacheDirectory))
     , m_servicesSettings(servicesSettings.empty() ? preferencesFile("services") : std::move(servicesSettings))
+    , m_managedRoot(managedRoot.empty() ? base::paths::dataHome() + "/backgrounds/cutefish/user/medusa-heic"
+                                        : std::move(managedRoot))
 {
     m_outputsChanged = m_shell->outputsChanged.connect([this] { updateOutputs(); });
-    m_themeChanged = ui::Theme::changed().connect([this] { updateGradient(); });
+    m_themeChanged = ui::Theme::changed().connect([this] {
+        refreshPhase();
+        updateGradient();
+    });
     updateOutputs();
     if (m_shell->bus()) {
         m_ownAppearance = std::make_unique<appearance::Appearance>();
@@ -132,6 +155,8 @@ Wallpaper::Wallpaper(Shell *shell, std::string cacheDirectory, std::string servi
 
 Wallpaper::~Wallpaper()
 {
+    followSession(nullptr);
+    m_phases.reset();
     m_appearanceChanged.reset();
     m_outputsChanged.reset();
     m_themeChanged.reset();
@@ -146,6 +171,43 @@ Wallpaper::~Wallpaper()
             screen->node->parent()->removeChild(screen->node);
     }
     m_screens.clear();
+}
+
+void Wallpaper::followSession(session::SessionController *session)
+{
+    if (m_session == session)
+        return;
+    if (m_session) {
+        m_session->removeObserver(this);
+        if (auto *secure = m_session->secureContainer())
+            secure->setPictureLoader({});
+    }
+    m_session = session;
+    if (!session)
+        return;
+    if (auto *secure = session->secureContainer()) {
+        secure->setPictureLoader([this](const std::string &path, const base::Size &size,
+                                        const base::Size &deviceSize, auto done) {
+            return loadPicture(path, size, deviceSize, std::move(done));
+        });
+        if (m_phases)
+            secure->refreshSharedPicture(m_selection.path);
+    }
+    onSessionSleepingChanged(session->isSleeping());
+    session->addObserver(this);
+}
+
+void Wallpaper::onSessionSleepingChanged(bool sleeping)
+{
+    m_sleeping = sleeping;
+    if (!m_phases)
+        return;
+    if (sleeping) {
+        if (m_phases->clock)
+            m_phases->clock->stop();
+    } else {
+        refreshPhase();
+    }
 }
 
 void Wallpaper::followAppearance(appearance::Appearance *appearance)
@@ -199,12 +261,73 @@ void Wallpaper::readServicesSettings()
 
 void Wallpaper::setBackground(const Background &background)
 {
-    if (m_hasBackground && background == m_background)
+    if (m_hasBackground && background == m_selection)
+        return;
+    m_hasBackground = true;
+    m_selection = background;
+    m_phases.reset();
+    if (background.type == 0) {
+        if (auto asset = cutefish::wallpaper::Asset::load(background.path, m_managedRoot)) {
+            m_phases = std::make_unique<Phases>(std::move(*asset));
+            if (auto *loop = base::EventLoop::current()) {
+                if (m_phases->asset.needsClock()) {
+                    m_phases->clock = std::make_unique<base::Timer>(loop);
+                    m_phases->clock->onTimeout = [this] { refreshPhase(); };
+                }
+                if (!m_phases->asset.solar.empty())
+                    m_phases->location = base::FileWatch::file(preferencesFile("wallpaper"),
+                                                               [this] { refreshPhase(); }, loop);
+                const auto dir = std::filesystem::path(background.path).parent_path().string();
+                m_phases->files = base::FileWatch::directory(dir, [this](const std::string &name) {
+                    // A phase that previously failed to decode may now be readable.
+                    if (!m_sleeping && m_phases && m_background.path == m_selection.path
+                        && name == std::filesystem::path(m_phases->current).filename())
+                        m_phases->current.clear();
+                    refreshPhase();
+                }, loop);
+            }
+            refreshPhase(true);
+            return;
+        }
+    }
+    applyPhase(background, true);
+}
+
+void Wallpaper::refreshPhase(bool force)
+{
+    if (!m_phases || (m_sleeping && !force))
+        return;
+    // Session-owned timers and file watches exist only for a registered asset.
+    // Re-read local civil time and the timezone; never request network location.
+    std::optional<std::pair<double, double>> latLon;
+    if (!m_phases->asset.solar.empty()) {
+        const base::Settings settings(preferencesFile("wallpaper"));
+        const double lat = settings.doubleValue("WallpaperSolar/Latitude", 999);
+        const double lon = settings.doubleValue("WallpaperSolar/Longitude", 999);
+        if (std::abs(lat) <= 90 && std::abs(lon) <= 180)
+            latLon.emplace(lat, lon);
+    }
+    ::tzset();
+    const std::string phase = m_phases->asset.select(std::time(nullptr), ui::Theme::current().darkMode, latLon);
+    if (m_phases->clock && !m_sleeping && !m_phases->clock->isActive())
+        m_phases->clock->start(std::chrono::minutes(1));
+    if (!force && phase == m_phases->current)
+        return;
+    m_phases->current = phase;
+    Background next = m_selection;
+    next.path = phase;
+    applyPhase(next, force);
+}
+
+void Wallpaper::applyPhase(const Background &background, bool force)
+{
+    if (!force && m_background == background)
         return;
     m_background = background;
-    m_hasBackground = true;
     for (const std::unique_ptr<Screen> &screen : m_screens)
         reload(*screen);
+    if (m_phases && m_session && m_session->secureContainer())
+        m_session->secureContainer()->refreshSharedPicture(m_selection.path);
     backgroundChanged();
 }
 
@@ -319,7 +442,25 @@ int Wallpaper::barRowsFor(const base::Size &size, const base::Size &deviceSize)
 std::shared_ptr<void> Wallpaper::loadPicture(const std::string &path, const base::Size &size,
                                              const base::Size &deviceSize, WallpaperCache::PictureDone done)
 {
-    return m_cache.loadPicture(path, deviceSize, barRowsFor(size, deviceSize), std::move(done));
+    const int rows = barRowsFor(size, deviceSize);
+    if (!m_phases || path != m_selection.path || path == m_background.path)
+        return m_cache.loadPicture(path, deviceSize, rows, std::move(done));
+
+    // Keep both asynchronous requests cancellable, also when the lock's decode
+    // precedes the desktop's. A cache hit can call done before loadPicture returns.
+    struct Request { std::shared_ptr<void> variant, cover; };
+    auto request = std::make_shared<Request>();
+    request->variant = m_cache.loadPicture(m_background.path, deviceSize, rows,
+        [this, weak = std::weak_ptr<Request>(request), done = std::move(done), path, rows, deviceSize]
+        (const std::shared_ptr<scene::WallpaperPicture> &picture) {
+            if (auto active = weak.lock()) {
+                if (picture)
+                    done(picture);
+                else
+                    active->cover = m_cache.loadPicture(path, deviceSize, rows, done);
+            }
+        });
+    return request;
 }
 
 std::string Wallpaper::sampleKey(const std::string &path, const base::Size &size, int barRows)
@@ -330,6 +471,12 @@ std::string Wallpaper::sampleKey(const std::string &path, const base::Size &size
 
 void Wallpaper::decoded(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture)
 {
+    if (!picture && m_phases && screen.pendingPath == m_background.path && m_background.path != m_selection.path) {
+        // A broken registered poster must not strand the bar, desktop, lock or
+        // launchpad on a broken path. Do not retry every minute within this phase.
+        applyPhase(m_selection);
+        return;
+    }
     screen.pendingDone = true;
     screen.pendingPicture = picture;
     tryCommit(screen);
