@@ -198,7 +198,9 @@ public:
     std::function<void()> onSurfaceCommitRequested(compositor::Surface *surface) override;
 
     void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
+    void onWindowBoundsTransitionStarted(Window *window) override;
     void onWindowStateTypeChanged(Window *window, WindowStateType oldType) override;
+    void armBoundsTransition(Window *window, bool startAwaitTimer);
     void onWindowActivationChanged(Window *window, bool active) override;
     void onWindowResizingChanged(Window *window, bool resizing) override;
     void onWindowFrameChanged(Window *window) override;

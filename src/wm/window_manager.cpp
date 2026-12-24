@@ -1800,8 +1800,16 @@ bool WindowManager::handlePointerButton(input::Timestamp timestamp, const base::
 
     Window *window = windowAt(location);
     activateForPress(window);
-    if (window && hasWindow(window))
+    if (window && hasWindow(window)) {
         window->ping();
+        if (code == BTN_LEFT) {
+            window->recordClientPress(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                            timestamp.time_since_epoch())
+                            .count(),
+                    location, false);
+        }
+    }
     return false;
 }
 
@@ -1853,8 +1861,14 @@ bool WindowManager::onTouchDown(input::Timestamp timestamp, int32_t id, const ba
     }
     Window *window = windowAt(location);
     activateForPress(window);
-    if (window && hasWindow(window))
+    if (window && hasWindow(window)) {
         window->ping();
+        window->recordClientPress(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                        timestamp.time_since_epoch())
+                        .count(),
+                location, true);
+    }
     return false;
 }
 

@@ -2312,10 +2312,14 @@ void Xwm::event(xcb_generic_event_t *generic)
                             && (d[1] == atom("_NET_WM_STATE_MAXIMIZED_HORZ")
                                 || d[1] == atom("_NET_WM_STATE_MAXIMIZED_VERT")))
                             continue;
-                        if (d[0] == 1 || (d[0] == 2 && current != wm::WindowStateType::Maximized))
-                            w.window->maximize();
-                        else if (current == wm::WindowStateType::Maximized)
+                        if (d[0] == 1 || (d[0] == 2 && current != wm::WindowStateType::Maximized)) {
+                            if (!w.window->isDecorated() && w.window->consumeRecentDoubleClick())
+                                w.window->toggleZoom();
+                            else
+                                w.window->maximize();
+                        } else if (current == wm::WindowStateType::Maximized) {
                             w.window->restore();
+                        }
                     }
                 }
             }

@@ -814,10 +814,18 @@ TEST_F(DecorationTest, TheMaximizeButtonMaximizesAndThenRestores)
     EXPECT_EQ(WindowStateType::Normal, window->stateType());
 }
 
-TEST_F(DecorationTest, DoubleClickingTheTitleBarTogglesMaximize)
+TEST_F(DecorationTest, DoubleClickingTheTitleBarTogglesZoom)
 {
-    ShellSurface *shell = makeToplevel(base::Size(400, 300));
+    int dockToken = 0;
+    manager.setExclusiveZone(&dockToken, ScreenEdge::Bottom, 72, {}, true);
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeToplevel(base::Size(400, 300), true, &recorder);
     Window *window = shell->window();
+    const base::Rect initialBounds = window->bounds();
+    const base::Rect restingWorkArea = manager.restingWorkAreaForOutput(kOutput);
+    ASSERT_LT(restingWorkArea.bottom(), kOutput.bottom());
+    base::Rect expectedZoomBounds = restingWorkArea;
+    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 5);
 
     const base::PointF point = onTitleBar(window);
     input.warpPointer(point);
@@ -826,7 +834,57 @@ TEST_F(DecorationTest, DoubleClickingTheTitleBarTogglesMaximize)
     input.onPointerButton(at(0), BTN_LEFT, false);
     input.onPointerButton(at(100), BTN_LEFT, true);
 
-    EXPECT_EQ(WindowStateType::Maximized, window->stateType());
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(expectedZoomBounds, window->bounds());
+
+    // Double-clicking the zoomed titlebar restores the previous bounds.
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), window->contentBounds().size());
+    shell->rootSurface()->commit();
+    const base::PointF zoomedPoint = onTitleBar(window);
+    input.warpPointer(zoomedPoint);
+    input.onPointerButton(at(200), BTN_LEFT, false);
+    input.onPointerButton(at(500), BTN_LEFT, true);
+    ASSERT_TRUE(manager.eventHandler()->isDragging());
+    manager.eventHandler()->completeDrag(ToplevelEventHandler::DragResult::Revert);
+    input.onPointerButton(at(500), BTN_LEFT, false);
+    input.onPointerButton(at(600), BTN_LEFT, true);
+
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(initialBounds, window->bounds());
+}
+
+TEST_F(DecorationTest, ClientDecoratedDoubleClickMaximizeZoomsWithoutCoveringDock)
+{
+    int dockToken = 0;
+    manager.setExclusiveZone(&dockToken, ScreenEdge::Bottom, 72, {}, true);
+    ShellSurface *shell = makeToplevel(base::Size(400, 300), /*decorated=*/false);
+    Window *window = shell->window();
+    ASSERT_FALSE(window->isDecorated());
+    const base::Rect initialBounds = window->bounds();
+    base::Rect expectedZoomBounds = manager.restingWorkAreaForOutput(kOutput);
+    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 5);
+
+    const base::PointF clientPoint = base::PointF(wm::centerPixel(window->contentBounds()));
+    input.warpPointer(clientPoint);
+    input.onPointerButton(at(0), BTN_LEFT, true);
+    input.onPointerButton(at(20), BTN_LEFT, false);
+    input.onPointerButton(at(100), BTN_LEFT, true);
+    input.onPointerButton(at(120), BTN_LEFT, false);
+
+    // CSD apps send xdg_toplevel::set_maximized on titlebar/tabbar double-click.
+    shell->maximize();
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(expectedZoomBounds, window->bounds());
+
+    // A second double-click + set_maximized restores the previous bounds.
+    input.onPointerButton(at(300), BTN_LEFT, true);
+    input.onPointerButton(at(320), BTN_LEFT, false);
+    input.onPointerButton(at(400), BTN_LEFT, true);
+    input.onPointerButton(at(420), BTN_LEFT, false);
+    shell->maximize();
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(initialBounds, window->bounds());
 }
 
 TEST_F(DecorationTest, AFingerOnTheTitleBarDragsTheWindow)
@@ -1075,19 +1133,41 @@ TEST_F(DecorationTest, TappingTheCloseButtonAsksTheClientToClose)
     EXPECT_EQ(1, recorder->closes);
 }
 
-TEST_F(DecorationTest, DoubleTappingTheTitleBarTogglesMaximize)
+TEST_F(DecorationTest, DoubleTappingTheTitleBarTogglesZoom)
 {
-    ShellSurface *shell = makeToplevel(base::Size(400, 300));
+    int dockToken = 0;
+    manager.setExclusiveZone(&dockToken, ScreenEdge::Bottom, 72, {}, true);
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeToplevel(base::Size(400, 300), true, &recorder);
     Window *window = shell->window();
+    const base::Rect initialBounds = window->bounds();
+    const base::Rect restingWorkArea = manager.restingWorkAreaForOutput(kOutput);
+    base::Rect expectedZoomBounds = restingWorkArea;
+    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 5);
     const base::PointF point = onTitleBar(window);
 
     touchDown(0, 1, point);
     touchUp(50, 1);
     touchDown(150, 1, point + base::PointF(12, 5));
 
-    EXPECT_EQ(WindowStateType::Maximized, window->stateType());
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(expectedZoomBounds, window->bounds());
     EXPECT_FALSE(manager.eventHandler()->isDragging());
     touchUp(200, 1);
+
+    // Double-tapping the zoomed titlebar restores the previous bounds.
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), window->contentBounds().size());
+    shell->rootSurface()->commit();
+    const base::PointF zoomedPoint = onTitleBar(window);
+    touchDown(500, 1, zoomedPoint);
+    touchUp(550, 1);
+    touchDown(650, 1, zoomedPoint + base::PointF(12, 5));
+
+    EXPECT_EQ(WindowStateType::Normal, window->stateType());
+    EXPECT_EQ(initialBounds, window->bounds());
+    EXPECT_FALSE(manager.eventHandler()->isDragging());
+    touchUp(700, 1);
 }
 
 TEST_F(DecorationTest, AClientMovesItsWindowWithTheFingerItWasTouched)

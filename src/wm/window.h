@@ -5,9 +5,11 @@
 #ifndef CUTEFISH_WM_WINDOW_H_
 #define CUTEFISH_WM_WINDOW_H_
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -239,6 +241,9 @@ public:
     void setDragPreview(bool preview) { m_dragPreview = preview; }
 
     void maximize();
+    void toggleZoom();
+    void recordClientPress(int64_t timestampMs, const base::PointF &location, bool touch);
+    bool consumeRecentDoubleClick();
     void snapPrimary();
     void snapSecondary();
     void minimize();
@@ -360,6 +365,11 @@ private:
     bool m_decorated = false;
 
     base::Rect m_bounds;
+    base::Rect m_zoomRestoreBounds;
+    int64_t m_lastClientPressMs = -1;
+    base::PointF m_lastClientPressPos;
+    bool m_hadClientPress = false;
+    std::optional<std::chrono::steady_clock::time_point> m_lastDoubleClickAt;
     base::Point m_surfaceOrigin;
     base::Rect m_surfaceTargetBounds;
     base::Point m_presentationOffset;
