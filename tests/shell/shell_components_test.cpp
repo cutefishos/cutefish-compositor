@@ -2032,3 +2032,43 @@ TEST_F(ShellComponentsTest, DockRightClickAddsNewWindowForMultiWindowAppsAndSkip
     dock->openMenu()->close();
     EXPECT_GT(termHeight, singleHeight + 20);
 }
+
+TEST_F(ShellComponentsTest, DockIconGapChangesPanelLengthLive)
+{
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n"
+                                       "PinnedApplications=files,terminal\n");
+    ASSERT_NE(nullptr, dock);
+    frame();
+
+    const int initialWidth = dock->panelRect().width();
+    dock->dock().settings().setIconGap(32);
+    frame();
+    const int widerWidth = dock->panelRect().width();
+    EXPECT_GT(widerWidth, initialWidth);
+
+    dock->dock().settings().setIconGap(4);
+    frame();
+    const int compactWidth = dock->panelRect().width();
+    EXPECT_LT(compactWidth, initialWidth);
+}
+
+TEST_F(ShellComponentsTest, LaunchpadIconCanBeRemovedAndReAddedLive)
+{
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n"
+                                       "PinnedApplications=files\n");
+    ASSERT_NE(nullptr, dock);
+    frame();
+
+    ASSERT_NE(nullptr, dock->applicationIcon(shell::DockModel::kLaunchpadId));
+    dock->dock().settings().setShowLaunchpad(false);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return dock->applicationIcon(shell::DockModel::kLaunchpadId) == nullptr;
+    }));
+
+    dock->dock().settings().setShowLaunchpad(true);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return dock->applicationIcon(shell::DockModel::kLaunchpadId) != nullptr;
+    }));
+}

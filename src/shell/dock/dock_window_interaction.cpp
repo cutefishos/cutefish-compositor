@@ -199,8 +199,15 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
     switch (icon->kind()) {
     case DockIcon::Kind::Application: {
         const std::string id = icon->key();
-        if (id == DockModel::kLaunchpadId)
-            return;
+        if (id == DockModel::kLaunchpadId) {
+            menu->addItem(tr("Open"), [this] {
+                if (m_dock->applications().toggleLaunchpad)
+                    m_dock->applications().toggleLaunchpad();
+            });
+            menu->addSeparator();
+            menu->addItem(tr("Remove from Dock"), [this] { m_dock->settings().setShowLaunchpad(false); });
+            break;
+        }
         DockModel &model = m_dock->applications();
         const int row = model.indexOf(id);
         if (row < 0)
@@ -268,6 +275,10 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
         });
         const size_t empty = menu->addItem(tr("Empty Trash"), [bus] { TrashMonitor::emptyTrash(bus); });
         menu->setItemVisible(empty, !m_dock->trash().isEmpty());
+        if (!m_dock->settings().showLaunchpad()) {
+            menu->addSeparator();
+            menu->addItem(tr("Show Apps in Dock"), [this] { m_dock->settings().setShowLaunchpad(true); });
+        }
         break;
     }
     }

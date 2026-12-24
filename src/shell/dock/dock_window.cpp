@@ -359,6 +359,10 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> ownedDock, Dock *borr
         resize(false);
         m_strutSettle.start();
     }));
+    m_subscriptions.push_back(settings.iconGapChanged.connect([this] {
+        resize(false);
+        m_strutSettle.start();
+    }));
     m_subscriptions.push_back(settings.directionChanged.connect([this] {
         hideTooltip();
         resize(false);

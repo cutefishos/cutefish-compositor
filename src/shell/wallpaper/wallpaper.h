@@ -77,6 +77,9 @@ public:
     base::Signal<> judgementChanged;
     // The menu bar's own fill replaces the gradient under it.
     void setGradientSuppressed(bool suppressed);
+    // Forces a dark-to-transparent gradient on the desktop wallpaper under the
+    // transparent top bar (macOS 26/27 style), regardless of wallpaper detail.
+    void setForcedDarkGradient(bool forced);
 
     bool isReady() const;
 
@@ -118,6 +121,7 @@ private:
     bool m_judged = false;
     BarBackdrop::Style m_style;
     bool m_gradientSuppressed = false;
+    bool m_forcedDarkGradient = false;
     base::Subscription m_outputsChanged;
     base::Subscription m_themeChanged;
 };

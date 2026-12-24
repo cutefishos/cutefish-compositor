@@ -21,32 +21,40 @@ DockSettings::DockSettings(std::string path)
 {
     m_iconSizeSave.setSingleShot(true);
     m_iconSizeSave.onTimeout = [this] { write("Dock/IconSize", m_iconSize); };
+    m_iconGapSave.setSingleShot(true);
+    m_iconGapSave.onTimeout = [this] { write("Dock/IconGap", m_iconGap); };
     m_magnifiedIconSizeSave.setSingleShot(true);
     m_magnifiedIconSizeSave.onTimeout = [this] { write("Dock/MagnifiedIconSize", m_magnifiedIconSize); };
 
     m_load = runOnFileThread([path = m_path] { return load(path); },
                              [this](Values values) {
                                  const bool iconSize = values.iconSize != m_iconSize;
+                                 const bool iconGap = values.iconGap != m_iconGap;
                                  const bool direction = values.direction != m_direction;
                                  const bool visibility = values.visibility != m_visibility;
                                  const bool style = values.style != m_style;
                                  const bool tint = values.glassTint != m_glassTint;
                                  const bool area = values.minimizedArea != m_minimizedArea;
+                                 const bool launchpad = values.showLaunchpad != m_showLaunchpad;
                                  const bool effect = values.minimizeEffect != m_minimizeEffect;
                                  const bool magnifiedSize = values.magnifiedIconSize != m_magnifiedIconSize;
                                  m_iconSize = values.iconSize;
+                                 m_iconGap = values.iconGap;
                                  m_direction = values.direction;
                                  m_visibility = values.visibility;
                                  m_style = values.style;
                                  m_edgeMargins = values.edgeMargins;
                                  m_glassTint = values.glassTint;
                                  m_minimizedArea = values.minimizedArea;
+                                 m_showLaunchpad = values.showLaunchpad;
                                  m_minimizeEffect = values.minimizeEffect;
                                  m_magnifiedIconSize = values.magnifiedIconSize;
                                  m_ready = true;
                                  ready();
                                  if (iconSize)
                                      iconSizeChanged();
+                                 if (iconGap)
+                                     iconGapChanged();
                                  if (direction)
                                      directionChanged();
                                  if (visibility)
@@ -57,6 +65,8 @@ DockSettings::DockSettings(std::string path)
                                      glassTintChanged();
                                  if (area)
                                      minimizedAreaChanged();
+                                 if (launchpad)
+                                     showLaunchpadChanged();
                                  if (effect)
                                      minimizeEffectChanged();
                                  if (magnifiedSize)
@@ -81,6 +91,8 @@ DockSettings::Values DockSettings::load(const std::string &path)
         settings.setValue("Dock/GlassTint", 0.5);
     if (!settings.contains("Dock/MinimizedArea"))
         settings.setValue("Dock/MinimizedArea", true);
+    if (!settings.contains("Dock/ShowLaunchpad"))
+        settings.setValue("Dock/ShowLaunchpad", true);
     if (!settings.contains("Dock/MinimizeEffect"))
         settings.setValue("Dock/MinimizeEffect", int(Scale));
     if (!settings.contains("Dock/MagnifiedIconSize"))
@@ -89,12 +101,15 @@ DockSettings::Values DockSettings::load(const std::string &path)
 
     Values values;
     values.iconSize = int(settings.intValue("Dock/IconSize", kBaseIconSize));
+    if (settings.contains("Dock/IconGap"))
+        values.iconGap = int(std::clamp<int64_t>(settings.intValue("Dock/IconGap", -1), -1, kMaxIconGap));
     values.direction = Direction(settings.intValue("Dock/Direction", Bottom));
     values.visibility = Visibility(settings.intValue("Dock/Visibility", AlwaysShow));
     values.style = settings.intValue("Dock/Style", Floating) == int(Docked) ? Docked : Floating;
     values.edgeMargins = int(settings.intValue("Dock/EdgeMargins", 10));
     values.glassTint = std::clamp(settings.doubleValue("Dock/GlassTint", 0.5), 0.0, 1.0);
     values.minimizedArea = settings.boolValue("Dock/MinimizedArea", true);
+    values.showLaunchpad = settings.boolValue("Dock/ShowLaunchpad", true);
     values.minimizeEffect =
             scene::minimizeEffectFromInt(int(settings.intValue("Dock/MinimizeEffect", int(Scale))));
     values.magnifiedIconSize = int(std::clamp<int64_t>(settings.intValue("Dock/MagnifiedIconSize", 0), 0,
@@ -120,6 +135,16 @@ void DockSettings::setIconSize(int iconSize)
     m_iconSize = iconSize;
     m_iconSizeSave.start(kIconSizeSaveDelay);
     iconSizeChanged();
+}
+
+void DockSettings::setIconGap(int iconGap)
+{
+    iconGap = iconGap < 0 ? -1 : std::clamp(iconGap, 0, kMaxIconGap);
+    if (m_iconGap == iconGap)
+        return;
+    m_iconGap = iconGap;
+    m_iconGapSave.start(kIconSizeSaveDelay);
+    iconGapChanged();
 }
 
 void DockSettings::setDirection(Direction direction)
@@ -167,6 +192,15 @@ void DockSettings::setMinimizedArea(bool enabled)
     m_minimizedArea = enabled;
     writeSettings(m_path, [enabled](base::Settings &settings) { settings.setValue("Dock/MinimizedArea", enabled); });
     minimizedAreaChanged();
+}
+
+void DockSettings::setShowLaunchpad(bool show)
+{
+    if (m_showLaunchpad == show)
+        return;
+    m_showLaunchpad = show;
+    writeSettings(m_path, [show](base::Settings &settings) { settings.setValue("Dock/ShowLaunchpad", show); });
+    showLaunchpadChanged();
 }
 
 void DockSettings::setMinimizeEffect(MinimizeEffect effect)

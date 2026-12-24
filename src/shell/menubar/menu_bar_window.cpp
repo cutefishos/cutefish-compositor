@@ -212,6 +212,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         updateLook();
         updatePlateBlur();
     }));
+    m_subscriptions.push_back(m_menuBar->desktopGradientChanged.connect([this] { updateLook(); }));
     m_subscriptions.push_back(m_backdrop->changed.connect([this] { updateLook(); }));
     if (bus)
         setDeviceUsage(DeviceUsage::create(&m_shell->tasks()));
@@ -434,11 +435,15 @@ void MenuBarWindow::updateStatusItemLimits()
 
 void MenuBarWindow::setWallpaper(Wallpaper *wallpaper)
 {
-    if (m_wallpaper)
+    if (m_wallpaper) {
         m_wallpaper->setGradientSuppressed(false);
+        m_wallpaper->setForcedDarkGradient(false);
+    }
     m_wallpaper = wallpaper;
-    if (m_wallpaper)
+    if (m_wallpaper) {
         m_wallpaper->setGradientSuppressed(m_menuBar->isBackgroundShown());
+        m_wallpaper->setForcedDarkGradient(m_menuBar->isDesktopGradient());
+    }
     m_backdrop->follow(wallpaper);
 }
 
@@ -476,9 +481,13 @@ void MenuBarWindow::updateLook()
                                                       : ui::Color::rgb(0xF6F6F6);
         m_fill = mean.withAlpha(kBackgroundAlpha);
         light = BarBackdrop::prefersWhite(BarBackdrop::relativeLuminance(mean.r, mean.g, mean.b));
+    } else if (m_menuBar->isDesktopGradient()) {
+        light = true;
     }
-    if (m_wallpaper)
+    if (m_wallpaper) {
         m_wallpaper->setGradientSuppressed(m_menuBar->isBackgroundShown());
+        m_wallpaper->setForcedDarkGradient(m_menuBar->isDesktopGradient());
+    }
     m_window->window()->setBackgroundColor(m_fill);
     m_lightContents = light;
     if (m_appMenus)

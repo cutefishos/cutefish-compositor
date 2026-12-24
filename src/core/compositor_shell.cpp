@@ -29,6 +29,7 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
@@ -1410,6 +1411,25 @@ bool CompositorShell::initDisplay()
             [this](double strength, std::chrono::milliseconds duration) {
                 m_nightLight->animateTo(strength, duration);
             });
+    const auto applyRoundedCorners = [this](bool enabled, bool save) {
+        m_roundedCorners = enabled;
+        m_scene.setRoundedCornerRadius(enabled ? double(decoration::WindowVisualStyle().radius) : 0.0);
+        if (m_backend) {
+            for (backend::DrmOutput *output : m_backend->allOutputs())
+                output->setDirectScanoutEnabled(!enabled);
+        }
+        if (save) {
+            base::Settings settings(preferencesFile("shell"));
+            settings.setValue("Display/RoundedCorners", enabled);
+            settings.sync();
+        }
+        m_compositor.scheduleRepaint();
+    };
+    applyRoundedCorners(base::Settings(preferencesFile("shell")).boolValue("Display/RoundedCorners", false),
+                        false);
+    m_displayService->setRoundedCornersHandlers(
+            [this] { return m_roundedCorners; },
+            [applyRoundedCorners](bool enabled) { applyRoundedCorners(enabled, true); });
     if (m_acceleratorDelegate) {
         m_acceleratorDelegate->cycleDisplayMode = [this] {
             const auto hardware = m_displayManager.hardware();

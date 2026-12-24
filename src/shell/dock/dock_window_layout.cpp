@@ -124,9 +124,15 @@ void DockWindow::updateMetrics(bool animate)
         return metrics.length(itemCount) + separatorCount * metrics.sectionExtent() <= bound - 2 * room;
     };
 
-    DockMetrics metrics = DockMetrics::forIconSize(settings.iconSize());
-    while (output && !fits(metrics) && metrics.iconSize > 1)
-        metrics = DockMetrics::forIconSize(metrics.iconSize - 1);
+    const int targetGap = settings.iconGap();
+    DockMetrics metrics = DockMetrics::forIconSize(settings.iconSize(), targetGap);
+    while (output && !fits(metrics) && metrics.iconSize > 1) {
+        const int shrunkSize = metrics.iconSize - 1;
+        const int shrunkGap = targetGap >= 0
+                ? int(std::floor(targetGap * (double(shrunkSize) / std::max(1, settings.iconSize())) + 0.5))
+                : -1;
+        metrics = DockMetrics::forIconSize(shrunkSize, shrunkGap);
+    }
 
     animate = animate && m_applications->animationsEnabled();
     const bool changed = metrics != m_metrics;

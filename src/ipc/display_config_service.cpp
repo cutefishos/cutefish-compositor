@@ -324,6 +324,20 @@ void DisplayConfigService::addMethods()
         call.reply();
     }, dbus::ArgumentNames {{"strength", "durationMs"}, {}});
 
+    m_object->addMethod("RoundedCorners", [this]() {
+        return m_getRoundedCorners ? m_getRoundedCorners() : false;
+    }, dbus::ArgumentNames {{}, {"enabled"}});
+
+    m_object->addMethod("SetRoundedCorners", "b", "", [this](dbus::MethodCall& call) {
+        bool enabled = false;
+        call.read(enabled);
+        if (!authorizeCaller(call))
+            return;
+        if (m_setRoundedCorners)
+            m_setRoundedCorners(enabled);
+        call.reply();
+    }, dbus::ArgumentNames {{"enabled"}, {}});
+
     m_object->addSignal("StateChanged", "tt", {"topologyGeneration", "appliedRevision"});
     m_object->addSignal("OperationFinished", "sbbusastt",
                         {"operationToken", "succeeded", "degraded", "errorCode", "errorMessage",

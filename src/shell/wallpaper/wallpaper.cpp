@@ -450,14 +450,26 @@ void Wallpaper::setGradientSuppressed(bool suppressed)
     updateGradient();
 }
 
+void Wallpaper::setForcedDarkGradient(bool forced)
+{
+    if (forced == m_forcedDarkGradient)
+        return;
+    m_forcedDarkGradient = forced;
+    updateGradient();
+}
+
 void Wallpaper::updateGradient()
 {
+    static constexpr ui::Color kForcedDarkGradientColor {0, 0, 0, 102};
     for (const std::unique_ptr<Screen> &screen : m_screens) {
-        const bool shows = screen->output.primary && m_judged && m_style.gradientVisible && !m_gradientSuppressed
+        const bool forced = m_forcedDarkGradient;
+        const bool adaptive = m_judged && m_style.gradientVisible;
+        const bool shows = screen->output.primary && (forced || adaptive) && !m_gradientSuppressed
                 && !render::opaqueBackdrop()
                 && (screen->showingImage || screen->showingColor);
+        const ui::Color color = forced ? kForcedDarkGradientColor : m_style.gradientColor;
         screen->node->setGradient(shows ? std::optional<scene::WallpaperNode::Gradient>(
-                                                  {m_style.gradientColor, BarBackdrop::kGradientHeight})
+                                                  {color, BarBackdrop::kGradientHeight})
                                         : std::nullopt);
     }
 }

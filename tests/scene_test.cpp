@@ -380,3 +380,42 @@ TEST(SceneContentGlass, SpansItsVisibleLenses)
     node.setContentGlass({item});
     EXPECT_FALSE(node.readsContentGlass());
 }
+
+TEST(SceneTest, RoundedCornerMaskDrawsOnlyForLiveDisplayAndNotCapture)
+{
+    struct MaskRenderer final : public testsupport::FakeRenderer {
+        int fills = 0;
+        int clips = 0;
+        void pushRoundedClip(const render::RoundedShape &shape) override
+        {
+            if (shape.excluded && shape.radius == 14.0)
+                ++clips;
+            FakeRenderer::pushRoundedClip(shape);
+        }
+        void fillRect(const base::Rect &, const render::Color &) override { ++fills; }
+    };
+
+    scene::Scene scene;
+    scene.setSize(base::Size(400, 300));
+    MaskRenderer renderer;
+    renderer.setOutputContext({.outputId = "eDP-1", .logicalViewport = base::Rect(0, 0, 400, 300), .scale = 1});
+
+    scene.render(renderer);
+    EXPECT_EQ(renderer.fills, 0);
+
+    scene.setRoundedCornerRadius(14.0);
+    EXPECT_TRUE(scene.hasDamage(renderer.outputContext()));
+    renderer.fills = 0;
+    renderer.clips = 0;
+    scene.render(renderer);
+    EXPECT_EQ(renderer.clips, 1);
+    EXPECT_EQ(renderer.fills, 4);
+
+    // Captures (screenshots) stay unmasked.
+    renderer.capturing = true;
+    renderer.fills = 0;
+    renderer.clips = 0;
+    scene.render(renderer);
+    EXPECT_EQ(renderer.clips, 0);
+    EXPECT_EQ(renderer.fills, 0);
+}

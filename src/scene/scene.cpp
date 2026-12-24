@@ -4,6 +4,8 @@
 
 #include "scene/scene.h"
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 #include "scene/overlay_candidate.h"
@@ -77,6 +79,23 @@ void Scene::render(render::Renderer &renderer) const
     if (!m_root->subtreeOccludesOutput(renderer))
         renderer.clear(m_background);
     m_root->render(renderer);
+    if (!renderer.capturing && m_roundedCornerRadius > 0.0) {
+        const base::Rect viewport = viewportFor(renderer.outputContext());
+        if (!viewport.isEmpty()) {
+            const int extent = std::max(1, int(std::ceil(m_roundedCornerRadius * 1.5)) + 1);
+            const int w = std::min(extent, viewport.width());
+            const int h = std::min(extent, viewport.height());
+            renderer.pushExcludedRoundedClip({base::RectF(viewport), m_roundedCornerRadius});
+            const render::Color black {0, 0, 0, 1};
+            renderer.fillRect(base::Rect(viewport.x(), viewport.y(), w, h), black);
+            renderer.fillRect(base::Rect(viewport.x() + viewport.width() - w, viewport.y(), w, h), black);
+            renderer.fillRect(base::Rect(viewport.x(), viewport.y() + viewport.height() - h, w, h), black);
+            renderer.fillRect(base::Rect(viewport.x() + viewport.width() - w,
+                                         viewport.y() + viewport.height() - h, w, h),
+                              black);
+            renderer.popRoundedClip();
+        }
+    }
     if (renderer.presentationSubmission)
         removeOccludedPresentation(*m_root, m_root->geometry().size(),
                                    *renderer.presentationSubmission);
