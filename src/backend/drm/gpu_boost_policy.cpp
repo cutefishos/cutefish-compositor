@@ -10,7 +10,7 @@ void GpuBoostPolicy::compositorFrame(Time now)
 {
     if (!m_active)
         return;
-    if (holds(now) || (m_lastFrame && now - *m_lastFrame <= kStreakGap))
+    if (m_lastFrame && now - *m_lastFrame <= kStreakGap)
         m_holdUntil = now + kLinger;
     m_lastFrame = now;
 }
