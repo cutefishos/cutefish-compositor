@@ -94,33 +94,15 @@ void DeskAnimationBase::captureLiveDesktopWindows()
         return;
     // One frozen picture per strip, slid in for every desk but the
     // starting one (whose slot the real icons slide out with), the way
-    // the wallpaper layers already do. The menu bar is captured once
-    // per desk instead: its app menus belong to that desk's active
-    // window, so a single shared picture would show the starting
-    // desk's menus on every desk.
+    // the wallpaper layers already do.
     m_controller->takeScreenshots([this](render::Renderer &renderer) {
         const bool blurSuppressed = renderer.suppressBackgroundBlur;
         renderer.suppressBackgroundBlur = true;
         for (auto &[window, live] : m_liveDesktopWindows) {
+            if (live.texture)
+                continue;
             const auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node());
             if (!animation)
-                continue;
-            if (window->role() == WindowRole::Panel) {
-                // Capture the starting desk first: by the time the
-                // ending desk is activated for its picture, the app
-                // menus already describe the ending desk, and the
-                // starting desk's picture can no longer be taken.
-                std::vector<int> desks(m_node->stripDesks().begin(), m_node->stripDesks().end());
-                std::sort(desks.begin(), desks.end(), [&](int a, int b) {
-                    return (a == m_liveOriginDesk) > (b == m_liveOriginDesk);
-                });
-                for (int desk : desks)
-                    if (!live.deskTextures.count(desk))
-                        live.deskTextures[desk] =
-                                captureMenuBarForDesk(desk, live.bounds, renderer);
-                continue;
-            }
-            if (live.texture)
                 continue;
             const base::Rect target(base::Point(), live.bounds.size());
             const bool drawn = renderer.renderToTexture(live.texture, target, [&] {
@@ -139,7 +121,7 @@ void DeskAnimationBase::captureLiveDesktopWindows()
     // under a fullscreen window has to show for its slide.
     if (DockLayoutManager *layout = manager->dockLayoutManager()) {
         for (auto &[window, live] : m_liveDesktopWindows) {
-            if (window->role() != WindowRole::Panel || live.deskTextures.empty())
+            if (window->role() != WindowRole::Panel || !live.texture)
                 continue;
             layout->setStripDriven(window, true);
             window->setPresentationHidden(false);
@@ -176,56 +158,6 @@ bool DeskAnimationBase::fullscreenOnDesk(const Desk *desk, const base::Rect &out
         if (candidate->stateType() == WindowStateType::Fullscreen)
             return true;
     return false;
-}
-
-std::unique_ptr<render::Texture> DeskAnimationBase::captureMenuBarForDesk(int deskIndex,
-                                                                          const base::Rect &bounds,
-                                                                          render::Renderer &renderer)
-{
-    // Runs inside captureLiveDesktopWindows' takeScreenshots paint
-    // callback, which is already capturing on this renderer.
-    WindowManager *manager = m_controller->windowManager();
-    Window *panel = nullptr;
-    for (Window *candidate : manager->windows())
-        if (candidate->role() == WindowRole::Panel && candidate->node()) {
-            panel = candidate;
-            break;
-        }
-    if (!panel)
-        return nullptr;
-    const auto *animation = dynamic_cast<scene::WindowAnimation *>(panel->node());
-    if (!animation)
-        return nullptr;
-
-    Desk *target = m_controller->deskAt(deskIndex);
-    Desk *previous = m_controller->activeDesk();
-    const bool savedHidden = panel->isPresentationHidden();
-    // Internal activation only: activateDesk would launch a new strip
-    // animation mid-switch and clobber this one (its live desks would
-    // be cleared and no clones would survive to be drawn).
-    if (target && target != previous)
-        activateDeskDuringAnimation(target, false);
-    // The app-menu model rebuilds its rows on activation through a
-    // posted, coalesced update: render the bar only once the event
-    // loop has settled it for this desk, or the picture keeps the
-    // previous desk's menus (the origin desk's comes out empty).
-    core::mainLoop()->dispatch();
-    panel->setPresentationHidden(false);
-    std::unique_ptr<render::Texture> texture;
-    const base::Rect targetRect(base::Point(), bounds.size());
-    const bool drawn = renderer.renderToTexture(texture, targetRect, [&] {
-        renderer.clear({0, 0, 0, 0});
-        animation->renderPresented(renderer, {base::RectF(targetRect), 1, 0, 0});
-    });
-    if (previous && previous != target)
-        activateDeskDuringAnimation(previous, false);
-    panel->setPresentationHidden(savedHidden);
-    if (!drawn) {
-        texture.reset();
-        return nullptr;
-    }
-    texture->label = "desk switch menu bar clone";
-    return texture;
 }
 
 void DeskAnimationBase::applyLiveStrip(double position)
@@ -293,8 +225,8 @@ void DeskAnimationBase::applyLiveStrip(double position)
                 window->setPresentationHidden(fullscreenOnDesk(
                         m_controller->deskAt(m_endingDesk), manager->outputBoundsFor(window)));
             const auto found = m_liveDesktopWindows.find(window);
-            if (found == m_liveDesktopWindows.end() || !window->node() || !window->node()->parent()
-                || (!menuBar && !found->second.texture) || (menuBar && found->second.deskTextures.empty()))
+            if (found == m_liveDesktopWindows.end() || !found->second.texture || !window->node()
+                || !window->node()->parent())
                 continue;
             LiveDesktopWindow &live = found->second;
             // With a captured copy carrying every desk on the strip,
@@ -318,14 +250,7 @@ void DeskAnimationBase::applyLiveStrip(double position)
                     continue;
                 auto [it, inserted] = live.clones.try_emplace(desk, nullptr);
                 if (inserted) {
-                    render::Texture *picture = live.texture.get();
-                    if (menuBar) {
-                        const auto pictureIt = live.deskTextures.find(desk);
-                        picture = pictureIt != live.deskTextures.end() && pictureIt->second
-                                ? pictureIt->second.get()
-                                : picture;
-                    }
-                    auto clone = std::make_unique<scene::TextureNode>(picture,
+                    auto clone = std::make_unique<scene::TextureNode>(live.texture.get(),
                                                                       "desk switch desktop clone");
                     clone->setEventTargetingBlocked(true);
                     it->second = static_cast<scene::Node *>(container->addChild(std::move(clone)));

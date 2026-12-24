@@ -70,11 +70,6 @@ protected:
     // strip, so a copy of each can slide in with every desk but the
     // starting one instead of popping in only when the strip lands.
     void captureLiveDesktopWindows();
-    // Captures the menu bar as shown on one desk: temporarily makes
-    // that desk active so the app menus draw for its active window,
-    // then restores. The bar picture is per-desk content.
-    std::unique_ptr<render::Texture> captureMenuBarForDesk(int deskIndex, const base::Rect &bounds,
-                                                           render::Renderer &renderer);
     // Whether the desk's would-be active window is fullscreen, which is
     // what hides the menu bar there (see the layout's own reading).
     bool fullscreenOnDesk(const Desk *desk, const base::Rect &output) const;
@@ -104,8 +99,6 @@ protected:
     struct LiveDesktopWindow {
         base::Rect bounds;
         std::unique_ptr<render::Texture> texture;
-        // Per-desk pictures (the menu bar's app menus differ per desk).
-        std::map<int, std::unique_ptr<render::Texture>> deskTextures;
         std::map<int, scene::Node *> clones;
     };
     std::map<Window *, LiveDesktopWindow> m_liveDesktopWindows;
