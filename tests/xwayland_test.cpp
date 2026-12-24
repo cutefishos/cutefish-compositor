@@ -2074,8 +2074,8 @@ TEST_F(XwaylandTest, ClipboardImportPrefersUTF8StringOverDeadTextTargets)
                 n.property = r->property;
                 n.time = r->time;
                 if (r->target == targets) {
-                    // Chromium/Electron advertises these text targets in this
-                    // order but refuses to convert all except UTF8_STRING.
+                    // Some owners advertise these text targets in this order
+                    // but refuse to convert all except UTF8_STRING.
                     xcb_atom_t offered[] = {targets, utf8, charset, charsetUpper, plain};
                     xcb_change_property(c, XCB_PROP_MODE_REPLACE, r->requestor, r->property,
                                         XCB_ATOM_ATOM, 32, 5, offered);

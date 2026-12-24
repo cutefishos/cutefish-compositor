@@ -459,7 +459,7 @@ TEST(ClipboardProtocol, PointerLeaveSerialAuthorizesTheSelection)
     h.sync(a);
     ASSERT_NE(enter, a.pointerLeaveSerial);
 
-    // GTK caches the serial of the latest pointer event. A leave can become
+    // A client may cache the serial of the latest pointer event. A leave can become
     // the last event before a copy completes, so it must authorize too.
     wl_data_device_set_selection(a.devices.front(), a.source({{"text/plain", "context menu"}}),
                                  a.pointerLeaveSerial);

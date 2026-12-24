@@ -771,8 +771,8 @@ const struct zwp_virtual_keyboard_v1_interface InputMethodManager::Impl::keyboar
             if (it != o->forwarded.end()) {
                 o->forwarded.erase(it);
             } else {
-                // While a grabbed key remains physically held, an IME such as fcitx5
-                // drives key repeat by sending a synthetic release followed by a
+                // While a grabbed key remains physically held, an input method may
+                // drive key repeat by sending a synthetic release followed by a
                 // repeated press on the virtual keyboard.
                 if (!o->grabbedDown.contains(key))
                     return;

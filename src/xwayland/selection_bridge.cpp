@@ -362,10 +362,10 @@ void SelectionBridge::readProperty(xcb_window_t window)
                               if (name == "MULTIPLE" || name == "SAVE_TARGETS" || name == "DELETE"
                                   || name == "INSERT_SELECTION" || name == "INSERT_PROPERTY")
                                   return;
-                              // Keep the first target for a name. Chromium/Electron
-                              // advertises text/plain;charset=utf-8 (and its uppercase
-                              // spelling) but refuses to convert them; the UTF8_STRING
-                              // alias below must not be replaced by those dead targets.
+                              // Keep the first target for a name. Some owners advertise
+                              // text/plain;charset=utf-8 (and its uppercase spelling)
+                              // but refuse to convert them; the UTF8_STRING alias
+                              // below must not be replaced by those dead targets.
                               if (source->offer(name) && !source->targets.contains(name))
                                   source->targets[name] = target;
                               // UTF8_STRING is the X11 target every clipboard owner

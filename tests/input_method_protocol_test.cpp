@@ -1012,7 +1012,7 @@ TEST(InputMethodProtocol, RepeatedVirtualKeyWhileHeldIsForwarded)
     EXPECT_EQ((std::vector<std::pair<uint32_t, bool>> {{KEY_BACKSPACE, true}}),
               app.client.keyEvents);
 
-    // fcitx5 repeats a held key by sending a synthetic release followed by a repeated press.
+    // An input method repeats a held key by sending a synthetic release followed by a repeated press.
     zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
     zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
     zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
@@ -1069,7 +1069,7 @@ TEST(InputMethodProtocol, ConsumedPressTransitionsToRepeatedVirtualKey)
     h.sync(app.client);
     EXPECT_TRUE(app.client.keyEvents.empty());
 
-    // Once preedit empties, fcitx5 forwards repeated Backspace presses while still held.
+    // Once preedit empties, the input method forwards repeated Backspace presses while still held.
     zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
     zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 1);
     zwp_virtual_keyboard_v1_key(ime.keyboard, 100, KEY_BACKSPACE, 0);
