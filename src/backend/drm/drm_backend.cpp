@@ -784,6 +784,12 @@ void DrmBackend::expectAnimation()
         m_boost->expectAnimation();
 }
 
+void DrmBackend::setSleeping(bool sleeping)
+{
+    if (m_boost)
+        m_boost->setSleeping(sleeping);
+}
+
 void DrmBackend::onSessionActiveChanged(bool active)
 {
     if (m_boost)

@@ -9,6 +9,7 @@
 #include "session/sleep_lock.h"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -234,4 +235,50 @@ TEST_F(SleepLockTest, SleepMarksSessionSleepingBeforeLocking)
     logind.prepareForSleep(false);
     ASSERT_TRUE(waitFor([&] { return !controller.isSleeping(); }));
     EXPECT_EQ(observer.events, (std::vector<bool> {true, false}));
+}
+
+TEST_F(SleepLockTest, ObserversPrepareBeforeSleepIsAllowed)
+{
+    class Recorder : public session::SessionObserver
+    {
+    public:
+        void onSessionStateChanged(session::SessionState) override { }
+        void onSessionSleepingChanged(bool sleeping) override
+        {
+            if (sleeping)
+                heldWhilePreparing = lock->holdsInhibitor();
+        }
+
+        session::SleepLock *lock = nullptr;
+        std::optional<bool> heldWhilePreparing;
+    };
+
+    ASSERT_TRUE(logind.isValid());
+    for (const bool login : {false, true}) {
+        scene::Node root;
+        session::SecureContainer secure(&root);
+        session::SessionController controller(
+                &secure, nullptr,
+                login ? session::SessionState::Login : session::SessionState::Active);
+        controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+        session::SleepLock lock(&controller, bus);
+        Recorder recorder;
+        recorder.lock = &lock;
+        controller.addObserver(&recorder);
+        ASSERT_TRUE(lock.start(!login));
+        ASSERT_TRUE(waitFor([&] { return lock.holdsInhibitor(); }));
+        if (!login) {
+            controller.requestLock();
+            controller.notifyOutputPresented("one");
+        }
+        const session::SessionState before = controller.state();
+
+        logind.prepareForSleep(true);
+        EXPECT_TRUE(waitFor([&] { return !lock.holdsInhibitor(); }));
+        EXPECT_EQ(recorder.heldWhilePreparing, true);
+        EXPECT_EQ(controller.state(), before);
+        logind.prepareForSleep(false);
+        EXPECT_TRUE(waitFor([&] { return lock.holdsInhibitor(); }));
+        controller.removeObserver(&recorder);
+    }
 }

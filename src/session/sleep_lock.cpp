@@ -44,10 +44,11 @@ SleepLock::~SleepLock()
     m_session->removeObserver(this);
 }
 
-bool SleepLock::start()
+bool SleepLock::start(bool locks)
 {
     if (m_started)
         return true;
+    m_locks = locks;
     if (!m_bus) {
         CF_WARNING(logs()) << "Cannot follow logind's PrepareForSleep: no system bus";
         return false;
@@ -77,7 +78,7 @@ void SleepLock::inhibit()
             [this](const base::dbus::Reply &reply) {
                 base::dbus::PendingCall done = std::move(m_inhibiting);
                 if (reply.isError()) {
-                    CF_WARNING(logs()) << "Cannot delay sleep to lock the screen:"
+                    CF_WARNING(logs()) << "Cannot delay sleep:"
                                << reply.error().message;
                     return;
                 }
@@ -86,7 +87,8 @@ void SleepLock::inhibit()
                     m_inhibitor = reply.value<base::dbus::UnixFd>().value_or(base::dbus::UnixFd());
             },
             std::string("sleep"), std::string("Cutefish"),
-            std::string("Lock the screen before sleeping"), std::string("delay"));
+            std::string(m_locks ? "Lock the screen before sleeping"
+                                : "Prepare the display before sleeping"), std::string("delay"));
 }
 
 void SleepLock::prepareForSleep(bool sleeping)
@@ -99,6 +101,10 @@ void SleepLock::prepareForSleep(bool sleeping)
         inhibit();
         return;
     }
+    if (!m_locks) {
+        m_inhibitor = base::dbus::UnixFd();
+        return;
+    }
     // An unlock from the login screen finishes first; onSessionStateChanged
     // locks after it.
     m_session->requestLock();
@@ -108,7 +114,7 @@ void SleepLock::prepareForSleep(bool sleeping)
 void SleepLock::onSessionStateChanged(SessionState state)
 {
     updateLockedHint(state);
-    if (!m_sleeping)
+    if (!m_sleeping || !m_locks)
         return;
     if (state == SessionState::Active) {
         // Not from inside the controller's own state change.
@@ -127,7 +133,7 @@ void SleepLock::releaseWhenLocked()
 
 void SleepLock::updateLockedHint(SessionState state)
 {
-    if (!m_started)
+    if (!m_started || !m_locks)
         return;
     // The hint turns on once the lock covers every output and off only when
     // the desktop is back.
