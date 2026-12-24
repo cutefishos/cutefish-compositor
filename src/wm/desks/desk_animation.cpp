@@ -109,7 +109,7 @@ void DeskAnimationBase::captureLiveDesktopWindows()
                 for (int desk : m_node->stripDesks())
                     if (!live.deskTextures.count(desk))
                         live.deskTextures[desk] =
-                                captureMenuBarForDesk(desk, live.bounds);
+                                captureMenuBarForDesk(desk, live.bounds, renderer);
                 continue;
             }
             if (live.texture)
@@ -171,8 +171,11 @@ bool DeskAnimationBase::fullscreenOnDesk(const Desk *desk, const base::Rect &out
 }
 
 std::unique_ptr<render::Texture> DeskAnimationBase::captureMenuBarForDesk(int deskIndex,
-                                                                          const base::Rect &bounds)
+                                                                          const base::Rect &bounds,
+                                                                          render::Renderer &renderer)
 {
+    // Runs inside captureLiveDesktopWindows' takeScreenshots paint
+    // callback, which is already capturing on this renderer.
     WindowManager *manager = m_controller->windowManager();
     Window *panel = nullptr;
     for (Window *candidate : manager->windows())
@@ -189,24 +192,23 @@ std::unique_ptr<render::Texture> DeskAnimationBase::captureMenuBarForDesk(int de
     Desk *target = m_controller->deskAt(deskIndex);
     Desk *previous = m_controller->activeDesk();
     const bool savedHidden = panel->isPresentationHidden();
+    if (target && target != previous)
+        manager->desks()->activateDesk(target, DesksSwitchSource::ApiSwitch);
+    panel->setPresentationHidden(false);
     std::unique_ptr<render::Texture> texture;
     const base::Rect targetRect(base::Point(), bounds.size());
-    m_controller->takeScreenshots([&](render::Renderer &renderer) {
-        if (target && target != previous)
-            manager->desks()->activateDesk(target, DesksSwitchSource::ApiSwitch);
-        panel->setPresentationHidden(false);
-        const bool drawn = renderer.renderToTexture(texture, targetRect, [&] {
-            renderer.clear({0, 0, 0, 0});
-            animation->renderPresented(renderer, {base::RectF(targetRect), 1, 0, 0});
-        });
-        if (previous && previous != target)
-            manager->desks()->activateDesk(previous, DesksSwitchSource::ApiSwitch);
-        panel->setPresentationHidden(savedHidden);
-        if (!drawn)
-            texture.reset();
-        else
-            texture->label = "desk switch menu bar clone";
+    const bool drawn = renderer.renderToTexture(texture, targetRect, [&] {
+        renderer.clear({0, 0, 0, 0});
+        animation->renderPresented(renderer, {base::RectF(targetRect), 1, 0, 0});
     });
+    if (previous && previous != target)
+        manager->desks()->activateDesk(previous, DesksSwitchSource::ApiSwitch);
+    panel->setPresentationHidden(savedHidden);
+    if (!drawn) {
+        texture.reset();
+        return nullptr;
+    }
+    texture->label = "desk switch menu bar clone";
     return texture;
 }
 

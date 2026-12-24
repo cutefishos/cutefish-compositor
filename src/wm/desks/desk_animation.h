@@ -73,7 +73,8 @@ protected:
     // Captures the menu bar as shown on one desk: temporarily makes
     // that desk active so the app menus draw for its active window,
     // then restores. The bar picture is per-desk content.
-    std::unique_ptr<render::Texture> captureMenuBarForDesk(int deskIndex, const base::Rect &bounds);
+    std::unique_ptr<render::Texture> captureMenuBarForDesk(int deskIndex, const base::Rect &bounds,
+                                                           render::Renderer &renderer);
     // Whether the desk's would-be active window is fullscreen, which is
     // what hides the menu bar there (see the layout's own reading).
     bool fullscreenOnDesk(const Desk *desk, const base::Rect &output) const;
