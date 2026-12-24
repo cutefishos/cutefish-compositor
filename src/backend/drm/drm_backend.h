@@ -95,6 +95,7 @@ public:
     }
 
     void expectAnimation();
+    void setSleeping(bool sleeping);
 
     base::Signal<> outputsInvalidated;
     void invalidateOutputsLater();

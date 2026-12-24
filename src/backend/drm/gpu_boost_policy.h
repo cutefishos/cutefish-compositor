@@ -11,8 +11,8 @@
 namespace cutefish::backend {
 
 // Holds the clock from the second of two compositor frames within kStreakGap
-// until kLinger after the last, never while inactive; client frames do not
-// count.
+// until kLinger after the last such pair, never while inactive; client frames
+// do not count.
 class GpuBoostPolicy
 {
 public:

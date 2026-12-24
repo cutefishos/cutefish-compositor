@@ -22,7 +22,8 @@ public:
     SleepLock &operator=(const SleepLock &) = delete;
     ~SleepLock() override;
 
-    bool start();
+    // The login screen has nothing to lock and only prepares for sleep.
+    bool start(bool locks = true);
 
     bool holdsInhibitor() const { return m_inhibitor.isValid(); }
 
@@ -46,5 +47,6 @@ private:
     bool m_sleeping = false;
     bool m_lockedHint = false;
     bool m_started = false;
+    bool m_locks = true;
 };
 } // namespace cutefish::session
