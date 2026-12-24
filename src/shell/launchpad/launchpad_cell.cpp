@@ -62,7 +62,13 @@ protected:
     void pointerRelease(const ui::PointerEvent &event) override { m_cell->iconReleased(event); }
     bool gesture(const ui::GestureEvent &event) override
     {
-        return event.type == ui::GestureEvent::Type::HoldBegin && m_cell->m_view->startCellDrag(m_cell, this);
+        // A resting touchpad finger reports HoldBegin with no button
+        // down. Starting a drag for it hides/shifts the cell and the
+        // never-started drag restores it a moment later, so hovering
+        // an icon makes it flicker; a real hold-to-drag has the button
+        // down (the pointer-move drag path has the same guard).
+        return event.type == ui::GestureEvent::Type::HoldBegin && m_cell->m_pressed
+                && m_cell->m_view->startCellDrag(m_cell, this);
     }
 
 private:
