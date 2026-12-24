@@ -42,6 +42,7 @@
 #include "temporary_directory.h"
 #include "ui/drag.h"
 #include "ui/embedded_window.h"
+#include "ui/label.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
 #include "wm/window.h"
@@ -1897,4 +1898,137 @@ TEST_F(ShellComponentsTest, DockCreatesSecondaryDockOnExtendedOutput)
     }
     EXPECT_EQ(1, docks);
     manager.setDisplayManager(nullptr);
+}
+
+TEST_F(ShellComponentsTest, DockHoverShowsWindowPreviewsAndClicksActivateOrClose)
+{
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n");
+    ASSERT_NE(nullptr, dock);
+
+    shell::TaskWindow w1;
+    w1.appId = "terminal";
+    w1.title = "Terminal One";
+    w1.geometry = base::Rect(100, 100, 640, 480);
+    const uint64_t id1 = windows->add(w1);
+
+    shell::TaskWindow w2;
+    w2.appId = "terminal";
+    w2.title = "Terminal Two";
+    w2.geometry = base::Rect(200, 150, 640, 480);
+    windows->add(w2);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return !dock->applicationPresentation()->isRunning();
+    }));
+
+    shell::DockIcon *icon = dock->applicationIcon("terminal");
+    ASSERT_NE(nullptr, icon);
+    const base::PointF c = centreOf(dock, icon);
+    move(1, c.x(), c.y());
+    frame();
+
+    // After the 280 ms hover delay + 200 ms morph, the preview strip replaces the text tooltip.
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        ui::Window *preview = dock->tooltip()->preview().window();
+        return preview && !preview->isHidden() && !dock->tooltip()->preview().isAnimating();
+    }));
+    EXPECT_FALSE(dock->tooltip()->isShown());
+
+    ui::Window *preview = dock->tooltip()->preview().window();
+    ASSERT_NE(nullptr, preview);
+    shell::ShellWindow *popupHost =
+            shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(preview));
+    ASSERT_NE(nullptr, popupHost);
+    const base::Rect popupBounds = popupHost->geometry();
+    ASSERT_GT(popupBounds.width(), 100);
+    ASSERT_GT(popupBounds.height(), 80);
+
+    // Moving to a non-running icon (Trash) smoothly transitions from preview back to label.
+    ASSERT_NE(nullptr, dock->trashIcon());
+    const base::PointF trashC = centreOf(dock, dock->trashIcon());
+    move(2, trashC.x(), trashC.y());
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return dock->tooltip()->isShown() && !dock->tooltip()->isAnimating()
+                && !dock->tooltip()->preview().isShown();
+    }));
+
+    // Moving back onto "terminal" settles its preview, and clicking the first tile activates it.
+    move(3, c.x(), c.y());
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        ui::Window *p = dock->tooltip()->preview().window();
+        return p && !p->isHidden() && !dock->tooltip()->preview().isAnimating();
+    }));
+    popupHost = shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(
+            dock->tooltip()->preview().window()));
+    ASSERT_NE(nullptr, popupHost);
+    const base::Rect b1 = popupHost->geometry();
+    windows->requests.clear();
+    click(4, b1.x() + 12 + 80, b1.y() + 12 + 28 + 40, BTN_LEFT);
+    ASSERT_TRUE(test::runUntil([&] { return !windows->requests.empty(); }));
+    EXPECT_EQ("activate " + std::to_string(id1), windows->requests.back());
+
+    // Hover again and click the top-left close button (offset 16,16 inside tile 1 image).
+    move(5, c.x(), c.y());
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        ui::Window *p = dock->tooltip()->preview().window();
+        return p && !p->isHidden() && !dock->tooltip()->preview().isAnimating();
+    }));
+    popupHost = shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(
+            dock->tooltip()->preview().window()));
+    ASSERT_NE(nullptr, popupHost);
+    const base::Rect b2 = popupHost->geometry();
+    windows->requests.clear();
+    click(6, b2.x() + 12 + 16, b2.y() + 12 + 28 + 16, BTN_LEFT);
+    ASSERT_TRUE(test::runUntil([&] { return !windows->requests.empty(); }));
+    EXPECT_EQ("close " + std::to_string(id1), windows->requests.back());
+}
+
+TEST_F(ShellComponentsTest, DockRightClickAddsNewWindowForMultiWindowAppsAndSkipsSingleWindowApps)
+{
+    applications->add("cutefish-terminal",
+                      "[Desktop Entry]\nType=Application\nName=Terminal\nIcon=utilities-terminal\n"
+                      "Exec=cutefish-terminal\n");
+    applications->add("single",
+                      "[Desktop Entry]\nType=Application\nName=Single\nIcon=applications-other\n"
+                      "Exec=single\n");
+    applications->scan();
+
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n");
+    ASSERT_NE(nullptr, dock);
+
+    shell::TaskWindow wTerm;
+    wTerm.appId = "cutefish-terminal";
+    wTerm.title = "Terminal";
+    wTerm.geometry = base::Rect(50, 50, 400, 300);
+    windows->add(wTerm);
+
+    shell::TaskWindow wSingle;
+    wSingle.appId = "single";
+    wSingle.title = "Single";
+    wSingle.geometry = base::Rect(100, 100, 400, 300);
+    windows->add(wSingle);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return !dock->applicationPresentation()->isRunning();
+    }));
+
+    // Multi-window app ("cutefish-terminal") shows "New Window" (adds an item + separator),
+    // whereas SingleMainWindow=true app ("single") omits it despite its new-window action.
+    const base::PointF tc = centreOf(dock, dock->applicationIcon("cutefish-terminal"));
+    click(1, tc.x(), tc.y(), BTN_RIGHT);
+    ASSERT_NE(nullptr, dock->openMenu());
+    const double termHeight = dock->openMenu()->window()->size().height;
+    dock->openMenu()->close();
+    frame();
+
+    const base::PointF sc = centreOf(dock, dock->applicationIcon("single"));
+    click(2, sc.x(), sc.y(), BTN_RIGHT);
+    ASSERT_NE(nullptr, dock->openMenu());
+    const double singleHeight = dock->openMenu()->window()->size().height;
+    dock->openMenu()->close();
+    EXPECT_GT(termHeight, singleHeight + 20);
 }

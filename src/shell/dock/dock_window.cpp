@@ -147,7 +147,12 @@ protected:
     void hoverChanged() override
     {
         if (!isHovered()) {
-            m_dock->hideTooltip();
+            if (m_dock->m_tooltip && m_dock->m_tooltip->preview().leave()) {
+                m_dock->m_tooltipHide.stop();
+                m_dock->m_tooltipOwner = nullptr;
+            } else {
+                m_dock->hideTooltip();
+            }
             m_dock->pointerLeft();
         }
     }

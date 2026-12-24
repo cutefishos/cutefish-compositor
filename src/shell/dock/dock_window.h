@@ -207,7 +207,8 @@ private:
     void retire(DockIcon *icon);
     void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu);
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
-    static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id);
+    static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model,
+                                   int32_t id, bool singleWindowOnly);
     void popupMenu(DockIcon *icon, std::unique_ptr<ui::Menu> menu);
 
     DockWindow(Shell *shell, Dock *dock, std::string outputName);
