@@ -784,6 +784,12 @@ void DrmBackend::expectAnimation()
         m_boost->expectAnimation();
 }
 
+void DrmBackend::setSessionBlocked(bool blocked)
+{
+    if (m_boost)
+        m_boost->setSessionBlocked(blocked);
+}
+
 void DrmBackend::setSleeping(bool sleeping)
 {
     if (m_boost)

@@ -39,6 +39,7 @@ public:
     // Returns with the peak pstate given back when sleeping: holding it keeps
     // the GPU out of GFXOFF, which suspend-to-idle relies on.
     void setSleeping(bool sleeping);
+    void setSessionBlocked(bool blocked);
 
 private:
     void updateActive();
@@ -51,6 +52,7 @@ private:
     GpuBoostPolicy m_policy;
     bool m_active = true;
     bool m_sleeping = false;
+    bool m_sessionBlocked = false;
     bool m_wanted = false;
     base::Timer m_release {core::mainLoop()};
 

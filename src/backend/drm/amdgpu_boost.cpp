@@ -113,6 +113,12 @@ void AmdgpuBoost::setActive(bool active)
     updateActive();
 }
 
+void AmdgpuBoost::setSessionBlocked(bool blocked)
+{
+    m_sessionBlocked = blocked;
+    updateActive();
+}
+
 void AmdgpuBoost::setSleeping(bool sleeping)
 {
     m_sleeping = sleeping;
@@ -127,7 +133,7 @@ void AmdgpuBoost::setSleeping(bool sleeping)
 
 void AmdgpuBoost::updateActive()
 {
-    const bool active = m_active && !m_sleeping;
+    const bool active = m_active && !m_sleeping && !m_sessionBlocked;
     m_policy.setActive(active);
     if (!active) {
         m_release.stop();

@@ -84,3 +84,41 @@ TEST_F(AmdgpuBoostTest, WakingLeavesAnInactiveSeatReleased)
     test::runFor(100ms);
     EXPECT_EQ(calls, 0);
 }
+
+TEST_F(AmdgpuBoostTest, LockBeforeSleepReleasesAndBlocksBoostUntilUnlock)
+{
+    boost.expectAnimation();
+    ASSERT_TRUE(waitForHeld());
+    boost.setSessionBlocked(true);
+    ASSERT_TRUE(test::runUntil([] { return !held.load(); }));
+    boost.expectAnimation();
+    boost.compositorFrame();
+    boost.compositorFrame();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 2);
+    boost.setSleeping(true);
+    boost.setSleeping(false);
+    boost.expectAnimation();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 2);
+    boost.setSessionBlocked(false);
+    boost.expectAnimation();
+    EXPECT_TRUE(waitForHeld());
+}
+
+TEST_F(AmdgpuBoostTest, UnlockCannotOverrideSleepOrInactiveSeat)
+{
+    boost.setSleeping(true);
+    boost.setSessionBlocked(true);
+    boost.setSessionBlocked(false);
+    boost.expectAnimation();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+    boost.setActive(false);
+    boost.setSleeping(false);
+    boost.setSessionBlocked(true);
+    boost.setSessionBlocked(false);
+    boost.expectAnimation();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+}

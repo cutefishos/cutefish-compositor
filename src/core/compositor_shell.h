@@ -212,7 +212,7 @@ private:
     {
     public:
         explicit GpuSleepPolicy(const std::unique_ptr<backend::DrmBackend> &backend);
-        void onSessionStateChanged(session::SessionState) override { }
+        void onSessionStateChanged(session::SessionState state) override;
         void onSessionSleepingChanged(bool sleeping) override;
 
     private:
