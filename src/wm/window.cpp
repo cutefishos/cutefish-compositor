@@ -851,7 +851,7 @@ void Window::toggleZoom()
 
     // Keep 1px clearance above/before the dock auto-hide safety zone.
     if (zoomBounds.height() > 1)
-        zoomBounds.setHeight(zoomBounds.height() - 5);
+        zoomBounds.setHeight(zoomBounds.height() - 2);
 
     const base::Size maxSize = maximumOuterSize();
     if (maxSize.width() > 0)
