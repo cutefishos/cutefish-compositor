@@ -831,7 +831,7 @@ void DockWindow::updateStrut()
     const Shell::Output *output = targetOutput();
     if (!output)
         return;
-    const int thickness = m_metrics.thickness() + edgeGap() + 1;
+    const int thickness = m_metrics.thickness() + edgeGap();
     wm::ScreenEdge edge = wm::ScreenEdge::Bottom;
     switch (settings.direction()) {
     case DockSettings::Left:

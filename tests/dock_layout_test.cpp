@@ -853,4 +853,29 @@ TEST_F(DockLayoutTest, OnlyTheActiveFullscreenWindowIsPushedAndOnlyByTheBar)
     EXPECT_EQ(base::Point(0, 30), window->presentationOffset());
 }
 
+TEST_F(DockLayoutTest, SnappedWindowAtRestingWorkAreaDoesNotTriggerSmartHide)
+{
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    const int strutThickness = kDockBounds.height();
+    manager.setExclusiveZone(dock, ScreenEdge::Bottom, strutThickness, {}, true);
+    // Simulate bounceRoom / fractional-scale rounding extending dock->bounds() and edgeReach
+    // above the exclusive zone.
+    dock->setEdgeReach(strutThickness + 16);
+    dock->setBounds(base::Rect(200, kOutput.bottom() - (strutThickness + 40), 600,
+                               strutThickness + 40));
+
+    Window *snapped = makeWindow(base::Rect(0, 0, 500, 300));
+    snapped->activate();
+    snapped->snapPrimary();
+    finishSlide();
+    EXPECT_EQ(kOutput.bottom() - strutThickness, snapped->bounds().bottom());
+    EXPECT_TRUE(isShown());
+
+    // Moving a normal window 1px past the resting work area into the dock space hides it.
+    Window *overlapping = makeWindow(base::Rect(300, 200, 300, kOutput.bottom() - strutThickness - 199));
+    overlapping->activate();
+    finishSlide();
+    EXPECT_FALSE(isShown());
+}
+
 } // namespace

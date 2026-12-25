@@ -825,7 +825,7 @@ TEST_F(DecorationTest, DoubleClickingTheTitleBarTogglesZoom)
     const base::Rect restingWorkArea = manager.restingWorkAreaForOutput(kOutput);
     ASSERT_LT(restingWorkArea.bottom(), kOutput.bottom());
     base::Rect expectedZoomBounds = restingWorkArea;
-    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 5);
+    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 2);
 
     const base::PointF point = onTitleBar(window);
     input.warpPointer(point);
@@ -863,7 +863,7 @@ TEST_F(DecorationTest, ClientDecoratedDoubleClickMaximizeZoomsWithoutCoveringDoc
     ASSERT_FALSE(window->isDecorated());
     const base::Rect initialBounds = window->bounds();
     base::Rect expectedZoomBounds = manager.restingWorkAreaForOutput(kOutput);
-    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 5);
+    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 2);
 
     const base::PointF clientPoint = base::PointF(wm::centerPixel(window->contentBounds()));
     input.warpPointer(clientPoint);
@@ -1143,7 +1143,7 @@ TEST_F(DecorationTest, DoubleTappingTheTitleBarTogglesZoom)
     const base::Rect initialBounds = window->bounds();
     const base::Rect restingWorkArea = manager.restingWorkAreaForOutput(kOutput);
     base::Rect expectedZoomBounds = restingWorkArea;
-    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 5);
+    expectedZoomBounds.setHeight(expectedZoomBounds.height() - 2);
     const base::PointF point = onTitleBar(window);
 
     touchDown(0, 1, point);

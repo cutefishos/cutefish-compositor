@@ -307,7 +307,31 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
             return DockVisibilityState::AutoHide;
         const Window *topmost = topmostWindowFor(output);
         if (topmost && !topmost->isDragged()) {
-            const base::Rect hitArea = reachedBounds(dock, edgeFor(dock->bounds(), output));
+            const ScreenEdge edge = edgeFor(dock->bounds(), output);
+            base::Rect hitArea = reachedBounds(dock, edge);
+            // Ignore transparent bounceRoom / rounding headroom above the resting dock strut
+            // so left/right snapped windows touching the work-area edge do not hide the dock.
+            const base::Rect resting = m_manager->restingWorkAreaForOutput(output);
+            if (!resting.isEmpty()) {
+                switch (edge) {
+                case ScreenEdge::Top:
+                    if (resting.top() > output.top())
+                        hitArea.setBottom(std::min(hitArea.bottom(), resting.top()));
+                    break;
+                case ScreenEdge::Bottom:
+                    if (resting.bottom() < output.bottom())
+                        hitArea.setTop(std::max(hitArea.top(), resting.bottom()));
+                    break;
+                case ScreenEdge::Left:
+                    if (resting.left() > output.left())
+                        hitArea.setRight(std::min(hitArea.right(), resting.left()));
+                    break;
+                case ScreenEdge::Right:
+                    if (resting.right() < output.right())
+                        hitArea.setLeft(std::max(hitArea.left(), resting.right()));
+                    break;
+                }
+            }
             if (!hitArea.isEmpty() && topmost->bounds().intersects(hitArea))
                 return DockVisibilityState::AutoHide;
         }
