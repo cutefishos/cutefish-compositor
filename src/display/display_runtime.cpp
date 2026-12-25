@@ -636,13 +636,14 @@ void DisplayRuntime::bindFrames()
             return scene::proposeOverlays(*scene.root(), size, maxOverlays,
                                           model->scale.value());
         });
-        output->setBeginFrameCallback([this, model](double frameTime) {
+        output->setBeginFrameCallback([this, model](double frameTime, bool forceRender) {
             compositor.frameStarted(frameTime);
-            // An output with nothing new that owes no client a frame draws and
-            // flips nothing.
-            return scene.hasDamage(renderContext(*model, 0))
-                    || compositor.awaitsFrame(base::Rect(model->position, model->logicalSize()))
+            const base::Rect viewport(model->position, model->logicalSize());
+            const bool renderRequired = forceRender || scene.hasDamage(renderContext(*model, 0))
                     || (capturePending && capturePending(model->name));
+            return compositor.beginOutputFrame(viewport, renderRequired,
+                         wayland::nowInMilliseconds(), ++nextFrameToken)
+                    == compositor::Compositor::FrameWork::Render;
         });
         output->setPrepareCallback([this, model, tokens](render::Renderer &renderer,
                                                          uint64_t generation) {

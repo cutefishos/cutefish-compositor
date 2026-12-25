@@ -29,6 +29,16 @@ base::Point innerCenter(const base::Rect &rect)
 }
 
 // Containment that is never true when either has neither width nor height.
+bool surfaceVisibleOnOutput(const Surface &surface, const base::Rect &viewport)
+{
+    const auto *node = surface.node();
+    // Preserve upstream's logical visibility policy: a mapped surface
+    // intersecting this output can receive frame callbacks, including when
+    // covered by another window. Occlusion and capture policy are separate.
+    return node && node->parent() && surface.isMapped() && node->isEffectivelyVisible()
+            && node->absoluteGeometry().intersects(viewport);
+}
+
 bool containsNonNull(const base::Rect &outer, const base::Rect &inner)
 {
     const auto null = [](const base::Rect &rect) {
@@ -114,8 +124,7 @@ void Compositor::frameSubmitted(uint64_t generation)
 void Compositor::frameSubmittedForOutput(const base::Rect &viewport, uint64_t generation)
 {
     for (Surface *surface : m_surfaces) {
-        const auto *node = surface->node();
-        if (node && node->absoluteGeometry().intersects(viewport))
+        if (surface->committedFrameCallbackCount() && surfaceVisibleOnOutput(*surface, viewport))
             surface->frameSubmitted(generation);
     }
 }
@@ -202,14 +211,46 @@ std::vector<std::shared_ptr<Surface *>> Compositor::takeMovedSurfaces()
     return moved;
 }
 
+Compositor::FrameWork Compositor::frameWorkForOutput(const base::Rect &viewport,
+                                                       bool renderRequired) const
+{
+    if (renderRequired || (m_contentProducer && m_contentProducer->hasPendingContent(viewport)))
+        return FrameWork::Render;
+
+    bool awaiting = false;
+    bool needsRender = false;
+    for (const Surface *surface : m_surfaces) {
+        if (!surfaceVisibleOnOutput(*surface, viewport))
+            continue;
+        awaiting |= surface->awaitsFrame();
+        needsRender |= surface->requiresFrameRender();
+        if (awaiting && needsRender)
+            return FrameWork::Render;
+    }
+    return awaiting ? FrameWork::CallbacksOnly : FrameWork::Idle;
+}
+
 bool Compositor::awaitsFrame(const base::Rect &viewport) const
 {
-    if (m_contentProducer && m_contentProducer->hasPendingContent(viewport))
-        return true;
-    return std::any_of(m_surfaces.begin(), m_surfaces.end(), [&](const Surface *surface) {
-        const auto *node = surface->node();
-        return node && node->absoluteGeometry().intersects(viewport) && surface->awaitsFrame();
-    });
+    return frameWorkForOutput(viewport) != FrameWork::Idle;
+}
+
+Compositor::FrameWork Compositor::beginOutputFrame(const base::Rect &viewport,
+                                                  bool renderRequired, uint32_t timeMs,
+                                                  uint64_t generation)
+{
+    const auto work = frameWorkForOutput(viewport, renderRequired);
+    if (work != FrameWork::CallbacksOnly)
+        return work;
+    if (!generation)
+        return FrameWork::Render;
+
+    // A wl_surface.frame marks the next rendering opportunity, not a
+    // presentation. Use the same visible callbacks as a normal submission
+    // but do not report presentation feedback or advance KMS.
+    frameSubmittedForOutput(viewport, generation);
+    frameDrawn(timeMs, generation);
+    return FrameWork::CallbacksOnly;
 }
 
 uint32_t Compositor::preferredScaleFor(const Surface *surface) const

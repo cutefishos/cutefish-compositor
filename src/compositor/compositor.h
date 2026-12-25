@@ -95,7 +95,15 @@ public:
 
     std::vector<std::shared_ptr<Surface *>> takeMovedSurfaces();
 
+    // Plan at the scheduled output slot, after advancing scene animations.
+    enum class FrameWork { Idle, CallbacksOnly, Render };
+    FrameWork frameWorkForOutput(const base::Rect &viewport,
+                                 bool renderRequired = false) const;
     bool awaitsFrame(const base::Rect &viewport) const;
+    // Execute only callback work; actual renders are submitted by the backend.
+    // Generation must be a unique, nonzero output-frame token.
+    FrameWork beginOutputFrame(const base::Rect &viewport, bool renderRequired,
+                               uint32_t timeMs, uint64_t generation);
 
     // Null in tests that only exercise protocol behavior.
     scene::Node *surfaceContainer() const { return m_surfaceContainer; }

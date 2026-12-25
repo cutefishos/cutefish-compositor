@@ -221,7 +221,7 @@ void DrmOutput::setPrepareCallback(std::function<void(render::Renderer &, uint64
     m_prepareCallback = std::move(callback);
 }
 
-void DrmOutput::setBeginFrameCallback(std::function<bool(double)> callback)
+void DrmOutput::setBeginFrameCallback(std::function<bool(double, bool)> callback)
 {
     m_beginFrameCallback = std::move(callback);
 }
@@ -946,7 +946,7 @@ void DrmOutput::wakeup()
             && (!m_beginFrameCallback
                 || m_beginFrameCallback(std::chrono::duration<double, std::milli>(
                                                 m_scheduler.sampleTime().time_since_epoch())
-                                                .count())
+                                                .count(), m_forceFrame)
                 || m_forceFrame);
     if (frame && !drawn) {
         m_scheduler.skipped(frame);

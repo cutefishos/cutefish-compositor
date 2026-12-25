@@ -1084,9 +1084,11 @@ TEST_F(DrmOutputTest, ALostFlipEventStopsHoldingLaterFrames)
 TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
 {
     std::vector<double> begun;
+    std::vector<bool> forced;
     bool needed = false;
-    drm->setBeginFrameCallback([&](double frameTime) {
+    drm->setBeginFrameCallback([&](double frameTime, bool forceRender) {
         begun.push_back(frameTime);
+        forced.push_back(forceRender);
         return needed;
     });
     const auto settle = [] {
@@ -1103,6 +1105,7 @@ TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
     drm->scheduleFrame();
     settle();
     EXPECT_EQ(begun.size(), began + 1);
+    EXPECT_FALSE(forced.back());
     EXPECT_EQ(prepared, drawn);
     EXPECT_EQ(events.size(), 2u);
     needed = true;
@@ -1113,6 +1116,7 @@ TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
     needed = false;
     drm->setSecureScanout(true);
     ASSERT_TRUE(waitEvents(4));
+    EXPECT_TRUE(forced.back());
 }
 
 TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
@@ -1122,7 +1126,7 @@ TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
         ++counted;
     };
     bool needed = true;
-    drm->setBeginFrameCallback([&](double) {
+    drm->setBeginFrameCallback([&](double, bool) {
         return needed;
     });
     update();
@@ -1150,7 +1154,7 @@ TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
 
 TEST_F(DrmOutputTest, ATintFlipsWithNothingNewToDrawAndSurvivesAWake)
 {
-    drm->setBeginFrameCallback([](double) {
+    drm->setBeginFrameCallback([](double, bool) {
         return false;
     });
     const auto settle = [] {

@@ -444,6 +444,19 @@ void Decoration::onWindowBoundsChanged(wm::Window *window, const base::Rect &)
     scheduleRepaint();
 }
 
+void Decoration::onWindowContentChanged(wm::Window *window)
+{
+    if (window != m_window)
+        return;
+    // The root surface also commits ordinary client pixel changes. The
+    // caption has no new content in that case; its unchanged geometry must
+    // not turn a small client damage region into full-frame damage.
+    if (m_node && m_node->geometry() == window->presentedBounds()
+        && m_node->isVisible() == !window->frameInsets().isNull())
+        return;
+    onWindowBoundsChanged(window, {});
+}
+
 void Decoration::onWindowStateTypeChanged(wm::Window *window, wm::WindowStateType)
 {
     if (window != m_window)
