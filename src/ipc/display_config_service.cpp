@@ -229,6 +229,12 @@ void DisplayConfigService::addMethods()
                     usableExternal |= logical.hasDestination(physical.sessionId);
             }
         }
+        // An empty target list means every display to SetDisplayPower.
+        if (internal.empty()) {
+            call.reply(reject(DisplayErrorCode::UnsupportedProperty,
+                              "No internal display is available for docked mode"));
+            return;
+        }
         if (closed && !usableExternal) {
             call.reply(reject(DisplayErrorCode::NoEnabledOutput,
                               "No active external display is available for docked mode"));
