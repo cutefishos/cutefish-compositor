@@ -7,6 +7,7 @@
 
 #include "input/seat.h"
 #include "base/auto_reset.h"
+#include "base/strings.h"
 #include "input/session_gate.h"
 
 #include <algorithm>
@@ -79,20 +80,42 @@ void Seat::removeObserver(SeatObserver *observer)
                       m_observers.end());
 }
 
-bool Seat::setKeyboardLayout(const std::string &name)
+bool Seat::setKeyboardLayout(const std::string &name, const std::string &options)
 {
-    if (!m_xkbTracker->updateKeyboardLayout(name))
+    // Keep typing in the same layout when the user edits another group or the shortcut.
+    const std::string active(m_xkbTracker->activeLayout());
+    if (!m_xkbTracker->updateKeyboardLayout(name, options))
         return false;
     for (const auto &[code, state] : m_pressedKeys)
         m_xkbTracker->updateKey(code, true);
     // The same keymap compiled again cannot fail where the first did not.
-    m_clientXkbTracker->updateKeyboardLayout(name);
+    m_clientXkbTracker->updateKeyboardLayout(name, options);
     for (const uint32_t code : m_keyTranslator.deliveredKeys())
         m_clientXkbTracker->updateKey(code, true);
+    if (m_xkbTracker->layoutCount() > 1 && !active.empty()) {
+        const auto groups = base::strings::splitViews(name, ',');
+        const auto it = std::find(groups.begin(), groups.end(), active);
+        if (it != groups.end()) {
+            const auto group = uint32_t(it - groups.begin());
+            m_xkbTracker->setLayoutGroup(group);
+            m_clientXkbTracker->setLayoutGroup(group);
+        }
+    }
     for (SeatObserver *observer : std::vector<SeatObserver *>(m_observers)) {
         if (std::find(m_observers.begin(), m_observers.end(), observer) != m_observers.end())
             observer->onKeyboardLayoutUpdated();
     }
+    keyboardGroupChanged();
+    return true;
+}
+
+bool Seat::setKeyboardGroup(uint32_t group)
+{
+    if (!m_xkbTracker->setLayoutGroup(group))
+        return false;
+    m_clientXkbTracker->setLayoutGroup(group);
+    notifyKeyboardModifiers();
+    keyboardGroupChanged();
     return true;
 }
 
@@ -648,7 +671,7 @@ std::map<uint32_t, KeyState> Seat::clientPressedKeys() const
     return keys;
 }
 
-bool Seat::updateKeyState(uint32_t evdevCode, bool pressed)
+bool Seat::updateKeyState(uint32_t evdevCode, bool pressed, uint32_t physicalCode)
 {
     if (m_wasShutdown)
         return false;
@@ -661,7 +684,8 @@ bool Seat::updateKeyState(uint32_t evdevCode, bool pressed)
             return false;
         m_suppressedKeys.erase(evdevCode);
     }
-    m_xkbTracker->updateKey(evdevCode, pressed);
+    if (m_xkbTracker->updateKey(evdevCode, pressed, physicalCode))
+        keyboardGroupChanged();
     return true;
 }
 
@@ -679,11 +703,23 @@ void Seat::syncKeyboardLocks()
         notifyKeyboardModifiers();
 }
 
+// A modifier may be withheld or translated. Only the physical keyboard
+// decides which group clients use.
+static bool syncClientGroup(const XkbTracker &keyboard, XkbTracker &client)
+{
+    if (keyboard.layoutCount() < 2)
+        return false;
+    const auto group = keyboard.modifiers().group;
+    return client.modifiers().group != group && client.setLayoutGroup(group);
+}
+
 void Seat::dispatchKey(Timestamp timestamp, uint32_t evdevCode, bool pressed)
 {
     if (m_wasShutdown)
         return;
     m_keyTranslator.onKey(timestamp, evdevCode, pressed);
+    if (syncClientGroup(*m_xkbTracker, *m_clientXkbTracker))
+        notifyKeyboardModifiers();
 }
 
 void Seat::deliverKey(Timestamp timestamp, uint32_t evdevCode, bool pressed)
@@ -692,6 +728,7 @@ void Seat::deliverKey(Timestamp timestamp, uint32_t evdevCode, bool pressed)
         return;
     const KeyboardModifiers before = m_clientXkbTracker->modifiers();
     m_clientXkbTracker->updateKey(evdevCode, pressed);
+    syncClientGroup(*m_xkbTracker, *m_clientXkbTracker);
     // A translated key can carry modifiers of its own, which must reach the
     // clients before the next key does.
     const base::ScopeGuard modifiers([this, before] {
@@ -733,7 +770,7 @@ void Seat::dispatchKeyToClients(Timestamp timestamp, uint32_t evdevCode, bool pr
 void Seat::onKey(Timestamp timestamp, uint32_t evdevCode, bool pressed)
 {
     const bool suppressed = keySuppressed(evdevCode);
-    if (!updateKeyState(evdevCode, pressed))
+    if (!updateKeyState(evdevCode, pressed, evdevCode))
         return;
     if (m_drag.key(evdevCode, pressed)) {
         if (pressed)

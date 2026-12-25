@@ -391,13 +391,18 @@ void CompositorShell::initKeyboard()
     m_inputSubscriptions.push_back(m_keyboardSettings.repeatDelayChanged.connect(applyRepeat));
     m_inputSubscriptions.push_back(m_keyboardSettings.repeatIntervalChanged.connect(applyRepeat));
 
+    m_inputSubscriptions.push_back(m_seat.keyboardGroupChanged.connect([this] {
+        if (m_acceleratorController)
+            m_acceleratorController->setUsePositionalLookup(
+                    accelerators::usesPositionalShortcuts(*m_seat.xkbTracker()));
+    }));
     m_keyboardSettings.setLayoutApplier([this](const std::string &name) {
-        return m_seat.setKeyboardLayout(name);
+        return m_seat.setKeyboardLayout(name, m_keyboardSettings.xkbOptions());
     });
 
     if (m_options.login) {
         m_authUi.setKeyboardLayoutApplier([this](const std::string &name) {
-            return m_seat.setKeyboardLayout(name);
+            return m_seat.setKeyboardLayout(name, m_keyboardSettings.xkbOptions());
         });
     } else if (!m_options.noDrm) {
         m_seat.setNumLock(m_keyboardSettings.numLock());
@@ -1535,14 +1540,6 @@ void CompositorShell::onKeyboardModifierUpdated()
 {
     if (!m_options.login && !m_options.noDrm)
         m_keyboardSettings.setNumLock(m_seat.clientXkbTracker()->numLock());
-}
-
-void CompositorShell::onKeyboardLayoutUpdated()
-{
-    if (m_acceleratorController) {
-        m_acceleratorController->setUsePositionalLookup(
-                accelerators::usesPositionalShortcuts(*m_seat.xkbTracker()));
-    }
 }
 
 } // namespace cutefish::core

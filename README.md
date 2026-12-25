@@ -24,6 +24,29 @@ sudo make install
 
 Pass `-DBUILD_TESTING=ON` to build the tests.
 
+## Keyboard layouts
+
+The compositor reads `/etc/default/keyboard` at session startup. For example,
+to switch between English (US) and Russian with Alt+Shift, use
+
+```ini
+XKBLAYOUT="us,ru"
+XKBVARIANT=","
+XKBOPTIONS="grp:alt_shift_toggle"
+```
+
+With two or more layouts, the menu bar shows the active group. Click the
+indicator to select another group. The system list takes precedence over a
+saved single layout without replacing it. Variants follow the order of the
+layouts, so `XKBVARIANT=",phonetic"` changes only the Russian group.
+Changes to the file take effect at the next login.
+
+The Keyboard page in Cutefish Settings applies personal layouts and the
+switching shortcut immediately through `org.cutefish.Keyboard1.setLayouts`.
+The `Keyboard/layouts` and `Keyboard/layoutSwitch` keys in `compositor.conf`
+override the system groups and `grp:` options. Other XKB options are inherited.
+Calling `setLayout` with an empty string restores the system defaults.
+
 ## Open-source references
 
 Parts of the compositor were written with an open-source project as their

@@ -24,7 +24,7 @@ class Menu;
 
 namespace cutefish::shell {
 
-class ClockItem;
+class BarTextItem;
 class DeviceUsage;
 class VpnNotifier;
 class ShellWindow;
@@ -83,7 +83,8 @@ public:
     StatusIcon *networkIcon() const { return m_network; }
     StatusIcon *batteryIcon() const { return m_battery; }
     StatusIcon *controlIcon() const { return m_control; }
-    ClockItem *clock() const { return m_clock; }
+    BarTextItem *keyboardLayout() const { return m_keyboardLayout; }
+    BarTextItem *clock() const { return m_clock; }
     ui::Menu *controlMenu() const { return m_controlMenu.get(); }
     bool lightContents() const override;
     ui::Color fill() const { return m_fill; }
@@ -100,7 +101,8 @@ private:
     void updateBattery();
     void layoutRow();
     void armClock();
-    void toggleControlMenu(StatusIcon *icon, MenuBar::Control control);
+    void updateKeyboardLayout();
+    void toggleControlMenu(BarItem *icon, std::optional<MenuBar::Control> control);
     void closeControlMenu();
     MenuBarPanels *panelsFor(MenuBarPanels::Panel panel) const;
     BarItem *itemFor(MenuBarPanels::Panel panel) const;
@@ -129,9 +131,10 @@ private:
     StatusIcon *m_network = nullptr;
     StatusIcon *m_battery = nullptr;
     StatusIcon *m_control = nullptr;
-    ClockItem *m_clock = nullptr;
+    BarTextItem *m_keyboardLayout = nullptr;
+    BarTextItem *m_clock = nullptr;
     std::unique_ptr<ui::Menu> m_controlMenu;
-    StatusIcon *m_controlMenuIcon = nullptr;
+    BarItem *m_controlMenuIcon = nullptr;
     std::vector<MenuBarPanels *> m_panels;
     std::vector<base::Subscription> m_panelSubscriptions;
     MenuBarIndicators *m_indicators = nullptr;

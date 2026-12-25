@@ -1412,3 +1412,56 @@ TEST_F(InputTest, FocusMovedWhileAKeyIsConsumedKeepsTheNewSurfaceConsistent)
     EXPECT_EQ(KEY_B, raw->keys[0].code);
     EXPECT_TRUE(raw->keys[0].pressed);
 }
+
+TEST_F(InputTest, SelectingAGroupSendsModifiersWithoutReplacingTheKeymap)
+{
+    auto surface = compositor.createSurface();
+    map(surface.get(), base::Point(0, 0), base::Size(100, 100));
+    auto delegate = std::make_unique<FakeKeyboardDelegate>();
+    FakeKeyboardDelegate *raw = delegate.get();
+    Keyboard keyboard(std::move(delegate), &seat);
+    seat.setFocusedSurface(surface.get());
+    ASSERT_TRUE(seat.setKeyboardLayout("us,ru", "grp:alt_shift_toggle"));
+    raw->calls.clear();
+    ASSERT_TRUE(seat.setKeyboardGroup(1));
+    EXPECT_EQ(std::vector<std::string>({"modifiers"}), raw->calls);
+    EXPECT_EQ(1u, raw->modifiers.back().group);
+    EXPECT_FALSE(seat.setKeyboardGroup(2));
+    EXPECT_EQ(1u, seat.xkbTracker()->modifiers().group);
+    seat.onKey(at(1), KEY_LEFTALT, true);
+    seat.onKey(at(2), KEY_LEFTSHIFT, true);
+    seat.onKey(at(3), KEY_LEFTSHIFT, false);
+    seat.onKey(at(4), KEY_LEFTALT, false);
+    EXPECT_EQ(0u, seat.xkbTracker()->modifiers().group);
+    EXPECT_EQ(0u, seat.clientXkbTracker()->modifiers().group);
+}
+
+TEST_F(InputTest, LayoutShortcutUsesPhysicalAltEvenWhenCommandSwapsAltAndMeta)
+{
+    seat.setShortcutConvention(ShortcutConvention::Command);
+    ASSERT_TRUE(seat.setKeyboardLayout("us,ru", "grp:alt_shift_toggle"));
+    InputManager manager(&seat);
+    const auto chord = [&](uint32_t modifier) {
+        manager.onKey(at(1), modifier, true);
+        manager.onKey(at(2), KEY_LEFTSHIFT, true);
+        manager.onKey(at(3), KEY_LEFTSHIFT, false);
+        manager.onKey(at(4), modifier, false);
+    };
+    chord(KEY_LEFTALT);
+    EXPECT_EQ(1u, seat.xkbTracker()->modifiers().group);
+    EXPECT_EQ(1u, seat.clientXkbTracker()->modifiers().group);
+    chord(KEY_LEFTMETA);
+    EXPECT_EQ(1u, seat.xkbTracker()->modifiers().group);
+    EXPECT_EQ(1u, seat.clientXkbTracker()->modifiers().group);
+}
+
+TEST_F(InputTest, EditingLayoutsKeepsTheActiveGroupById)
+{
+    ASSERT_TRUE(seat.setKeyboardLayout("us,ru"));
+    ASSERT_TRUE(seat.setKeyboardGroup(1));
+    ASSERT_TRUE(seat.setKeyboardLayout("us,de,ru", "grp:lctrl_lshift_toggle"));
+    EXPECT_EQ(2u, seat.clientXkbTracker()->modifiers().group);
+    EXPECT_EQ("ru", seat.xkbTracker()->activeLayout());
+    ASSERT_TRUE(seat.setKeyboardLayout("us,de"));
+    EXPECT_EQ("us", seat.xkbTracker()->activeLayout());
+}

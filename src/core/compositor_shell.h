@@ -341,7 +341,6 @@ private:
     void onCursorChanged() override;
     void onCursorPositionChanged() override;
     void onKeyboardModifierUpdated() override;
-    void onKeyboardLayoutUpdated() override;
     std::unique_ptr<wayland::Server> m_server;
     std::unique_ptr<wayland::LinuxDmabufGlobal> m_dmabufGlobal;
     std::unique_ptr<wayland::DmaBufScanoutPolicy> m_scanoutPolicy;

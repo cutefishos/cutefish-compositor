@@ -14,6 +14,7 @@
 
 #include <linux/input-event-codes.h>
 
+#include "base/strings.h"
 #include "core/logging.h"
 
 namespace cutefish::input {
@@ -28,7 +29,7 @@ XkbTracker::XkbTracker()
 
 XkbTracker::~XkbTracker() = default;
 
-bool XkbTracker::updateKeyboardLayout(const std::string &name)
+bool XkbTracker::updateKeyboardLayout(const std::string &name, const std::string &options)
 {
     const char *const locks[] = {XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
     bool locked[std::size(locks)] = {};
@@ -37,24 +38,28 @@ bool XkbTracker::updateKeyboardLayout(const std::string &name)
                 && xkb_state_mod_name_is_active(m_state.get(), locks[i], XKB_STATE_MODS_LOCKED)
                         > 0;
 
-    if (name.empty()) {
+    if (name.empty() && options.empty()) {
         if (!updateKeyboardLayoutInternal(nullptr))
             return false;
     } else {
-        // "layout-variant".
-        std::string layout = name;
+        std::string layout;
         std::string variant;
-        const size_t dash = name.find('-');
-        if (dash != std::string::npos) {
-            layout = name.substr(0, dash);
-            variant = name.substr(dash + 1);
+        for (const auto entry : base::strings::splitViews(name, ',')) {
+            if (!layout.empty()) {
+                layout += ',';
+                variant += ',';
+            }
+            const auto dash = entry.find('-');
+            layout += entry.substr(0, dash);
+            if (dash != std::string_view::npos)
+                variant += entry.substr(dash + 1);
         }
 
         xkb_rule_names names = {};
         names.model = "pc101";
         names.layout = layout.c_str();
         names.variant = variant.c_str();
-        names.options = "";
+        names.options = options.c_str();
         if (!updateKeyboardLayoutInternal(&names))
             return false;
     }
@@ -92,17 +97,75 @@ bool XkbTracker::updateKeyboardLayoutInternal(const xkb_rule_names *names)
 
     m_keymap = std::move(keymap);
     m_state = std::move(state);
+    m_physicalState.reset();
     m_typesLatin = -1;
     m_shiftState.reset();
     return true;
 }
 
-void XkbTracker::updateKey(uint32_t evdevCode, bool pressed)
+uint32_t XkbTracker::layoutCount() const
+{
+    return m_keymap ? xkb_keymap_num_layouts(m_keymap.get()) : 0;
+}
+
+std::string_view XkbTracker::activeLayout() const
+{
+    std::string_view name = m_layoutName;
+    for (uint32_t group = modifiers().group; group > 0; --group) {
+        const auto comma = name.find(',');
+        if (comma == std::string_view::npos)
+            return {};
+        name.remove_prefix(comma + 1);
+    }
+    return name.substr(0, name.find(','));
+}
+
+std::string XkbTracker::layoutDescription(uint32_t group) const
+{
+    const char *name = group < layoutCount() ? xkb_keymap_layout_get_name(m_keymap.get(), group) : nullptr;
+    return name ? name : std::string();
+}
+
+static void selectGroup(xkb_state *state, uint32_t group)
+{
+    xkb_state_update_mask(state, xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED),
+                          xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED),
+                          xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED), 0, 0, group);
+}
+
+bool XkbTracker::setLayoutGroup(uint32_t group)
+{
+    if (group >= layoutCount())
+        return false;
+    selectGroup(m_state.get(), group);
+    if (m_physicalState)
+        selectGroup(m_physicalState.get(), group);
+    m_typesLatin = -1;
+    return true;
+}
+
+bool XkbTracker::updateKey(uint32_t evdevCode, bool pressed, std::optional<uint32_t> physicalCode)
 {
     if (!m_state)
-        return;
-    xkb_state_update_key(m_state.get(), evdevCode + kEvdevToXkbOffset,
-                         pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+        return false;
+    const auto direction = pressed ? XKB_KEY_DOWN : XKB_KEY_UP;
+    if (physicalCode && !m_physicalState && layoutCount() > 1) {
+        m_physicalState.reset(xkb_state_new(m_keymap.get()));
+        if (m_physicalState)
+            selectGroup(m_physicalState.get(), modifiers().group);
+    }
+    auto changed = xkb_state_update_key(m_state.get(), evdevCode + kEvdevToXkbOffset, direction);
+    if (m_physicalState) {
+        changed = xkb_state_update_key(m_physicalState.get(),
+                                       physicalCode.value_or(evdevCode) + kEvdevToXkbOffset, direction);
+        const auto group = xkb_state_serialize_layout(m_physicalState.get(), XKB_STATE_LAYOUT_EFFECTIVE);
+        if (group != xkb_state_serialize_layout(m_state.get(), XKB_STATE_LAYOUT_EFFECTIVE))
+            selectGroup(m_state.get(), group);
+    }
+    if (!(changed & XKB_STATE_LAYOUT_EFFECTIVE))
+        return false;
+    m_typesLatin = -1;
+    return true;
 }
 
 uint32_t XkbTracker::keysym(uint32_t evdevCode) const
@@ -323,6 +386,7 @@ bool XkbTracker::copyLocks(const XkbTracker &source)
                           xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_DEPRESSED),
                           xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_LATCHED),
                           lockedLayout);
+    m_typesLatin = -1;
     return true;
 }
 
