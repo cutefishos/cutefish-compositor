@@ -36,6 +36,7 @@ public:
     void compositorFrame();
     void expectAnimation();
     void setActive(bool active);
+    void setPerformanceProfile(bool performance);
     // Returns with the peak pstate given back when sleeping: holding it keeps
     // the GPU out of GFXOFF, which suspend-to-idle relies on.
     void setSleeping(bool sleeping);
@@ -50,6 +51,7 @@ private:
 
     const std::function<void(bool)> m_setPeak;
     GpuBoostPolicy m_policy;
+    bool m_performance = false;
     bool m_active = true;
     bool m_sleeping = false;
     bool m_sessionBlocked = false;

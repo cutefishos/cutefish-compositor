@@ -38,6 +38,7 @@ protected:
     {
         calls = 0;
         held = false;
+        boost.setPerformanceProfile(true);
     }
 };
 
@@ -121,4 +122,63 @@ TEST_F(AmdgpuBoostTest, UnlockCannotOverrideSleepOrInactiveSeat)
     boost.expectAnimation();
     test::runFor(100ms);
     EXPECT_EQ(calls, 0);
+}
+
+TEST(AmdgpuBoostProfileTest, PeakBoostIsDisabledByDefault)
+{
+    std::atomic<int> calls = 0;
+    AmdgpuBoost boost {[&](bool) { ++calls; }};
+    boost.expectAnimation();
+    boost.compositorFrame();
+    boost.compositorFrame();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+}
+
+TEST_F(AmdgpuBoostTest, PerformanceProfileRemainsRequiredAcrossSleep)
+{
+    boost.setPerformanceProfile(false);
+    boost.expectAnimation();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+
+    boost.setSleeping(true);
+    boost.setPerformanceProfile(true);
+    boost.expectAnimation();
+    boost.compositorFrame();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+
+    boost.setSleeping(false);
+    boost.expectAnimation();
+    ASSERT_TRUE(waitForHeld());
+
+    boost.setPerformanceProfile(false);
+    ASSERT_TRUE(test::runUntil([] { return !held.load(); }));
+    EXPECT_EQ(calls, 2);
+}
+
+TEST_F(AmdgpuBoostTest, PerformanceProfileCannotOverrideSessionLock)
+{
+    boost.setPerformanceProfile(false);
+    boost.setSessionBlocked(true);
+    boost.expectAnimation();
+    boost.setPerformanceProfile(true);
+    boost.compositorFrame();
+    boost.compositorFrame();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+
+    boost.setPerformanceProfile(false);
+    boost.setSessionBlocked(false);
+    boost.expectAnimation();
+    test::runFor(100ms);
+    EXPECT_EQ(calls, 0);
+
+    boost.setPerformanceProfile(true);
+    boost.expectAnimation();
+    ASSERT_TRUE(waitForHeld());
+    boost.setSessionBlocked(true);
+    ASSERT_TRUE(test::runUntil([] { return !held.load(); }));
+    EXPECT_EQ(calls, 2);
 }

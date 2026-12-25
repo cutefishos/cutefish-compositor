@@ -91,6 +91,7 @@ public:
     }
 
     void expectAnimation();
+    void setPerformanceProfile(bool performance);
     void setSleeping(bool sleeping);
     void setSessionBlocked(bool blocked);
 

@@ -784,6 +784,12 @@ void DrmBackend::expectAnimation()
         m_boost->expectAnimation();
 }
 
+void DrmBackend::setPerformanceProfile(bool performance)
+{
+    if (m_boost)
+        m_boost->setPerformanceProfile(performance);
+}
+
 void DrmBackend::setSessionBlocked(bool blocked)
 {
     if (m_boost)
