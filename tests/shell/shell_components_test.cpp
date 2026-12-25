@@ -296,6 +296,33 @@ TEST_F(ShellComponentsTest, TheOsdShowsTopCentreBelowTheBarAndGoes)
     EXPECT_EQ(nullptr, osd->window()->wmWindow());
 }
 
+TEST_F(ShellComponentsTest, TheOsdMovesOnEveryFrameWhileAKeyIsHeld)
+{
+    auto levels = std::make_unique<FakeLevels>();
+    FakeLevels *values = levels.get();
+    values->m_brightness = 100;
+    auto *osd = shell->addComponent(std::make_unique<shell::Osd>(shell.get(), std::move(levels)));
+    osd->brightnessDown();
+    frame();
+
+    // A step every other frame, as firmware sends them for a held key.
+    double drawn = osd->track()->drawnPosition();
+    for (int i = 0; i < 20; ++i) {
+        if (i % 2 == 0)
+            osd->brightnessDown();
+        frame();
+        if (osd->track()->position() == 0)
+            break;
+        EXPECT_LT(osd->track()->drawnPosition(), drawn) << "frame " << i;
+        drawn = osd->track()->drawnPosition();
+    }
+
+    ASSERT_TRUE(test::runUntil([this, osd] {
+        frame();
+        return osd->track()->drawnPosition() == osd->track()->position();
+    }));
+}
+
 TEST_F(ShellComponentsTest, TheOsdVolumeUpKeepsAVolumeAboveNormal)
 {
     auto levels = std::make_unique<FakeLevels>();
