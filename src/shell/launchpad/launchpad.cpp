@@ -19,8 +19,13 @@ Launchpad::Launchpad(base::dbus::Connection *bus, TaskManager &tasks, Applicatio
     : m_bus(bus)
     , m_tasks(tasks)
     , m_dock(dock)
-    , m_applications(tasks.applicationSource(), launcher, std::move(settingsPath))
+    , m_applications(tasks.applicationSource(), launcher, std::move(settingsPath),
+                     [this](const std::string &desktop) { return isPinnedInDock(desktop); })
 {
+    if (m_dock) {
+        m_subscriptions.push_back(
+                m_dock->applications().pinsChanged.connect([this] { m_applications.refreshVisibility(); }));
+    }
     const auto note = [this](const std::string &application) { noteApplicationOpened(application); };
     m_subscriptions.push_back(m_tasks.applicationAdded.connect(note));
     // A window can open before the registry has its new entry.

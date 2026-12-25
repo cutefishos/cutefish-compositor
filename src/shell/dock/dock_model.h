@@ -129,6 +129,8 @@ public:
 
     base::Signal<> sectionsChanged;
     base::Signal<> loaded;
+    // The set of pinned applications changed.
+    base::Signal<> pinsChanged;
 
 private:
     DockItem *findById(const std::string &id) const;

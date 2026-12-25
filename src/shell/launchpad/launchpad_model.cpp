@@ -43,9 +43,11 @@ static std::string folderNumber(const std::string &id)
     return id.substr(std::strlen(LaunchpadItem::kFolderPrefix));
 }
 
-LaunchpadModel::LaunchpadModel(Applications &applications, ApplicationLauncher &launcher, std::string path)
+LaunchpadModel::LaunchpadModel(Applications &applications, ApplicationLauncher &launcher, std::string path,
+                               std::function<bool(const std::string &)> isPinned)
     : m_applications(applications)
     , m_launcher(launcher)
+    , m_isPinned(std::move(isPinned))
     , m_path(std::move(path))
     , m_rows(*this, [](const LaunchpadItem &item) { return item.id; },
              [](const LaunchpadItem &a, const LaunchpadItem &b) {
@@ -221,10 +223,35 @@ void LaunchpadModel::search(const std::string &key)
     updateRows();
 }
 
+void LaunchpadModel::refreshVisibility()
+{
+    updateRows();
+}
+
+void LaunchpadModel::syncVisible()
+{
+    m_visible.clear();
+    for (const LaunchpadItem &item : m_items) {
+        if (!item.isFolder()) {
+            if (!hiddenByDock(item.id))
+                m_visible.push_back(item);
+            continue;
+        }
+        LaunchpadItem folder = item;
+        std::erase_if(folder.children, [this](const LaunchpadItem &child) { return hiddenByDock(child.id); });
+        if (folder.children.empty())
+            continue;
+        folder.newInstalled = std::any_of(folder.children.begin(), folder.children.end(),
+                                          [](const LaunchpadItem &child) { return child.newInstalled; });
+        m_visible.push_back(std::move(folder));
+    }
+}
+
 void LaunchpadModel::updateRows()
 {
+    syncVisible();
     if (m_searchKey.empty()) {
-        m_rows.sync(m_items);
+        m_rows.sync(m_visible);
         return;
     }
     std::vector<LaunchpadItem> results;
@@ -233,7 +260,7 @@ void LaunchpadModel::updateRows()
             || containsIgnoringCase(item.comment, m_searchKey) || containsIgnoringCase(item.id, m_searchKey))
             results.push_back(item);
     };
-    for (const LaunchpadItem &item : m_items) {
+    for (const LaunchpadItem &item : m_visible) {
         if (!item.isFolder())
             match(item);
         for (const LaunchpadItem &child : item.children)
@@ -247,11 +274,28 @@ int LaunchpadModel::findById(const std::string &id) const
     std::string canonicalId = id;
     if (const DesktopEntryPtr entry = m_applications.byPath(id))
         canonicalId = entry->id;
+    for (size_t i = 0; i < m_visible.size(); ++i) {
+        if (m_visible[i].id == canonicalId)
+            return int(i);
+    }
+    return -1;
+}
+
+int LaunchpadModel::itemIndex(const std::string &id) const
+{
+    std::string canonicalId = id;
+    if (const DesktopEntryPtr entry = m_applications.byPath(id))
+        canonicalId = entry->id;
     for (size_t i = 0; i < m_items.size(); ++i) {
         if (m_items[i].id == canonicalId)
             return int(i);
     }
     return -1;
+}
+
+bool LaunchpadModel::hiddenByDock(const std::string &id) const
+{
+    return !LaunchpadItem::isFolderId(id) && m_isPinned && m_isPinned(id);
 }
 
 void LaunchpadModel::clearNewInstalled(const std::vector<std::string> &ids)
@@ -277,15 +321,19 @@ void LaunchpadModel::clearNewInstalled(const std::vector<std::string> &ids)
 
 void LaunchpadModel::move(int from, int to)
 {
-    // Indices are into the whole list, which the rows are only outside a
+    // Indices are into the visible list, which the rows are only outside a
     // search.
     if (from == to || !m_searchKey.empty())
         return;
-    if (from < 0 || to < 0 || size_t(from) >= m_items.size() || size_t(to) >= m_items.size())
+    if (from < 0 || to < 0 || size_t(from) >= m_visible.size() || size_t(to) >= m_visible.size())
         return;
-    LaunchpadItem item = std::move(m_items[size_t(from)]);
-    m_items.erase(m_items.begin() + from);
-    m_items.insert(m_items.begin() + to, std::move(item));
+    const int source = itemIndex(m_visible[size_t(from)].id);
+    const int target = itemIndex(m_visible[size_t(to)].id);
+    if (source < 0 || target < 0)
+        return;
+    LaunchpadItem item = std::move(m_items[size_t(source)]);
+    m_items.erase(m_items.begin() + source);
+    m_items.insert(m_items.begin() + target, std::move(item));
     updateRows();
     delaySave();
 }
@@ -293,6 +341,19 @@ void LaunchpadModel::move(int from, int to)
 const LaunchpadItem *LaunchpadModel::item(const std::string &id) const
 {
     for (const LaunchpadItem &item : m_items) {
+        if (item.id == id)
+            return &item;
+        for (const LaunchpadItem &child : item.children) {
+            if (child.id == id)
+                return &child;
+        }
+    }
+    return nullptr;
+}
+
+const LaunchpadItem *LaunchpadModel::visibleItem(const std::string &id) const
+{
+    for (const LaunchpadItem &item : m_visible) {
         if (item.id == id)
             return &item;
         for (const LaunchpadItem &child : item.children) {
@@ -428,7 +489,7 @@ void LaunchpadModel::changed()
 
 std::string LaunchpadModel::createFolder(const std::string &id, const std::string &name)
 {
-    const int index = findById(id);
+    const int index = itemIndex(id);
     if (!m_searchKey.empty() || index < 0 || m_items[size_t(index)].isFolder())
         return {};
     LaunchpadItem folder;
@@ -442,13 +503,13 @@ std::string LaunchpadModel::createFolder(const std::string &id, const std::strin
 
 std::string LaunchpadModel::merge(const std::string &id, const std::string &target, const std::string &name)
 {
-    if (!m_searchKey.empty() || id == target || LaunchpadItem::isFolderId(id) || findById(target) < 0
+    if (!m_searchKey.empty() || id == target || LaunchpadItem::isFolderId(id) || itemIndex(target) < 0
         || folderOf(id) == target)
         return {};
     std::optional<LaunchpadItem> app = takeApplication(id);
     if (!app)
         return {};
-    const int index = findById(target);
+    const int index = itemIndex(target);
     LaunchpadItem &item = m_items[size_t(index)];
     if (!item.isFolder()) {
         LaunchpadItem folder;
@@ -468,7 +529,7 @@ void LaunchpadModel::removeFromFolder(const std::string &id)
     const std::string folder = folderOf(id);
     if (!m_searchKey.empty() || folder.empty())
         return;
-    const int index = findById(folder);
+    const int index = itemIndex(folder);
     const size_t count = m_items.size();
     std::optional<LaunchpadItem> app = takeApplication(id);
     const bool slotStays = m_items.size() == count;
@@ -478,21 +539,28 @@ void LaunchpadModel::removeFromFolder(const std::string &id)
 
 void LaunchpadModel::moveInFolder(const std::string &folder, int from, int to)
 {
-    const int index = findById(folder);
+    const int index = itemIndex(folder);
     if (!m_searchKey.empty() || index < 0 || from == to)
         return;
     auto &children = m_items[size_t(index)].children;
-    if (from < 0 || to < 0 || size_t(from) >= children.size() || size_t(to) >= children.size())
+    std::vector<int> visible;
+    for (size_t i = 0; i < children.size(); ++i) {
+        if (!hiddenByDock(children[i].id))
+            visible.push_back(int(i));
+    }
+    if (from < 0 || to < 0 || size_t(from) >= visible.size() || size_t(to) >= visible.size())
         return;
-    LaunchpadItem item = std::move(children[size_t(from)]);
-    children.erase(children.begin() + from);
-    children.insert(children.begin() + to, std::move(item));
+    const int source = visible[size_t(from)];
+    const int target = visible[size_t(to)];
+    LaunchpadItem item = std::move(children[size_t(source)]);
+    children.erase(children.begin() + source);
+    children.insert(children.begin() + target, std::move(item));
     changed();
 }
 
 void LaunchpadModel::renameFolder(const std::string &folder, const std::string &name)
 {
-    const int index = findById(folder);
+    const int index = itemIndex(folder);
     if (index < 0 || !m_items[size_t(index)].isFolder() || m_items[size_t(index)].name == name)
         return;
     m_items[size_t(index)].name = name;
@@ -501,7 +569,7 @@ void LaunchpadModel::renameFolder(const std::string &folder, const std::string &
 
 void LaunchpadModel::ungroupFolder(const std::string &folder)
 {
-    const int index = findById(folder);
+    const int index = itemIndex(folder);
     if (!m_searchKey.empty() || index < 0 || !m_items[size_t(index)].isFolder())
         return;
     std::vector<LaunchpadItem> children = std::move(m_items[size_t(index)].children);
