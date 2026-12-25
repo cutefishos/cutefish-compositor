@@ -306,10 +306,12 @@ void SwitcherView::markDirty()
 void SwitcherView::preload()
 {
     ensureWindow();
-    // Drawing once loads the fonts and the icon theme, which cost far more than the views.
-    const auto [area, scale] = outputFor({});
-    layout({{"Aa", kFallbackIcon}}, 0, area, scale);
-    m_panelTexture->renderImage();
+    // Warm the fonts and icon theme without replacing a live switcher.
+    if (!m_shown) {
+        const auto [area, scale] = outputFor({});
+        layout({{"Aa", kFallbackIcon}}, 0, area, scale);
+        m_panelTexture->renderImage();
+    }
 
     for (wm::Window *window : m_manager->windows())
         m_warmQueue.push_back(window->id());
