@@ -3119,11 +3119,16 @@ struct XdndPeer {
                 n.target = r->target;
                 n.property = r->property;
                 n.time = r->time;
-                if (r->target == (*this)["text/plain"])
+                if (r->target == (*this)["TARGETS"]) {
+                    const xcb_atom_t targets[] = {(*this)["text/plain"]};
+                    xcb_change_property(c, XCB_PROP_MODE_REPLACE, r->requestor, r->property,
+                                        XCB_ATOM_ATOM, 32, std::size(targets), targets);
+                } else if (r->target == (*this)["text/plain"]) {
                     xcb_change_property(c, XCB_PROP_MODE_REPLACE, r->requestor, r->property,
                                         r->target, 8, payload.size(), payload.data());
-                else
+                } else {
                     n.property = XCB_ATOM_NONE;
+                }
                 xcb_send_event(c, 0, r->requestor, 0, reinterpret_cast<const char *>(&n));
             } else if (type == XCB_SELECTION_NOTIFY) {
                 auto *n = reinterpret_cast<xcb_selection_notify_event_t *>(e);
@@ -3143,6 +3148,56 @@ struct XdndPeer {
         xcb_flush(c);
     }
 };
+
+TEST_F(XwaylandTest, X11SelectionsResumeAfterSessionIsolation)
+{
+    ASSERT_TRUE(start());
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    XdndPeer x;
+    x.c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(x.c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(x.c);
+    });
+    x.create(base::Rect(0, 0, 300, 200));
+
+    for (auto *selection : {seat->selection(), seat->primarySelection()}) {
+        const auto atom = selection == seat->selection() ? x["CLIPBOARD"] : XCB_ATOM_PRIMARY;
+        x.payload = "X11 clipboard before lock";
+        xcb_set_selection_owner(x.c, x.window, atom, XCB_CURRENT_TIME);
+        xcb_flush(x.c);
+        ASSERT_TRUE(until([&] {
+            x.poll();
+            return selection->source() && selection->source()->supports("text/plain");
+        }));
+        const auto old = selection->source();
+
+        selection->setIsolated(true);
+        EXPECT_FALSE(selection->source());
+        selection->setIsolated(false);
+        ASSERT_TRUE(until([&] {
+            x.poll();
+            return selection->source() && selection->source() != old;
+        }));
+
+        int fds[2];
+        ASSERT_EQ(pipe2(fds, O_CLOEXEC | O_NONBLOCK), 0);
+        base::ScopeGuard closePipe([&] { close(fds[0]); });
+        selection->source()->send("text/plain", fds[1]);
+        std::string received;
+        ASSERT_TRUE(until([&] {
+            x.poll();
+            char bytes[256];
+            const auto count = read(fds[0], bytes, sizeof(bytes));
+            if (count > 0)
+                received.append(bytes, count);
+            return count == 0;
+        }));
+        EXPECT_EQ(received, x.payload);
+    }
+}
 
 compositor::Surface *mapNativeSurface(clipboard_test::Client &native, scene::Node *container,
                                       const base::Point &position)
