@@ -372,6 +372,8 @@ public:
     size_t inFlightFrameCallbackCount() const { return m_inFlightFrameCallbacks.size(); }
 
     bool awaitsFrame() const;
+    // Buffer ownership and presentation feedback require a real render.
+    bool requiresFrameRender() const;
 
     // Returns whether that changed since the last call.
     bool updatePlacement();

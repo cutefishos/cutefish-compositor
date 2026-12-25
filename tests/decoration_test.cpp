@@ -1213,6 +1213,27 @@ TEST_F(DecorationTest, TheFrameIsSceneContentOfItsOwn)
     EXPECT_FALSE(renderer.calls.empty());
 }
 
+TEST_F(DecorationTest, OrdinaryClientCommitsDoNotInvalidateTheFrame)
+{
+    ShellSurface *shell = makeToplevel(base::Size(400, 300));
+    Window *window = shell->window();
+    scene::Node *frameNode = window->visualNode()->children().front();
+    ASSERT_EQ(frameNode->name(), "decoration");
+    const auto revision = frameNode->revision();
+    for (int i = 0; i < 120; ++i) {
+        shell->rootSurface()->damage(base::Rect(1, 1, 1, 1));
+        shell->rootSurface()->commit();
+        compositor.updateTextures(renderer);
+    }
+    EXPECT_EQ(frameNode->revision(), revision);
+    shell->setTitle("Changed title");
+    EXPECT_GT(frameNode->revision(), revision);
+    const auto titleRevision = frameNode->revision();
+    window->setSurfaceOrigin(base::Point(7, 9));
+    EXPECT_EQ(frameNode->geometry(), window->presentedBounds());
+    EXPECT_GT(frameNode->revision(), titleRevision);
+}
+
 TEST_F(DecorationTest, CaptionButtonsAreDrawnOneTexelPerPixelOnTheirGeometry)
 {
     ShellSurface *shell = makeToplevel(base::Size(400, 300));

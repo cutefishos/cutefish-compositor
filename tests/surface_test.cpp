@@ -59,6 +59,151 @@ protected:
     int32_t m_offset = 0;
 };
 
+TEST_F(SurfaceTest, VisibleEmptyCommitsDoNotRequestRepaintOrRepeatDamage)
+{
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    // Damage without attaching another buffer must not be re-published by
+    // subsequent empty commits, even while the accumulated region is retained.
+    m_surface->damage({1, 2, 3, 4});
+    m_surface->commit();
+    auto *node = m_surface->node();
+    const auto revision = node->contentRevision();
+    ASSERT_NE(revision, 0u);
+    int requests = 0;
+    auto subscription = m_compositor.repaintNeeded.connect([&](bool) { ++requests; });
+    for (int i = 0; i < 120; ++i)
+        m_surface->commit();
+    EXPECT_EQ(node->contentRevision(), revision);
+    EXPECT_EQ(requests, 0);
+    EXPECT_EQ(m_surface->damageRegion(), base::Region(base::Rect(1, 2, 3, 4)));
+    m_surface->damage({5, 6, 1, 1});
+    m_surface->commit();
+    EXPECT_EQ(node->contentRevision(), revision + 1);
+    EXPECT_EQ(node->damageSince(revision), base::Region(base::Rect(5, 6, 1, 1)));
+    EXPECT_GT(requests, 0);
+}
+
+TEST_F(SurfaceTest, CallbackOnlySlotsDoNotRequireTextureOrPresentationWork)
+{
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    const base::Rect viewport(0, 0, 1920, 1080);
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    ASSERT_TRUE(m_compositor.awaitsFrame(viewport));
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 10, 100),
+              Compositor::FrameWork::CallbacksOnly);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{10}));
+    EXPECT_FALSE(m_compositor.awaitsFrame(viewport));
+    EXPECT_EQ(m_surface->inFlightFrameCallbackCount(), 0u);
+
+    // A hidden surface must keep its callback until it is visible.
+    m_surface->setHidden(true);
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 20, 101),
+              Compositor::FrameWork::Idle);
+    EXPECT_EQ(m_fired.size(), 1u);
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    m_surface->setHidden(false);
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 30, 102),
+              Compositor::FrameWork::CallbacksOnly);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{10, 30}));
+}
+
+TEST_F(SurfaceTest, CallbackOnlySlotsAffectOnlyTheScheduledViewport)
+{
+    auto second = m_compositor.createSurface();
+    m_surface->attach(makeBuffer({64, 32}), {});
+    second->attach(makeBuffer({64, 32}), {});
+    m_surface->setPosition({10, 10});
+    second->setPosition({120, 10});
+    m_surface->commit();
+    second->commit();
+    m_compositor.updateTextures(m_renderer);
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    second->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    second->commit();
+    EXPECT_EQ(m_compositor.beginOutputFrame({100, 0, 100, 100}, false, 42, 100),
+              Compositor::FrameWork::CallbacksOnly);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{42}));
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(second->committedFrameCallbackCount(), 0u);
+    EXPECT_EQ(m_compositor.beginOutputFrame({0, 0, 100, 100}, false, 43, 101),
+              Compositor::FrameWork::CallbacksOnly);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{42, 43}));
+}
+
+TEST_F(SurfaceTest, CallbackOnlySlotsCannotBypassPendingBuffersOrPresentation)
+{
+    const base::Rect viewport(0, 0, 1920, 1080);
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 10, 100),
+              Compositor::FrameWork::Render);
+    EXPECT_TRUE(m_fired.empty());
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    m_compositor.updateTextures(m_renderer);
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 20, 101),
+              Compositor::FrameWork::CallbacksOnly);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{20}));
+
+    m_surface->requestPresentationCallback([](const auto &) {});
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 30, 102),
+              Compositor::FrameWork::Render);
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    EXPECT_TRUE(m_surface->node()->presentationContent()->isPending());
+    EXPECT_EQ(m_fired.size(), 1u);
+}
+
+TEST_F(SurfaceTest, RequiredOutputWorkDoesNotCompleteCallbacksBeforeSubmission)
+{
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    const base::Rect viewport(0, 0, 1920, 1080);
+    EXPECT_EQ(m_compositor.frameWorkForOutput(viewport), Compositor::FrameWork::Idle);
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.frameWorkForOutput(viewport), Compositor::FrameWork::CallbacksOnly);
+    // Scene damage, output capture and forced KMS submission use this path.
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, true, 10, 100),
+              Compositor::FrameWork::Render);
+    EXPECT_TRUE(m_fired.empty());
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    m_compositor.frameSubmittedForOutput(viewport, 101);
+    m_compositor.frameDrawn(20, 101);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{20}));
+}
+
+TEST_F(SurfaceTest, InFlightCallbacksCannotBeCompletedByAnUnrelatedSlot)
+{
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    const base::Rect viewport(0, 0, 1920, 1080);
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    m_compositor.frameSubmittedForOutput(viewport, 100);
+    m_surface->requestFrameCallback([this](auto time) { m_fired.push_back(time); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 10, 101),
+              Compositor::FrameWork::Render);
+    EXPECT_TRUE(m_fired.empty());
+    m_compositor.frameDrawn(20, 100);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{20}));
+    EXPECT_EQ(m_compositor.beginOutputFrame(viewport, false, 30, 102),
+              Compositor::FrameWork::CallbacksOnly);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>>{20, 30}));
+}
+
 TEST_F(SurfaceTest, AttachIsPendingUntilCommit)
 {
     std::shared_ptr<ShmBuffer> buffer = makeBuffer(base::Size(64, 32));

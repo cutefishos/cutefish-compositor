@@ -62,8 +62,7 @@ public:
     void onTouchCancel() override;
 
     void onWindowBoundsChanged(wm::Window* window, const base::Rect& oldBounds) override;
-    void onWindowContentChanged(wm::Window* window) override
-    { onWindowBoundsChanged(window, base::Rect()); }
+    void onWindowContentChanged(wm::Window* window) override;
     void onWindowFrameChanged(wm::Window* window) override
     { onWindowBoundsChanged(window, base::Rect()); }
     void onWindowStateTypeChanged(wm::Window* window, wm::WindowStateType oldType) override;

@@ -178,7 +178,8 @@ public:
 
     // `double` is the frame time in milliseconds; returns whether the output
     // has anything to draw.
-    void setBeginFrameCallback(std::function<bool(double)> callback);
+    // The second argument is true when an actual output submission is forced.
+    void setBeginFrameCallback(std::function<bool(double, bool)> callback);
 
     // Absent, or returning an empty plan, means everything is composited.
     void setScanoutPlanner(std::function<scene::OverlayPlan(const base::Size &, size_t)> planner);
@@ -348,7 +349,7 @@ private:
 
     std::function<void(render::Renderer &, uint64_t)> m_renderCallback;
     std::function<void(render::Renderer &, uint64_t)> m_prepareCallback;
-    std::function<bool(double)> m_beginFrameCallback;
+    std::function<bool(double, bool)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
     bool m_compositorChange = false;
