@@ -17,6 +17,7 @@ function(cutefish_add_test name)
 endfunction()
 
 cutefish_add_test(main_loop_test cutefish-toolkit-host)
+cutefish_add_test(headless_backend_test cutefish-headless)
 cutefish_add_test(core_test)
 target_sources(core_test PRIVATE ${PROJECT_SOURCE_DIR}/src/core/compositor_options.cpp)
 target_compile_definitions(core_test PRIVATE

@@ -718,7 +718,11 @@ bool CompositorShell::init()
     m_compositorSubscriptions.push_back(m_compositor.repaintNeeded.connect([this](bool) {
         scheduleSceneSync();
     }));
-    m_scene.root()->setChangeCallback([this] { scheduleSceneSync(); });
+    m_scene.root()->setChangeCallback([this] {
+        scheduleSceneSync();
+        if (m_headless)
+            m_headless->requestFrame();
+    });
 
     if (m_options.noDrm) {
         if (!initHeadless())
