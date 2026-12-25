@@ -32,24 +32,28 @@ int contextOp(int fd, uint32_t op, uint32_t context, uint32_t flags, uint32_t *a
     return result;
 }
 
-// The powerplay managers of these families force the fan to full speed for
-// the peak pstate.
-bool peakForcesFan(int fd)
+bool supportsDesktopBoost(int fd)
 {
     drm_amdgpu_info_device info = {};
     drm_amdgpu_info request = {};
     request.return_pointer = reinterpret_cast<uintptr_t>(&info);
     request.return_size = sizeof(info);
     request.query = AMDGPU_INFO_DEV_INFO;
-    return drmCommandWrite(fd, DRM_AMDGPU_INFO, &request, sizeof(request)) != 0
-            || info.family <= AMDGPU_FAMILY_AI;
+    if (drmCommandWrite(fd, DRM_AMDGPU_INFO, &request, sizeof(request)) != 0)
+        return false;
+
+    // Leave desktop clock selection to the firmware on the Steam Deck LCD.
+    if (info.family == AMDGPU_FAMILY_VGH && info.device_id == 0x163f)
+        return false;
+    // Older powerplay managers run the fan at full speed in the peak pstate.
+    return info.family > AMDGPU_FAMILY_AI;
 }
 
 } // namespace
 
 std::unique_ptr<AmdgpuBoost> AmdgpuBoost::create(int fd)
 {
-    if (peakForcesFan(fd))
+    if (!supportsDesktopBoost(fd))
         return nullptr;
 
     uint32_t context = 0;
