@@ -431,8 +431,8 @@ TEST_F(NotificationViewTest, TheCentreOpensUnderTheBarAndTakesTheBanners)
     EXPECT_TRUE(window->isPopup());
     EXPECT_EQ(centre().geometry(), window->wmWindow()->bounds());
     EXPECT_TRUE(window->surface()->glass().enabled);
-    EXPECT_FLOAT_EQ(shell::glassFixed(6.0), window->surface()->glass().blurSigma);
-    EXPECT_FLOAT_EQ(shell::glassFixed(1.2), window->surface()->glass().saturation);
+    EXPECT_FLOAT_EQ(shell::glassFixed(4.0), window->surface()->glass().blurSigma);
+    EXPECT_FLOAT_EQ(shell::glassFixed(2.0), window->surface()->glass().saturation);
     EXPECT_GT(window->surface()->glass().auraSpread, 0.0f);
     // Each floating card and header pill gets its own glass contour with a soft contour aura.
     EXPECT_FALSE(window->surface()->backgroundBlurItems().empty());

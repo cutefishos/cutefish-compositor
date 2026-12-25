@@ -64,14 +64,23 @@ render::GlassParams fishuiGlass()
 render::GlassParams popupGlass(double red, double green, double blue, double alpha)
 {
     render::GlassParams glass = fishuiGlass();
-    glass.blurSigma = glassFixed(6.0);
-    glass.displacement = glassFixed(20.0);
+    glass.blurSigma = glassFixed(4.0);
+    glass.displacement = glassFixed(36.0);
     glass.chroma = glassFixed(0.03);
-    glass.saturation = glassFixed(1.2);
+    glass.saturation = glassFixed(2.0);
     glass.tintRed = glassFixed(colorComponent(red));
     glass.tintGreen = glassFixed(colorComponent(green));
     glass.tintBlue = glassFixed(colorComponent(blue));
     glass.tintAlpha = glassFixed(colorComponent(alpha));
+    return glass;
+}
+
+render::GlassParams tooltipGlass(bool dark)
+{
+    render::GlassParams glass = dark ? popupGlass(0.17, 0.17, 0.19, 0.6) : popupGlass(1, 1, 1, 0.6);
+    glass.bevel = glassFixed(8.0);
+    glass.depth = glassFixed(9.0);
+    glass.displacement = glassFixed(12.0);
     return glass;
 }
 

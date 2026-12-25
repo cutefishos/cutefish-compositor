@@ -22,6 +22,9 @@ float glassFixed(double value);
 render::GlassParams fishuiGlass();
 // `tint` is premultiplied, from rgba components rounded to 16 bits each.
 render::GlassParams popupGlass(double red, double green, double blue, double alpha);
+// Shorter lip and bend for narrow tooltip bubbles so the top edge does not pull
+// the backdrop from the bottom half.
+render::GlassParams tooltipGlass(bool dark);
 
 } // namespace cutefish::shell
 
