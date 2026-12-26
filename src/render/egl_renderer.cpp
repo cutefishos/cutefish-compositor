@@ -551,6 +551,31 @@ void EglRenderer::invalidateFrame()
         m_current->invalidate();
 }
 
+bool EglRenderer::recoverAfterGpuReset()
+{
+    if (m_current)
+        cancelFrame();
+    if (!makeContextCurrent())
+        return false;
+
+    if (m_lastTarget)
+        m_lastTarget->invalidate();
+
+    m_backdrop.reset();
+    m_dropShadow.reset();
+    m_pass.releaseResources();
+    clearTextureCache();
+    m_colorProgram.reset();
+    m_textureProgram.reset();
+    m_externalProgram.reset();
+    m_clipUniforms.clear();
+    // A reset can make the context unusable. Let the caller drop this frame
+    // instead of submitting a frame backed by stale GPU contents.
+    if (!initPrograms())
+        return false;
+    return !m_fences.contextLost();
+}
+
 void EglRenderer::tintFrame(const ColorTransform &transform)
 {
     if (!m_current || transform.isIdentity())
