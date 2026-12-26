@@ -8,6 +8,11 @@ that retain the original composition fallback and fixed refresh scheduler.
   a change to the clipboard retention policy.
 - The draw path skips the GL viewport query when no clip or outline requires
   it. Clipped/outlined paths retain their existing viewport handling.
+- An opt-in `--backdrop-scratch-cache-mib` soft cap adds historical scratch
+  expiry and estimated memory counters. Zero (the default) keeps the earlier
+  cache behavior. Current/previous, cross-output-kept and anonymous scratch
+  sets are protected, so overage is possible; it is not a hard or total GPU
+  memory limit. See [the cache scope and measurement guidance](backdrop-scratch-cache.md).
 - Wayland single-pixel-buffer v1 creates immutable premultiplied 1×1 buffers.
   Existing viewporter scaling is used. Committed cached subsurface attachments
   retain their storage until applied/replaced/destroyed even when the client
