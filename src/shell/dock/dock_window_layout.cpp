@@ -15,6 +15,7 @@
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
+#include "shell/dock/dock_status.h"
 #include "shell/shell_data.h"
 #include "shell/shell_window.h"
 #include "wm/window.h"
@@ -121,7 +122,12 @@ void DockWindow::updateMetrics(bool animate)
     const int separatorCount = applications.count() > applications.pinnedCount() ? 2 : 1;
     const auto fits = [&](const DockMetrics &metrics) {
         const int room = std::max(edgeGap(), metrics.endRoom());
-        return metrics.length(itemCount) + separatorCount * metrics.sectionExtent() <= bound - 2 * room;
+        // The status cluster stays outside the app panel, so the dock must
+        // leave room for both.
+        const int status = statusShown() ? int(std::ceil(m_status->preferredWidth())) + metrics.sectionExtent()
+                                         : 0;
+        return metrics.length(itemCount) + separatorCount * metrics.sectionExtent() + status
+                <= bound - 2 * room;
     };
 
     DockMetrics metrics = DockMetrics::forIconSize(settings.iconSize());
@@ -431,6 +437,21 @@ void DockWindow::layoutItems()
               along(minimizedStart + m_minimized->length(), settledMinimizedStart + m_minimized->targetLength())
                       + itemGrowth,
               1, 1);
+
+    const bool showStatus = statusShown();
+    const bool wasStatusVisible = m_status->isVisible();
+    m_status->setVisible(showStatus);
+    if (showStatus) {
+        // Outside the app panel, against the right edge of the dock window,
+        // with no glass behind it.
+        const double width = std::ceil(m_status->preferredWidth());
+        const double height = m_status->preferredHeight();
+        const double x = std::max(0.0, m_surfaceLength - width - 12);
+        m_status->setGeometry({x, panel.y() + (panel.height() - height) / 2, width, height});
+        if (!wasStatusVisible)
+            m_panel->raiseChild(m_status);
+        updateInputRegion();
+    }
 
     const double lineLength = std::round(drawnThickness * 48 / 86);
     const double lineAcross = std::round((drawnThickness - lineLength) / 2);

@@ -10,6 +10,8 @@
 namespace cutefish::shell::clock_format {
 
 std::string pattern(const std::string &localeName, bool twentyFourHour);
+// Just the time, without the date, for a clock with less room.
+std::string timePattern(const std::string &localeName, bool twentyFourHour);
 
 // Empty when the pattern has a field that format cannot show.
 std::string toLocaleFormat(const std::string &icuPattern);

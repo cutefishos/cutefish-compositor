@@ -121,6 +121,19 @@ bool showsSeconds(const std::string &format)
     return false;
 }
 
+std::string timePattern(const std::string &localeName, bool twentyFourHour)
+{
+    UErrorCode status = U_ZERO_ERROR;
+    std::unique_ptr<icu::DateTimePatternGenerator> generator(
+            icu::DateTimePatternGenerator::createInstance(icu::Locale(localeName.c_str()), status));
+    if (U_SUCCESS(status)) {
+        const std::string time = toLocaleFormat(bestPattern(generator.get(), twentyFourHour ? "Hmm" : "hmm"));
+        if (!time.empty())
+            return time;
+    }
+    return twentyFourHour ? "HH:mm" : "h:mm AP";
+}
+
 std::string pattern(const std::string &localeName, bool twentyFourHour)
 {
     UErrorCode status = U_ZERO_ERROR;
@@ -128,7 +141,7 @@ std::string pattern(const std::string &localeName, bool twentyFourHour)
             icu::DateTimePatternGenerator::createInstance(icu::Locale(localeName.c_str()), status));
     if (U_SUCCESS(status)) {
         const std::string date = toLocaleFormat(bestPattern(generator.get(), "EEEMMMd"));
-        const std::string time = toLocaleFormat(bestPattern(generator.get(), twentyFourHour ? "Hmm" : "hmm"));
+        const std::string time = timePattern(localeName, twentyFourHour);
         if (!date.empty() && !time.empty())
             return date + "  " + time;
     }

@@ -865,6 +865,7 @@ void CompositorShell::initShell()
             shell::ControlCenter::create(m_shell.get(), bar->menuBar(), &notifications->notifications().settings()));
     bar->addPanels(controlCenter);
     bar->setIndicators(controlCenter);
+    dockWindow->setStatusSources(bar, controlCenter);
     m_shellSubscriptions.push_back(controlCenter->vpnFailed.connect(
             [bar](const std::string &name, const std::string &message) { bar->vpnNotifier().vpnFailed(name, message); }));
     if (shell::DeviceUsage *usage = bar->deviceUsage()) {

@@ -212,6 +212,10 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         updateLook();
         updatePlateBlur();
     }));
+    m_subscriptions.push_back(m_menuBar->barShownChanged.connect([this] {
+        updateGeometry();
+        updateBarVisibility();
+    }));
     m_subscriptions.push_back(m_backdrop->changed.connect([this] { updateLook(); }));
     if (bus)
         setDeviceUsage(DeviceUsage::create(&m_shell->tasks()));
@@ -223,7 +227,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     updateIndicators();
     updateLook();
     updateClock();
-    m_window->show();
+    updateBarVisibility();
     if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr) {
         items->setBar(m_window->surface(), m_window->shellSurface());
         m_subscriptions.push_back(items->committed.connect([this] { m_window->requestFrame(); }));
@@ -260,9 +264,29 @@ void MenuBarWindow::updateGeometry()
         return;
     m_window->setOutput(output->name);
     m_window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(), output->bounds.width(), kHeight));
+    if (!m_menuBar->isBarShown()) {
+        m_window->clearExclusiveZone();
+        return;
+    }
     m_window->setExclusiveZone(wm::ScreenEdge::Top, kHeight);
     updateStatusItemLimits();
     updatePlateBlur();
+}
+
+void MenuBarWindow::updateBarVisibility()
+{
+    if (!m_window)
+        return;
+    const bool shown = m_menuBar->isBarShown();
+    if (!shown)
+        closePopups();
+    // The window stays mapped while the bar is hidden: the panels the dock
+    // opens are its popups, and a hidden parent would take them with it. It
+    // draws nothing, takes no input and keeps no screen edge of its own.
+    m_window->setAcceptsInput(shown);
+    if (wm::Window *window = m_window->wmWindow())
+        window->setOpacity(shown ? 1.0f : 0.0f);
+    m_window->show();
 }
 
 void MenuBarWindow::updateStatusItemLimits()
@@ -606,6 +630,17 @@ void MenuBarWindow::showLevel(std::optional<Item> item)
 
 void MenuBarWindow::togglePanel(Panel panel)
 {
+    BarItem *item = itemFor(panel);
+    if (!item)
+        return;
+    const ui::PointF origin = item->mapToWindow({0, 0});
+    togglePanelAt(panel, base::Rect(int(std::lround(origin.x)), int(std::lround(origin.y)),
+                                    int(std::lround(item->geometry().width)),
+                                    int(std::lround(item->geometry().height))));
+}
+
+void MenuBarWindow::togglePanelFromDock(Panel panel, const base::Rect &anchor)
+{
     MenuBarPanels *panels = panelsFor(panel);
     if (!panels)
         return;
@@ -613,10 +648,18 @@ void MenuBarWindow::togglePanel(Panel panel)
     closePopups();
     if (wasOpen)
         return;
-    BarItem *item = itemFor(panel);
-    const ui::PointF origin = item->mapToWindow({0, 0});
-    const base::Rect anchor(int(std::lround(origin.x)), int(std::lround(origin.y)),
-                            int(std::lround(item->geometry().width)), int(std::lround(item->geometry().height)));
+    panels->openPanelFromDock(panel, m_window.get(), anchor);
+}
+
+void MenuBarWindow::togglePanelAt(Panel panel, const base::Rect &anchor)
+{
+    MenuBarPanels *panels = panelsFor(panel);
+    if (!panels)
+        return;
+    const bool wasOpen = panels->isOpen(panel);
+    closePopups();
+    if (wasOpen)
+        return;
     panels->openPanel(panel, m_window.get(), anchor);
 }
 
