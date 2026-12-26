@@ -182,8 +182,14 @@ OverlayCandidate makeCandidate(SurfaceNode &surface, const base::Rect &bounds, b
 }
 
 // `outputRect` is in logical coordinates and `outputPixels` is the mode.
+bool matchesOutputColor(const SurfaceNode &surface, const core::ColorDescription &outputColor)
+{
+    return surface.colorDescription().effectivelyEquals(outputColor);
+}
+
 bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRect,
-                       const base::Size &outputPixels, OverlayPlan &plan)
+                       const base::Size &outputPixels, const core::ColorDescription &outputColor,
+                       OverlayPlan &plan)
 {
     if (items.empty())
         return false;
@@ -191,7 +197,7 @@ bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRe
     SceneItem &top = items.back();
     if (!top.surface || !top.opaque || top.bounds != outputRect)
         return false;
-    if (!isUnscaled(*top.surface, outputPixels))
+    if (!isUnscaled(*top.surface, outputPixels) || !matchesOutputColor(*top.surface, outputColor))
         return false;
 
     plan.primary = makeCandidate(*top.surface, base::Rect(base::Point(), outputPixels), true, 0);
@@ -200,6 +206,7 @@ bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRe
 
 void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::Rect> &blurSamples,
                         const base::Size &outputPixels, double outputScale, size_t maxOverlays,
+                        const core::ColorDescription &outputColor,
                         OverlayPlan &plan)
 {
     if (maxOverlays == 0)
@@ -212,7 +219,7 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
     std::vector<PromotedItem> promoted;
     for (size_t i = items.size(); i-- > 0 && promoted.size() < maxOverlays;) {
         SceneItem &item = items[i];
-        if (!item.surface || !item.opaque)
+        if (!item.surface || !item.opaque || !matchesOutputColor(*item.surface, outputColor))
             continue;
         const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale);
         if (!displayRect || !isUnscaled(*item.surface, displayRect->size()))
@@ -256,7 +263,7 @@ void removeOccludedPresentation(Node &root, const base::Size &logicalSize,
 }
 
 OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t maxOverlays,
-                            double outputScale)
+                            double outputScale, const core::ColorDescription &outputColor)
 {
     OverlayPlan plan;
     if (outputSize.isEmpty() || outputScale <= 0 || hasAnimation(root))
@@ -268,12 +275,13 @@ OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t max
     std::vector<SceneItem> items;
     flatten(root, outputRect, items);
 
-    if (proposeFullscreen(items, outputRect, outputSize, plan))
+    if (proposeFullscreen(items, outputRect, outputSize, outputColor, plan))
         return plan;
 
     std::vector<base::Rect> blurSamples;
     collectBlurSamples(root, outputRect, blurSamples);
-    proposeSingleOnTop(items, blurSamples, outputSize, outputScale, maxOverlays, plan);
+    proposeSingleOnTop(items, blurSamples, outputSize, outputScale, maxOverlays, outputColor,
+                       plan);
     return plan;
 }
 

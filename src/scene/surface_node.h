@@ -9,6 +9,7 @@
 #include <optional>
 
 
+#include "core/color_description.h"
 #include "render/glass.h"
 #include "render/presentation.h"
 #include "render/renderer.h"
@@ -131,6 +132,16 @@ public:
 
     void setOpaque(bool opaque);
 
+    const core::ColorDescription &colorDescription() const { return m_colorDescription; }
+
+    void setColorDescription(const core::ColorDescription &description)
+    {
+        if (m_colorDescription == description)
+            return;
+        m_colorDescription = description;
+        notifyChanged();
+    }
+
     // Every reader waits on it first.
     const render::SyncFence &acquireFence() const { return m_acquireFence; }
 
@@ -177,6 +188,7 @@ private:
     float m_alpha = 1.0f;
     bool m_opaque = false;
     std::optional<base::Region> m_contentShape;
+    core::ColorDescription m_colorDescription = core::ColorDescription::srgb();
 };
 
 } // namespace cutefish::scene

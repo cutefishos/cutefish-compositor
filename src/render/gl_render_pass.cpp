@@ -94,6 +94,7 @@ public:
         , m_capturing(renderer.capturing)
         , m_backdropScope(std::exchange(renderer.backdropScope, 0))
         , m_paintClip(std::exchange(renderer.paintClip, std::nullopt))
+        , m_sourceColorDescription(std::exchange(renderer.sourceColorDescription, std::nullopt))
     {
         renderer.presentationSubmission = nullptr;
     }
@@ -106,6 +107,7 @@ public:
         m_renderer.capturing = m_capturing;
         m_renderer.backdropScope = m_backdropScope;
         m_renderer.paintClip = m_paintClip;
+        m_renderer.sourceColorDescription = m_sourceColorDescription;
     }
 
     RendererState(const RendererState &) = delete;
@@ -119,6 +121,7 @@ private:
     bool m_capturing;
     uint64_t m_backdropScope;
     std::optional<base::Rect> m_paintClip;
+    std::optional<core::ColorDescription> m_sourceColorDescription;
 };
 
 std::unique_ptr<GlTexture> allocate(const std::shared_ptr<EglContext> &context, const base::Size &size,
@@ -261,6 +264,7 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
     paint();
     // Rows are bottom-up, as with every render into a texture here.
     texture->inverted = true;
+    texture->colorDescription = context.colorDescription;
     return texture;
 }
 
@@ -350,6 +354,7 @@ bool GlRenderPass::captureToImage(Renderer &renderer, const OutputRenderContext 
             flat.logicalViewport = base::Rect(base::Point(), size);
             flat.nativeTargetSize = size;
             flat.nativeContentRect = base::Rect(base::Point(), size);
+            flat.colorDescription = context.colorDescription;
             ScopedValue viewport(m_viewport);
             ScopedValue offset(m_offset);
             ScopedValue blend(m_blendMode);
@@ -482,6 +487,7 @@ bool GlRenderPass::render(Renderer &renderer, std::unique_ptr<Texture> &texture,
     auto context = renderer.outputContext();
     context.transform = 0;
     context.scale = renderer.rasterScale();
+    target->colorDescription = context.colorDescription;
     renderer.Renderer::setOutputContext(context);
     m_viewport = allocation;
     m_offset = origin + base::PointF(coverage.topLeft()) / renderer.rasterScale();

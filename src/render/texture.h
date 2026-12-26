@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include "base/geometry.h"
+#include "core/color_description.h"
 
 
 namespace cutefish::render {
@@ -43,6 +44,7 @@ public:
     bool contentOpaque = false;
     // A string literal, for the debug service's memory report.
     const char *label = nullptr;
+    core::ColorDescription colorDescription = core::ColorDescription::srgb();
 };
 
 inline std::unique_ptr<Texture> labelled(std::unique_ptr<Texture> texture, const char *label)
