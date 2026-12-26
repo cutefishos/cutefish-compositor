@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "decoration/theme_preferences.h"
+#include "base/file.h"
 #include "core/main_loop.h"
 #include "core/preferences.h"
 #include "decoration/decoration_theme.h"
@@ -21,6 +22,12 @@ ThemePreferences::ThemePreferences(Theme &theme)
                                         error);
     // The directory is watched, so a file replaced by a rename is followed too.
     m_watch = base::FileWatch::file(m_settings.path(), [this] { reload(); }, core::mainLoop());
+    const std::string controlsPath = preferencesFile("window-controls");
+    const auto reloadControls = [this, controlsPath] {
+        m_theme.setWindowControlsOnRight(base::file::read(controlsPath) == "right\n");
+    };
+    m_controlsWatch = base::FileWatch::file(controlsPath, reloadControls, core::mainLoop());
+    reloadControls();
     if (m_appearance.isValid()) {
         const auto readBool = [](const base::dbus::Message &message) {
             bool value = false;
