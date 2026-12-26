@@ -515,6 +515,9 @@ private:
     ExtendedState m_cached;
     ExtendedState m_state;
 
+    // A committed synchronized attachment must outlive its wl_buffer until
+    // its parent applies it, even if there was no readiness fence to hold it.
+    std::shared_ptr<Buffer> m_cachedBuffer;
     std::shared_ptr<Buffer> m_uploadBuffer;
     bool m_textureDirty = false;
     // In buffer pixels.

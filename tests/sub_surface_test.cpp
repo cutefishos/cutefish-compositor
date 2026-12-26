@@ -337,6 +337,30 @@ TEST_F(SubSurfaceTest, CachedBufferReplacementAndDestructionReleaseStorage)
     a->setReleaseCallback({});
 }
 
+TEST_F(SubSurfaceTest, CachedStorageOutlivesItsResourceAndDropsOnReplacementOrDestruction)
+{
+    auto cached = pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
+    ASSERT_TRUE(cached);
+    auto weak = std::weak_ptr<Buffer>(cached);
+    child->attach(cached, {});
+    child->commit();
+    cached.reset();
+    EXPECT_FALSE(weak.expired());
+    child->attach(nullptr, {});
+    child->commit();
+    EXPECT_TRUE(weak.expired());
+
+    cached = pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
+    ASSERT_TRUE(cached);
+    weak = cached;
+    child->attach(cached, {});
+    child->commit();
+    cached.reset();
+    EXPECT_FALSE(weak.expired());
+    child.reset();
+    EXPECT_TRUE(weak.expired());
+}
+
 TEST_F(SubSurfaceTest, AttachOffsetSynchronizedSubsurface)
 {
     child->attach(a, {1, 2});

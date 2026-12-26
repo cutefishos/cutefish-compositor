@@ -31,6 +31,7 @@
 #include <pointer-gestures-unstable-v1-client-protocol.h>
 #include <primary-selection-unstable-v1-client-protocol.h>
 #include <relative-pointer-unstable-v1-client-protocol.h>
+#include <single-pixel-buffer-v1-client-protocol.h>
 #include <text-input-unstable-v1-client-protocol.h>
 #include <text-input-unstable-v3-client-protocol.h>
 #include <viewporter-client-protocol.h>
@@ -83,6 +84,7 @@ inline const std::map<std::string, const wl_interface *> &knownInterfaces()
                      &wp_fractional_scale_manager_v1_interface,
                      &zxdg_output_manager_v1_interface,
                      &wp_viewporter_interface,
+                     &wp_single_pixel_buffer_manager_v1_interface,
                      &zwp_text_input_manager_v1_interface,
                      &zwp_text_input_manager_v3_interface,
                      &zwp_input_method_manager_v2_interface,

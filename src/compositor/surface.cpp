@@ -221,10 +221,8 @@ Surface::~Surface()
     }
     s_heldCommits -= m_heldCommits.size();
     m_heldCommits.clear();
-    if (m_cached.buffer) {
-        if (auto buffer = m_cached.buffer->buffer.lock())
-            buffer->onDetach(true);
-    }
+    if (auto buffer = std::move(m_cachedBuffer))
+        buffer->onDetach(true);
     auto presentations = std::move(m_presentations);
     for (auto &weak : presentations) {
         if (auto content = weak.lock())
@@ -515,9 +513,14 @@ void Surface::applyCommit(CommitRequest &request)
     m_lastCommitBufferSupportsExplicitSync = request.explicitSyncBuffer;
     if (incoming.buffer) {
         // The incoming buffer took its cached claim when the commit was sent.
-        if (auto outgoing = m_cached.buffer ? m_cached.buffer->buffer.lock() : nullptr)
+        if (auto outgoing = std::move(m_cachedBuffer))
             outgoing->onDetach(true);
-        request.buffer.reset();
+        if (!*alive)
+            return;
+        // Keep committed storage while a synchronized parent still owes us
+        // its commit. The attachment's weak reference alone is not enough
+        // after the client destroys wl_buffer.
+        m_cachedBuffer = std::move(request.buffer);
         m_cached.buffer = std::move(incoming.buffer);
         if (m_cached.release && m_cached.release != incoming.release)
             m_cached.release->signal(render::SyncFence());
@@ -656,7 +659,7 @@ void Surface::applyCachedState()
     m_cached.basicState.offset = {};
     bool replacesScanout = false;
     if (m_cached.buffer) {
-        auto incoming = m_cached.buffer->buffer.lock();
+        auto incoming = m_cachedBuffer;
         // Attach before detach, so a prior upload by another surface cannot
         // release our cached pixels.
         if (incoming)
@@ -678,6 +681,7 @@ void Surface::applyCachedState()
         // Transfer the cached attachment's reference without releasing it.
         m_state.buffer = std::move(m_cached.buffer);
         m_cached.buffer.reset();
+        m_cachedBuffer.reset();
         m_uploadBuffer = std::move(incoming);
         m_textureDirty = true;
         m_movedAheadOfContent = false;

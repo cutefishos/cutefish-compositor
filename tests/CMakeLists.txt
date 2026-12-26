@@ -215,6 +215,8 @@ set_tests_properties(private_shell_protocol_test PROPERTIES TIMEOUT 60)
 cutefish_add_test(viewporter_test cutefish-compositor-core)
 cutefish_add_test(viewporter_protocol_test cutefish-compositor-core PkgConfig::WaylandClient)
 set_tests_properties(viewporter_protocol_test PROPERTIES TIMEOUT 30)
+cutefish_add_test(single_pixel_buffer_protocol_test cutefish-compositor-core PkgConfig::WaylandClient)
+set_tests_properties(single_pixel_buffer_protocol_test PROPERTIES TIMEOUT 30)
 cutefish_add_test(viewporter_pixel_test cutefish-compositor-core cutefish-input cutefish-render
     PkgConfig::Gbm PkgConfig::Libdrm)
 set_tests_properties(viewporter_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")

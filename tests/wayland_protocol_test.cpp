@@ -23,6 +23,7 @@
 
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
+#include "compositor/single_pixel_buffer.h"
 #include "fake_renderer.h"
 #include "loop_test_util.h"
 #include "scene/scene.h"
@@ -493,6 +494,21 @@ TEST(LinuxDrmSyncobj, EveryBufferCommitNeedsFencesAndBothPoints)
     EXPECT_EQ(wayland::syncobjCommitError({true, true, true, true, true}),
               WP_LINUX_DRM_SYNCOBJ_SURFACE_V1_ERROR_CONFLICTING_POINTS);
     EXPECT_EQ(wayland::syncobjCommitError({true, true, true, true, false}), -1);
+}
+
+TEST(LinuxDrmSyncobj, ImmutableSinglePixelBufferIsNotAnExplicitSyncAttachment)
+{
+    auto buffer = std::make_shared<compositor::SinglePixelBuffer>(0, 0, 0, 0);
+    compositor::Compositor compositor(nullptr);
+    auto surface = compositor.createSurface();
+    surface->attach(buffer, {});
+    surface->commit();
+    EXPECT_TRUE(surface->lastCommitAttachedBuffer());
+    EXPECT_FALSE(surface->lastCommitBufferSupportsExplicitSync());
+    EXPECT_EQ(wayland::syncobjCommitError({surface->lastCommitAttachedBuffer(),
+                                           surface->lastCommitBufferSupportsExplicitSync(),
+                                           false, false, false}),
+              WP_LINUX_DRM_SYNCOBJ_SURFACE_V1_ERROR_UNSUPPORTED_BUFFER);
 }
 
 TEST_F(WaylandProtocolTest, AShmBufferUnderASyncobjSurfaceIsUnsupported)

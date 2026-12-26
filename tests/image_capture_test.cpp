@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <single-pixel-buffer-v1-client-protocol.h>
 #include <ext-image-capture-source-v1-client-protocol.h>
 #include <ext-image-copy-capture-v1-client-protocol.h>
 #include <sys/mman.h>
@@ -25,6 +26,7 @@
 #include "wayland/protocols/image_capture.h"
 #include "wayland/protocols/wl_output.h"
 #include "wayland/protocols/wl_shm.h"
+#include "wayland/protocols/wp_single_pixel_buffer.h"
 
 using namespace cutefish;
 
@@ -79,6 +81,7 @@ protected:
     wl_registry *registry = nullptr;
     wl_output *output = nullptr;
     wl_shm *shm = nullptr;
+    wp_single_pixel_buffer_manager_v1 *singlePixels = nullptr;
     wl_global *outputGlobal = nullptr;
     ext_output_image_capture_source_manager_v1 *sources = nullptr;
     ext_image_copy_capture_manager_v1 *copies = nullptr;
@@ -131,6 +134,7 @@ protected:
         outputGlobal = wayland::createOutputGlobal(server, &model);
         ASSERT_NE(outputGlobal, nullptr);
         ASSERT_NE(wayland::createShmGlobal(server, &compositor), nullptr);
+        ASSERT_NE(wayland::createSinglePixelBufferManagerGlobal(server), nullptr);
         manager = std::make_unique<wayland::ImageCaptureManager>(
                 server,
                 [&](const wl_client *) {
@@ -161,6 +165,10 @@ protected:
                     else if (!strcmp(interface, "wl_shm"))
                         test.shm = static_cast<wl_shm *>(
                                 wl_registry_bind(registry, name, &wl_shm_interface, 1));
+                    else if (!strcmp(interface, "wp_single_pixel_buffer_manager_v1"))
+                        test.singlePixels = static_cast<wp_single_pixel_buffer_manager_v1 *>(
+                                wl_registry_bind(registry, name,
+                                        &wp_single_pixel_buffer_manager_v1_interface, 1));
                     else if (!strcmp(interface, "ext_output_image_capture_source_manager_v1"))
                         test.sources = static_cast<ext_output_image_capture_source_manager_v1 *>(
                                 wl_registry_bind(
@@ -220,6 +228,11 @@ protected:
         auto *pool = wl_shm_create_pool(shm, fd, 4096);
         buffer = wl_shm_pool_create_buffer(pool, 16, width, 6, 64, WL_SHM_FORMAT_ARGB8888);
         wl_shm_pool_destroy(pool);
+        attachFrame();
+    }
+
+    void attachFrame()
+    {
         static const wl_buffer_listener bufferListener = {[](void *data, wl_buffer *) {
             ++static_cast<ImageCaptureTest *>(data)->releases;
         }};
@@ -271,6 +284,8 @@ protected:
             wl_output_destroy(output);
         if (shm)
             wl_shm_destroy(shm);
+        if (singlePixels)
+            wp_single_pixel_buffer_manager_v1_destroy(singlePixels);
         if (registry)
             wl_registry_destroy(registry);
         if (client)
@@ -431,6 +446,22 @@ TEST_F(ImageCaptureTest, WrongBufferSizeFails)
     submit();
     ASSERT_TRUE(roundtrip());
     EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+}
+
+TEST_F(ImageCaptureTest, ImmutableSinglePixelIsNotCaptureStorageEvenAtTheCorrectSize)
+{
+    ASSERT_TRUE(singlePixels);
+    model.pixelSize = {1, 1};
+    wayland::updateOutputGlobal(outputGlobal, &model);
+    renderer.setOutputContext({model.name, base::Rect(0, 0, 1, 1), {1, 1}, 1, 0, 17});
+    ASSERT_TRUE(roundtrip());
+    ASSERT_EQ(constraintSize, base::Size(1, 1));
+    buffer = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(singlePixels, 0, 0, 0, 0);
+    attachFrame();
+    submit();
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+    EXPECT_EQ(ready, 0);
 }
 
 TEST_F(ImageCaptureTest, DestroyedBufferFails)

@@ -93,6 +93,8 @@ cutefish_wayland_protocol(xdg-output-unstable-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/xdg-output/xdg-output-unstable-v1.xml)
 cutefish_wayland_protocol(viewporter
     ${WAYLAND_PROTOCOLS_DATADIR}/stable/viewporter/viewporter.xml)
+cutefish_wayland_protocol(single-pixel-buffer-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/single-pixel-buffer/single-pixel-buffer-v1.xml)
 cutefish_wayland_protocol(xdg-activation-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/xdg-activation/xdg-activation-v1.xml)
 cutefish_wayland_protocol(xdg-shell
@@ -192,7 +194,8 @@ add_library(cutefish-protocols STATIC
     ${xdg-toplevel-drag-v1_SOURCES}
     ${cursor-shape-v1_SOURCES} ${tablet-v2_SOURCES} ${linux-dmabuf-v1_SOURCES}
     ${linux-drm-syncobj-v1_SOURCES} ${cutefish-shell-v1_SOURCES}
-    ${cutefish-computer-control-v1_SOURCES})
+    ${cutefish-computer-control-v1_SOURCES}
+    ${single-pixel-buffer-v1_SOURCES})
 target_include_directories(cutefish-protocols PUBLIC ${CUTEFISH_PROTOCOL_DIR})
 target_link_libraries(cutefish-protocols PUBLIC PkgConfig::WaylandServer)
 set_target_properties(cutefish-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -344,6 +347,7 @@ add_library(cutefish-compositor-core STATIC
     src/compositor/buffer.h
     src/compositor/dmabuf_buffer.cpp
     src/compositor/dmabuf_buffer.h
+    src/compositor/single_pixel_buffer.h
     src/compositor/compositor.cpp
     src/compositor/compositor.h
     src/compositor/shm_pool.cpp
@@ -363,6 +367,8 @@ add_library(cutefish-compositor-core STATIC
     src/wayland/protocols/wl_output.h
     src/wayland/protocols/wp_viewporter.cpp
     src/wayland/protocols/wp_viewporter.h
+    src/wayland/protocols/wp_single_pixel_buffer.cpp
+    src/wayland/protocols/wp_single_pixel_buffer.h
     src/compositor/surface.cpp
     src/compositor/surface.h
     src/compositor/menu_model.h

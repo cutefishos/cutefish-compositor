@@ -38,6 +38,7 @@
 #include "wayland/protocols/wl_shm.h"
 #include "wayland/protocols/wl_subcompositor.h"
 #include "wayland/protocols/wp_fractional_scale.h"
+#include "wayland/protocols/wp_single_pixel_buffer.h"
 #include "wayland/protocols/wp_viewporter.h"
 #include "wayland/protocols/xdg_activation.h"
 #include "wm/shadow_controller.h"
@@ -113,6 +114,7 @@ bool ProtocolGlobals::registerCoreGlobals()
         || !createGtkShellGlobal(display)
         || !createMainMenuGlobal(display, m_seat.get()) || !createFractionalScaleGlobal(display)
         || !createXdgOutputManagerGlobal(display) || !createViewporterGlobal(display)
+        || !createSinglePixelBufferManagerGlobal(display)
         || (m_deps.windowManager
             && !createStatusItemGlobal(display, m_deps.windowManager->statusItems()))) {
         CF_CRITICAL(cfWayland) << "Failed to register the globals";
