@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 
+# project() initializes an empty cache entry even when no build type was
+# requested. Remember an explicit (even empty) choice across that call.
+if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT DEFINED ENV{CMAKE_BUILD_TYPE})
+    set(_cutefish_choose_default TRUE)
+endif()
+
 project(cutefish-compositor
     VERSION 1.0
     DESCRIPTION "Cutefish Wayland compositor and window manager"
@@ -10,9 +16,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+get_property(_cutefish_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_cutefish_choose_default AND NOT _cutefish_multi AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
+include(cmake/BuildOptions.cmake)
 
 include(GNUInstallDirs)
 option(BUILD_TESTING "Build the test suite" OFF)
