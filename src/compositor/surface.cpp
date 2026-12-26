@@ -731,6 +731,8 @@ void Surface::applyCachedState()
         // The opaque region can change without the buffer, so it is applied
         // here rather than at upload.
         m_node->setOpaque(isFullyOpaque());
+        m_node->setPrefersMediaOverlay(contentType() == ContentType::Video
+                                      || contentType() == ContentType::Game);
         m_node->setBackgroundBlur(backgroundBlurRect(), backgroundBlurRadius(), glass(),
                                   backgroundBlurShape(), backgroundBlurItems());
         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),

@@ -117,6 +117,17 @@ public:
 
     void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
 
+    // Advisory tie-break when otherwise eligible surfaces compete for planes.
+    // Changing this never weakens any geometry, shape or effect requirement.
+    bool prefersMediaOverlay() const { return m_prefersMediaOverlay; }
+    void setPrefersMediaOverlay(bool preferred)
+    {
+        if (m_prefersMediaOverlay == preferred)
+            return;
+        m_prefersMediaOverlay = preferred;
+        notifyChanged();
+    }
+
     bool isOpaque() const { return m_opaque && !m_contentShape; }
 
     void setContentShape(std::optional<base::Region> shape)
@@ -176,6 +187,7 @@ private:
     render::GlassParams m_glass;
     float m_alpha = 1.0f;
     bool m_opaque = false;
+    bool m_prefersMediaOverlay = false;
     std::optional<base::Region> m_contentShape;
 };
 

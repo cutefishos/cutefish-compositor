@@ -219,37 +219,45 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
         return;
 
     struct PromotedItem {
-        SceneItem *item;
-        base::Rect displayRect;
+        size_t sceneIndex;
+        OverlayCandidate candidate;
     };
     std::vector<PromotedItem> promoted;
-    for (size_t i = items.size(); i-- > 0 && promoted.size() < maxOverlays;) {
-        SceneItem &item = items[i];
-        if (!item.surface || !item.opaque)
-            continue;
-        const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale, origin);
-        if (!displayRect || !isUnscaled(*item.surface, displayRect->size()))
-            continue;
+    // Only the selection priority changes with a content type hint. In
+    // each pass, a candidate must still be topmost at every pixel it covers.
+    // Avoid sorting or importing all surfaces when there are few planes.
+    for (const bool media : {true, false}) {
+        for (size_t i = items.size(); i-- > 0 && promoted.size() < maxOverlays;) {
+            SceneItem &item = items[i];
+            if (!item.surface || !item.opaque || item.surface->prefersMediaOverlay() != media)
+                continue;
+            const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale, origin);
+            if (!displayRect || !isUnscaled(*item.surface, displayRect->size()))
+                continue;
 
-        bool occluded = false;
-        for (size_t above = i + 1; above < items.size() && !occluded; ++above)
-            occluded = devicePixelsAround(items[above].bounds, outputScale, origin)
-                               .intersects(*displayRect);
-        for (const base::Rect &sample : blurSamples)
-            occluded = occluded || sample.intersects(item.bounds);
-        if (occluded)
-            continue;
+            bool occluded = false;
+            for (size_t above = i + 1; above < items.size() && !occluded; ++above)
+                occluded = devicePixelsAround(items[above].bounds, outputScale, origin)
+                                   .intersects(*displayRect);
+            for (const base::Rect &sample : blurSamples)
+                occluded = occluded || sample.intersects(item.bounds);
+            if (occluded)
+                continue;
 
-        promoted.push_back({&item, *displayRect});
+            auto candidate = makeCandidate(*item.surface, *displayRect, item.opaque, 0);
+            if (candidate.isValid())
+                promoted.push_back({i, std::move(candidate)});
+        }
     }
 
-    std::reverse(promoted.begin(), promoted.end());
+    // A preference never changes stacking: restore the paint order for KMS.
+    std::sort(promoted.begin(), promoted.end(), [](const auto &a, const auto &b) {
+        return a.sceneIndex < b.sceneIndex;
+    });
     int zOrder = 1;
-    for (const PromotedItem &entry : promoted) {
-        auto candidate = makeCandidate(*entry.item->surface, entry.displayRect, entry.item->opaque,
-                                       zOrder++);
-        if (candidate.isValid())
-            plan.overlays.push_back(std::move(candidate));
+    for (auto &entry : promoted) {
+        entry.candidate.zOrder = zOrder++;
+        plan.overlays.push_back(std::move(entry.candidate));
     }
 }
 

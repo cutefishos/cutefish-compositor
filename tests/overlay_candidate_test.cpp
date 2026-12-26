@@ -255,6 +255,90 @@ TEST_F(OverlayCandidateTest, OverlaysAreCappedAtTheAvailablePlaneCount)
     EXPECT_TRUE(propose(/*maxOverlays=*/0).overlays.empty());
 }
 
+TEST_F(OverlayCandidateTest, MediaHintOnlyRanksAlreadyEligiblePlanesAndPreservesStacking)
+{
+    auto *video = addSurface(m_scene.root(), {0, 0, 100, 100});
+    auto *game = addSurface(m_scene.root(), {200, 0, 100, 100});
+    auto *ordinary = addSurface(m_scene.root(), {400, 0, 100, 100});
+    auto only = propose(1);
+    ASSERT_EQ(only.overlays.size(), 1u);
+    EXPECT_EQ(only.overlays[0].node, ordinary);
+    video->setPrefersMediaOverlay(true);
+    only = propose(1);
+    ASSERT_EQ(only.overlays.size(), 1u);
+    EXPECT_EQ(only.overlays[0].node, video);
+    game->setPrefersMediaOverlay(true);
+    only = propose(1);
+    ASSERT_EQ(only.overlays.size(), 1u);
+    EXPECT_EQ(only.overlays[0].node, game); // Existing topmost order breaks ties.
+    auto both = propose(2);
+    ASSERT_EQ(both.overlays.size(), 2u);
+    EXPECT_EQ(both.overlays[0].node, video);
+    EXPECT_EQ(both.overlays[0].zOrder, 1);
+    EXPECT_EQ(both.overlays[1].node, game);
+    EXPECT_EQ(both.overlays[1].zOrder, 2);
+    auto all = propose(3);
+    ASSERT_EQ(all.overlays.size(), 3u);
+    EXPECT_EQ(all.overlays[0].node, video);
+    EXPECT_EQ(all.overlays[1].node, game);
+    EXPECT_EQ(all.overlays[2].node, ordinary);
+    EXPECT_EQ(all.overlays[2].zOrder, 3);
+}
+
+TEST_F(OverlayCandidateTest, MediaPreferenceKeepsIndependentOutputRoundingAndOcclusion)
+{
+    const base::Rect view(-101, 11, 200, 100);
+    auto *video = addSurface(m_scene.root(), {-100, 12, 20, 10});
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(30, 15)));
+    auto *ordinary = addSurface(m_scene.root(), {-20, 12, 40, 20});
+    ordinary->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(60, 30)));
+    const auto proposeHere = [&] {
+        return scene::proposeOverlays(*m_scene.root(), {300, 150}, 1, 1.5, view);
+    };
+    auto plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().node, ordinary);
+
+    video->setPrefersMediaOverlay(true);
+    plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().node, video);
+    EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(2, 2, 30, 15));
+
+    // Media preference cannot bypass the neighbour touching the last native
+    // pixel after raster rounding at this output's nonzero origin.
+    addSurface(m_scene.root(), {-80, 12, 2, 10}, false);
+    plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().node, ordinary);
+}
+
+TEST_F(OverlayCandidateTest, MediaHintCannotBypassOverlapBlurShapeAlphaOrImportRequirements)
+{
+    auto *video = addSurface(m_scene.root(), {0, 0, 640, 480});
+    video->setPrefersMediaOverlay(true);
+    auto *ordinary = addSurface(m_scene.root(), {1200, 100, 300, 200});
+    auto *popup = addSurface(m_scene.root(), {450, 400, 100, 100}, false);
+    const auto expectOrdinary = [&] {
+        const auto plan = propose(1);
+        ASSERT_EQ(plan.overlays.size(), 1u);
+        EXPECT_EQ(plan.overlays[0].node, ordinary);
+    };
+    expectOrdinary();
+    popup->setGeometry({660, 100, 100, 100});
+    popup->setBackgroundBlur({0, 0, 100, 100}, 12);
+    expectOrdinary(); // Disjoint pixels, but backdrop halo reads them.
+    popup->setVisible(false);
+    video->setContentShape(base::Region(base::Rect(0, 0, 620, 480)));
+    expectOrdinary();
+    video->setContentShape(std::nullopt);
+    video->setAlpha(0.5f);
+    expectOrdinary();
+    video->setAlpha(1.0f);
+    video->setScanoutBuffer(nullptr);
+    expectOrdinary();
+}
+
 TEST_F(OverlayCandidateTest, OverlaysAreProposedInAscendingZOrder)
 {
     scene::SurfaceNode *lower = addSurface(m_scene.root(), base::Rect(0, 0, 100, 100));

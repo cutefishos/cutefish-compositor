@@ -2143,6 +2143,7 @@ TEST_F(DrmOutputTest, ScreenshotForcesCompositionUntilPresentedThenResumesStatic
     flip(0);
     update();
     promote();
+    compositor.surfaces().front()->node()->setPrefersMediaOverlay(true);
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
     flip(1);
@@ -2236,6 +2237,7 @@ TEST_F(DrmOutputTest, SecureScanoutStopsPromotionAndDisablesTheApplicationPlane)
     flip(0);
     update();
     promote();
+    compositor.surfaces().front()->node()->setPrefersMediaOverlay(true);
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
     flip(1, 43);

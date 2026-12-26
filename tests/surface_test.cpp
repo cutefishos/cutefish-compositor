@@ -857,6 +857,39 @@ TEST_F(SurfaceTest, TextureCreationFailureShowsNothingAndRecovers)
 
 } // namespace
 
+TEST_F(SurfaceTest, ContentTypeHintDoesNotChangeClientBackdropOrGlass)
+{
+    const base::Rect background(0, 0, 24, 24);
+    const base::Rect subsurface(6, 6, 12, 12);
+    const std::vector<render::BackdropItem> glassItems {{base::RectF(8, 8, 8, 8)}};
+    render::GlassParams glass;
+    glass.enabled = true;
+    auto buffer = makeBuffer({48, 48});
+    m_surface->attach(buffer, {});
+    m_surface->setBackgroundBlur(background, 12);
+    m_surface->setGlass(glass);
+    m_surface->setSubsurfaceBlur(subsurface, 4);
+    m_surface->setContentGlass(glassItems, glass);
+    m_surface->commit();
+    auto *node = m_surface->node();
+    const auto expectEffects = [&] {
+        EXPECT_EQ(node->backgroundBlurRect(), background);
+        EXPECT_EQ(node->backgroundBlurRadius(), 12);
+        EXPECT_TRUE(node->glass().enabled);
+        EXPECT_EQ(node->subsurfaceBlurRect(), subsurface);
+        EXPECT_EQ(node->contentGlassItems(), glassItems);
+        EXPECT_TRUE(node->contentGlass().enabled);
+    };
+    expectEffects();
+    for (auto type : {Surface::ContentType::Game, Surface::ContentType::Video,
+                      Surface::ContentType::None}) {
+        m_surface->setContentType(type);
+        m_surface->commit();
+        EXPECT_EQ(node->prefersMediaOverlay(), type != Surface::ContentType::None);
+        expectEffects();
+    }
+}
+
 TEST_F(SurfaceTest, BackgroundBlurIsCommittedPersistentSurfaceState)
 {
     const base::Rect region(2, 3, 100, 80);

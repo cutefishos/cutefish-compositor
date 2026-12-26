@@ -259,6 +259,14 @@ public:
     uint32_t preferredScale() const;
     void notifyOutputScaleChanged();
 
+    // Client metadata, not an instruction to change visual effects. Like
+    // other surface properties, the type is applied only by commit.
+    enum class ContentType { None, Photo, Video, Game };
+    ContentType contentType() const { return m_state.basicState.contentType; }
+    void setContentType(ContentType type) { m_pending.basicState.contentType = type; }
+    bool hasContentTypeObject() const { return m_hasContentTypeObject; }
+    void setHasContentTypeObject(bool hasObject) { m_hasContentTypeObject = hasObject; }
+
     bool hasFractionalScale() const { return m_hasFractionalScale; }
 
     void setHasFractionalScale(bool value) { m_hasFractionalScale = value; }
@@ -441,11 +449,13 @@ private:
     bool m_hadSubSurfaceRole = false;
     bool m_hasRole = false;
     bool m_hasFractionalScale = false;
+    bool m_hasContentTypeObject = false;
     bool m_hasViewport = false;
     std::unique_ptr<scene::Node> m_detachedNode;
     bool m_needsCommitSurface = false;
 
     struct State {
+        ContentType contentType = ContentType::None;
         std::optional<base::RectF> crop;
         std::optional<base::Size> viewport;
         base::Rect blurRect;
