@@ -41,6 +41,7 @@ public:
 
     static constexpr int kBaseIconSize = 54;
     static constexpr int kLargestMagnifiedIconSize = 128;
+    static constexpr int kMaxIconGap = 48;
 
     explicit DockSettings(std::string path);
 
@@ -48,6 +49,9 @@ public:
 
     int iconSize() const { return m_iconSize; }
     void setIconSize(int iconSize);
+    // -1 scales proportionally with iconSize.
+    int iconGap() const { return m_iconGap; }
+    void setIconGap(int iconGap);
     Direction direction() const { return m_direction; }
     void setDirection(Direction direction);
     Visibility visibility() const { return m_visibility; }
@@ -60,6 +64,8 @@ public:
     void setGlassTint(double tint);
     bool minimizedArea() const { return m_minimizedArea; }
     void setMinimizedArea(bool enabled);
+    bool showLaunchpad() const { return m_showLaunchpad; }
+    void setShowLaunchpad(bool show);
     MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
     void setMinimizeEffect(MinimizeEffect effect);
     // 0 for none.
@@ -69,23 +75,27 @@ public:
 
     base::Signal<> ready;
     base::Signal<> iconSizeChanged;
+    base::Signal<> iconGapChanged;
     base::Signal<> directionChanged;
     base::Signal<> visibilityChanged;
     base::Signal<> styleChanged;
     base::Signal<> glassTintChanged;
     base::Signal<> minimizedAreaChanged;
+    base::Signal<> showLaunchpadChanged;
     base::Signal<> minimizeEffectChanged;
     base::Signal<> magnifiedIconSizeChanged;
 
 private:
     struct Values {
         int iconSize = kBaseIconSize;
+        int iconGap = -1;
         Direction direction = Bottom;
         Visibility visibility = AlwaysShow;
         Style style = Floating;
         int edgeMargins = 10;
         double glassTint = 0.5;
         bool minimizedArea = true;
+        bool showLaunchpad = true;
         MinimizeEffect minimizeEffect = Scale;
         int magnifiedIconSize = 0;
     };
@@ -96,15 +106,18 @@ private:
     std::string m_path;
     bool m_ready = false;
     int m_iconSize = kBaseIconSize;
+    int m_iconGap = -1;
     Direction m_direction = Bottom;
     Visibility m_visibility = AlwaysShow;
     Style m_style = Floating;
     int m_edgeMargins = 10;
     double m_glassTint = 0.5;
     bool m_minimizedArea = true;
+    bool m_showLaunchpad = true;
     MinimizeEffect m_minimizeEffect = Scale;
     int m_magnifiedIconSize = 0;
     base::Timer m_iconSizeSave;
+    base::Timer m_iconGapSave;
     base::Timer m_magnifiedIconSizeSave;
     base::Job m_load;
 };

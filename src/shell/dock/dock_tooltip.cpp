@@ -15,20 +15,83 @@
 #include "shell/shell_window.h"
 #include "ui/bubble_shape.h"
 #include "ui/embedded_window.h"
+#include "ui/frame_client.h"
 #include "ui/label.h"
 #include "ui/theme.h"
 #include "ui/window.h"
 
 namespace cutefish::shell {
 
+namespace {
+
+constexpr double kTooltipTransitionMs = 170;
+
+ui::RectF lerpTooltipRect(const ui::RectF &a, const ui::RectF &b, double t)
+{
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+            std::max(1.0, a.width + (b.width - a.width) * t),
+            std::max(1.0, a.height + (b.height - a.height) * t)};
+}
+
+double easeOutTooltip(double t)
+{
+    t = std::clamp(t, 0.0, 1.0);
+    const double inv = 1.0 - t;
+    return 1.0 - inv * inv * inv;
+}
+
+} // namespace
+
+class DockTooltip::Animator final : public ui::FrameClient
+{
+public:
+    Animator(ui::Window *window, DockTooltip *owner)
+        : ui::FrameClient(window)
+        , m_owner(owner)
+    {
+    }
+
+    void begin()
+    {
+        m_startNs = 0;
+        startTicking();
+    }
+
+    void stop() { stopTicking(); }
+
+protected:
+    void tick(uint64_t frameTimeNs) override
+    {
+        if (m_startNs == 0)
+            m_startNs = frameTimeNs;
+        const double elapsedMs = double(frameTimeNs - m_startNs) / 1e6;
+        const double t = std::clamp(elapsedMs / kTooltipTransitionMs, 0.0, 1.0);
+        const double e = easeOutTooltip(t);
+        const ui::RectF bounds = lerpTooltipRect(m_owner->m_fromBounds, m_owner->m_targetBounds, e);
+        const double opacity = m_owner->m_fromPreview
+                ? easeOutTooltip(std::clamp((t - 0.25) / 0.75, 0.0, 1.0))
+                : 1.0;
+        m_owner->applyBounds(bounds, opacity);
+        if (t >= 1.0)
+            stopTicking();
+    }
+
+private:
+    DockTooltip *m_owner;
+    uint64_t m_startNs = 0;
+};
+
 DockTooltip::DockTooltip(DockWindow *dock, Shell *shell)
     : m_dock(dock)
     , m_shell(shell)
+    , m_preview(dock, shell, this)
 {
 }
 
 DockTooltip::~DockTooltip()
 {
+    m_animator.reset();
+    m_preview.hide();
     m_window.reset();
 }
 
@@ -37,8 +100,23 @@ bool DockTooltip::isShown() const
     return m_window && !m_window->isHidden();
 }
 
+bool DockTooltip::isAnimating() const
+{
+    return m_animator && m_animator->isTicking();
+}
+
+std::optional<ui::RectF> DockTooltip::currentBounds() const
+{
+    if (!isShown() || m_currentBounds.width <= 0 || m_currentBounds.height <= 0)
+        return std::nullopt;
+    return m_currentBounds;
+}
+
 void DockTooltip::hide()
 {
+    if (m_animator)
+        m_animator->stop();
+    m_currentBounds = {};
     if (m_window)
         m_window->hide();
 }
@@ -57,6 +135,8 @@ void DockTooltip::showAbove(const std::string &text, const base::PointF &top)
 void DockTooltip::place(const std::string &text, const base::PointF &target, double farSide,
                         const ui::PointF &offset, bool across, bool contained)
 {
+    const std::string previousText = m_text;
+    const bool wasShown = isShown();
     m_text = text;
     if (text.empty()) {
         hide();
@@ -81,7 +161,7 @@ void DockTooltip::place(const std::string &text, const base::PointF &target, dou
     const double height = std::ceil(textSize.height + theme.largeSpacing + (across ? 0 : bubble.arrowLength));
 
     const base::Rect window = m_dock->window()->geometry();
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = m_dock->targetOutput();
     base::Rect available = output ? m_shell->workArea(*output) : base::Rect();
     available.translate(-window.x(), -window.y());
     const double gap = theme.smallSpacing + (across ? bubble.arrowLength : 0);
@@ -99,15 +179,32 @@ void DockTooltip::place(const std::string &text, const base::PointF &target, dou
         x = within(target.x(), width, available.x(), available.width());
         y = farSide - gap - height;
     }
-    bubble.width = width;
-    bubble.height = height;
-    bubble.arrowPosition = across ? target.y() - y : target.x() - x;
     x += offset.x;
     y += offset.y;
-    const ui::RectF body = bubble.bodyRect();
+
+    const ui::RectF targetBounds {x, y, width, height};
+    m_radius = bubble.radius;
+    m_across = across;
+    m_bubbleTarget = {target.x() + offset.x, target.y() + offset.y};
+    m_textSize = textSize;
+    m_arrowLength = across ? 0.0 : bubble.arrowLength;
+
+    m_fromPreview = false;
+    bool animate = false;
+    if (const std::optional<ui::RectF> previewBounds = m_preview.currentBounds()) {
+        m_fromBounds = *previewBounds;
+        m_fromPreview = true;
+        animate = true;
+        m_preview.hide();
+    } else {
+        m_fromBounds = targetBounds;
+    }
+    (void)previousText;
+    (void)wasShown;
+    m_targetBounds = targetBounds;
 
     ui::PopupPlacement placement;
-    placement.anchorRect = {x, y, 1, 1};
+    placement.anchorRect = {std::round(m_fromBounds.x), std::round(m_fromBounds.y), 1, 1};
     placement.anchor = ui::PopupAnchor::TopLeft;
     placement.gravity = ui::PopupAnchor::BottomRight;
     placement.flipX = placement.flipY = placement.slide = false;
@@ -117,21 +214,55 @@ void DockTooltip::place(const std::string &text, const base::PointF &target, dou
         m_label = content->addChild<ui::Label>();
         m_label->setElide(ui::Label::Elide::None);
         m_window->setContentView(std::move(content));
-        m_window->resize({width, height});
-    } else {
-        m_window->resize({width, height});
-        m_window->setPopupPlacement(placement);
+        m_animator = std::make_unique<Animator>(m_window.get(), this);
     }
     m_label->setText(text);
-    m_label->setGeometry({body.x + (body.width - textSize.width) / 2,
-                          body.y + (body.height - textSize.height) / 2, textSize.width,
-                          textSize.height});
+    m_window->resize({std::max(1.0, std::round(m_fromBounds.width)),
+                      std::max(1.0, std::round(m_fromBounds.height))});
+    m_window->setPopupPlacement(placement);
     m_window->show();
+    applyBounds(m_fromBounds, m_fromPreview ? 0.0 : 1.0);
+    if (animate && m_animator)
+        m_animator->begin();
+    else if (m_animator)
+        m_animator->stop();
+}
+
+void DockTooltip::applyBounds(const ui::RectF &bounds, double contentOpacity)
+{
+    if (!m_window)
+        return;
+    m_currentBounds = bounds;
+    const double width = std::max(1.0, std::round(bounds.width));
+    const double height = std::max(1.0, std::round(bounds.height));
+    ui::PopupPlacement placement;
+    placement.anchorRect = {std::round(bounds.x), std::round(bounds.y), 1, 1};
+    placement.anchor = ui::PopupAnchor::TopLeft;
+    placement.gravity = ui::PopupAnchor::BottomRight;
+    placement.flipX = placement.flipY = placement.slide = false;
+    m_window->resize({width, height});
+    m_window->setPopupPlacement(placement);
+
+    ui::BubbleShape bubble;
+    bubble.radius = m_radius;
+    bubble.continuousCorners = true;
+    bubble.arrowEdge = m_across ? ui::BubbleShape::Edge::None : ui::BubbleShape::Edge::Bottom;
+    bubble.width = width;
+    bubble.height = height;
+    bubble.arrowPosition = m_across ? m_bubbleTarget.y - bounds.y : m_bubbleTarget.x - bounds.x;
+    const ui::RectF body = bubble.bodyRect();
+    if (m_label) {
+        m_label->setOpacity(std::clamp(contentOpacity, 0.0, 1.0));
+        m_label->setGeometry({body.x + (body.width - m_textSize.width) / 2,
+                              body.y + (body.height - m_textSize.height) / 2, m_textSize.width,
+                              m_textSize.height});
+    }
 
     ShellWindow *popup =
             m_shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(m_window.get()));
     if (!popup)
         return;
+    const ui::Theme &theme = ui::Theme::current();
     const render::GlassParams glass =
             componentGlass(ShellComponent::DockTooltip, tooltipGlass(theme.darkMode), theme.darkMode);
     const base::Rect region(int(std::floor(body.x)), int(std::floor(body.y)), int(std::ceil(body.width)),

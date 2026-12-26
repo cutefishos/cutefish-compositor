@@ -35,6 +35,7 @@ enum class AcceleratorAction : uint32_t {
     WindowCycleSnapRight,
     CloseWindow,
     MoveActiveWindowBetweenDisplays,
+    SwitchDisplayMode,
     ToggleOverview,
     ToggleShowDesktop,
     DesksActivateDeskLeft,

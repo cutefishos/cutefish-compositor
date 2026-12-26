@@ -234,6 +234,7 @@ cutefish_add_test(display_layout_test cutefish-display)
 cutefish_add_test(chromeos_display_layout_test cutefish-display)
 cutefish_add_test(display_configuration_validator_test cutefish-display)
 cutefish_add_test(display_manager_test cutefish-display)
+cutefish_add_test(display_mode_switch_test cutefish-display)
 cutefish_add_test(native_display_delegate_test cutefish-display)
 target_sources(native_display_delegate_test PRIVATE
     fake_native_display_delegate.cpp fake_native_display_delegate.h)

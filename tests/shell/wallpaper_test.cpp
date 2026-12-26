@@ -489,6 +489,16 @@ TEST_F(WallpaperTest, ANewPictureReplacesTheOldOnceDecodedAndJudged)
     EXPECT_TRUE(wallpaper->style().useLightForeground);
     EXPECT_FALSE(wallpaper->style().gradientVisible);
     EXPECT_FALSE(node()->gradient());
+    wallpaper->setForcedDarkGradient(true);
+    ASSERT_TRUE(node()->gradient());
+    EXPECT_EQ((ui::Color {0, 0, 0, 102}), node()->gradient()->color);
+    EXPECT_EQ(shell::BarBackdrop::kGradientHeight, node()->gradient()->height);
+    wallpaper->setGradientSuppressed(true);
+    EXPECT_FALSE(node()->gradient());
+    wallpaper->setGradientSuppressed(false);
+    EXPECT_TRUE(node()->gradient());
+    wallpaper->setForcedDarkGradient(false);
+    EXPECT_FALSE(node()->gradient());
     const scene::WallpaperPicture *dark = node()->picture().get();
 
     const scene::WallpaperPicture *shownAtVerdict = nullptr;

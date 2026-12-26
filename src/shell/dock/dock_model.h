@@ -78,6 +78,8 @@ public:
     std::function<void(const std::string &id)> launched;
 
     bool isLoaded() const { return m_loaded; }
+    bool showLaunchpad() const { return m_showLaunchpad; }
+    void setShowLaunchpad(bool show);
 
     const std::vector<std::unique_ptr<DockItem>> &items() const { return m_items; }
     int count() const { return int(m_items.size()); }
@@ -157,6 +159,7 @@ private:
     std::string m_pinsPath;
     std::vector<std::unique_ptr<DockItem>> m_items;
     bool m_loaded = false;
+    bool m_showLaunchpad = true;
     std::optional<std::optional<std::vector<std::string>>> m_savedPins;
     base::Timer m_installedTimer;
     base::Job m_pinsJob;

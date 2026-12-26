@@ -15,7 +15,7 @@ namespace cutefish::accelerators {
 
 namespace {
 
-constexpr std::array<std::pair<AcceleratorAction, const char *>, 51> kActionNames = {{
+constexpr std::array<std::pair<AcceleratorAction, const char *>, 52> kActionNames = {{
         {AcceleratorAction::ToggleAppList, "toggle-app-list"},
         {AcceleratorAction::LockScreen, "lock-screen"},
         {AcceleratorAction::CycleForwardMru, "cycle-forward-mru"},
@@ -30,6 +30,7 @@ constexpr std::array<std::pair<AcceleratorAction, const char *>, 51> kActionName
         {AcceleratorAction::WindowCycleSnapRight, "window-cycle-snap-right"},
         {AcceleratorAction::CloseWindow, "close-window"},
         {AcceleratorAction::MoveActiveWindowBetweenDisplays, "move-active-window-between-displays"},
+        {AcceleratorAction::SwitchDisplayMode, "switch-display-mode"},
         {AcceleratorAction::ToggleOverview, "toggle-overview"},
         {AcceleratorAction::ToggleShowDesktop, "toggle-show-desktop"},
         {AcceleratorAction::DesksActivateDeskLeft, "desks-activate-desk-left"},

@@ -32,7 +32,7 @@ class AppMenusView final : public MenuBarAppMenus
 public:
     static constexpr double kPopupMargin = 6;
 
-    AppMenusView(Shell *shell, MenuBarAppMenusHost host);
+    AppMenusView(Shell *shell, MenuBarAppMenusHost host, bool handleKeys = true);
     ~AppMenusView() override;
 
     void closeMenu() override { close(); }

@@ -25,6 +25,7 @@ static const char *const kControlKeys[] = {"MenuBar/ShowWiFi", "MenuBar/ShowBatt
                                            "MenuBar/ShowBluetooth"};
 static constexpr bool kControlDefaults[] = {true, true, true, false};
 static const char *const kBackgroundKey = "MenuBar/ShowBackground";
+static const char *const kDesktopGradientKey = "MenuBar/DesktopGradient";
 
 namespace {
 
@@ -32,6 +33,7 @@ struct LoadedSettings
 {
     std::array<bool, std::size(kControlDefaults)> shown {};
     bool background = false;
+    bool desktopGradient = false;
 };
 
 } // namespace
@@ -73,6 +75,7 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 for (int i = 0; i < kControlCount; ++i)
                     loaded.shown[i] = settings.boolValue(kControlKeys[i], kControlDefaults[i]);
                 loaded.background = settings.boolValue(kBackgroundKey, false);
+                loaded.desktopGradient = settings.boolValue(kDesktopGradientKey, false);
                 return loaded;
             },
             [this](LoadedSettings loaded) {
@@ -88,6 +91,10 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 if (!m_backgroundSet && loaded.background != m_backgroundShown) {
                     m_backgroundShown = loaded.background;
                     backgroundChanged();
+                }
+                if (!m_desktopGradientSet && loaded.desktopGradient != m_desktopGradient) {
+                    m_desktopGradient = loaded.desktopGradient;
+                    desktopGradientChanged();
                 }
             });
 }
@@ -115,6 +122,8 @@ bool MenuBar::registerServices()
                 dbus::ArgumentNames{{"control", "shown"}, {}});
         object->addMethod("setBackgroundShown", [this](bool shown) { setBackgroundShown(shown); },
                           dbus::ArgumentNames{{"shown"}, {}});
+        object->addMethod("setDesktopGradient", [this](bool enabled) { setDesktopGradient(enabled); },
+                          dbus::ArgumentNames{{"enabled"}, {}});
         object->addMethod("mediaPlayPause", [this] {
             if (auto *player = m_mpris.current())
                 player->playPause();
@@ -176,6 +185,17 @@ void MenuBar::setBackgroundShown(bool shown)
     m_backgroundShown = shown;
     writeSettings(m_settingsPath, [shown](base::Settings &settings) { settings.setValue(kBackgroundKey, shown); });
     backgroundChanged();
+}
+
+void MenuBar::setDesktopGradient(bool enabled)
+{
+    m_desktopGradientSet = true;
+    if (enabled == m_desktopGradient)
+        return;
+    m_desktopGradient = enabled;
+    writeSettings(m_settingsPath,
+                  [enabled](base::Settings &settings) { settings.setValue(kDesktopGradientKey, enabled); });
+    desktopGradientChanged();
 }
 
 std::optional<MenuBar::Control> MenuBar::controlFromName(const std::string &name)

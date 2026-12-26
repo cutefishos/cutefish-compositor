@@ -129,6 +129,19 @@ void DBusAcceleratorDelegate::keyboardBrightnessUp()
     callOsd("keyboardBrightnessUp");
 }
 
+void DBusAcceleratorDelegate::switchDisplayMode()
+{
+    if (cycleDisplayMode) {
+        cycleDisplayMode();
+        return;
+    }
+    if (base::dbus::Connection *bus = base::dbus::Connection::session()) {
+        base::dbus::Proxy(bus, "org.cutefish.DisplayConfig", "/org/cutefish/DisplayConfig1",
+                          "org.cutefish.DisplayConfig1")
+                .send("CycleDisplayMode");
+    }
+}
+
 void DBusAcceleratorDelegate::runCommand(const std::string &command)
 {
     if (launchCommand)

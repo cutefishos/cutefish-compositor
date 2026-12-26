@@ -40,8 +40,15 @@ public:
 
     // Receives SetNightLight's strength, 0 to 1, and how long to take to it.
     using NightLightHandler = std::function<void(double, std::chrono::milliseconds)>;
+    using RoundedCornersSetter = std::function<void(bool)>;
+    using RoundedCornersGetter = std::function<bool()>;
 
     void setNightLightHandler(NightLightHandler handler) { m_nightLight = std::move(handler); }
+    void setRoundedCornersHandlers(RoundedCornersGetter getter, RoundedCornersSetter setter)
+    {
+        m_getRoundedCorners = std::move(getter);
+        m_setRoundedCorners = std::move(setter);
+    }
 
 private:
     void addMethods();
@@ -58,6 +65,8 @@ private:
     base::dbus::Connection* m_connection = nullptr;
     SessionActive m_sessionActive;
     NightLightHandler m_nightLight;
+    RoundedCornersGetter m_getRoundedCorners;
+    RoundedCornersSetter m_setRoundedCorners;
     std::string m_serviceName;
     std::unique_ptr<base::dbus::Object> m_object;
     base::dbus::Match m_ownerChanges;

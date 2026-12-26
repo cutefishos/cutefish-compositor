@@ -54,7 +54,8 @@ public:
     };
 
     // `registrar` and `power` may be null.
-    AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power);
+    AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power,
+                  bool handleKeys = true);
     ~AppMenusModel();
 
     AppMenusModel(const AppMenusModel &) = delete;

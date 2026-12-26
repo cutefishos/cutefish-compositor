@@ -14,6 +14,7 @@
 #include <tuple>
 
 #include "base/uuid.h"
+#include "display/display_mode_switch.h"
 #include "display/recommended_scale.h"
 
 namespace cutefish::display::ipc {
@@ -238,6 +239,73 @@ void DisplayConfigService::addMethods()
                                                            : NativeDisplayDelegate::PowerState::On));
     }, dbus::ArgumentNames {{"closed"}, {"operationToken"}});
 
+    m_object->addMethod("SetDisplayMode", "s", "s", [this](dbus::MethodCall& call) {
+        std::string modeName;
+        if (!call.read(modeName)) {
+            call.replyError("org.freedesktop.DBus.Error.InvalidArgs", "Unexpected arguments");
+            return;
+        }
+        if (!authorizeWrite(call))
+            return;
+        const auto mode = externalDisplayModeFromName(modeName);
+        if (!mode) {
+            call.reply(reject(DisplayErrorCode::UnsupportedProperty,
+                              "The display mode is invalid"));
+            return;
+        }
+        const auto hardware = m_manager->hardware();
+        const auto applied = m_manager->applied();
+        if (!hardware || !applied) {
+            call.reply(reject(DisplayErrorCode::Unavailable, "Display hardware is unavailable"));
+            return;
+        }
+        if (!hasInternalAndExternalDisplays(*hardware)) {
+            call.reply(reject(DisplayErrorCode::NoEnabledOutput,
+                              "Both an internal and external display are required"));
+            return;
+        }
+        const auto config = buildExternalDisplayConfiguration(*hardware, *applied, *mode);
+        if (!config) {
+            call.reply(reject(DisplayErrorCode::UnsupportedProperty,
+                              "The requested display mode is unavailable for these displays"));
+            return;
+        }
+        call.reply(m_controller->apply(*config, call.message().sender(), 0));
+    }, dbus::ArgumentNames {{"mode"}, {"operationToken"}});
+
+    m_object->addMethod("CycleDisplayMode", "", "s", [this](dbus::MethodCall& call) {
+        if (!authorizeWrite(call))
+            return;
+        const auto hardware = m_manager->hardware();
+        const auto applied = m_manager->applied();
+        if (!hardware || !applied) {
+            call.reply(reject(DisplayErrorCode::Unavailable, "Display hardware is unavailable"));
+            return;
+        }
+        if (!hasInternalAndExternalDisplays(*hardware)) {
+            call.reply(reject(DisplayErrorCode::NoEnabledOutput,
+                              "Both an internal and external display are required"));
+            return;
+        }
+        const ExternalDisplayMode current =
+                currentExternalDisplayMode(*hardware, *applied)
+                        .value_or(ExternalDisplayMode::InternalOnly);
+        ExternalDisplayMode target = current;
+        std::optional<DisplayConfiguration> config;
+        for (int i = 0; i < 4 && !config; ++i) {
+            target = nextExternalDisplayMode(target);
+            if (target == current)
+                break;
+            config = buildExternalDisplayConfiguration(*hardware, *applied, target);
+        }
+        if (!config) {
+            call.reply(reject(DisplayErrorCode::UnsupportedProperty,
+                              "No alternate display mode is available"));
+            return;
+        }
+        call.reply(m_controller->apply(*config, call.message().sender(), 0));
+    }, dbus::ArgumentNames {{}, {"operationToken"}});
+
     m_object->addMethod("SetNightLight", "du", "", [this](dbus::MethodCall& call) {
         double strength = 0;
         uint32_t durationMs = 0;
@@ -255,6 +323,20 @@ void DisplayConfigService::addMethods()
             m_nightLight(std::clamp(strength, 0.0, 1.0), std::chrono::milliseconds(durationMs));
         call.reply();
     }, dbus::ArgumentNames {{"strength", "durationMs"}, {}});
+
+    m_object->addMethod("RoundedCorners", [this]() {
+        return m_getRoundedCorners ? m_getRoundedCorners() : false;
+    }, dbus::ArgumentNames {{}, {"enabled"}});
+
+    m_object->addMethod("SetRoundedCorners", "b", "", [this](dbus::MethodCall& call) {
+        bool enabled = false;
+        call.read(enabled);
+        if (!authorizeCaller(call))
+            return;
+        if (m_setRoundedCorners)
+            m_setRoundedCorners(enabled);
+        call.reply();
+    }, dbus::ArgumentNames {{"enabled"}, {}});
 
     m_object->addSignal("StateChanged", "tt", {"topologyGeneration", "appliedRevision"});
     m_object->addSignal("OperationFinished", "sbbusastt",

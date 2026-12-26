@@ -28,7 +28,8 @@ using cutefish::i18n::tr;
 
 namespace cutefish::shell {
 
-AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power)
+AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power,
+                             bool handleKeys)
     : m_shell(shell)
     , m_power(power)
     , m_userMenu(std::make_unique<ui::Menu>())
@@ -54,15 +55,17 @@ AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerAct
         }
     }));
 
-    m_subscriptions.push_back(shell->keyPressed.connect([this](uint32_t keysym, uint32_t modifiers, uint32_t code) {
-        onKeyPressed(keysym, modifiers, code);
-    }));
-    m_subscriptions.push_back(shell->keyReleased.connect([this](uint32_t code) { onKeyReleased(code); }));
-    // A drag takes the keys from here, so a release during it would never come.
-    if (input::Seat *seat = shell->seat(); seat && seat->drag())
-        m_subscriptions.push_back(seat->drag()->started.connect([this] { clearHeldKey(); }));
-    if (wm::WindowManager *manager = shell->windowManager())
-        m_subscriptions.push_back(manager->popupGrabsChanged.connect([this] { clearHeldKey(); }));
+    if (handleKeys) {
+        m_subscriptions.push_back(shell->keyPressed.connect([this](uint32_t keysym, uint32_t modifiers, uint32_t code) {
+            onKeyPressed(keysym, modifiers, code);
+        }));
+        m_subscriptions.push_back(shell->keyReleased.connect([this](uint32_t code) { onKeyReleased(code); }));
+        // A drag takes the keys from here, so a release during it would never come.
+        if (input::Seat *seat = shell->seat(); seat && seat->drag())
+            m_subscriptions.push_back(seat->drag()->started.connect([this] { clearHeldKey(); }));
+        if (wm::WindowManager *manager = shell->windowManager())
+            m_subscriptions.push_back(manager->popupGrabsChanged.connect([this] { clearHeldKey(); }));
+    }
 
     TaskWindows &windows = shell->taskWindows();
     m_subscriptions.push_back(windows.activeWindowChanged.connect([this](uint64_t) { updateDesktop(); }));

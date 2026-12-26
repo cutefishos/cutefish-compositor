@@ -23,6 +23,9 @@ Dock::Dock(dbus::Connection *bus, TaskManager &tasks, ApplicationLauncher &launc
     , m_minimizedWindows(tasks.taskWindows(), m_applications, m_settings)
     , m_trash(trash ? std::move(trash) : std::make_unique<TrashMonitor>())
 {
+    const auto syncLaunchpad = [this] { m_applications.setShowLaunchpad(m_settings.showLaunchpad()); };
+    m_subscriptions.push_back(m_settings.ready.connect(syncLaunchpad));
+    m_subscriptions.push_back(m_settings.showLaunchpadChanged.connect(syncLaunchpad));
 }
 
 Dock::~Dock()
@@ -50,6 +53,8 @@ bool Dock::registerService()
                       dbus::ArgumentNames{{"direction"}, {}});
     object->addMethod("setIconSize", [this](int32_t iconSize) { m_settings.setIconSize(iconSize); },
                       dbus::ArgumentNames{{"iconSize"}, {}});
+    object->addMethod("setIconGap", [this](int32_t gap) { m_settings.setIconGap(gap); },
+                      dbus::ArgumentNames{{"gap"}, {}});
     object->addMethod("setVisibility",
                       [this](int32_t visibility) { m_settings.setVisibility(DockSettings::Visibility(visibility)); },
                       dbus::ArgumentNames{{"visibility"}, {}});
@@ -60,6 +65,8 @@ bool Dock::registerService()
                       dbus::ArgumentNames{{"tint"}, {}});
     object->addMethod("setMinimizedArea", [this](bool enabled) { m_settings.setMinimizedArea(enabled); },
                       dbus::ArgumentNames{{"enabled"}, {}});
+    object->addMethod("setShowLaunchpad", [this](bool show) { m_settings.setShowLaunchpad(show); },
+                      dbus::ArgumentNames{{"show"}, {}});
     object->addMethod(
             "setMinimizeEffect",
             [this](int32_t effect) {

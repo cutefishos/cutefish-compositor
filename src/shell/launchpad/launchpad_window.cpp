@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "core/main_loop.h"
+#include "input/seat.h"
 #include "shell/dock/dock.h"
 #include "shell/launchpad/launchpad.h"
 #include "shell/launchpad/launchpad_view.h"
@@ -38,7 +39,13 @@ LaunchpadWindow::LaunchpadWindow(Shell *shell, std::unique_ptr<Launchpad> launch
     m_launchpad->hideWindow = [this] { hideWindow(); };
     LaunchpadModel &model = m_launchpad->applications();
     model.clearNewInstalled(m_launchpad->takeOpenedApplications());
-    m_subscriptions.push_back(model.applicationLaunched.connect([this] { m_launchpad->hide(); }));
+    m_subscriptions.push_back(model.applicationLaunched.connect([this] {
+        if (const Shell::Output *output = targetOutput()) {
+            if (wm::WindowManager *manager = m_shell->windowManager())
+                manager->setPreferredLaunchOutput(output->bounds);
+        }
+        m_launchpad->hide();
+    }));
     m_subscriptions.push_back(m_view->dismissRequested.connect([this] { m_launchpad->hide(); }));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { updateGeometry(); }));
     if (m_dock)
@@ -58,9 +65,18 @@ LaunchpadWindow::~LaunchpadWindow()
     m_launchpad.reset();
 }
 
+const Shell::Output *LaunchpadWindow::targetOutput() const
+{
+    if (m_shell->outputs().size() > 1) {
+        if (input::Seat *seat = m_shell->seat())
+            return m_shell->outputAt(seat->pointerLocation().toPoint());
+    }
+    return m_shell->output({});
+}
+
 void LaunchpadWindow::updateGeometry()
 {
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = targetOutput();
     if (!output)
         return;
     m_window->setOutput(output->name);

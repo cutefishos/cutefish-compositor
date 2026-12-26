@@ -29,6 +29,7 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
@@ -43,6 +44,7 @@
 #include "decoration/overview_window_frame.h"
 #include "decoration/window_visual_style.h"
 #include "display/callback_native_display_delegate.h"
+#include "display/display_mode_switch.h"
 #include "display/display_configuration_controller.h"
 #include "display/display_preferences.h"
 #include "display/display_topology_coordinator.h"
@@ -857,6 +859,9 @@ void CompositorShell::initShell()
                 [bar](bool active) { bar->setAgentControl(active); });
     }
     bar->setAppMenus(std::make_unique<shell::AppMenusView>(m_shell.get(), bar->appMenusHost()));
+    bar->setSecondaryAppMenusFactory([this](shell::MenuBarAppMenusHost host) {
+        return std::make_unique<shell::AppMenusView>(m_shell.get(), std::move(host), false);
+    });
     bar->setRecording(screenshot->isRecording());
     bar->onStopRecording = [screenshot] { screenshot->stopRecording(); };
     m_shellSubscriptions.push_back(screenshot->recordingChanged.connect(
@@ -1416,6 +1421,46 @@ bool CompositorShell::initDisplay()
             [this](double strength, std::chrono::milliseconds duration) {
                 m_nightLight->animateTo(strength, duration);
             });
+    const auto applyRoundedCorners = [this](bool enabled, bool save) {
+        m_roundedCorners = enabled;
+        m_scene.setRoundedCornerRadius(enabled ? double(decoration::WindowVisualStyle().radius) : 0.0);
+        if (m_backend) {
+            for (backend::DrmOutput *output : m_backend->allOutputs())
+                output->setDirectScanoutEnabled(!enabled);
+        }
+        if (save) {
+            base::Settings settings(preferencesFile("shell"));
+            settings.setValue("Display/RoundedCorners", enabled);
+            settings.sync();
+        }
+        m_compositor.scheduleRepaint();
+    };
+    applyRoundedCorners(base::Settings(preferencesFile("shell")).boolValue("Display/RoundedCorners", false),
+                        false);
+    m_displayService->setRoundedCornersHandlers(
+            [this] { return m_roundedCorners; },
+            [applyRoundedCorners](bool enabled) { applyRoundedCorners(enabled, true); });
+    if (m_acceleratorDelegate) {
+        m_acceleratorDelegate->cycleDisplayMode = [this] {
+            const auto hardware = m_displayManager.hardware();
+            const auto applied = m_displayManager.applied();
+            if (!hardware || !applied || !display::hasInternalAndExternalDisplays(*hardware))
+                return;
+            const display::ExternalDisplayMode current =
+                    display::currentExternalDisplayMode(*hardware, *applied)
+                            .value_or(display::ExternalDisplayMode::InternalOnly);
+            display::ExternalDisplayMode target = current;
+            std::optional<display::DisplayConfiguration> config;
+            for (int i = 0; i < 4 && !config; ++i) {
+                target = display::nextExternalDisplayMode(target);
+                if (target == current)
+                    break;
+                config = display::buildExternalDisplayConfiguration(*hardware, *applied, target);
+            }
+            if (config && m_displayController)
+                m_displayController->apply(*config, "shortcut", 0);
+        };
+    }
     if (!m_displayService->registerService(m_options.displayConfigService))
         CF_WARNING(cfWayland) << "Native display configuration D-Bus service is unavailable";
     return true;

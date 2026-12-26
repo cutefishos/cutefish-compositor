@@ -328,6 +328,31 @@ private:
     std::vector<std::string> m_profiles;
 };
 
+class DisplayPanel final : public StatusPanelView
+{
+public:
+    explicit DisplayPanel(ControlCenterServices &services);
+    ~DisplayPanel() override;
+
+    void refresh() override;
+    void retranslate() override;
+
+    const std::vector<PanelRow *> &modeRows() const { return m_modeRows; }
+
+protected:
+    double bodyHeight() const override;
+    void layoutBody(double top) override;
+    double bodyInkInset() const override;
+
+private:
+    ui::Label *m_modesHeading;
+    std::vector<PanelRow *> m_modeRows;
+    ui::View *m_separator;
+    ui::Label *m_displaysHeading;
+    std::vector<PanelRow *> m_displayRows;
+    std::vector<DisplaySummary> m_displays;
+};
+
 } // namespace cutefish::shell
 
 #endif // CUTEFISH_SHELL_CONTROLCENTER_STATUS_PANEL_H_

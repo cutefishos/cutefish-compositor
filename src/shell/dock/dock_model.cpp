@@ -626,16 +626,45 @@ void DockModel::retranslate()
     }
 }
 
-void DockModel::loadPins(const std::optional<std::vector<std::string>> &saved)
+void DockModel::setShowLaunchpad(bool show)
 {
+    if (m_showLaunchpad == show)
+        return;
+    m_showLaunchpad = show;
+    if (!m_loaded)
+        return;
+    if (!show) {
+        const int row = indexOf(kLaunchpadId);
+        if (row < 0)
+            return;
+        m_items.erase(m_items.begin() + row);
+        rowsRemoved(row, 1);
+        sectionsChanged();
+        return;
+    }
+    if (indexOf(kLaunchpadId) >= 0)
+        return;
     auto launchpad = std::make_unique<DockItem>();
     launchpad->id = kLaunchpadId;
     launchpad->iconName = kLaunchpadId;
     launchpad->visibleName = tr("Apps");
     launchpad->fixed = true;
+    m_items.insert(m_items.begin(), std::move(launchpad));
+    rowsInserted(0, 1);
+    sectionsChanged();
+}
 
+void DockModel::loadPins(const std::optional<std::vector<std::string>> &saved)
+{
     std::vector<std::unique_ptr<DockItem>> items;
-    items.push_back(std::move(launchpad));
+    if (m_showLaunchpad) {
+        auto launchpad = std::make_unique<DockItem>();
+        launchpad->id = kLaunchpadId;
+        launchpad->iconName = kLaunchpadId;
+        launchpad->visibleName = tr("Apps");
+        launchpad->fixed = true;
+        items.push_back(std::move(launchpad));
+    }
     const std::vector<std::string> &ids = saved ? *saved : pinned_applications::defaults();
     for (const std::string &id : ids) {
         const DesktopEntryPtr entry = m_applications.byId(id);

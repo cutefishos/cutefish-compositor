@@ -2103,3 +2103,54 @@ TEST_F(ControlCenterTest, DefaultPanelFollowsDeviceChangesWhileOpen)
     ASSERT_FALSE(services->settings.empty());
     EXPECT_EQ((std::vector<std::string> {"-m", "ethernet"}), services->settings.back());
 }
+
+TEST_F(ControlCenterTest, SwitchesExternalDisplayModesFromDisplayPanel)
+{
+    services->externalDisplay = false;
+    center->openPanel(Panel::ControlCenter, bar.get(), item(178));
+    frame();
+    auto *view = center->controlCenterView();
+    ASSERT_NE(nullptr, view);
+    EXPECT_FALSE(view->brightnessSlider()->hasDetail());
+    EXPECT_FALSE(view->displayCard()->isVisible());
+
+    services->externalDisplay = true;
+    services->activeDisplayMode = "extend";
+    services->displayList = {
+            {"edp", "Built-in Display", "eDP-1", "card0", true, true, true},
+            {"hdmi", "HDMI-A-1", "card1-HDMI-A-1", "card1", false, true, false},
+    };
+    services->changed();
+    frame();
+    EXPECT_TRUE(view->brightnessSlider()->hasDetail());
+    EXPECT_FALSE(view->displayCard()->isVisible());
+
+    // When brightness is unavailable (e.g. external-only monitor), the Display card stays reachable.
+    services->adjustable = false;
+    services->changed();
+    frame();
+    EXPECT_FALSE(view->brightnessSlider()->isVisible());
+    EXPECT_TRUE(view->displayCard()->isVisible());
+
+    clickView(Panel::ControlCenter, view->displayCard());
+    frames(std::chrono::milliseconds(420));
+    auto *panel = dynamic_cast<shell::DisplayPanel *>(center->controlCenterPager()->detailPage());
+    ASSERT_NE(nullptr, panel);
+    ASSERT_EQ(4u, panel->modeRows().size());
+    EXPECT_TRUE(panel->modeRows()[0]->isActive()); // Extend
+
+    clickView(Panel::ControlCenter, panel->modeRows()[1]); // Mirror
+    frame();
+    EXPECT_EQ("mirror", services->requestedDisplayMode);
+    EXPECT_TRUE(panel->modeRows()[1]->isActive());
+
+    clickView(Panel::ControlCenter, panel->modeRows()[2]); // External Only
+    frame();
+    EXPECT_EQ("external-only", services->requestedDisplayMode);
+    EXPECT_TRUE(panel->modeRows()[2]->isActive());
+
+    clickView(Panel::ControlCenter, panel->modeRows()[3]); // Internal Only
+    frame();
+    EXPECT_EQ("internal-only", services->requestedDisplayMode);
+    EXPECT_TRUE(panel->modeRows()[3]->isActive());
+}

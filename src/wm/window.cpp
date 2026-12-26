@@ -832,6 +832,83 @@ void Window::maximize()
     m_state->onEvent(event);
 }
 
+void Window::toggleZoom()
+{
+    if (!isResizable())
+        return;
+
+    if (!m_state->isNormal()) {
+        if (m_state->isMaximized() || m_state->isSnapped())
+            restore();
+        return;
+    }
+
+    base::Rect zoomBounds = m_manager->restingWorkAreaForOutput(m_manager->outputBoundsFor(this));
+    if (zoomBounds.isEmpty())
+        zoomBounds = m_manager->workAreaFor(this);
+    if (zoomBounds.isEmpty())
+        return;
+
+    if (zoomBounds.height() > 1)
+        zoomBounds.setHeight(zoomBounds.height());
+
+    const base::Size maxSize = maximumOuterSize();
+    if (maxSize.width() > 0)
+        zoomBounds.setWidth(std::min(zoomBounds.width(), maxSize.width()));
+    if (maxSize.height() > 0)
+        zoomBounds.setHeight(std::min(zoomBounds.height(), maxSize.height()));
+
+    const base::Size minSize = minimumOuterSize();
+    zoomBounds.setWidth(std::max(zoomBounds.width(), minSize.width()));
+    zoomBounds.setHeight(std::max(zoomBounds.height(), minSize.height()));
+
+    const base::Rect previousBounds = bounds();
+    if (!m_zoomRestoreBounds.isEmpty() && bounds() == zoomBounds) {
+        const base::Rect restoreTo = m_zoomRestoreBounds;
+        m_zoomRestoreBounds = base::Rect();
+        requestBounds(restoreTo);
+    } else {
+        m_zoomRestoreBounds = bounds();
+        requestBounds(zoomBounds);
+    }
+
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node)) {
+        if (previousBounds != m_bounds) {
+            animation->start(scene::WindowAnimation::Type::Bounds, previousBounds, m_bounds);
+            for (WindowObserver *observer : std::vector<WindowObserver *>(m_observers)) {
+                if (hasObserver(observer))
+                    observer->onWindowBoundsTransitionStarted(this);
+            }
+        }
+    }
+}
+
+void Window::recordClientPress(int64_t timestampMs, const base::PointF &location, bool touch)
+{
+    constexpr int64_t kDoubleClickMs = 400;
+    const double slop = touch ? 20.0 : 4.0;
+    const bool doubleClick = m_hadClientPress && m_lastClientPressMs >= 0
+            && (timestampMs - m_lastClientPressMs) >= 0
+            && (timestampMs - m_lastClientPressMs) <= kDoubleClickMs
+            && std::abs(location.x() - m_lastClientPressPos.x()) <= slop
+            && std::abs(location.y() - m_lastClientPressPos.y()) <= slop;
+    m_lastClientPressMs = timestampMs;
+    m_lastClientPressPos = location;
+    m_hadClientPress = !doubleClick;
+    if (doubleClick)
+        m_lastDoubleClickAt = std::chrono::steady_clock::now();
+}
+
+bool Window::consumeRecentDoubleClick()
+{
+    if (!m_lastDoubleClickAt)
+        return false;
+    const bool recent = (std::chrono::steady_clock::now() - *m_lastDoubleClickAt)
+            <= std::chrono::milliseconds(500);
+    m_lastDoubleClickAt.reset();
+    return recent;
+}
+
 void Window::snapPrimary()
 {
     const WMEvent event(WMEventType::SnapPrimary);

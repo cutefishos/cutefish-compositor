@@ -340,7 +340,10 @@ void ShellSurface::maximize()
         return;
     }
     ScopedConfigure scoped(this, false);
-    m_window->maximize();
+    if (!m_window->isDecorated() && m_window->consumeRecentDoubleClick())
+        m_window->toggleZoom();
+    else
+        m_window->maximize();
 }
 
 void ShellSurface::unmaximize()
@@ -645,6 +648,30 @@ void ShellSurface::onWindowDeskHiddenChanged(Window *window)
     configure();
 }
 
+void ShellSurface::armBoundsTransition(Window *window, bool startAwaitTimer)
+{
+    const base::Size targetSize = window->contentBounds().size();
+    const auto targetState = window->presentedStateType();
+    m_boundsTransitionTarget = ConfigureState {.size = targetSize, .stateType = targetState};
+    m_boundsTransitionOldContentSize = window->contentBounds().size() != visibleBounds().size()
+                    && window->contentBounds().size() != m_surface->contentSize()
+            ? m_surface->contentSize()
+            : base::Size();
+    stopAwaitingContent();
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node())) {
+        animation->setBoundsContentReady(!m_configureCallback);
+        if (startAwaitTimer && animation->isWaitingForBoundsContent())
+            m_contentAwaitTimer.start();
+    }
+}
+
+void ShellSurface::onWindowBoundsTransitionStarted(Window *window)
+{
+    if (window != m_window)
+        return;
+    armBoundsTransition(window, true);
+}
+
 void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldType)
 {
     if (window != m_window)
@@ -661,18 +688,7 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
         configure();
         return;
     }
-    m_boundsTransitionTarget = ConfigureState {.size = targetSize, .stateType = targetState};
-    m_boundsTransitionOldContentSize = window->contentBounds().size() != visibleBounds().size()
-                    && window->contentBounds().size() != m_surface->contentSize()
-            ? m_surface->contentSize()
-            : base::Size();
-    stopAwaitingContent();
-    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node())) {
-        animation->setBoundsContentReady(!m_configureCallback);
-        // A client may coalesce the last drag configure without attaching another frame.
-        if (window->state()->isSnapped() && animation->isWaitingForBoundsContent())
-            m_contentAwaitTimer.start();
-    }
+    armBoundsTransition(window, window->state()->isSnapped());
     configure();
 }
 

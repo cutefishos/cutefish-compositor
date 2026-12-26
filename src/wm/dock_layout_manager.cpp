@@ -45,6 +45,15 @@ bool isFullscreenOrOverFullscreen(const Window *window)
     return false;
 }
 
+bool isMaximizedOrOverMaximized(const Window *window)
+{
+    for (; window; window = window->transientParent()) {
+        if (window->stateType() == WindowStateType::Maximized)
+            return true;
+    }
+    return false;
+}
+
 ScreenEdge edgeFor(const base::Rect &bounds, const base::Rect &output)
 {
     if (bounds.width() >= bounds.height()) {
@@ -247,7 +256,7 @@ WorkspaceState DockLayoutManager::workspaceStateFor(const base::Rect &output) co
     if (topmost && isFullscreenOrOverFullscreen(topmost))
         return WorkspaceState::Fullscreen;
 
-    if (m_manager->hasMaximizedWindow(output))
+    if (topmost && isMaximizedOrOverMaximized(topmost))
         return WorkspaceState::Maximized;
     return WorkspaceState::Default;
 }
@@ -293,9 +302,41 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
         return DockVisibilityState::Visible;
     case DockAutoHideBehavior::Always:
         return DockVisibilityState::AutoHide;
-    case DockAutoHideBehavior::WhenObstructed:
-        return workspace == WorkspaceState::Maximized ? DockVisibilityState::AutoHide
-                                                      : DockVisibilityState::Visible;
+    case DockAutoHideBehavior::WhenObstructed: {
+        if (workspace == WorkspaceState::Maximized)
+            return DockVisibilityState::AutoHide;
+        const Window *topmost = topmostWindowFor(output);
+        if (topmost && !topmost->isDragged()) {
+            const ScreenEdge edge = edgeFor(dock->bounds(), output);
+            base::Rect hitArea = reachedBounds(dock, edge);
+            // Ignore transparent bounceRoom / rounding headroom above the resting dock strut
+            // so left/right snapped windows touching the work-area edge do not hide the dock.
+            const base::Rect resting = m_manager->restingWorkAreaForOutput(output);
+            if (!resting.isEmpty()) {
+                switch (edge) {
+                case ScreenEdge::Top:
+                    if (resting.top() > output.top())
+                        hitArea.setBottom(std::min(hitArea.bottom(), resting.top()));
+                    break;
+                case ScreenEdge::Bottom:
+                    if (resting.bottom() < output.bottom())
+                        hitArea.setTop(std::max(hitArea.top(), resting.bottom()));
+                    break;
+                case ScreenEdge::Left:
+                    if (resting.left() > output.left())
+                        hitArea.setRight(std::min(hitArea.right(), resting.left()));
+                    break;
+                case ScreenEdge::Right:
+                    if (resting.right() < output.right())
+                        hitArea.setLeft(std::max(hitArea.left(), resting.right()));
+                    break;
+                }
+            }
+            if (!hitArea.isEmpty() && topmost->bounds().intersects(hitArea))
+                return DockVisibilityState::AutoHide;
+        }
+        return DockVisibilityState::Visible;
+    }
     }
     return DockVisibilityState::Visible;
 }
@@ -586,6 +627,11 @@ void DockLayoutManager::onPointerMoved(const base::PointF &location)
 }
 
 void DockLayoutManager::onWindowBoundsChanged(Window *, const base::Rect &)
+{
+    update();
+}
+
+void DockLayoutManager::onWindowDragStateChanged(Window *, bool)
 {
     update();
 }

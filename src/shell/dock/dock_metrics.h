@@ -12,6 +12,7 @@ namespace cutefish::shell {
 
 struct DockMetrics {
     static constexpr int kBaseIconSize = 54;
+    static constexpr int kBaseIconGap = 16;
 
     int iconSize = 54;
     int iconGap = 16;
@@ -21,7 +22,7 @@ struct DockMetrics {
     int dotSize = 4;
     int edgePadding = 4;
 
-    static DockMetrics forIconSize(int iconSize)
+    static DockMetrics forIconSize(int iconSize, int iconGap = -1)
     {
         const double scale = std::max(1, iconSize) / double(kBaseIconSize);
         // Halves round away from zero.
@@ -30,7 +31,7 @@ struct DockMetrics {
         };
         DockMetrics metrics;
         metrics.iconSize = std::max(1, iconSize);
-        metrics.iconGap = scaled(16);
+        metrics.iconGap = iconGap >= 0 ? iconGap : scaled(kBaseIconGap);
         metrics.lengthPadding = scaled(16);
         metrics.outerPadding = scaled(16);
         metrics.dotGap = scaled(8);
@@ -40,7 +41,7 @@ struct DockMetrics {
     }
 
     int thickness() const { return edgePadding + dotSize + dotGap + iconSize + outerPadding; }
-    int sectionExtent() const { return int(std::floor(iconGap * 1.5 + 0.5)); }
+    int sectionExtent() const { return std::max(12, int(std::floor(iconGap * 1.5 + 0.5))); }
     int pitch() const { return iconSize + iconGap; }
     int dotAreaSize() const { return edgePadding + dotSize + dotGap; }
     int bounceHeight() const { return int(std::floor(iconSize * 0.35 + 0.5)); }

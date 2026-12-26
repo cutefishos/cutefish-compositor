@@ -331,6 +331,7 @@ private:
     std::optional<ProbedCursor> m_probedCursor;
     bool m_cursorProbed = false;
     bool m_cursorHeld = false;
+    bool m_roundedCorners = false;
     base::Timer m_cursorRelease {mainLoop()};
     base::Timer m_sceneSync {mainLoop()};
     std::string m_compositorInstanceId;

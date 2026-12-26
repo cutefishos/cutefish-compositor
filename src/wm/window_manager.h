@@ -296,11 +296,13 @@ public:
     void setWorkArea(const base::Rect &bounds);
 
     base::Rect outputForNewWindow() const;
+    void setPreferredLaunchOutput(const base::Rect &outputBounds);
     // Empty when there is no such output.
     base::Rect workAreaForOutput(const base::Rect &outputBounds) const;
     base::Rect restingWorkAreaForOutput(const base::Rect &outputBounds) const;
     base::Rect placementWorkAreaForOutput(const base::Rect &outputBounds) const;
     base::Rect boundsForNewWindow(const Window *window, base::Rect bounds) const;
+    base::Rect boundsForNewWindow(const Window *window, base::Rect bounds, bool allowRestore) const;
     // `position` is in global coordinates.
     void moveWindowTo(Window *window, const base::Point &position);
 
@@ -415,6 +417,8 @@ private:
     base::Subscription m_displaysChanged;
     std::vector<display::LogicalDisplay> m_previousDisplays;
     base::Rect m_outputBounds;
+    base::Rect m_preferredLaunchOutput;
+    std::chrono::steady_clock::time_point m_preferredLaunchOutputUntil;
     base::Rect m_workArea;
     std::vector<OutputArea> m_outputAreas;
     ExclusiveZones m_exclusiveZones;

@@ -13,6 +13,7 @@
 #include "compositor/output_scale.h"
 #include "compositor/surface.h"
 #include "dbus_test_client.h"
+#include "display/display_manager.h"
 #include "fake_renderer.h"
 #include "input/drag.h"
 #include "input/input_manager.h"
@@ -41,6 +42,7 @@
 #include "temporary_directory.h"
 #include "ui/drag.h"
 #include "ui/embedded_window.h"
+#include "ui/label.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
 #include "wm/window.h"
@@ -1861,4 +1863,239 @@ TEST_F(ShellComponentsTest, AClosedShellWindowLeavesTheSceneWithTheNextFrame)
     ASSERT_TRUE(scene.hasDamage(renderer.outputContext()));
     scene.render(renderer);
     EXPECT_EQ(before, surfaceContainer->children().size());
+}
+
+TEST_F(ShellComponentsTest, DockCreatesSecondaryDockOnExtendedOutput)
+{
+    display::DisplayManager displays;
+    const display::DisplayId idA("eDP-1");
+    const display::DisplayId idB("HDMI-A-1");
+    auto snap = [](const display::DisplayId &id, const char *name, base::Size size) {
+        display::DisplaySnapshot s;
+        s.sessionId = id;
+        s.persistentKey = std::string("edid-") + name;
+        s.portKey = std::string("port-") + name;
+        s.connectorName = name;
+        s.devicePath = "/dev/dri/card0";
+        s.physicalSizeMm = {600, 340};
+        s.modes = {{size, 60000, 148500, size.width() + 100, size.height() + 50, 0, "mode", true}};
+        s.currentMode = s.modes.front();
+        return s;
+    };
+    const base::Rect primary(0, 0, 1440, 960);
+    const base::Rect secondary(1440, 0, 1920, 1080);
+    ASSERT_TRUE(displays.installHardware({"instance", "seat0", 1,
+                                          {snap(idA, "eDP-1", primary.size()),
+                                           snap(idB, "HDMI-A-1", secondary.size())}}));
+    auto logical = [](const display::DisplayId &id, const char *name, base::Rect bounds, bool isPrimary) {
+        return display::LogicalDisplay {id, {id}, name, bounds, bounds,
+                                        *compositor::OutputScale::fromNumerator(120),
+                                        display::DisplayRotation::Normal, isPrimary};
+    };
+    manager.setDisplayManager(&displays);
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 1, {},
+             {logical(idA, "eDP-1", primary, true), logical(idB, "HDMI-A-1", secondary, false)},
+             {{idB, idA, display::LayoutEdge::Right, 0}}}));
+
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n");
+    ASSERT_NE(nullptr, dock);
+    frame();
+
+    std::vector<shell::ShellWindow *> dockWindows;
+    for (shell::ShellWindow *w : shell->windows()) {
+        if (w->wmWindow() && w->wmWindow()->role() == wm::WindowRole::Dock)
+            dockWindows.push_back(w);
+    }
+    ASSERT_EQ(2u, dockWindows.size());
+    auto it = std::find_if(dockWindows.begin(), dockWindows.end(),
+                           [](const shell::ShellWindow *w) { return w->outputName() == "HDMI-A-1"; });
+    ASSERT_NE(dockWindows.end(), it);
+    EXPECT_TRUE(secondary.contains((*it)->geometry().center())) << (*it)->geometry();
+    EXPECT_EQ(secondary.bottom(), (*it)->geometry().bottom());
+
+    // Unplugging removes the secondary dock.
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logical(idA, "eDP-1", primary, true)}, {}}));
+    frame();
+    int docks = 0;
+    for (shell::ShellWindow *w : shell->windows()) {
+        if (w->wmWindow() && w->wmWindow()->role() == wm::WindowRole::Dock)
+            ++docks;
+    }
+    EXPECT_EQ(1, docks);
+    manager.setDisplayManager(nullptr);
+}
+
+TEST_F(ShellComponentsTest, DockHoverShowsWindowPreviewsAndClicksActivateOrClose)
+{
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n");
+    ASSERT_NE(nullptr, dock);
+
+    shell::TaskWindow w1;
+    w1.appId = "terminal";
+    w1.title = "Terminal One";
+    w1.geometry = base::Rect(100, 100, 640, 480);
+    const uint64_t id1 = windows->add(w1);
+
+    shell::TaskWindow w2;
+    w2.appId = "terminal";
+    w2.title = "Terminal Two";
+    w2.geometry = base::Rect(200, 150, 640, 480);
+    windows->add(w2);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return !dock->applicationPresentation()->isRunning();
+    }));
+
+    shell::DockIcon *icon = dock->applicationIcon("terminal");
+    ASSERT_NE(nullptr, icon);
+    const base::PointF c = centreOf(dock, icon);
+    move(1, c.x(), c.y());
+    frame();
+
+    // After the 280 ms hover delay + 200 ms morph, the preview strip replaces the text tooltip.
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        ui::Window *preview = dock->tooltip()->preview().window();
+        return preview && !preview->isHidden() && !dock->tooltip()->preview().isAnimating();
+    }));
+    EXPECT_FALSE(dock->tooltip()->isShown());
+
+    ui::Window *preview = dock->tooltip()->preview().window();
+    ASSERT_NE(nullptr, preview);
+    shell::ShellWindow *popupHost =
+            shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(preview));
+    ASSERT_NE(nullptr, popupHost);
+    const base::Rect popupBounds = popupHost->geometry();
+    ASSERT_GT(popupBounds.width(), 100);
+    ASSERT_GT(popupBounds.height(), 80);
+
+    // Moving to a non-running icon (Trash) smoothly transitions from preview back to label.
+    ASSERT_NE(nullptr, dock->trashIcon());
+    const base::PointF trashC = centreOf(dock, dock->trashIcon());
+    move(2, trashC.x(), trashC.y());
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return dock->tooltip()->isShown() && !dock->tooltip()->isAnimating()
+                && !dock->tooltip()->preview().isShown();
+    }));
+
+    // Moving back onto "terminal" settles its preview, and clicking the first tile activates it.
+    move(3, c.x(), c.y());
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        ui::Window *p = dock->tooltip()->preview().window();
+        return p && !p->isHidden() && !dock->tooltip()->preview().isAnimating();
+    }));
+    popupHost = shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(
+            dock->tooltip()->preview().window()));
+    ASSERT_NE(nullptr, popupHost);
+    const base::Rect b1 = popupHost->geometry();
+    windows->requests.clear();
+    click(4, b1.x() + 12 + 80, b1.y() + 12 + 28 + 40, BTN_LEFT);
+    ASSERT_TRUE(test::runUntil([&] { return !windows->requests.empty(); }));
+    EXPECT_EQ("activate " + std::to_string(id1), windows->requests.back());
+
+    // Hover again and click the top-left close button (offset 16,16 inside tile 1 image).
+    move(5, c.x(), c.y());
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        ui::Window *p = dock->tooltip()->preview().window();
+        return p && !p->isHidden() && !dock->tooltip()->preview().isAnimating();
+    }));
+    popupHost = shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(
+            dock->tooltip()->preview().window()));
+    ASSERT_NE(nullptr, popupHost);
+    const base::Rect b2 = popupHost->geometry();
+    windows->requests.clear();
+    click(6, b2.x() + 12 + 16, b2.y() + 12 + 28 + 16, BTN_LEFT);
+    ASSERT_TRUE(test::runUntil([&] { return !windows->requests.empty(); }));
+    EXPECT_EQ("close " + std::to_string(id1), windows->requests.back());
+}
+
+TEST_F(ShellComponentsTest, DockRightClickAddsNewWindowForMultiWindowAppsAndSkipsSingleWindowApps)
+{
+    applications->add("cutefish-terminal",
+                      "[Desktop Entry]\nType=Application\nName=Terminal\nIcon=utilities-terminal\n"
+                      "Exec=cutefish-terminal\n");
+    applications->add("single",
+                      "[Desktop Entry]\nType=Application\nName=Single\nIcon=applications-other\n"
+                      "Exec=single\n");
+    applications->scan();
+
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n");
+    ASSERT_NE(nullptr, dock);
+
+    shell::TaskWindow wTerm;
+    wTerm.appId = "cutefish-terminal";
+    wTerm.title = "Terminal";
+    wTerm.geometry = base::Rect(50, 50, 400, 300);
+    windows->add(wTerm);
+
+    shell::TaskWindow wSingle;
+    wSingle.appId = "single";
+    wSingle.title = "Single";
+    wSingle.geometry = base::Rect(100, 100, 400, 300);
+    windows->add(wSingle);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return !dock->applicationPresentation()->isRunning();
+    }));
+
+    // Multi-window app ("cutefish-terminal") shows "New Window" (adds an item + separator),
+    // whereas SingleMainWindow=true app ("single") omits it despite its new-window action.
+    const base::PointF tc = centreOf(dock, dock->applicationIcon("cutefish-terminal"));
+    click(1, tc.x(), tc.y(), BTN_RIGHT);
+    ASSERT_NE(nullptr, dock->openMenu());
+    const double termHeight = dock->openMenu()->window()->size().height;
+    dock->openMenu()->close();
+    frame();
+
+    const base::PointF sc = centreOf(dock, dock->applicationIcon("single"));
+    click(2, sc.x(), sc.y(), BTN_RIGHT);
+    ASSERT_NE(nullptr, dock->openMenu());
+    const double singleHeight = dock->openMenu()->window()->size().height;
+    dock->openMenu()->close();
+    EXPECT_GT(termHeight, singleHeight + 20);
+}
+
+TEST_F(ShellComponentsTest, DockIconGapChangesPanelLengthLive)
+{
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n"
+                                       "PinnedApplications=files,terminal\n");
+    ASSERT_NE(nullptr, dock);
+    frame();
+
+    const int initialWidth = dock->panelRect().width();
+    dock->dock().settings().setIconGap(32);
+    frame();
+    const int widerWidth = dock->panelRect().width();
+    EXPECT_GT(widerWidth, initialWidth);
+
+    dock->dock().settings().setIconGap(4);
+    frame();
+    const int compactWidth = dock->panelRect().width();
+    EXPECT_LT(compactWidth, initialWidth);
+}
+
+TEST_F(ShellComponentsTest, LaunchpadIconCanBeRemovedAndReAddedLive)
+{
+    shell::DockWindow *dock = openDock("[Dock]\nDirection=1\nIconSize=48\n"
+                                       "PinnedApplications=files\n");
+    ASSERT_NE(nullptr, dock);
+    frame();
+
+    ASSERT_NE(nullptr, dock->applicationIcon(shell::DockModel::kLaunchpadId));
+    dock->dock().settings().setShowLaunchpad(false);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return dock->applicationIcon(shell::DockModel::kLaunchpadId) == nullptr;
+    }));
+
+    dock->dock().settings().setShowLaunchpad(true);
+    ASSERT_TRUE(test::runUntil([&] {
+        frame();
+        return dock->applicationIcon(shell::DockModel::kLaunchpadId) != nullptr;
+    }));
 }

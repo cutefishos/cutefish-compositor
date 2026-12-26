@@ -45,6 +45,9 @@ public:
     virtual void keyboardBrightnessDown() = 0;
     virtual void keyboardBrightnessUp() = 0;
 
+    // org.cutefish.DisplayConfig1.CycleDisplayMode.
+    virtual void switchDisplayMode() {}
+
     // Runs a custom shortcut's command with /bin/sh -c.
     virtual void runCommand(const std::string &command) = 0;
 };
@@ -57,6 +60,8 @@ public:
     // Starts a command the way the shell starts applications; unset, custom
     // shortcuts run nothing.
     std::function<void(const std::vector<std::string> &command)> launchCommand;
+    // Cycles external display mode in-process; unset, the call goes over D-Bus.
+    std::function<void()> cycleDisplayMode;
 
     void toggleAppList() override;
     void takeScreenshot(bool toClipboard) override;
@@ -77,6 +82,7 @@ public:
     void brightnessUp() override;
     void keyboardBrightnessDown() override;
     void keyboardBrightnessUp() override;
+    void switchDisplayMode() override;
     void runCommand(const std::string &command) override;
 };
 

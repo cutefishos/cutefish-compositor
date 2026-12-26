@@ -24,6 +24,7 @@ struct wl_global;
 namespace cutefish {
 namespace backend {
 class DrmBackend;
+class DrmDeviceApi;
 class DrmOutput;
 } // namespace backend
 
@@ -138,7 +139,8 @@ public:
 
 private:
     ConfigurationResult configureExact(const DisplayConfiguration &configuration,
-                                       NativeDisplayDelegate::ConfigureMode mode);
+                                       NativeDisplayDelegate::ConfigureMode mode,
+                                       backend::DrmDeviceApi **outFailedDevice = nullptr);
     NativeConfigure nativeConfigure;
     void requireNativeRecovery();
     void publish();

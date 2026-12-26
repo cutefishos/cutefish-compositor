@@ -75,6 +75,15 @@ public:
     std::vector<std::string> powerProfiles() const override { return profiles; }
     std::string powerProfile() const override { return profile; }
     void setPowerProfile(const std::string &value) override { profile = value; changed(); }
+    bool hasExternalDisplay() const override { return externalDisplay; }
+    std::string displayMode() const override { return activeDisplayMode; }
+    std::vector<shell::DisplaySummary> displays() const override { return displayList; }
+    void setDisplayMode(const std::string &mode) override
+    {
+        requestedDisplayMode = mode;
+        activeDisplayMode = mode;
+        changed();
+    }
     void openSettings(const std::vector<std::string> &arguments) override { settings.push_back(arguments); }
 
     bool hardware = true;
@@ -109,6 +118,10 @@ public:
     shell::MediaState mediaState;
     std::vector<std::string> media_;
     std::vector<shell::AudioOutput> outputList {{1, "Speakers", true}, {2, "HDMI", false}};
+    bool externalDisplay = false;
+    std::string activeDisplayMode = "extend";
+    std::string requestedDisplayMode;
+    std::vector<shell::DisplaySummary> displayList;
     std::vector<std::vector<std::string>> settings;
 };
 

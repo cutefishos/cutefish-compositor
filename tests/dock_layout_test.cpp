@@ -18,6 +18,7 @@
 #include "scene/scene.h"
 #include "shm_test_util.h"
 #include "wm/dock_layout_manager.h"
+#include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
 
@@ -397,6 +398,42 @@ TEST_F(DockLayoutTest, WhenObstructedFollowsMaximizedWindows)
     EXPECT_FALSE(isShown());
     window->minimize();
     EXPECT_TRUE(isShown());
+}
+
+TEST_F(DockLayoutTest, WhenObstructedFollowsTheActiveWindow)
+{
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    Window *maximized = makeWindow(base::Rect(100, 100, 300, 200));
+    maximized->maximize();
+    EXPECT_FALSE(isShown());
+
+    // An active normal window not covering the dock brings the dock back.
+    Window *front = makeWindow(base::Rect(100, 100, 300, 200));
+    front->activate();
+    EXPECT_EQ(WorkspaceState::Default, layout.workspaceStateFor(kOutput));
+    EXPECT_EQ(DockVisibilityState::Visible, layout.visibilityState(dock));
+    EXPECT_TRUE(isShown());
+
+    // Dragging the active normal window over the dock keeps the dock visible until released.
+    seat.onPointerMotion(input::Timestamp(std::chrono::milliseconds(1)), base::PointF(200, 120));
+    ASSERT_TRUE(manager.eventHandler()->beginMove(front, seat.pointerLocation()));
+    front->setBounds(base::Rect(100, 600, 300, 190));
+    EXPECT_EQ(DockVisibilityState::Visible, layout.visibilityState(dock));
+    EXPECT_TRUE(isShown());
+
+    // Releasing over the dock hides it.
+    ASSERT_TRUE(manager.eventHandler()->onPointerButtonReleased());
+    EXPECT_EQ(DockVisibilityState::AutoHide, layout.visibilityState(dock));
+    EXPECT_FALSE(isShown());
+
+    // Moving it back off the dock shows the dock.
+    front->setBounds(base::Rect(100, 100, 300, 200));
+    EXPECT_TRUE(isShown());
+
+    // Activating the maximized window hides the dock.
+    maximized->activate();
+    EXPECT_EQ(WorkspaceState::Maximized, layout.workspaceStateFor(kOutput));
+    EXPECT_FALSE(isShown());
 }
 
 TEST_F(DockLayoutTest, YieldingZoneLeavesTheWorkAreaToMaximizedWindows)
@@ -814,6 +851,31 @@ TEST_F(DockLayoutTest, OnlyTheActiveFullscreenWindowIsPushedAndOnlyByTheBar)
     finishSlide();
     EXPECT_EQ(30, reveals.back());
     EXPECT_EQ(base::Point(0, 30), window->presentationOffset());
+}
+
+TEST_F(DockLayoutTest, SnappedWindowAtRestingWorkAreaDoesNotTriggerSmartHide)
+{
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    const int strutThickness = kDockBounds.height();
+    manager.setExclusiveZone(dock, ScreenEdge::Bottom, strutThickness, {}, true);
+    // Simulate bounceRoom / fractional-scale rounding extending dock->bounds() and edgeReach
+    // above the exclusive zone.
+    dock->setEdgeReach(strutThickness + 16);
+    dock->setBounds(base::Rect(200, kOutput.bottom() - (strutThickness + 40), 600,
+                               strutThickness + 40));
+
+    Window *snapped = makeWindow(base::Rect(0, 0, 500, 300));
+    snapped->activate();
+    snapped->snapPrimary();
+    finishSlide();
+    EXPECT_EQ(kOutput.bottom() - strutThickness, snapped->bounds().bottom());
+    EXPECT_TRUE(isShown());
+
+    // Moving a normal window 1px past the resting work area into the dock space hides it.
+    Window *overlapping = makeWindow(base::Rect(300, 200, 300, kOutput.bottom() - strutThickness - 199));
+    overlapping->activate();
+    finishSlide();
+    EXPECT_FALSE(isShown());
 }
 
 } // namespace

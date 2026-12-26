@@ -23,6 +23,7 @@
 #include "base/strings.h"
 
 #include "backend/drm/amdgpu_boost.h"
+#include "backend/drm/cross_gpu_blitter.h"
 #include "backend/drm/drm_configuration_planner.h"
 #include "backend/drm/drm_device.h"
 #include "backend/drm/drm_framebuffer.h"
@@ -115,6 +116,7 @@ DrmBackend::~DrmBackend()
     // close would have their planes turned off.
     m_outputs.clear();
     m_retiringOutputs.clear();
+    m_blitter.reset();
     m_renderer.reset();
     closeDevice();
 }
@@ -276,6 +278,15 @@ std::string DrmBackend::deviceKey() const
 DrmDeviceApi *DrmBackend::device() const
 {
     return m_device.get();
+}
+
+CrossGpuBlitter *DrmBackend::crossGpuBlitter()
+{
+    if (!m_renderBackend || m_fd < 0)
+        return nullptr;
+    if (!m_blitter)
+        m_blitter = CrossGpuBlitter::create(m_fd, m_format);
+    return m_blitter.get();
 }
 
 namespace {
@@ -564,6 +575,8 @@ bool DrmBackend::reprobe()
         return false;
     m_routeAlternative = 0;
     m_linearAttempt = false;
+    m_gpuCopyAttempt = false;
+    m_cpuCopyAttempt = false;
     if (!m_renderBackend && !refreshDevices())
         return false;
     for (const auto &device : m_devices)
@@ -618,23 +631,86 @@ bool DrmBackend::initRenderer()
     return true;
 }
 
-bool DrmBackend::tryNextConfigurationResources()
+bool DrmBackend::tryNextConfigurationResources(DrmDeviceApi *failedDevice)
 {
     const auto outputs = allOutputs();
-    if (outputs.empty() || std::any_of(outputs.begin(), outputs.end(), [](auto *output) {
-            return output->isEnabled();
-        }))
+    if (outputs.empty())
         return false;
+    const auto matchesFailed = [failedDevice](DrmOutput *output) {
+        return !failedDevice || (output->backend() && output->backend()->device() == failedDevice);
+    };
+    // First try GPU-to-GPU blit on foreign-rendered outputs (e.g. Intel i915 ->
+    // NVIDIA RTX tiled scanout surface) before falling back to CPU copy or
+    // touching the primary GPU's buffers/CRTC routes.
+    if (!m_gpuCopyAttempt) {
+        std::vector<DrmOutput *> foreignCandidates;
+        for (auto *output : outputs) {
+            if (matchesFailed(output) && output->backend()
+                && output->backend()->usesForeignRenderer()
+                && output->foreignTransferMode() == DrmOutput::ForeignTransferMode::Auto) {
+                foreignCandidates.push_back(output);
+            }
+        }
+        if (!foreignCandidates.empty()) {
+            m_gpuCopyAttempt = true;
+            for (auto *output : foreignCandidates) {
+                CF_INFO(cfDrm) << "Trying GPU blit copy for"
+                               << output->publicName() << "driver"
+                               << output->backend()->driverName();
+                output->setLinearBuffers(true);
+                output->setForeignTransferMode(DrmOutput::ForeignTransferMode::GpuCopy);
+            }
+            return true;
+        }
+    }
+    if (!m_cpuCopyAttempt) {
+        std::vector<DrmOutput *> foreignCandidates;
+        for (auto *output : outputs) {
+            if (matchesFailed(output) && output->backend()
+                && output->backend()->usesForeignRenderer()
+                && output->foreignTransferMode() != DrmOutput::ForeignTransferMode::CpuCopy) {
+                foreignCandidates.push_back(output);
+            }
+        }
+        if (!foreignCandidates.empty()) {
+            m_cpuCopyAttempt = true;
+            for (auto *output : foreignCandidates) {
+                CF_INFO(cfDrm) << "Falling back to bounded CPU copy for"
+                               << output->publicName() << "driver"
+                               << output->backend()->driverName();
+                output->setLinearBuffers(true);
+                output->setForeignTransferMode(DrmOutput::ForeignTransferMode::CpuCopy);
+            }
+            return true;
+        }
+    }
+    const bool anyEnabled = std::any_of(outputs.begin(), outputs.end(), [](auto *output) {
+        return output->isEnabled();
+    });
     if (!m_linearAttempt) {
+        // Only switch disabled outputs on the failing device to linear buffers
+        // so an already-lit internal panel stays undisturbed during hybrid-GPU fallback.
+        std::vector<DrmOutput *> candidates;
+        for (auto *output : outputs) {
+            if (!output->isEnabled() && matchesFailed(output))
+                candidates.push_back(output);
+        }
+        if (candidates.empty())
+            return false;
         m_linearAttempt = true;
-        for (auto *output : outputs)
+        for (auto *output : candidates)
             output->setLinearBuffers(true);
         return true;
     }
+    if (anyEnabled)
+        return false;
     std::vector<DrmBackend *> devices {this};
     for (const auto &device : m_devices)
         devices.push_back(device.get());
     for (auto *device : devices) {
+        // Never churn a working GPU's CRTC routes when a different GPU failed.
+        if (failedDevice && device->device() != failedDevice)
+            continue;
         if (device->m_routeAlternative >= 7)
             continue;
         std::vector<std::string> previous;
@@ -703,6 +779,7 @@ void DrmBackend::retireDevice()
         m_device->invalidate();
     m_outputs.clear();
     m_retiringOutputs.clear();
+    m_blitter.reset();
     m_retiredEvents.clear();
 }
 
@@ -740,9 +817,13 @@ bool DrmBackend::refreshDevices()
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
-            CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path;
+            CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path
+                              << "driver" << device->driverName();
             continue;
         }
+        CF_INFO(cfDrm) << "Initialized secondary DRM device" << path
+                       << "driver" << device->driverName()
+                       << "rendered by" << m_driverName;
         device->m_forwardInvalidation =
                 device->outputsInvalidated.connect([this] { invalidateOutputs(); });
         m_devices.push_back(std::move(device));
@@ -801,8 +882,8 @@ void DrmBackend::onSessionActiveChanged(bool active)
     if (m_boost)
         m_boost->setActive(active);
     if (!active) {
-        // The seat is about to go away; stop touching KMS before acknowledging.
-        for (const auto &output : m_outputs)
+        // The seat is about to go away; stop touching KMS on every GPU before acknowledging.
+        for (DrmOutput *output : allOutputs())
             output->disable();
         return;
     }

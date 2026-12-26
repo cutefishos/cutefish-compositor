@@ -671,4 +671,173 @@ void BatteryPanel::layoutBody(double top)
     }
 }
 
+namespace {
+
+struct DisplayModeEntry {
+    const char *id;
+    const char *label;
+    const char *detail;
+    const char *glyph;
+};
+
+static const DisplayModeEntry kDisplayModes[] = {
+        {"extend", trNoop("Extend"), trNoop("Use displays as one desktop"),
+         "video-joined-displays-symbolic"},
+        {"mirror", trNoop("Mirror"), trNoop("Show the same screen on both"),
+         "view-mirror-symbolic"},
+        {"external-only", trNoop("External Only"), trNoop("Use only the external display"),
+         "video-display-symbolic"},
+        {"internal-only", trNoop("Internal Only"), trNoop("Use only the built-in display"),
+         "video-single-display-symbolic"},
+};
+
+} // namespace
+
+DisplayPanel::DisplayPanel(ControlCenterServices &services)
+    : StatusPanelView(tr("Display"), tr("Display Settings"), "display", services)
+{
+    m_modesHeading = body()->addChild<ui::Label>(tr("Display Mode"));
+    m_modesHeading->setWeight(kDemiBold);
+    for (const DisplayModeEntry &entry : kDisplayModes) {
+        PanelRow *row = body()->addChild<PanelRow>();
+        row->setGlyph(entry.glyph);
+        row->setText(tr(entry.label));
+        row->setDetail(tr(entry.detail));
+        row->onClicked = [this, id = std::string(entry.id)] {
+            this->services().setDisplayMode(id);
+        };
+        m_modeRows.push_back(row);
+    }
+    m_separator = body()->addChild<Separator>();
+    m_displaysHeading = body()->addChild<ui::Label>(tr("Displays"));
+    m_displaysHeading->setWeight(kDemiBold);
+    refresh();
+}
+
+DisplayPanel::~DisplayPanel() = default;
+
+void DisplayPanel::retranslate()
+{
+    setTitles(tr("Display"), tr("Display Settings"));
+    m_modesHeading->setText(tr("Display Mode"));
+    for (size_t i = 0; i < std::size(kDisplayModes); ++i) {
+        m_modeRows[i]->setText(tr(kDisplayModes[i].label));
+        m_modeRows[i]->setDetail(tr(kDisplayModes[i].detail));
+    }
+    m_displaysHeading->setText(tr("Displays"));
+    refresh();
+}
+
+void DisplayPanel::refresh()
+{
+    ControlCenterServices &services = this->services();
+    const std::string current = services.displayMode();
+    std::string detail;
+    for (size_t i = 0; i < std::size(kDisplayModes); ++i) {
+        const bool active = current == kDisplayModes[i].id;
+        m_modeRows[i]->setActive(active);
+        m_modeRows[i]->setBold(active);
+        if (active)
+            detail = tr(kDisplayModes[i].label);
+    }
+    setTitleDetail(detail);
+
+    const std::vector<DisplaySummary> displays = services.displays();
+    if (displays != m_displays) {
+        while (m_displayRows.size() > displays.size()) {
+            body()->takeChild(m_displayRows.back());
+            m_displayRows.pop_back();
+        }
+        while (m_displayRows.size() < displays.size()) {
+            PanelRow *row = body()->addChild<PanelRow>();
+            row->setRowEnabled(false);
+            m_displayRows.push_back(row);
+        }
+        bool multiGpu = false;
+        for (size_t i = 1; i < displays.size(); ++i) {
+            if (!displays[i].gpu.empty() && !displays[0].gpu.empty()
+                && displays[i].gpu != displays[0].gpu) {
+                multiGpu = true;
+                break;
+            }
+        }
+        for (size_t i = 0; i < displays.size(); ++i) {
+            const DisplaySummary &display = displays[i];
+            PanelRow *row = m_displayRows[i];
+            row->setGlyph(display.internal ? "video-single-display-symbolic"
+                                           : "video-display-symbolic");
+            row->setText(display.name);
+            std::string sub;
+            if (!display.connector.empty() && display.connector != display.name)
+                sub = display.connector;
+            if (multiGpu && !display.gpu.empty())
+                sub = sub.empty() ? display.gpu : sub + " · " + display.gpu;
+            row->setDetail(sub);
+            row->setActive(display.enabled);
+            row->setTrailingText(display.primary ? tr("Primary")
+                                 : display.enabled ? tr("On")
+                                                   : tr("Off"));
+        }
+        m_displays = displays;
+    }
+    const bool hasDisplays = !m_displays.empty();
+    m_separator->setVisible(hasDisplays);
+    m_displaysHeading->setVisible(hasDisplays);
+    contentChanged();
+}
+
+double DisplayPanel::bodyInkInset() const
+{
+    return kBadgeInset;
+}
+
+double DisplayPanel::bodyHeight() const
+{
+    const double width = kWidth - 2 * kHorizontalPadding;
+    double height = m_modesHeading->sizeHint().height;
+    for (const PanelRow *row : m_modeRows)
+        height += row->heightForWidth(kWidth);
+    height += kSectionSpacing + (m_modeRows.size() - 1) * kListSpacing;
+    if (!m_displayRows.empty()) {
+        const double margin = std::max(0.0, kSeparatorSpacing - kSectionSpacing);
+        height += kSectionSpacing + margin + 1 + margin;
+        height += kSectionSpacing + m_displaysHeading->sizeHint().height;
+        height += kSectionSpacing + (m_displayRows.size() - 1) * kListSpacing;
+        for (const PanelRow *row : m_displayRows)
+            height += row->heightForWidth(kWidth);
+    }
+    (void)width;
+    return height;
+}
+
+void DisplayPanel::layoutBody(double top)
+{
+    const double x = kHorizontalPadding;
+    const double width = kWidth - 2 * kHorizontalPadding;
+    m_modesHeading->setColor(panel::secondaryTextColor(this));
+    m_displaysHeading->setColor(panel::secondaryTextColor(this));
+    double y = top;
+    m_modesHeading->setGeometry({x, y, width, m_modesHeading->sizeHint().height});
+    y += m_modesHeading->sizeHint().height + kSectionSpacing;
+    for (PanelRow *row : m_modeRows) {
+        const double height = row->heightForWidth(kWidth);
+        row->setGeometry({kBackgroundMargin, y, kWidth - 2 * kBackgroundMargin, height});
+        y += height + kListSpacing;
+    }
+    if (m_displayRows.empty())
+        return;
+    y -= kListSpacing;
+    const double margin = std::max(0.0, kSeparatorSpacing - kSectionSpacing);
+    const double separator = snapToDevice(y + kSectionSpacing + margin, windowScale(this));
+    m_separator->setGeometry({x, separator, width, 1});
+    y = separator + 1 + margin + kSectionSpacing;
+    m_displaysHeading->setGeometry({x, y, width, m_displaysHeading->sizeHint().height});
+    y += m_displaysHeading->sizeHint().height + kSectionSpacing;
+    for (PanelRow *row : m_displayRows) {
+        const double height = row->heightForWidth(kWidth);
+        row->setGeometry({kBackgroundMargin, y, kWidth - 2 * kBackgroundMargin, height});
+        y += height + kListSpacing;
+    }
+}
+
 } // namespace cutefish::shell

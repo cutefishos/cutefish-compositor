@@ -98,8 +98,24 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     m_brightness->slider()->setRange(1, 100, 1);
     m_brightness->slider()->setIcon(panel::artwork("brightness", false));
     m_brightness->setIcons(panel::artwork("brightness", true), panel::artwork("brightness", true));
+    m_brightness->onDetail = [this] {
+        m_detailSource = m_brightness;
+        if (onDisplayDetail)
+            onDisplayDetail();
+    };
     m_brightness->slider()->onMoved = [this](double value) {
         m_services.setBrightness(int(std::lround(value)));
+    };
+
+    // Shown when brightness control is unavailable but an external display is attached.
+    m_displayCard = addChild<CardItem>();
+    m_displayCard->setGlyph("video-display-symbolic");
+    m_displayCard->setTitle(tr("Display"));
+    m_displayCard->setHasDetail(true);
+    m_displayCard->onClicked = m_displayCard->onDetail = [this] {
+        m_detailSource = m_displayCard;
+        if (onDisplayDetail)
+            onDisplayDetail();
     };
 
     m_sound = addChild<TileSlider>(tr("Sound"));
@@ -126,6 +142,7 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
             circle->setShape(CardItem::Shape::Circle);
         m_media->setSquare(true);
         m_brightness->setModule(true);
+        m_displayCard->setShape(CardItem::Shape::Pill);
         m_sound->setModule(true);
         m_users->setCapsule(true);
     }
@@ -146,6 +163,7 @@ void ControlCenterView::retranslate()
     m_microphone->setTitle(tr("Microphone"));
     // TRANSLATORS: the title of the screen brightness slider.
     m_brightness->setTitle(tr("Display"));
+    m_displayCard->setTitle(tr("Display"));
     m_sound->setTitle(tr("Sound"));
     m_users->retranslate();
     refresh();
@@ -177,8 +195,20 @@ void ControlCenterView::refresh()
 
     m_media->setState(m_services.media());
 
-    m_brightness->setVisible(m_services.brightnessEnabled());
+    const bool hasExternal = m_services.hasExternalDisplay();
+    const bool hasBrightness = m_services.brightnessEnabled();
+    m_brightness->setVisible(hasBrightness);
+    m_brightness->setHasDetail(hasExternal);
     m_brightness->slider()->setValue(m_services.brightness());
+
+    m_displayCard->setVisible(!hasBrightness && hasExternal);
+    const std::string mode = m_services.displayMode();
+    m_displayCard->setChecked(hasExternal);
+    m_displayCard->setStatus(mode == "extend"          ? tr("Extend")
+                             : mode == "mirror"        ? tr("Mirror")
+                             : mode == "external-only" ? tr("External Only")
+                             : mode == "internal-only" ? tr("Internal Only")
+                                                       : tr("Displays"));
 
     const bool sink = m_services.hasSink();
     m_sound->setVisible(sink);
@@ -269,6 +299,8 @@ double ControlCenterView::separateHeight() const
         if (slider->isVisible())
             heights.push_back(slider->heightForWidth(kSeparateWidth));
     }
+    if (m_displayCard->isVisible())
+        heights.push_back(cell);
     heights.push_back(cell);
     double height = 0;
     for (double value : heights)
@@ -298,6 +330,10 @@ void ControlCenterView::layoutSeparate()
     m_media->setGeometry({half + gap, y, half, half});
     y += half + gap;
 
+    if (m_displayCard->isVisible()) {
+        m_displayCard->setGeometry({0, y, kSeparateWidth, cell});
+        y += cell + gap;
+    }
     for (TileSlider *slider : {m_brightness, m_sound}) {
         if (!slider->isVisible())
             continue;
@@ -360,6 +396,7 @@ void ControlCenterView::appendGlass(std::vector<render::BackdropItem> &items, fl
     for (const CardItem *pill : pills())
         add(pill, true);
     add(m_media, false);
+    add(m_displayCard, true);
     add(m_brightness, false);
     add(m_sound, false);
     for (const CardItem *circle : circles())
@@ -378,6 +415,8 @@ double ControlCenterView::layoutHeight() const
     heights.push_back(CardItem::kHeight + kRowStep);
     if (m_brightness->isVisible())
         heights.push_back(m_brightness->heightForWidth(width));
+    if (m_displayCard->isVisible())
+        heights.push_back(CardItem::kHeight);
     if (m_sound->isVisible())
         heights.push_back(m_sound->heightForWidth(width));
     double height = 0;
@@ -443,6 +482,10 @@ void ControlCenterView::layout()
     }
     y += 2 * kRowStep;
 
+    if (m_displayCard->isVisible()) {
+        m_displayCard->setGeometry({kGap, y, width, CardItem::kHeight});
+        y += CardItem::kHeight + kGap;
+    }
     for (TileSlider *slider : {m_brightness, m_sound}) {
         if (!slider->isVisible())
             continue;

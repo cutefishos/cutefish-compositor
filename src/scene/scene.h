@@ -45,12 +45,24 @@ public:
         m_root->notifyChanged();
     }
 
+    double roundedCornerRadius() const { return m_roundedCornerRadius; }
+
+    void setRoundedCornerRadius(double radius)
+    {
+        radius = std::max(0.0, radius);
+        if (m_roundedCornerRadius == radius)
+            return;
+        m_roundedCornerRadius = radius;
+        m_root->notifyChanged();
+    }
+
 private:
     base::Rect viewportFor(const render::OutputRenderContext &context) const;
 
     mutable std::map<std::string, DamageTracker> m_damageTrackers;
     std::unique_ptr<Node> m_root;
     render::Color m_background;
+    double m_roundedCornerRadius = 0.0;
 };
 
 } // namespace cutefish::scene

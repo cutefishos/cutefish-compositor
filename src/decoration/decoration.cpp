@@ -384,9 +384,9 @@ bool Decoration::press(input::Timestamp timestamp, const base::PointF &location,
         m_hadTitleBarPress = !doubleClick;
 
         CF_DEBUG(cfInputTransitions)
-                << "decoration titlebar action" << (doubleClick ? "maximize-toggle" : "begin-move");
+                << "decoration titlebar action" << (doubleClick ? "zoom-toggle" : "begin-move");
         if (doubleClick)
-            toggleMaximize();
+            m_window->toggleZoom();
         else
             m_window->manager()->eventHandler()->beginMove(m_window, location, touchId);
         return true;

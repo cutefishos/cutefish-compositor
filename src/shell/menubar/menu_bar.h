@@ -84,6 +84,13 @@ public:
 
     base::Signal<> backgroundChanged;
 
+    // MenuBar/DesktopGradient in shell.conf, off by default: a dark-to-transparent
+    // gradient at the top of the desktop wallpaper behind the transparent bar.
+    bool isDesktopGradient() const { return m_desktopGradient; }
+    void setDesktopGradient(bool enabled);
+
+    base::Signal<> desktopGradientChanged;
+
 private:
     static constexpr int kControlCount = 4;
 
@@ -109,6 +116,8 @@ private:
     std::array<bool, kControlCount> m_controlSet {};
     bool m_backgroundShown = false;
     bool m_backgroundSet = false;
+    bool m_desktopGradient = false;
+    bool m_desktopGradientSet = false;
     bool m_twentyFourTime = false;
     std::string m_timeLocale;
     std::string m_timeFormat;

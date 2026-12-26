@@ -59,6 +59,8 @@ public:
 
     Dock &dock() { return *m_dock; }
     ShellWindow *window() const { return m_window.get(); }
+    const Shell::Output *targetOutput() const;
+    const std::string &outputName() const { return m_outputName; }
     // In the window's coordinates, without magnification.
     base::Rect panelRect() const { return m_restPanelRect; }
     base::Rect primaryGeometry() const;
@@ -147,6 +149,7 @@ private:
 
     void rebuild();
     void retranslate();
+    void syncSecondaryDocks();
     void updateMetrics(bool animate);
     void resize(bool animate);
     void layoutItems();
@@ -204,11 +207,19 @@ private:
     void retire(DockIcon *icon);
     void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu);
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
-    static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id);
+    static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model,
+                                   int32_t id, bool singleWindowOnly);
     void popupMenu(DockIcon *icon, std::unique_ptr<ui::Menu> menu);
 
+    DockWindow(Shell *shell, Dock *dock, std::string outputName);
+    DockWindow(Shell *shell, std::unique_ptr<Dock> ownedDock, Dock *dock, std::string outputName);
+
     Shell *m_shell;
-    std::unique_ptr<Dock> m_dock;
+    std::unique_ptr<Dock> m_ownedDock;
+    Dock *m_dock;
+    std::string m_outputName;
+    bool m_primary = true;
+    std::vector<std::unique_ptr<DockWindow>> m_secondaryDocks;
     std::unique_ptr<ShellWindow> m_window;
     ui::View *m_panel = nullptr;
     std::unique_ptr<DockPresentation> m_applications;

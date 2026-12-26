@@ -114,7 +114,7 @@ void DockWindow::updateMetrics(bool animate)
 {
     const DockSettings &settings = m_dock->settings();
     const DockModel &applications = m_dock->applications();
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = targetOutput();
     const bool bottom = settings.direction() == DockSettings::Bottom;
     const int itemCount = applications.count() + (m_drop.gap ? 1 : 0) + 1 + m_dock->minimizedWindows().count();
     const int bound = output ? (bottom ? output->bounds.width() : m_shell->workArea(*output).height()) : 0;
@@ -124,9 +124,15 @@ void DockWindow::updateMetrics(bool animate)
         return metrics.length(itemCount) + separatorCount * metrics.sectionExtent() <= bound - 2 * room;
     };
 
-    DockMetrics metrics = DockMetrics::forIconSize(settings.iconSize());
-    while (output && !fits(metrics) && metrics.iconSize > 1)
-        metrics = DockMetrics::forIconSize(metrics.iconSize - 1);
+    const int targetGap = settings.iconGap();
+    DockMetrics metrics = DockMetrics::forIconSize(settings.iconSize(), targetGap);
+    while (output && !fits(metrics) && metrics.iconSize > 1) {
+        const int shrunkSize = metrics.iconSize - 1;
+        const int shrunkGap = targetGap >= 0
+                ? int(std::floor(targetGap * (double(shrunkSize) / std::max(1, settings.iconSize())) + 0.5))
+                : -1;
+        metrics = DockMetrics::forIconSize(shrunkSize, shrunkGap);
+    }
 
     animate = animate && m_applications->animationsEnabled();
     const bool changed = metrics != m_metrics;
@@ -151,7 +157,7 @@ void DockWindow::resize(bool animate)
     if (!settings.isReady())
         return;
 
-    const Shell::Output *output = m_shell->output({});
+    const Shell::Output *output = targetOutput();
     if (!output || m_shell->workArea(*output).isEmpty()) {
         // A reprobe can restore the same outputs without emitting Shell::outputsChanged.
         if (auto *displays = m_shell->displayManager()) {
@@ -481,6 +487,8 @@ void DockWindow::retire(DockIcon *icon)
 
 void DockWindow::announceGeometry()
 {
+    if (!m_primary)
+        return;
     // The size taken for a drop gap lasts only as long as the drag, and what
     // lays itself out around the dock may be the drag's source.
     if (m_drop.gap || m_announcedGeometry == primaryGeometry())
@@ -597,10 +605,17 @@ void DockWindow::updateMinimizeTargets()
     MinimizedWindows &minimized = m_dock->minimizedWindows();
     const bool area = m_dock->settings().minimizedArea();
     const base::Rect next = magnifiedSlot(minimizedSlot(minimized.count(), minimized.count() + 1));
+    const Shell::Output *myOutput = targetOutput();
+    const bool multiOutput = m_shell->outputs().size() > 1;
     for (uint64_t id : windows.windows()) {
         const TaskWindow *window = windows.window(id);
         if (!window || !window->isTaskListWindow())
             continue;
+        if (multiOutput && myOutput) {
+            if (wm::Window *wmWindow = manager->windowById(id);
+                wmWindow && manager->outputBoundsFor(wmWindow) != myOutput->bounds)
+                continue;
+        }
         base::Rect target;
         bool fit = true;
         if (!area) {

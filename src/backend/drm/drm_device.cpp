@@ -164,7 +164,13 @@ bool DrmDevice::atomicCommit(const AtomicRequest& request, uint32_t flags, void*
     }
 
     const int result = built ? drmModeAtomicCommit(m_fd, atomic, flags, userData) : -EINVAL;
+    const int savedErrno = result == 0 ? 0 : (built ? errno : EINVAL);
     drmModeAtomicFree(atomic);
+    if (result != 0) {
+        CF_WARNING(cfDrm).printf("drmModeAtomicCommit(flags=0x%x, props=%zu) failed: %s (%d)",
+                                 flags, request.properties.size(), std::strerror(savedErrno),
+                                 savedErrno);
+    }
     return result == 0;
 }
 

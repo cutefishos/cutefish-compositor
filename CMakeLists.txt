@@ -220,6 +220,8 @@ add_library(cutefish-display STATIC
     src/display/display_topology_coordinator.h
     src/display/display_manager.cpp
     src/display/display_manager.h
+    src/display/display_mode_switch.cpp
+    src/display/display_mode_switch.h
     src/display/display_preferences.cpp
     src/display/display_preferences.h
     src/display/display_layout.cpp
@@ -807,6 +809,8 @@ set_target_properties(cutefish-render PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(cutefish-backend STATIC
     src/backend/drm/amdgpu_boost.cpp
     src/backend/drm/amdgpu_boost.h
+    src/backend/drm/cross_gpu_blitter.cpp
+    src/backend/drm/cross_gpu_blitter.h
     src/backend/drm/drm_commit_coordinator.cpp
     src/backend/drm/drm_commit_coordinator.h
     src/backend/drm/drm_configuration_planner.cpp
