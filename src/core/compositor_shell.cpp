@@ -1235,6 +1235,7 @@ bool CompositorShell::initDrm()
     m_backend = std::make_unique<backend::DrmBackend>(m_session.get());
     if (!m_backend->open(m_options.drmDevice))
         return false;
+    m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(0));
     if (!m_backend->createOutputs())
         return false;
     if (!m_backend->initRenderer() || !m_backend->refreshDevices())
@@ -1291,12 +1292,20 @@ bool CompositorShell::initDrm()
         scheduleSceneSync();
         // A client's commits are its own frames, except while the user drags
         // its window: a resize is drawn by the client.
-        const bool compositorChange = !core::ClientWorkScope::active()
-                || m_windowManager.eventHandler()->isDragging();
-        for (const auto &output : m_backend->allOutputs()) {
-            if (compositorChange)
+        const bool drag = m_windowManager.eventHandler()->isDragging();
+        const bool client = core::ClientWorkScope::active();
+        const auto outputs = m_backend->allOutputs();
+        // Only cap an animation's next step requested while a frame is being
+        // drawn. An out-of-frame mutation might be a key press, pointer motion,
+        // software cursor or touch gesture; do not infer latency from its node.
+        const bool critical = client || drag
+                || std::none_of(outputs.begin(), outputs.end(), [](const auto *output) {
+                       return output->drawingFrame();
+                   });
+        for (const auto &output : outputs) {
+            if (!client || drag)
                 output->noteCompositorChange();
-            output->scheduleFrame(backend::DrmOutput::Reason::Scene);
+            output->scheduleFrame(backend::DrmOutput::Reason::Scene, critical);
         }
     });
 

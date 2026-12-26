@@ -4,6 +4,8 @@
 
 #include "backend/drm/gpu_boost_policy.h"
 
+#include <algorithm>
+
 namespace cutefish::backend {
 
 void GpuBoostPolicy::compositorFrame(Time now)
@@ -11,8 +13,12 @@ void GpuBoostPolicy::compositorFrame(Time now)
     if (!m_active)
         return;
     if (m_lastFrame && now - *m_lastFrame <= kStreakGap)
-        m_holdUntil = now + kLinger;
+        m_streak = std::min(kStreakFrames, m_streak + 1);
+    else
+        m_streak = 1;
     m_lastFrame = now;
+    if (m_streak == kStreakFrames)
+        m_holdUntil = now + kLinger;
 }
 
 void GpuBoostPolicy::expectAnimation(Time now)
@@ -27,6 +33,7 @@ void GpuBoostPolicy::setActive(bool active)
     if (!active) {
         m_lastFrame.reset();
         m_holdUntil.reset();
+        m_streak = 0;
     }
 }
 

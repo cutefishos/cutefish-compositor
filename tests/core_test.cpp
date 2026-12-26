@@ -87,6 +87,21 @@ TEST(CompositorOptionsTest, RejectsInvalidValues)
     EXPECT_TRUE(parse({"--headless-outputs", "0"}));
 }
 
+TEST(CompositorOptionsTest, DistinguishesAutomaticAndExplicitDisplayRate)
+{
+    const auto autoRate = parse({});
+    ASSERT_TRUE(autoRate);
+    EXPECT_FALSE(autoRate->frameRateCapHz);
+    for (const auto &[value, expected] :
+         std::vector<std::pair<std::string, double>> {{"0", 0}, {"1", 1}, {"59.94", 59.94}, {"1000", 1000}}) {
+        const auto options = parse({"--frame-rate-cap-hz", value});
+        ASSERT_TRUE(options);
+        EXPECT_EQ(options->frameRateCapHz, expected);
+    }
+    for (const auto *invalid : {"-1", "0.000001", "1001", "nan", "inf", "4oops"})
+        EXPECT_FALSE(parse({"--frame-rate-cap-hz", invalid})) << invalid;
+}
+
 TEST(CompositorOptionsTest, TakesTheReadyDescriptor)
 {
     int fds[2];

@@ -55,16 +55,20 @@ OutputScheduler::Time OutputScheduler::slotAt(Time time) const
     return *m_vblank + slots * m_period;
 }
 
-void OutputScheduler::request(Reason reason, bool fullRepaint)
+void OutputScheduler::request(Reason reason, bool fullRepaint, bool critical)
 {
     ++m_stats.requests;
     ++m_stats.reasons.at(static_cast<size_t>(reason));
     if (m_requested != m_consumed)
         ++m_stats.coalesced;
     ++m_requested;
-    if (fullRepaint && !m_fullDemand && m_state == State::Scheduled)
-        m_state = State::Idle;
+    critical = critical || reason == Reason::Surface || reason == Reason::Startup
+            || reason == Reason::Resume;
+    const bool upgraded = (fullRepaint && !m_fullDemand) || (critical && !m_criticalDemand);
     m_fullDemand = m_fullDemand || fullRepaint;
+    m_criticalDemand = m_criticalDemand || critical;
+    if (upgraded)
+        reschedule();
     schedule();
 }
 
@@ -81,7 +85,41 @@ void OutputScheduler::schedule()
         && now > drawPoint(slotAt(now)) + kWakeupSlack) {
         m_deadline = drawPoint(slotAt(now) + m_period);
     }
+    m_deadline = cappedDeadline(m_deadline);
     m_state = State::Scheduled;
+}
+
+void OutputScheduler::reschedule()
+{
+    if (m_state == State::Scheduled) {
+        m_state = State::Idle;
+        schedule();
+    }
+}
+
+void OutputScheduler::setFrameIntervalCap(Duration interval)
+{
+    interval = std::max(Duration::zero(), interval);
+    if (m_cap == interval)
+        return;
+    m_cap = interval;
+    m_ideal.reset();
+    if (m_hasCapAnchor && m_cap > m_period)
+        m_ideal = m_frameTime + m_cap;
+    reschedule();
+}
+
+OutputScheduler::Time OutputScheduler::cappedDeadline(Time deadline) const
+{
+    if (m_criticalDemand || !m_ideal || m_cap <= m_period)
+        return deadline;
+    // Without measured vblanks, the timer itself supplies the cadence.
+    if (!m_vblank)
+        return std::max(deadline, *m_ideal);
+    // Nearest refresh, not ceil: two rounded 60 Hz periods may be a few
+    // nanoseconds longer than a rounded 30 Hz period, or vice versa.
+    const Time slot = slotAt(*m_ideal + m_period / 2);
+    return std::max(deadline, drawPoint(slot));
 }
 
 void OutputScheduler::settle()
@@ -119,6 +157,9 @@ void OutputScheduler::suspend()
     m_drawTimes.clear();
     m_fullDrawTimes.clear();
     m_fullDemand = m_fullFrame = false;
+    m_criticalDemand = m_criticalFrame = false;
+    m_ideal.reset();
+    m_hasCapAnchor = false;
     m_drawnBudget = m_lateBudget = m_period / 3;
 }
 
@@ -154,6 +195,16 @@ uint64_t OutputScheduler::begin()
     m_sampleTime = std::min(drawPoint(m_frameTime), std::max(now, m_deadline));
     m_punctual = !m_vblank || now <= drawPoint(m_frameTime) + kWakeupSlack;
     m_frameBudget = budget();
+    m_hasCapAnchor = true;
+    m_criticalFrame = m_criticalDemand;
+    m_criticalDemand = false;
+    if (m_cap > m_period) {
+        // Critical work and missed cadences start fresh. A long idle does not
+        // accumulate a debt of decorative frames that must be caught up.
+        const bool onCadence = !m_criticalFrame && m_ideal
+                && *m_ideal >= m_frameTime - m_period && *m_ideal <= m_frameTime + m_period;
+        m_ideal = (onCadence ? *m_ideal : m_frameTime) + m_cap;
+    }
     m_fullFrame = m_fullDemand;
     m_fullDemand = false;
     m_next = m_frameTime + m_period;
@@ -211,7 +262,7 @@ bool OutputScheduler::complete(uint64_t frame, std::optional<Time> presented)
         // A frame that waited for a late one is drawn for the slot it landed in.
         m_next = std::max(m_next, slotAt(now));
         if (m_state == State::Scheduled)
-            m_deadline = std::max(now, drawPoint(m_next));
+            m_deadline = cappedDeadline(std::max(now, drawPoint(m_next)));
     }
     m_pending.pop_front();
     settle(); // Only outstanding demand; never creates demand itself.
@@ -264,6 +315,10 @@ void OutputScheduler::failed(uint64_t frame)
     if (!frame)
         return;
     if (frame == m_frame && m_state == State::Rendering) {
+        // This snapshot was never consumed. Its retry (still subject to the
+        // existing failure backoff) retains its priority and repaint budget.
+        m_criticalDemand = m_criticalDemand || m_criticalFrame;
+        m_fullDemand = m_fullDemand || m_fullFrame;
         m_frame = 0;
         m_state = State::Idle;
     } else {

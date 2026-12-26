@@ -9,6 +9,7 @@
 #include "base/command_line.h"
 #include "base/strings.h"
 #include "core/logging.h"
+#include "render/frame_rate_cap.h"
 
 namespace cutefish::core {
 
@@ -64,6 +65,9 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"log-rules",
                       "Logging rules, e.g. \"cutefish.compositor.debug=true;cutefish.drm=true\".",
                       "rules"});
+    parser.addOption({"frame-rate-cap-hz",
+                      "Target decorative frame rate (1–1000 Hz); 0 follows the display, "
+                      "omitting the option follows automatic policy.", "hz"});
     parser.process(argc, argv);
 
     CompositorOptions options;
@@ -84,6 +88,16 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
         return std::nullopt;
     }
     options.animationDurationScale = *durationScale;
+
+    if (parser.isSet("frame-rate-cap-hz")) {
+        const auto hz = base::strings::toDouble(parser.value("frame-rate-cap-hz"));
+        if (!hz || !render::validFrameRateCap(*hz)) {
+            CF_CRITICAL(base::LogCategory::defaultCategory())
+                    << "Invalid --frame-rate-cap-hz; expected 0 or 1 through 1000 Hz";
+            return std::nullopt;
+        }
+        options.frameRateCapHz = *hz;
+    }
 
     if (parser.isSet("ready-fd")) {
         const auto fd = base::strings::toNumber<int>(parser.value("ready-fd"));

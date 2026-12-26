@@ -92,6 +92,8 @@ public:
 
     void expectAnimation();
     void setSleeping(bool sleeping);
+    // Applies to this device and any present or future secondary devices.
+    void setFrameRateCap(double hz);
     void setSessionBlocked(bool blocked);
 
     base::Signal<> outputsInvalidated;
@@ -110,6 +112,7 @@ private:
 
     Session *m_session = nullptr;
     DrmBackend *m_renderBackend = nullptr;
+    double m_frameRateCap = 0;
     bool m_autoDevices = false;
     int m_routeAlternative = 0;
     bool m_linearAttempt = false;

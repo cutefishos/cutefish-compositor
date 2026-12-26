@@ -59,7 +59,8 @@ public:
 
     OutputScheduler(Duration period, std::function<Time()> now = Clock::now);
     // `fullRepaint`: what is requested will redraw the whole output.
-    void request(Reason reason, bool fullRepaint = false);
+    // Critical demand (including any client frame) bypasses decorative pacing.
+    void request(Reason reason, bool fullRepaint = false, bool critical = false);
     void resume();
     void suspend();
     std::optional<Time> deadline() const;
@@ -79,6 +80,11 @@ public:
     // With two, the next frame renders during the previous one's flip; one is
     // double buffering.
     void setMaxPendingFrames(unsigned count);
+
+    // Target average cadence on the refresh grid, not a hard inter-frame limit.
+    // Zero disables the cap. Changing the cap never creates demand.
+    void setFrameIntervalCap(Duration interval);
+    Duration frameIntervalCap() const { return m_cap; }
 
     unsigned pendingFrames() const { return unsigned(m_pending.size()); }
 
@@ -102,6 +108,9 @@ public:
         m_drawTimes.clear();
         m_drawnBudget = m_lateBudget = period / 3;
         m_vblank.reset();
+        m_ideal.reset();
+        m_hasCapAnchor = false;
+        reschedule();
     }
 
     // Once flips carry timestamps.
@@ -132,6 +141,8 @@ private:
 
     void schedule();
     void settle();
+    void reschedule();
+    Time cappedDeadline(Time deadline) const;
     Time drawPoint(Time slot) const;
     Duration budget() const;
     Time slotAt(Time time) const;
@@ -150,6 +161,13 @@ private:
     Duration m_drawnBudget;
     std::deque<Duration> m_drawTimes;
     std::deque<std::pair<Time, Duration>> m_fullDrawTimes;
+    // The next ideal decor slot, before rounding to a physical refresh. Carry
+    // this phase to alternate e.g. two and three slots on a 144 Hz panel.
+    Duration m_cap {};
+    std::optional<Time> m_ideal;
+    bool m_hasCapAnchor = false;
+    bool m_criticalDemand = false;
+    bool m_criticalFrame = false;
     bool m_fullDemand = false;
     bool m_fullFrame = false;
     uint64_t m_requested = 0, m_consumed = 0, m_snapshot = 0;

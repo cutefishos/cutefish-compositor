@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "backend/drm/drm_backend.h"
+#include "render/frame_rate_cap.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -535,6 +536,7 @@ bool DrmBackend::createOutputs()
                     CF_INFO(cfDrm).printf("Mode: %dx%d@%.0f", connector.mode.hdisplay,
                                           connector.mode.vdisplay, refreshRate(connector.mode));
                     auto output = std::make_unique<DrmOutput>(this, std::move(config));
+                    output->setFrameRateCap(m_frameRateCap);
                     const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
                     if (AmdgpuBoost *boost = rendering->m_boost.get())
                         output->compositorFrameDrawn = [boost] { boost->compositorFrame(); };
@@ -739,6 +741,7 @@ bool DrmBackend::refreshDevices()
             continue;
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
+        device->setFrameRateCap(m_frameRateCap);
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
             CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path;
             continue;
@@ -788,6 +791,17 @@ void DrmBackend::setSessionBlocked(bool blocked)
 {
     if (m_boost)
         m_boost->setSessionBlocked(blocked);
+}
+
+void DrmBackend::setFrameRateCap(double hz)
+{
+    if (!render::validFrameRateCap(hz))
+        return;
+    m_frameRateCap = hz;
+    for (const auto &output : m_outputs)
+        output->setFrameRateCap(hz);
+    for (const auto &device : m_devices)
+        device->setFrameRateCap(hz);
 }
 
 void DrmBackend::setSleeping(bool sleeping)

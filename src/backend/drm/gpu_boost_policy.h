@@ -10,9 +10,12 @@
 
 namespace cutefish::backend {
 
-// Holds the clock from the second of two compositor frames within kStreakGap
-// until kLinger after the last such pair, never while inactive; client frames
-// do not count.
+// Holds the clock from the kStreakFrames-th compositor frame in a row, each
+// within kStreakGap of the one before, until kLinger after the last of them,
+// never while inactive; client frames do not count. An announced animation is
+// held at once by expectAnimation(), so a stray pair of frames costs no peak
+// clocks: holding them keeps the GPU out of its idle state for the whole
+// linger after nothing is being drawn.
 class GpuBoostPolicy
 {
 public:
@@ -21,6 +24,7 @@ public:
 
     static constexpr Clock::duration kStreakGap = std::chrono::milliseconds(100);
     static constexpr Clock::duration kLinger = std::chrono::milliseconds(500);
+    static constexpr unsigned kStreakFrames = 3;
 
     void compositorFrame(Time now);
     void expectAnimation(Time now);
@@ -34,6 +38,7 @@ public:
 
 private:
     bool m_active = true;
+    unsigned m_streak = 0;
     std::optional<Time> m_lastFrame;
     std::optional<Time> m_holdUntil;
 };

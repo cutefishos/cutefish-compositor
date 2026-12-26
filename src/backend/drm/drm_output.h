@@ -235,7 +235,11 @@ public:
     uint64_t overlayFrames() const { return m_overlayFrames; }
 
     using Reason = render::OutputScheduler::Reason;
-    void scheduleFrame(Reason reason = Reason::Scene);
+    // Cap only explicitly identified decorative work; unknown callers may need
+    // the next refresh for input, a lock, or the first frame of new content.
+    void scheduleFrame(Reason reason = Reason::Scene, bool critical = true);
+    void setFrameRateCap(double hz);
+    bool drawingFrame() const { return m_scheduler.state() == render::OutputScheduler::State::Rendering; }
     void warmUp();
     // Answers whether the frame requested next redraws the whole output, for
     // the scheduler to begin it early enough.

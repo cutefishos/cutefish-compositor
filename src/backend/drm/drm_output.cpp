@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "backend/drm/drm_output.h"
+#include "render/frame_rate_cap.h"
 
 
 #include <GLES2/gl2.h>
@@ -894,13 +895,27 @@ void DrmOutput::clearPromotions()
     m_promoted.clear();
 }
 
-void DrmOutput::scheduleFrame(Reason reason)
+void DrmOutput::scheduleFrame(Reason reason, bool critical)
 {
     if (m_retiring || m_blanked)
         return;
     if (reason == Reason::Startup || reason == Reason::Resume)
         m_forceFrame = true;
-    m_scheduler.request(reason, m_fullRepaintQuery && m_fullRepaintQuery());
+    m_scheduler.request(reason, m_fullRepaintQuery && m_fullRepaintQuery(), critical || m_forceFrame);
+    armWakeup();
+}
+
+void DrmOutput::setFrameRateCap(double hz)
+{
+    // Validate before the reciprocal and floating-point to integer conversion.
+    if (!render::validFrameRateCap(hz))
+        return;
+    const auto interval = hz == 0 ? render::OutputScheduler::Duration::zero() : framePeriod(hz);
+    if (interval == m_scheduler.frameIntervalCap())
+        return;
+    m_scheduler.setFrameIntervalCap(interval);
+    // Unlike ordinary damage, changing policy can move a deadline either way.
+    m_wakeup.stop();
     armWakeup();
 }
 

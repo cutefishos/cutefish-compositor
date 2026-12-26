@@ -150,6 +150,9 @@ target_compile_definitions(subsurface_output_protocol_test PRIVATE
 add_dependencies(subsurface_output_protocol_test cutefish-subsurface-demo)
 
 cutefish_add_test(output_scheduler_test cutefish-output-scheduler cutefish-compositor-core cutefish-decoration)
+add_executable(frame_rate_cap_test frame_rate_cap_test.cpp)
+target_link_libraries(frame_rate_cap_test PRIVATE cutefish-output-scheduler GTest::gtest_main)
+add_test(NAME frame_rate_cap_test COMMAND frame_rate_cap_test)
 
 cutefish_add_test(clipboard_protocol_test cutefish-wayland-input PkgConfig::WaylandClient)
 set_tests_properties(clipboard_protocol_test PROPERTIES TIMEOUT 30)

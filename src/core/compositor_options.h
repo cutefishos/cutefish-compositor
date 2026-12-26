@@ -35,6 +35,8 @@ struct CompositorOptions {
     std::string inputMethodId;
     compositor::OutputScale scale;
     double animationDurationScale = 1;
+    // Unset follows automatic policy. Zero explicitly follows the display.
+    std::optional<double> frameRateCapHz;
     std::string displayConfigService;
     bool xwayland = true;
     bool xwaylandSoftware = false;
