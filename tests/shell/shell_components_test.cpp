@@ -387,6 +387,33 @@ TEST_F(ShellComponentsTest, TheDockStatusTakesClicksAndOpensItsPanels)
     shell::waitForFileThread();
 }
 
+TEST_F(ShellComponentsTest, TheDockBatteryFollowsThePercentageSetting)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    shell::StatusIcon *battery = statusIcon(dock->status(), "battery");
+    ASSERT_NE(nullptr, battery);
+
+    // The dock reads the bar's setting, so "Show percentage in menu bar" off
+    // leaves the dock with the icon alone too.
+    EXPECT_TRUE(battery->label().empty());
+    bar->menuBar().battery().setShowPercentage(true);
+    ASSERT_FALSE(battery->label().empty());
+    EXPECT_EQ('%', battery->label().back());
+    bar->menuBar().battery().setShowPercentage(false);
+    EXPECT_TRUE(battery->label().empty());
+
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
 TEST_F(ShellComponentsTest, TheOsdShowsTopCentreBelowTheBarAndGoes)
 {
     auto levels = std::make_unique<FakeLevels>();

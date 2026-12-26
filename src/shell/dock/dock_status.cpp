@@ -102,6 +102,7 @@ void DockStatus::setMenuBar(MenuBar *menuBar)
         }));
         Battery &battery = m_menuBar->battery();
         m_subscriptions.push_back(battery.changed.connect([this] { updateBattery(); }));
+        m_subscriptions.push_back(battery.showPercentageChanged.connect([this] { updateBattery(); }));
         m_subscriptions.push_back(m_menuBar->powerProfiles().activeProfileChanged.connect([this] {
             updateBattery();
         }));
@@ -166,8 +167,7 @@ void DockStatus::updateBattery()
         return;
     const Battery &battery = m_menuBar->battery();
     const bool powerSaver = m_menuBar->powerProfiles().activeProfile() == "power-saver";
-    // The dock has room for the percentage the bar may leave out.
-    m_battery->showBattery(battery, true, powerSaver);
+    m_battery->showBattery(battery, battery.showPercentage(), powerSaver);
     if (!m_menuBar->isControlShown(MenuBar::Control::Battery))
         m_battery->setVisible(false);
     updateLayout();
