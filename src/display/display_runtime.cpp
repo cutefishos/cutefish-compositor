@@ -615,7 +615,8 @@ void DisplayRuntime::bindFrames()
         auto *model = outputModels.at(index);
         auto tokens = std::make_shared<std::unordered_map<uint64_t, uint64_t>>();
         output->presentationOutput = model->presentation;
-        output->setDirectScanoutEnabled(true);
+        // publish() enables eligible native destinations after installing their mapping.
+        output->setDirectScanoutEnabled(false);
         output->setSecureScanout(secureScanout);
         output->setSecureContentCheck([this](double frameTime) {
             return !secureContentSettled || secureContentSettled(frameTime);
@@ -625,16 +626,11 @@ void DisplayRuntime::bindFrames()
         // Before its first modeset, which carries it.
         output->setColorTransform(colorTransform);
         output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
-            const auto &applied = displayManager.applied();
-            if (!applied || applied->logicalDisplays.size() != 1
-                || applied->logicalDisplays.front().destinations.size() != 1
-                || (capturePending && capturePending(model->name))
-                || !model->position.isOrigin()
-                || model->transform != compositor::Output::Transform::Normal
-                || !base::fuzzyCompare(model->renderScale, model->scale.value()))
+            // A mode switch can precede publication of the new logical coordinates.
+            if (size != model->pixelSize || (capturePending && capturePending(model->name)))
                 return scene::OverlayPlan();
-            return scene::proposeOverlays(*scene.root(), size, maxOverlays,
-                                          model->scale.value());
+            return scene::proposeOverlays(*scene.root(), size, maxOverlays, model->renderScale,
+                                          logicalBounds(*model));
         });
         output->setBeginFrameCallback([this, model](double frameTime) {
             compositor.frameStarted(frameTime);
@@ -1120,6 +1116,10 @@ void DisplayRuntime::requireNativeRecovery()
 void DisplayRuntime::publish()
 {
     if (!displayManager.applied()) {
+        if (backend) {
+            for (auto *output : backend->allOutputs())
+                output->setDirectScanoutEnabled(false);
+        }
         // Unpublished, not gone: the wl_output globals stay announced until a
         // reprobe finds them missing.
         outputGlobal = nullptr;
@@ -1170,19 +1170,19 @@ void DisplayRuntime::publish()
             }
         }
         const bool published = logical && logical->destinations.front() == destination;
-        if (backend && index < int(backend->allOutputs().size()))
-            backend->allOutputs()[index]->setDirectScanoutEnabled(
-                    published && logical->primary
-                    && displayManager.applied()->logicalDisplays.size() == 1
-                    && logical->destinations.size() == 1);
+        auto *output = backend && index < int(backend->allOutputs().size())
+                ? backend->allOutputs()[index] : nullptr;
         if (!published && !baseline && index < int(outputGlobals.size()) && outputGlobals[index]) {
             if (outputGlobal == outputGlobals[index])
                 outputGlobal = nullptr;
             cutefish::wayland::removeOutputGlobal(outputGlobals[index]);
             outputGlobals[index] = nullptr;
         }
-        if (!logical)
+        if (!logical) {
+            if (output)
+                output->setDirectScanoutEnabled(false);
             continue;
+        }
         model->logicalExtent = logical->bounds.size();
         model->position = logical->bounds.topLeft();
         model->scale = logical->scale;
@@ -1191,6 +1191,9 @@ void DisplayRuntime::publish()
         assert(mapping);
         model->renderScale = mapping->renderScale;
         model->nativeContentRect = mapping->nativeContent;
+        if (output)
+            output->setDirectScanoutEnabled(published
+                    && displayManager.allowsDirectScanout(destination, output->size()));
         const base::Rect bounds = logical->bounds;
         if (logicalViews.insert(logical->id.value()).second) {
             views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name});

@@ -76,6 +76,9 @@ public:
     };
 
     std::optional<DestinationMapping> mappingFor(const DisplayId &destination) const;
+    // Only for an independent output whose whole native mode is a pixel-exact
+    // projection of its logical viewport. Mirrors and transforms stay composited.
+    bool allowsDirectScanout(const DisplayId &destination, const base::Size &modeSize) const;
     std::optional<DisplayTransform> transformFor(const DisplayId &id) const;
 
     base::Signal<> displayChangeStarted;

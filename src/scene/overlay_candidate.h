@@ -23,7 +23,7 @@
 namespace cutefish::scene {
 
 class Node;
-void removeOccludedPresentation(Node& root, const base::Size& logicalSize,
+void removeOccludedPresentation(Node& root, const base::Rect& viewport,
                                 render::PresentationSubmission& submission);
 
 class SurfaceNode;
@@ -73,8 +73,11 @@ struct OverlayPlan {
 };
 
 // Decides only what the scene permits; the display controller may still reject it.
+// `outputBounds` is the output's own logical rectangle in scene coordinates, so
+// that an output beside another one is planned for itself; empty means the
+// whole scene, as `outputSize` at `outputScale` describes it.
 OverlayPlan proposeOverlays(Node& root, const base::Size& outputSize, size_t maxOverlays,
-                            double outputScale = 1);
+                            double outputScale = 1, const base::Rect& outputBounds = {});
 
 } // namespace cutefish::scene
 

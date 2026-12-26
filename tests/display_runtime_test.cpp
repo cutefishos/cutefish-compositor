@@ -395,6 +395,49 @@ TEST_F(DisplayRuntimeTest, PublicationReportsTheLargestScaleForXwayland)
     EXPECT_DOUBLE_EQ(reported.back(), 1.0);
 }
 
+TEST_F(DisplayRuntimeTest, PublicationKeepsScanoutGeometryCoherentAcrossTopologyChanges)
+{
+    // Headless publication is the same model update used by the DRM binding;
+    // hardware commits themselves are tested in drm_output_test.
+    const auto eligible = [&](const compositor::Output &model) {
+        return manager.allowsDirectScanout(display::DisplayId(model.displayId), model.pixelSize);
+    };
+    const auto exactModel = [&](const compositor::Output &model) {
+        const auto mapping = manager.mappingFor(display::DisplayId(model.displayId));
+        ASSERT_TRUE(mapping);
+        EXPECT_EQ(mapping->logicalBounds, base::Rect(model.position, model.logicalSize()));
+        EXPECT_EQ(mapping->nativeContent, model.nativeContentRect);
+        EXPECT_DOUBLE_EQ(mapping->renderScale, model.renderScale);
+        EXPECT_EQ(model.nativeContentRect, base::Rect(model.pixelSize));
+    };
+
+    ASSERT_TRUE(apply(request(0, 180)).succeeded); // 1920x1080 at 1.5x, exact on both.
+    EXPECT_TRUE(eligible(first));
+    EXPECT_TRUE(eligible(second));
+    EXPECT_LT(second.position.x(), first.position.x());
+    exactModel(first);
+    exactModel(second);
+
+    auto mirror = request(0, 180);
+    mirror.placements.clear();
+    mirror.mirrorGroups = {{mirror.primary, mirror.displays.back().display}};
+    ASSERT_TRUE(apply(mirror).succeeded);
+    EXPECT_FALSE(eligible(first));
+    EXPECT_FALSE(eligible(second));
+
+    auto mixed = request();
+    mixed.displays.back().rotation = display::DisplayRotation::Rotate180;
+    ASSERT_TRUE(apply(mixed).succeeded);
+    EXPECT_TRUE(eligible(first));
+    EXPECT_FALSE(eligible(second));
+    exactModel(first);
+    ASSERT_TRUE(apply(request()).succeeded);
+    EXPECT_TRUE(eligible(first));
+    EXPECT_TRUE(eligible(second));
+    exactModel(first);
+    exactModel(second);
+}
+
 TEST_F(DisplayRuntimeTest, FirstMinimizeResolvesDockAfterDisplayPublication)
 {
     auto *client = window({100, 100, 300, 200});

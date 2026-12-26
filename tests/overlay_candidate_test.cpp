@@ -97,6 +97,61 @@ TEST_F(OverlayCandidateTest, AFullscreenOpaqueSurfaceTakesThePrimaryPlane)
     EXPECT_TRUE(plan.overlays.empty());
 }
 
+TEST_F(OverlayCandidateTest, IndependentOutputsUseTheirOwnLogicalOrigin)
+{
+    const base::Rect left(-300, 20, 300, 200);
+    const base::Rect right(0, 0, 200, 100);
+    auto *first = addSurface(m_scene.root(), left);
+    auto *second = addSurface(m_scene.root(), right);
+    second->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(300, 150)));
+    auto plan = scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left);
+    ASSERT_EQ(plan.primary.node, first);
+    EXPECT_EQ(plan.primary.displayRect, base::Rect(left.size()));
+    auto other = scene::proposeOverlays(*m_scene.root(), {300, 150}, 1, 1.5, right);
+    ASSERT_EQ(other.primary.node, second);
+    EXPECT_EQ(other.primary.displayRect, base::Rect(0, 0, 300, 150));
+
+    // A surface straddling the seam may not be scanned out uncropped on either head.
+    first->setGeometry({-299, 20, 300, 200});
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+}
+
+TEST_F(OverlayCandidateTest, OverlayRoundingUsesTheOutputsPixelPhase)
+{
+    const base::Rect view(-101, 11, 200, 100);
+    auto *surface = addSurface(m_scene.root(), {-100, 12, 20, 10});
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(30, 15)));
+    const auto proposeHere = [&] {
+        return scene::proposeOverlays(*m_scene.root(), {300, 150}, 1, 1.5, view);
+    };
+    auto plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(2, 2, 30, 15));
+    // The neighbouring translucent item touches the last pixel after raster rounding.
+    addSurface(m_scene.root(), {-80, 12, 2, 10}, false);
+    EXPECT_TRUE(proposeHere().isEmpty());
+}
+
+TEST_F(OverlayCandidateTest, OffOutputAnimationsStillRequireComposition)
+{
+    const base::Rect left(0, 0, 300, 200), right(300, 0, 300, 200);
+    auto *animation = static_cast<scene::WindowAnimation *>(
+            m_scene.root()->addChild(std::make_unique<scene::WindowAnimation>()));
+    animation->setGeometry({350, 50, 100, 100});
+    auto *video = addSurface(m_scene.root(), left);
+    auto *other = addSurface(m_scene.root(), right);
+    // The peer may be blanked, and a fullscreen window can occlude it.
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).isEmpty());
+    // No output covers this animation any longer, just as on unplug.
+    animation->setGeometry({-200, 50, 100, 100});
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).isEmpty());
+    animation->finish();
+    EXPECT_EQ(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).primary.node, video);
+    EXPECT_EQ(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).primary.node, other);
+}
+
 TEST_F(OverlayCandidateTest, ATranslucentFullscreenSurfaceIsNotScannedOut)
 {
     addSurface(m_scene.root(), base::Rect(base::Point(0, 0), kOutputSize), /*opaque=*/false);

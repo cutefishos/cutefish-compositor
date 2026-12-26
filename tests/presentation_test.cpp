@@ -234,6 +234,30 @@ TEST_F(PresentationTest, AnotherOutputsFrameLeavesContentToItsOwnOutput)
     EXPECT_TRUE(results[0].valid());
 }
 
+TEST_F(PresentationTest, SpanningContentOnlyParticipatesOnItsUncoveredOutput)
+{
+    const base::Rect left(0, 0, 100, 100), right(100, 0, 100, 100);
+    sideBySide(left, right);
+    surface->setPosition({92, 10}); // The 16px surface straddles both outputs.
+    auto cover = std::make_unique<scene::ColorNode>(render::Color {0, 0, 0, 1});
+    cover->setGeometry({100, 10, 8, 16});
+    scene.root()->addChild(std::move(cover));
+    request();
+    surface->commit();
+    const auto content = surface->node()->presentationContent();
+    ASSERT_NE(content, nullptr);
+    auto hidden = drawOn(right);
+    EXPECT_FALSE(hidden.contains(content));
+    compositor.abandonUnsubmittedPresentation(right, hidden);
+    EXPECT_TRUE(results.empty()); // Left still owes this presentation.
+    auto visible = drawOn(left);
+    EXPECT_TRUE(visible.contains(content));
+    tracker.submitted(1, std::move(visible));
+    complete(1);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+}
+
 TEST_F(PresentationTest, ContentOnNoOutputIsDiscardedByAnyOutputsFrame)
 {
     const base::Rect left(0, 0, 1920, 1080), right(1920, 0, 1920, 1080);

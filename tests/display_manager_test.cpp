@@ -212,3 +212,49 @@ TEST(DisplayManager, TheTouchscreenFollowsThePanelFitter)
     EXPECT_NEAR(left->x(), 160, 0.01);
     EXPECT_NEAR(left->y(), 600, 0.01);
 }
+
+TEST(DisplayManager, ScanoutEligibilityBelongsToTheNativeDestination)
+{
+    display::DisplayManager manager;
+    auto a = physical("a", {150, 90});
+    a.modes.push_back(mode({149, 90}));
+    const auto b = physical("b", {120, 80});
+    auto left = logical("a", {-100, 10, 100, 60}, false);
+    left.scale = *compositor::OutputScale::fromNumerator(180);
+    auto right = logical("b", {0, 0, 120, 80}, true);
+    ASSERT_TRUE(manager.installHardware({"instance", "seat0", 1, {a, b}}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("a"), {150, 90}));
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 1, {a, b}, {left, right}, {}}));
+    EXPECT_TRUE(manager.allowsDirectScanout(id("a"), {150, 90}));
+    EXPECT_TRUE(manager.allowsDirectScanout(id("b"), {120, 80}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("a"), {151, 90}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("unknown"), {120, 80}));
+
+    // A rotation on B does not inhibit A.
+    right.rotation = display::DisplayRotation::Rotate180;
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 2, {a, b}, {left, right}, {}}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("b"), {120, 80}));
+    EXPECT_TRUE(manager.allowsDirectScanout(id("a"), {150, 90}));
+
+    auto padded = a;
+    padded.currentMode = padded.modes.back();
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 3, {padded, b}, {left, right}, {}}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("a"), {149, 90}));
+    manager.clearApplied(1);
+    EXPECT_FALSE(manager.allowsDirectScanout(id("b"), {120, 80}));
+}
+
+TEST(DisplayManager, MirroringNeverUsesClientPlanesEvenOnTheUnpaddedPrimary)
+{
+    display::DisplayManager manager;
+    const auto a = physical("a", {160, 90});
+    const auto b = physical("b", {100, 100});
+    auto mirror = logical("a", {0, 0, 160, 90}, true);
+    mirror.destinations.push_back(id("b"));
+    ASSERT_TRUE(manager.installHardware({"instance", "seat0", 1, {a, b}}));
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 1, {a, b}, {mirror}, {}}));
+    ASSERT_EQ(manager.mappingFor(id("a"))->nativeContent, base::Rect(0, 0, 160, 90));
+    ASSERT_NE(manager.mappingFor(id("b"))->nativeContent, base::Rect(0, 0, 100, 100));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("a"), {160, 90}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("b"), {100, 100}));
+}

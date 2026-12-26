@@ -25,7 +25,10 @@ namespace cutefish::scene {
 
 namespace {
 
-// An animation steps only when drawn, so one anywhere in the scene keeps composition going.
+// Animations advance and retire only in the render path. Promoting the other
+// output is not enough to guarantee progress: the animation's output may be
+// blanked or entirely occluded, or the animation may no longer have an output.
+// Keep the conservative scene-wide guard until animations own their clock.
 bool hasAnimation(const Node &node)
 {
     if (!node.isVisible() && !node.paintsWhenHidden())
@@ -133,15 +136,23 @@ bool isUnscaled(const SurfaceNode &surface, const base::Size &pixels)
             && buffer->scanoutAttributes().size == pixels;
 }
 
-std::optional<base::Rect> overlayDisplayRect(const base::Rect &logicalBounds,
-                                             const base::Size &outputPixels, double outputScale)
+// Plane rectangles are in the output's own pixels, so scene coordinates are
+// taken from the output's origin first.
+base::Rect outputLocal(const base::Rect &logicalBounds, const base::Point &origin)
 {
-    base::Rect displayRect = logicalBounds;
+    return base::Rect(logicalBounds.topLeft() - origin, logicalBounds.size());
+}
+
+std::optional<base::Rect> overlayDisplayRect(const base::Rect &logicalBounds,
+                                             const base::Size &outputPixels, double outputScale,
+                                             const base::Point &origin)
+{
+    base::Rect displayRect = outputLocal(logicalBounds, origin);
     if (outputScale != 1.0) {
-        const int left = int(std::lround(logicalBounds.left() * outputScale));
-        const int top = int(std::lround(logicalBounds.top() * outputScale));
-        const int width = int(std::lround(logicalBounds.width() * outputScale));
-        const int height = int(std::lround(logicalBounds.height() * outputScale));
+        const int left = int(std::lround(displayRect.left() * outputScale));
+        const int top = int(std::lround(displayRect.top() * outputScale));
+        const int width = int(std::lround(displayRect.width() * outputScale));
+        const int height = int(std::lround(displayRect.height() * outputScale));
         displayRect = base::Rect(base::Point(left, top), base::Size(width, height));
     }
     if (displayRect.isEmpty() || !base::Rect(base::Point(), outputPixels).contains(displayRect))
@@ -153,17 +164,19 @@ std::optional<base::Rect> overlayDisplayRect(const base::Rect &logicalBounds,
 // (Renderer::pixelsAround) or at native density from a rounded origin and a
 // rounded size (EglRenderer::alignTextureDraw), so content above an overlay
 // can reach into its edge pixels either way.
-base::Rect devicePixelsAround(const base::Rect &logicalBounds, double outputScale)
+base::Rect devicePixelsAround(const base::Rect &logicalBounds, double outputScale,
+                              const base::Point &origin)
 {
     constexpr double kEpsilon = 0.01;
+    const base::Rect local = outputLocal(logicalBounds, origin);
     const auto farEdge = [&](int start, int extent) {
         return std::max(int(std::ceil((start + extent) * outputScale - kEpsilon)),
                         int(std::lround(start * outputScale) + std::lround(extent * outputScale)));
     };
-    return base::Rect::fromEdges(int(std::floor(logicalBounds.left() * outputScale + kEpsilon)),
-                                 int(std::floor(logicalBounds.top() * outputScale + kEpsilon)),
-                                 farEdge(logicalBounds.left(), logicalBounds.width()),
-                                 farEdge(logicalBounds.top(), logicalBounds.height()));
+    return base::Rect::fromEdges(int(std::floor(local.left() * outputScale + kEpsilon)),
+                                 int(std::floor(local.top() * outputScale + kEpsilon)),
+                                 farEdge(local.left(), local.width()),
+                                 farEdge(local.top(), local.height()));
 }
 
 OverlayCandidate makeCandidate(SurfaceNode &surface, const base::Rect &bounds, bool opaque, int zOrder)
@@ -200,7 +213,7 @@ bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRe
 
 void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::Rect> &blurSamples,
                         const base::Size &outputPixels, double outputScale, size_t maxOverlays,
-                        OverlayPlan &plan)
+                        const base::Point &origin, OverlayPlan &plan)
 {
     if (maxOverlays == 0)
         return;
@@ -214,13 +227,14 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
         SceneItem &item = items[i];
         if (!item.surface || !item.opaque)
             continue;
-        const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale);
+        const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale, origin);
         if (!displayRect || !isUnscaled(*item.surface, displayRect->size()))
             continue;
 
         bool occluded = false;
         for (size_t above = i + 1; above < items.size() && !occluded; ++above)
-            occluded = devicePixelsAround(items[above].bounds, outputScale).intersects(*displayRect);
+            occluded = devicePixelsAround(items[above].bounds, outputScale, origin)
+                               .intersects(*displayRect);
         for (const base::Rect &sample : blurSamples)
             occluded = occluded || sample.intersects(item.bounds);
         if (occluded)
@@ -241,11 +255,11 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
 
 } // namespace
 
-void removeOccludedPresentation(Node &root, const base::Size &logicalSize,
+void removeOccludedPresentation(Node &root, const base::Rect &viewport,
                                 render::PresentationSubmission &submission)
 {
     std::vector<SceneItem> items;
-    flatten(root, base::Rect(base::Point(), logicalSize), items);
+    flatten(root, viewport, items);
     base::Region covered;
     for (auto it = items.rbegin(); it != items.rend(); ++it) {
         if ((base::Region(it->bounds) - covered).isEmpty())
@@ -256,15 +270,22 @@ void removeOccludedPresentation(Node &root, const base::Size &logicalSize,
 }
 
 OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t maxOverlays,
-                            double outputScale)
+                            double outputScale, const base::Rect &outputBounds)
 {
     OverlayPlan plan;
-    if (outputSize.isEmpty() || outputScale <= 0 || hasAnimation(root))
+    if (outputSize.isEmpty() || outputScale <= 0)
         return plan;
 
-    const base::Rect outputRect(base::Point(0, 0),
-                           base::Size(int(std::ceil(outputSize.width() / outputScale)),
-                                 int(std::ceil(outputSize.height() / outputScale))));
+    // Without bounds of its own the output is the whole scene, as its size at
+    // this scale describes it.
+    const base::Rect outputRect = outputBounds.isEmpty()
+            ? base::Rect(base::Point(0, 0),
+                         base::Size(int(std::ceil(outputSize.width() / outputScale)),
+                                    int(std::ceil(outputSize.height() / outputScale))))
+            : outputBounds;
+    if (outputRect.isEmpty() || hasAnimation(root))
+        return plan;
+
     std::vector<SceneItem> items;
     flatten(root, outputRect, items);
 
@@ -273,7 +294,8 @@ OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t max
 
     std::vector<base::Rect> blurSamples;
     collectBlurSamples(root, outputRect, blurSamples);
-    proposeSingleOnTop(items, blurSamples, outputSize, outputScale, maxOverlays, plan);
+    proposeSingleOnTop(items, blurSamples, outputSize, outputScale, maxOverlays,
+                       outputRect.topLeft(), plan);
     return plan;
 }
 
