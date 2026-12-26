@@ -18,10 +18,12 @@
 #include <xf86drmMode.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <utility>
 
 #include "backend/drm/drm_framebuffer.h"
+#include "backend/drm/drm_output.h"
 #include "backend/drm/plane_assignment.h"
 #include "core/logging.h"
 #include "scene/surface_node.h"
@@ -70,6 +72,26 @@ ScanoutController::ScanoutController(DrmDeviceApi *device, Config config)
 ScanoutController::~ScanoutController()
 {
     destroyBlobs(m_color);
+}
+
+const DrmPlane *ScanoutController::cursorPlane() const
+{
+    const auto required = DrmOutput::requiredPlaneProperties();
+    if (m_config.cursorPlaneId != 0) {
+        for (const DrmPlane *plane : m_cursorPlanes) {
+            if (plane->id == m_config.cursorPlaneId
+                && plane->properties.missing(required).empty()
+                && plane->supportsFormat(DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR))
+                return plane;
+        }
+        return nullptr;
+    }
+    for (const DrmPlane *plane : m_cursorPlanes) {
+        if (plane->properties.missing(required).empty()
+            && plane->supportsFormat(DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR))
+            return plane;
+    }
+    return nullptr;
 }
 
 bool ScanoutController::supportsColorTransform() const
@@ -296,6 +318,34 @@ void ScanoutController::addPlaneProperties(AtomicRequest &request, const DrmPlan
                     static_cast<uint64_t>(content.acquireFenceFd()));
 }
 
+void ScanoutController::addCursorPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
+                                                 const CursorPlaneState &state, bool off) const
+{
+    const DrmPropertyMap &properties = plane.properties;
+    const uint32_t id = plane.id;
+    const bool disable = off || !state.active || state.fbId == 0;
+
+    request.add(id, properties.id("FB_ID"), disable ? 0 : state.fbId);
+    request.add(id, properties.id("CRTC_ID"), disable ? 0 : m_config.crtcId);
+    if (disable)
+        return;
+
+    request.add(id, properties.id("SRC_X"), fixed16(state.source.x()));
+    request.add(id, properties.id("SRC_Y"), fixed16(state.source.y()));
+    request.add(id, properties.id("SRC_W"), fixed16(state.source.width()));
+    request.add(id, properties.id("SRC_H"), fixed16(state.source.height()));
+    request.add(id, properties.id("CRTC_X"),
+                static_cast<uint64_t>(static_cast<int64_t>(state.destination.x())));
+    request.add(id, properties.id("CRTC_Y"),
+                static_cast<uint64_t>(static_cast<int64_t>(state.destination.y())));
+    request.add(id, properties.id("CRTC_W"), static_cast<uint64_t>(state.destination.width()));
+    request.add(id, properties.id("CRTC_H"), static_cast<uint64_t>(state.destination.height()));
+    if (const uint32_t rotationProp = properties.id("rotation"))
+        request.add(id, rotationProp, DRM_MODE_ROTATE_0);
+    if (const uint32_t alphaProp = properties.id("alpha"))
+        request.add(id, alphaProp, 0xffff);
+}
+
 std::vector<const DrmPlane *> ScanoutController::allPlanes() const
 {
     std::vector<const DrmPlane *> planes;
@@ -306,7 +356,8 @@ std::vector<const DrmPlane *> ScanoutController::allPlanes() const
 }
 
 AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                                              uint32_t modeBlobId, bool off, bool secure) const
+                                              uint32_t modeBlobId, bool off, bool secure,
+                                              const CursorPlaneState *cursorOverride) const
 {
     AtomicRequest request;
 
@@ -334,11 +385,20 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
         used.push_back(plane->id);
     }
 
+    const CursorPlaneState *cursorState =
+            cursorOverride ? cursorOverride : (m_atomicCursor ? &*m_atomicCursor : nullptr);
+    if (cursorState && (off || m_hardwareCursor)) {
+        if (const DrmPlane *plane = planeById(cursorState->planeId)) {
+            addCursorPlaneProperties(request, *plane, *cursorState, off);
+            used.push_back(plane->id);
+        }
+    }
+
     // A plane no longer in use must be switched off, or it keeps scanning out;
     // secure commits and modesets clear every plane not programmed.
-    if (secure || (modeset && !off)) {
+    if (secure || modeset) {
         std::vector<const DrmPlane *> planes = allPlanes();
-        if (!m_hardwareCursor)
+        if (off || !m_hardwareCursor)
             planes.insert(planes.end(), m_cursorPlanes.begin(), m_cursorPlanes.end());
         for (const DrmPlane *plane : planes) {
             if (std::find(used.begin(), used.end(), plane->id) == used.end())
@@ -415,6 +475,29 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
             m_activePlanes.push_back(content.planeId);
     }
     return true;
+}
+
+bool ScanoutController::testAtomicCursor(const CursorPlaneState &state) const
+{
+    const DrmPlane *plane = planeById(state.planeId);
+    if (!plane)
+        return false;
+    AtomicRequest request;
+    addCursorPlaneProperties(request, *plane, state, false);
+    return m_device->atomicCommit(request, DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
+}
+
+bool ScanoutController::commitAtomicCursor(const CursorPlaneState &state, void *userData)
+{
+    const DrmPlane *plane = planeById(state.planeId);
+    if (!plane) {
+        errno = EINVAL;
+        return false;
+    }
+    AtomicRequest request;
+    addCursorPlaneProperties(request, *plane, state, false);
+    const uint32_t flags = DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK;
+    return m_device->atomicCommit(request, flags, userData);
 }
 
 bool ScanoutController::disable()

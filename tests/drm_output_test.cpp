@@ -2089,3 +2089,834 @@ TEST_F(DrmOutputTest, DpmsWakeWhileLockedComesBackSecureFromItsFirstFrame)
     EXPECT_TRUE(found) << "the overlay plane survived the wake";
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
 }
+
+TEST_F(DrmOutputTest, AtomicCursorSubmitsWhenIdlePassesNegativeCoordsAndCoalescesDuringFlip)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.properties.insert("alpha", propId++, 0x1234);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+    config.cursorPlaneId = 41;
+
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+    const uint32_t kCrtcProp = cursorPlane.properties.id("CRTC_ID");
+    const uint32_t kSrcWProp = cursorPlane.properties.id("SRC_W");
+    const uint32_t kSrcHProp = cursorPlane.properties.id("SRC_H");
+    const uint32_t kCrtcXProp = cursorPlane.properties.id("CRTC_X");
+    const uint32_t kCrtcYProp = cursorPlane.properties.id("CRTC_Y");
+    const uint32_t kAlphaProp = cursorPlane.properties.id("alpha");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    {
+        bool found = false;
+        EXPECT_EQ(propertyValue(device.commits.back().request, 41, kFbProp, &found), 0u);
+        EXPECT_TRUE(found);
+        EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcProp, &found), 0u);
+        EXPECT_TRUE(found);
+    }
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    const size_t commitsBefore = device.commits.size();
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {10, 12}}));
+    EXPECT_EQ(device.setCursorCalls, 0);
+    EXPECT_EQ(device.moveCursorCalls, 0);
+
+    // Initial TEST_ONLY uses origin (0, 0) when cursor is unpositioned.
+    ASSERT_EQ(device.commits.size(), commitsBefore + 2);
+    EXPECT_TRUE(device.commits[commitsBefore].flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    EXPECT_EQ(propertyValue(device.commits[commitsBefore].request, 41, kCrtcXProp), 0u);
+    EXPECT_EQ(propertyValue(device.commits[commitsBefore].request, 41, kCrtcYProp), 0u);
+
+    const auto &cursorCommit = device.commits.back();
+    EXPECT_EQ(cursorCommit.flags,
+              uint32_t(DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK));
+    EXPECT_NE(propertyValue(cursorCommit.request, 41, kFbProp), 0u);
+    EXPECT_EQ(propertyValue(cursorCommit.request, 41, kCrtcProp), 7u);
+    EXPECT_EQ(propertyValue(cursorCommit.request, 41, kSrcWProp), uint64_t(64) << 16);
+    EXPECT_EQ(propertyValue(cursorCommit.request, 41, kSrcHProp), uint64_t(64) << 16);
+    EXPECT_EQ(propertyValue(cursorCommit.request, 41, kCrtcXProp), uint64_t(int64_t(-10)));
+    EXPECT_EQ(propertyValue(cursorCommit.request, 41, kCrtcYProp), uint64_t(int64_t(-12)));
+    EXPECT_EQ(propertyValue(cursorCommit.request, 41, kAlphaProp), 0xffffu);
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_TRUE(events.back().cursorOnly);
+
+    const size_t duringCursorFlip = device.commits.size();
+    out->moveCursor({4, 5});
+    out->moveCursor({2, 3});
+    EXPECT_EQ(device.commits.size(), duringCursorFlip);
+
+    flip(1);
+    ASSERT_EQ(device.commits.size(), duringCursorFlip + 1);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp),
+              uint64_t(int64_t(2 - 10)));
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp),
+              uint64_t(int64_t(3 - 12)));
+    ASSERT_EQ(events.size(), 3u);
+
+    flip(2);
+    out->scheduleFrame();
+    ASSERT_TRUE(waitEvents(4));
+    EXPECT_FALSE(events.back().cursorOnly);
+    const size_t duringPrimaryFlip = device.commits.size();
+    out->moveCursor({20, 25});
+    EXPECT_EQ(device.commits.size(), duringPrimaryFlip);
+
+    flip(3);
+    ASSERT_EQ(device.commits.size(), duringPrimaryFlip + 1);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp),
+              uint64_t(int64_t(20 - 10)));
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp),
+              uint64_t(int64_t(25 - 12)));
+    ASSERT_EQ(events.size(), 5u);
+
+    out->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return acquired > 2; }, std::chrono::milliseconds(1000)));
+    const size_t beforePiggyback = device.commits.size();
+    out->moveCursor({50, 60});
+    EXPECT_EQ(device.commits.size(), beforePiggyback);
+
+    flip(4);
+    ASSERT_EQ(device.commits.size(), beforePiggyback + 1);
+    bool hasPrimary = false;
+    bool hasCursor = false;
+    EXPECT_NE(propertyValue(device.commits.back().request, 10, 1, &hasPrimary), 0u);
+    EXPECT_TRUE(hasPrimary);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp, &hasCursor),
+              uint64_t(int64_t(50 - 10)));
+    EXPECT_TRUE(hasCursor);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp),
+              uint64_t(int64_t(60 - 12)));
+}
+
+TEST_F(DrmOutputTest, AtomicCursorTestOnlyRejectionDefersFbReleaseUntilClearingModeset)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+    const uint32_t kCrtcProp = cursorPlane.properties.id("CRTC_ID");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    accept = [](const auto &commit) {
+        if (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) {
+            for (const auto &prop : commit.request.properties) {
+                if (prop.objectId == 41)
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    EXPECT_FALSE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    // Retiring cursor FBs remain alive until the clearing modeset completes.
+    EXPECT_EQ(device.liveFramebuffers.size(), 2u);
+
+    ASSERT_TRUE(waitEvents(2));
+    const auto &fallbackCommit = device.commits.back();
+    EXPECT_TRUE(fallbackCommit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+    bool found = false;
+    EXPECT_EQ(propertyValue(fallbackCommit.request, 41, kFbProp, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_EQ(propertyValue(fallbackCommit.request, 41, kCrtcProp, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_TRUE(device.liveFramebuffers.empty());
+}
+
+TEST_F(DrmOutputTest, AtomicCursorOversizedImageHidesWithoutDestroyingOrModesetting)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> normal(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({normal.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // Oversized cursor (96x96 > 64x64) hides hardware cursor but keeps FBs alive.
+    const std::vector<uint8_t> oversized(96 * 96 * 4, 0xFF);
+    EXPECT_FALSE(out->setCursorImage({oversized.data(), {96, 96}, 96 * 4, {0, 0}}));
+    EXPECT_EQ(device.liveFramebuffers.size(), 2u);
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_TRUE(events.back().cursorOnly);
+    flip(2);
+
+    // Returning to normal size resumes hardware cursor without a modeset.
+    ASSERT_TRUE(out->setCursorImage({normal.data(), {16, 16}, 16 * 4, {2, 2}}));
+    ASSERT_EQ(events.size(), 4u);
+    EXPECT_TRUE(events.back().cursorOnly);
+    EXPECT_FALSE(device.commits.back().flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorHideWhileNeverCommittedSkipsNoOpFlip)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    // Start a non-blocking primary flip so m_bufferFrame != 0 while cursor has never
+    // been committed to KMS.
+    out->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    out->hideCursor();
+
+    const size_t commitsBeforeFlip = device.commits.size();
+    // Completing the primary flip must NOT issue a no-op disable cursor flip.
+    flip(1);
+    EXPECT_EQ(device.commits.size(), commitsBeforeFlip);
+    EXPECT_EQ(events.size(), 2u);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorConfigureRejectsSharedCursorPlaneAcrossOutputs)
+{
+    backend::DrmPlane sharedCursor;
+    sharedCursor.id = 41;
+    sharedCursor.type = DRM_PLANE_TYPE_CURSOR;
+    sharedCursor.possibleCrtcs = 0x3;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        sharedCursor.properties.insert(name, propId++, 0);
+    sharedCursor.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+
+    auto configA = initialConfig;
+    configA.planes.push_back(sharedCursor);
+    configA.cursorPlaneId = 41;
+
+    auto configB = initialConfig;
+    configB.connectorId = 2;
+    configB.crtcId = 8;
+    configB.crtcIndex = 1;
+    configB.planeId = 11;
+    configB.name = "DP-2";
+    configB.planes.front().id = 11;
+    configB.planes.front().possibleCrtcs = 2;
+    configB.planes.push_back(sharedCursor);
+    configB.cursorPlaneId = 41;
+
+    device.maxCursor = {64, 64};
+    auto outA = std::make_unique<Output>(&device, configA, [this] { return active; }, true);
+    auto outB = std::make_unique<Output>(&device, configB, [this] { return active; }, true);
+    ASSERT_TRUE(outA->init(egl.get(), createTarget({10, 10}), [this] { return acquireBuffer(); },
+                           [this](base::Size size) { return createTarget(size); }));
+    ASSERT_TRUE(outB->init(egl.get(), createTarget({10, 10}), [this] { return acquireBuffer(); },
+                           [this](base::Size size) { return createTarget(size); }));
+
+    // Two outputs sharing cursorPlaneId 41 on the same device must be rejected.
+    backend::DrmCommitStatus status = backend::DrmCommitStatus::Success;
+    EXPECT_FALSE(Output::configure({{outA.get(), outA->mode(), true}, {outB.get(), outB->mode(), true}},
+                                   /*testOnly=*/true, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::InvalidRequest);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorEbusyRetriesAndNonTransientFallsBack)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+    const uint32_t kCrtcProp = cursorPlane.properties.id("CRTC_ID");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // Transient EBUSY schedules a retry timer and succeeds once EBUSY clears.
+    int failErrno = EBUSY;
+    int ebusyRejects = 0;
+    accept = [&](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) == 0
+            && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET) == 0) {
+            bool hasCursor = false;
+            bool hasPrimary = false;
+            for (const auto &prop : commit.request.properties) {
+                if (prop.objectId == 41)
+                    hasCursor = true;
+                if (prop.objectId == 10)
+                    hasPrimary = true;
+            }
+            if (hasCursor && !hasPrimary && failErrno != 0) {
+                if (failErrno == EBUSY && ++ebusyRejects > 1)
+                    return true;
+                errno = failErrno;
+                return false;
+            }
+        }
+        return true;
+    };
+
+    out->moveCursor({10, 12});
+    EXPECT_EQ(device.liveFramebuffers.size(), 2u);
+    ASSERT_TRUE(test::runUntil([&] { return events.size() >= 3u; }, std::chrono::milliseconds(500)));
+    EXPECT_TRUE(events.back().cursorOnly);
+    flip(2);
+
+    // Non-transient EINVAL triggers fallbackToSoftwareCursor() and clears plane on modeset.
+    failErrno = EINVAL;
+    out->moveCursor({20, 22});
+    EXPECT_EQ(device.liveFramebuffers.size(), 2u);
+
+    ASSERT_TRUE(waitEvents(4));
+    const auto &fallbackCommit = device.commits.back();
+    EXPECT_TRUE(fallbackCommit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+    bool found = false;
+    EXPECT_EQ(propertyValue(fallbackCommit.request, 41, kFbProp, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_EQ(propertyValue(fallbackCommit.request, 41, kCrtcProp, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_TRUE(device.liveFramebuffers.empty());
+    EXPECT_FALSE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+}
+
+TEST_F(DrmOutputTest, AtomicCursorRetireForReprobeKeepRouteHidesCursor)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+    const uint32_t kCrtcProp = cursorPlane.properties.id("CRTC_ID");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // retireForReprobe(connectorExists=true, keepRoute=true) hides cursor before m_retiring.
+    const size_t beforeRetire = device.commits.size();
+    ASSERT_TRUE(out->retireForReprobe(true, true));
+    ASSERT_EQ(device.commits.size(), beforeRetire + 1);
+    bool found = false;
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kFbProp, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcProp, &found), 0u);
+    EXPECT_TRUE(found);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorConfigureBlankedDisablesAndWakeRestoresCursor)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+    const uint32_t kCrtcProp = cursorPlane.properties.id("CRTC_ID");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    ASSERT_TRUE(Output::configure({{out.get(), out->mode(), true, true}}, /*testOnly=*/true));
+    {
+        const auto &testCommit = device.commits.back();
+        EXPECT_TRUE(testCommit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        bool found = false;
+        EXPECT_EQ(propertyValue(testCommit.request, 41, kFbProp, &found), 0u);
+        EXPECT_TRUE(found);
+        EXPECT_EQ(propertyValue(testCommit.request, 41, kCrtcProp, &found), 0u);
+        EXPECT_TRUE(found);
+    }
+
+    ASSERT_TRUE(Output::configure({{out.get(), out->mode(), true, true}}, /*testOnly=*/false));
+    EXPECT_TRUE(out->isBlanked());
+    {
+        const auto &blankCommit = device.commits.back();
+        EXPECT_TRUE(blankCommit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+        bool found = false;
+        EXPECT_EQ(propertyValue(blankCommit.request, 41, kFbProp, &found), 0u);
+        EXPECT_TRUE(found);
+        EXPECT_EQ(propertyValue(blankCommit.request, 41, kCrtcProp, &found), 0u);
+        EXPECT_TRUE(found);
+    }
+
+    // Waking from DPMS blank automatically restores the cursor plane.
+    ASSERT_TRUE(Output::configure({{out.get(), out->mode(), true, false}}, /*testOnly=*/false));
+    EXPECT_FALSE(out->isBlanked());
+    ASSERT_GE(events.size(), 3u);
+    EXPECT_TRUE(events.back().cursorOnly);
+    EXPECT_NE(propertyValue(device.commits.back().request, 41, kFbProp), 0u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcProp), 7u);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorDisableWhileSessionInactiveClearsFlipPending)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    int retiredCursorEvents = 0;
+    out->setEventRetirementHandler([&](std::unique_ptr<Output::FlipEvent> ev) {
+        if (ev && ev->cursorOnly)
+            ++retiredCursorEvents;
+    });
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    ASSERT_TRUE(events.back().cursorOnly);
+
+    active = false;
+    out->disable();
+    EXPECT_EQ(retiredCursorEvents, 1);
+
+    active = true;
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(3));
+    flip(2);
+
+    out->scheduleFrame();
+    ASSERT_TRUE(waitEvents(4));
+    EXPECT_FALSE(events.back().cursorOnly);
+    flip(3);
+
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {2, 2}}));
+    ASSERT_EQ(events.size(), 5u);
+    EXPECT_TRUE(events.back().cursorOnly);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorFlipTimeoutRetiresOldestBySubmitSeq)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    out->setFlipTimeout(std::chrono::milliseconds(20));
+
+    std::vector<std::pair<bool, uint64_t>> retired;
+    out->setEventRetirementHandler([&](std::unique_ptr<Output::FlipEvent> ev) {
+        if (ev)
+            retired.emplace_back(ev->cursorOnly, ev->submitSeq);
+    });
+
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    ASSERT_EQ(events[0].submitSeq, 1u);
+    EXPECT_FALSE(events[0].cursorOnly);
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_TRUE(events[1].cursorOnly);
+    EXPECT_EQ(events[1].submitSeq, 2u);
+
+    out->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return acquired > 1; }, std::chrono::milliseconds(1000)));
+
+    ASSERT_TRUE(test::runUntil([&] { return retired.size() >= 1 && events.size() >= 3; },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_TRUE(retired[0].first);
+    EXPECT_EQ(retired[0].second, 2u);
+    EXPECT_FALSE(events[2].cursorOnly);
+    EXPECT_EQ(events[2].submitSeq, 3u);
+
+    ASSERT_TRUE(test::runUntil([&] { return retired.size() >= 2; },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_FALSE(retired[1].first);
+    EXPECT_EQ(retired[1].second, 3u);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorBusyRetryExhaustionFallsBackToSoftwareCursor)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // Persistent EBUSY on cursor-only commits must bound retries and fall back to software cursor.
+    int busyRejects = 0;
+    bool clearedCursorOnModeset = false;
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+    accept = [&](const auto &commit) {
+        bool hasCursor = false;
+        bool hasPrimary = false;
+        uint64_t cursorFb = 1;
+        for (const auto &prop : commit.request.properties) {
+            if (prop.objectId == 41) {
+                hasCursor = true;
+                if (prop.propertyId == kFbProp)
+                    cursorFb = prop.value;
+            }
+            if (prop.objectId == 10)
+                hasPrimary = true;
+        }
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) == 0
+            && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET) == 0
+            && hasCursor && !hasPrimary) {
+            ++busyRejects;
+            errno = EBUSY;
+            return false;
+        }
+        if ((commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET) != 0 && hasCursor && cursorFb == 0)
+            clearedCursorOnModeset = true;
+        return true;
+    };
+
+    out->moveCursor({12, 14});
+    ASSERT_TRUE(test::runUntil([&] { return clearedCursorOnModeset; },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_EQ(busyRejects, 9);
+    EXPECT_TRUE(device.liveFramebuffers.empty());
+    EXPECT_FALSE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+}
+
+TEST_F(DrmOutputTest, AtomicCursorPrimaryCommitEaccesDoesNotFallBack)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // EACCES on primary commit (e.g. VT switch / DRM master drop) must not destroy the hardware cursor.
+    int eaccesCount = 0;
+    accept = [&](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) == 0) {
+            ++eaccesCount;
+            errno = EACCES;
+            return false;
+        }
+        return true;
+    };
+
+    out->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return eaccesCount >= 1; }, std::chrono::milliseconds(1000)));
+    EXPECT_EQ(device.liveFramebuffers.size(), 2u);
+    accept = nullptr;
+    EXPECT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+}
+
+TEST_F(DrmOutputTest, AtomicCursorPiggybacksOnScheduledPrimaryFrame)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kCrtcXProp = cursorPlane.properties.id("CRTC_X");
+    const uint32_t kCrtcYProp = cursorPlane.properties.id("CRTC_Y");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    // Schedule a primary frame, then move the cursor while the frame is scheduled.
+    // The cursor must NOT steal the vblank with a standalone cursor-only commit;
+    // it must piggyback onto the scheduled primary commit.
+    out->scheduleFrame();
+    const size_t commitsBeforeMove = device.commits.size();
+    const size_t eventsBeforeMove = events.size();
+    out->moveCursor({8, 9});
+    EXPECT_EQ(device.commits.size(), commitsBeforeMove);
+    EXPECT_EQ(events.size(), eventsBeforeMove);
+
+    ASSERT_TRUE(waitEvents(eventsBeforeMove + 1));
+    EXPECT_FALSE(events.back().cursorOnly);
+    const auto &primaryCommit = device.commits.back();
+    EXPECT_EQ(propertyValue(primaryCommit.request, 41, kCrtcXProp), 8u);
+    EXPECT_EQ(propertyValue(primaryCommit.request, 41, kCrtcYProp), 9u);
+    flip(events.size() - 1);
+}
+
+TEST_F(DrmOutputTest, AtomicCursorPacesIdleFlushAfterRecentVblankSoClientAnimationPiggybacks)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    const uint32_t kCrtcXProp = cursorPlane.properties.id("CRTC_X");
+    const uint32_t kCrtcYProp = cursorPlane.properties.id("CRTC_Y");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    auto flipAtNow = [&](size_t index, uint32_t seq) {
+        ASSERT_LT(index, events.size());
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch());
+        const uint32_t sec = uint32_t(ns.count() / 1000000000ll);
+        const uint32_t usec = uint32_t((ns.count() % 1000000000ll) / 1000ll);
+        Output::dispatchPageFlip(events[index], sec, usec, seq);
+        ASSERT_GE(roundtrip(), 0);
+    };
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    // Complete cursor flip with a fresh monotonic vblank timestamp so m_lastVblank is live.
+    flipAtNow(1, 43);
+
+    // Moving the cursor right after a vblank must defer instead of stealing the vblank.
+    const size_t commitsBeforeMove = device.commits.size();
+    const size_t eventsBeforeMove = events.size();
+    out->moveCursor({12, 14});
+    EXPECT_EQ(device.commits.size(), commitsBeforeMove);
+    EXPECT_EQ(events.size(), eventsBeforeMove);
+
+    // A client frame scheduled before the vblank latch window carries the cursor atomically.
+    out->scheduleFrame();
+    ASSERT_TRUE(waitEvents(eventsBeforeMove + 1));
+    EXPECT_FALSE(events.back().cursorOnly);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp), 12u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp), 14u);
+    flipAtNow(events.size() - 1, 44);
+
+    // When the desktop stays idle after a recent vblank, the paced timer flushes cursor-only.
+    const size_t eventsBeforeIdleMove = events.size();
+    out->moveCursor({20, 22});
+    EXPECT_EQ(events.size(), eventsBeforeIdleMove);
+    ASSERT_TRUE(waitEvents(eventsBeforeIdleMove + 1));
+    EXPECT_TRUE(events.back().cursorOnly);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcXProp), 20u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp), 22u);
+    flipAtNow(events.size() - 1, 45);
+}

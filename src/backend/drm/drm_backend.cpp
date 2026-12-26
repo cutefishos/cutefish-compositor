@@ -508,8 +508,44 @@ bool DrmBackend::createOutputs()
                         claimedPlanes.insert(plane.id);
                     }
                 }
+                // Reserve at most one exclusive cursor plane per CRTC so shared
+                // cursor planes are not hoarded by the first CRTC or collided
+                // across outputs.
+                const DrmPlane *chosenCursor = nullptr;
+                const uint32_t crtcBit = (assignment.crtcIndex >= 0 && assignment.crtcIndex < 32)
+                        ? (1u << static_cast<uint32_t>(assignment.crtcIndex))
+                        : 0u;
+                const auto cursorScore = [&](const DrmPlane &plane) {
+                    int score = 0;
+                    if (plane.supportsFormat(DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR))
+                        score += 4;
+                    if (plane.properties.missing(DrmOutput::requiredPlaneProperties()).empty())
+                        score += 2;
+                    if (plane.possibleCrtcs == crtcBit)
+                        score += 1;
+                    return score;
+                };
+                int bestScore = -1;
                 for (const DrmPlane &plane : planes) {
-                    if (plane.type == DRM_PLANE_TYPE_PRIMARY || claimedPlanes.contains(plane.id)
+                    if (plane.type != DRM_PLANE_TYPE_CURSOR || claimedPlanes.contains(plane.id)
+                        || !plane.canUseForCrtc(assignment.crtcIndex)) {
+                        continue;
+                    }
+                    const int score = cursorScore(plane);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        chosenCursor = &plane;
+                    }
+                }
+                if (chosenCursor) {
+                    config.cursorPlaneId = chosenCursor->id;
+                    config.planes.push_back(*chosenCursor);
+                    claimedPlanes.insert(chosenCursor->id);
+                }
+                for (const DrmPlane &plane : planes) {
+                    if (plane.type == DRM_PLANE_TYPE_PRIMARY
+                        || plane.type == DRM_PLANE_TYPE_CURSOR
+                        || claimedPlanes.contains(plane.id)
                         || !plane.canUseForCrtc(assignment.crtcIndex)) {
                         continue;
                     }
