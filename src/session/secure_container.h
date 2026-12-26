@@ -99,8 +99,13 @@ public:
     using PictureLoader = std::function<std::shared_ptr<void>(
             const std::string &path, const base::Size &size, const base::Size &deviceSize,
             std::function<void(const std::shared_ptr<scene::WallpaperPicture> &)> done)>;
-    void setPictureLoader(PictureLoader loader) { m_pictureLoader = std::move(loader); }
+    void setPictureLoader(PictureLoader loader);
     const PictureLoader &pictureLoader() const { return m_pictureLoader; }
+    // An active desktop-owned managed asset changed phase. Match the same
+    // settings owner (ordinary session), or only the same file for an
+    // independently configured lock background. Never replace login artwork.
+    void refreshSharedPicture(const std::string &selected, const std::string &phase,
+                              const std::string &settingsFile);
     // Empty for the plain colour.
     const std::string &picture() const { return m_picture; }
 
@@ -118,6 +123,9 @@ private:
     base::FileWatch m_wallpaperWatch;
     std::string m_wallpaperKey;
     std::string m_picture;
+    // Canonical selection from the ordinary desktop's active appearance.
+    std::string m_managedCover;
+    std::string m_managedPhase;
     PictureLoader m_pictureLoader;
 
     int transitionDuration() const;

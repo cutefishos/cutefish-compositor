@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <vector>
 
 #include "render/texture.h"
+#include "scene/motion.h"
 
 namespace cutefish::scene {
 
@@ -29,10 +31,18 @@ WallpaperNode::WallpaperNode()
 
 WallpaperNode::~WallpaperNode() = default;
 
-void WallpaperNode::setPicture(std::shared_ptr<WallpaperPicture> picture)
+static double wallpaperClock()
+{
+    return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void WallpaperNode::setPicture(std::shared_ptr<WallpaperPicture> picture, bool crossfade)
 {
     if (picture == m_picture)
         return;
+    m_previousPicture = crossfade && picture ? m_picture : nullptr;
+    m_pictureFadeStart = wallpaperClock();
     m_picture = std::move(picture);
     notifyChanged();
 }
@@ -58,6 +68,9 @@ void WallpaperNode::releaseRenderResources()
 {
     if (m_picture)
         m_picture->releaseTexture();
+    if (m_previousPicture)
+        m_previousPicture->releaseTexture();
+    m_previousPicture.reset();
     m_gradientTexture.reset();
     m_gradientRenderer = nullptr;
     m_gradientDrawn.reset();
@@ -98,8 +111,25 @@ render::Texture *WallpaperNode::gradientTexture(render::Renderer &renderer) cons
 void WallpaperNode::paintInto(render::Renderer &renderer, const base::RectF &target, bool mapped) const
 {
     const float scale = renderer.opacityScale;
-    if (render::Texture *texture = pictureTexture(renderer)) {
-        renderer.drawTextureF(texture, target, scale);
+    render::Texture *texture = pictureTexture(renderer);
+    render::Texture *previous = m_previousPicture ? m_previousPicture->texture(renderer) : nullptr;
+    if (texture) {
+        const double now = renderer.frameTime >= 0 ? renderer.frameTime : wallpaperClock();
+        const double duration = std::max(1.0, kPictureFadeMs * motion::durationScale());
+        const double t = std::clamp((now - m_pictureFadeStart) / duration, 0.0, 1.0);
+        if (previous && t < 1) {
+            const float blend = float(t * t * (3 - 2 * t));
+            renderer.drawCrossFade(previous, target, texture, target, blend, scale);
+            // A changed revision drives damage-aware scheduling, even when
+            // only the blend factor changes. No timer or idle redraw remains.
+            notifyChanged();
+        } else {
+            renderer.drawTextureF(texture, target, scale);
+            m_previousPicture.reset();
+        }
+    } else if (previous) {
+        // An upload failure cannot replace a displayed image with black.
+        renderer.drawTextureF(previous, target, scale);
     } else {
         render::Color color = m_color;
         if (renderer.overwriteOpaque && color.a >= 1) {
