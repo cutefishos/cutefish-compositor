@@ -929,7 +929,8 @@ bool CompositorShell::initWayland()
             std::vector<std::string> {"/usr/bin/cutefish-services",
                                       "/usr/bin/cutefish-polkit-agent"},
             !m_options.noDrm,
-            withExecutables({"/usr/bin/cutefish-computer-use"}, m_options.computerControlClients),
+            withExecutables({"/usr/bin/cutefish-computer-use", CUTEFISH_PORTAL_BACKEND},
+                            m_options.computerControlClients),
             withExecutables({"/usr/bin/reef"}, m_options.windowPlacementClients));
 
     wayland::ProtocolGlobals::Dependencies dependencies;
