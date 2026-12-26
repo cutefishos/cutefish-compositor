@@ -322,6 +322,7 @@ bool XwaylandServer::launch()
     };
     m_xwm = std::make_unique<Xwm>(m_manager, m_association.get());
     m_xwm->setScale(m_scale);
+    m_xwm->setPrimaryOutput(m_primaryOutput);
     m_xwm->setCursorTheme(m_cursorTheme, m_cursorSize);
     m_xwm->setPingTimeout(m_options.pingTimeoutMs);
     m_xwm->setWindowLimit(m_options.windowLimit);
@@ -629,6 +630,15 @@ void XwaylandServer::setScale(double scale)
         return;
     m_scale = scale;
     applyScale();
+}
+
+void XwaylandServer::setPrimaryOutput(std::string name)
+{
+    if (m_primaryOutput == name)
+        return;
+    m_primaryOutput = std::move(name);
+    if (m_xwm)
+        m_xwm->setPrimaryOutput(m_primaryOutput);
 }
 
 void XwaylandServer::setCursorTheme(const std::string& theme, int size)

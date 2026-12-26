@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <variant>
 #include <xcb/composite.h>
+#include <xcb/randr.h>
 #include <xcb/shape.h>
 #include <xcb/sync.h>
 #include <xcb/xcbext.h>
@@ -900,6 +901,51 @@ void Xwm::setCursorTheme(const std::string &theme, int size)
         publishResources();
 }
 
+void Xwm::setPrimaryOutput(std::string name)
+{
+    if (m_primaryOutput == name)
+        return;
+    m_primaryOutput = std::move(name);
+    if (m_ready)
+        applyPrimaryOutput();
+}
+
+void Xwm::applyPrimaryOutput()
+{
+    if (!m_connection || !m_ready || m_primaryOutput.empty() || !m_randrEvent)
+        return;
+    const std::string target = m_primaryOutput;
+    reply(xcb_randr_get_screen_resources_current(m_connection, m_root).sequence,
+          [this, target](void *p) {
+              auto *resources =
+                      static_cast<xcb_randr_get_screen_resources_current_reply_t *>(p);
+              if (!resources)
+                  return;
+              const auto *outputs =
+                      xcb_randr_get_screen_resources_current_outputs(resources);
+              const int count =
+                      xcb_randr_get_screen_resources_current_outputs_length(resources);
+              for (int index = 0; index < count; ++index) {
+                  const xcb_randr_output_t output = outputs[index];
+                  reply(xcb_randr_get_output_info(m_connection, output, XCB_CURRENT_TIME)
+                                .sequence,
+                        [this, output, target](void *reply) {
+                            auto *info =
+                                    static_cast<xcb_randr_get_output_info_reply_t *>(reply);
+                            if (!info || info->crtc == XCB_NONE
+                                || info->name_len != target.size())
+                                return;
+                            const auto *name = reinterpret_cast<const char *>(
+                                    xcb_randr_get_output_info_name(info));
+                            if (std::memcmp(name, target.data(), target.size()) != 0)
+                                return;
+                            xcb_randr_set_output_primary(m_connection, m_root, output);
+                            xcb_flush(m_connection);
+                        });
+              }
+          });
+}
+
 void Xwm::setScale(double scale)
 {
     if (scale <= 0 || scale == m_scale)
@@ -960,6 +1006,12 @@ void Xwm::clients(std::function<void(const std::vector<int64_t> &)> done)
 
 void Xwm::setup()
 {
+    const auto *randr = xcb_get_extension_data(m_connection, &xcb_randr_id);
+    if (randr && randr->present) {
+        m_randrEvent = randr->first_event;
+        // A hotplugged output can appear after the primary display was chosen.
+        xcb_randr_select_input(m_connection, m_root, XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE);
+    }
     m_notifier = std::make_unique<FdWatch>(m_fd, EPOLLIN, [this] { drain(); });
     m_notifier->setEnabled(true);
     // Other work queues X requests too, and a flush outside drain(), here or
@@ -1098,6 +1150,7 @@ void Xwm::setup()
                   if (m_ready) {
                       // A scale or cursor change while starting was not published.
                       publishResources();
+                      applyPrimaryOutput();
                   }
                   if (initialized)
                       initialized(m_ready);
@@ -1959,6 +2012,12 @@ void Xwm::roots()
 void Xwm::event(xcb_generic_event_t *generic)
 {
     const auto type = generic->response_type & 0x7f;
+    if (m_randrEvent && type == m_randrEvent + XCB_RANDR_NOTIFY) {
+        auto *event = reinterpret_cast<xcb_randr_notify_event_t *>(generic);
+        if (event->subCode == XCB_RANDR_NOTIFY_OUTPUT_CHANGE)
+            applyPrimaryOutput();
+        return;
+    }
     if (m_shapeEvent && type == m_shapeEvent + XCB_SHAPE_NOTIFY
         && !(generic->response_type & 0x80)) {
         auto *e = reinterpret_cast<xcb_shape_notify_event_t *>(generic);
