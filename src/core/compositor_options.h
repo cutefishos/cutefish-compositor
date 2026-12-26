@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "compositor/output_scale.h"
+#include "display/custom_mode.h"
 
 namespace cutefish::core {
 
@@ -36,6 +37,9 @@ struct CompositorOptions {
     compositor::OutputScale scale;
     double animationDurationScale = 1;
     std::string displayConfigService;
+    // Generated CVT timings offered beside the EDID modes (--custom-mode,
+    // or CUTEFISH_CUSTOM_MODES when no flag is given).
+    std::vector<display::CustomModeSpec> customModes;
     bool xwayland = true;
     bool xwaylandSoftware = false;
     std::string xwaylandReadyFile;

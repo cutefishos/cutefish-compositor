@@ -40,6 +40,7 @@ public:
     // Runs before the swipe moves anything, so its first frame does not meet an idle GPU.
     void setWarmUp(std::function<void()> warmUp) { m_warmUp = std::move(warmUp); }
 
+
     bool claimGesture(input::Timestamp timestamp, input::GestureType type,
                       uint32_t fingers) override;
     void onGestureUpdate(input::Timestamp timestamp, const input::GestureUpdate &update) override;

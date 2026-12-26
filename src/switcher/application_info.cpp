@@ -10,6 +10,7 @@
 
 #include "base/application_registry.h"
 #include "base/file.h"
+#include "shell/common/process_info.h"
 #include "base/locale.h"
 #include "base/strings.h"
 
@@ -21,6 +22,8 @@ struct DesktopEntry {
     std::string name;
     std::string icon;
     std::string startupWmClass;
+    // The Exec program's file name, lower-cased.
+    std::string execName;
     bool valid = false;
 };
 
@@ -76,6 +79,18 @@ DesktopEntry readDesktopEntry(const std::string &path)
             entry.icon = value;
         else if (key == "StartupWMClass")
             entry.startupWmClass = value;
+        else if (key == "Exec") {
+            std::string_view program = value;
+            if (!program.empty() && program.front() == '"') {
+                const size_t end = program.find('"', 1);
+                program = end == std::string_view::npos ? program.substr(1) : program.substr(1, end - 1);
+            } else if (const size_t end = program.find_first_of(" \t");
+                       end != std::string_view::npos)
+                program = program.substr(0, end);
+            const size_t slash = program.rfind('/');
+            entry.execName = base::strings::toAsciiLower(
+                    slash == std::string_view::npos ? program : program.substr(slash + 1));
+        }
     }
     if (!localized.empty())
         entry.name = localized;
@@ -132,42 +147,75 @@ void ApplicationInfoCache::refresh()
     m_stamp = stamp;
     m_cache.clear();
     m_wmClasses.reset();
+    m_execs.reset();
 }
 
 ApplicationInfo ApplicationInfoCache::lookup(const std::string &applicationId,
-                                             const std::string &fallbackName)
+                                             const std::string &fallbackName, int64_t pid)
 {
-    if (applicationId.empty())
+    if (applicationId.empty() && pid <= 0)
         return {fallbackName, kFallbackIcon};
     if (m_stamp < 0)
         refresh();
-    if (const ApplicationInfo *cached = m_cache.find(applicationId))
+    const std::string key = pid > 0 ? applicationId + '\n' + std::to_string(pid) : applicationId;
+    if (const ApplicationInfo *cached = m_cache.find(key))
         return *cached;
 
     DesktopEntry entry;
-    for (const std::string &candidate : {applicationId, base::strings::toAsciiLower(applicationId)}) {
-        for (const std::string &directory : m_directories) {
-            const std::string path = directory + '/' + candidate + ".desktop";
-            if (isFile(path)) {
-                entry = readDesktopEntry(path);
-                break;
+    if (!applicationId.empty()) {
+        for (const std::string &candidate : {applicationId, base::strings::toAsciiLower(applicationId)}) {
+            for (const std::string &directory : m_directories) {
+                const std::string path = directory + '/' + candidate + ".desktop";
+                if (isFile(path)) {
+                    entry = readDesktopEntry(path);
+                    break;
+                }
             }
+            if (entry.valid)
+                break;
         }
-        if (entry.valid)
-            break;
+        // An X11 class, or a Wayland id that is not the entry's file name.
+        if (!entry.valid) {
+            const auto &classes = wmClasses();
+            if (const auto found = classes.find(base::strings::toAsciiLower(applicationId));
+                found != classes.end())
+                entry = readDesktopEntry(found->second);
+        }
     }
-    // An X11 class, or a Wayland id that is not the entry's file name.
-    if (!entry.valid) {
-        const auto &classes = wmClasses();
-        if (const auto found = classes.find(base::strings::toAsciiLower(applicationId)); found != classes.end())
-            entry = readDesktopEntry(found->second);
+    // A custom app id names no entry, but the process still runs the entry's
+    // program (foot --app-id Terminal, say).
+    if (!entry.valid && pid > 0) {
+        const shell::ProcessCommand command = shell::processCommand(pid);
+        if (!command.name.empty()) {
+            const auto &programs = execs();
+            if (const auto found = programs.find(base::strings::toAsciiLower(command.name));
+                found != programs.end())
+                entry = readDesktopEntry(found->second);
+        }
     }
 
     ApplicationInfo info;
-    info.name = entry.valid ? entry.name : applicationId;
+    info.name = entry.valid ? entry.name : (applicationId.empty() ? fallbackName : applicationId);
     info.icon = entry.valid && !entry.icon.empty() ? entry.icon : kFallbackIcon;
-    m_cache.insert(applicationId, std::make_unique<ApplicationInfo>(info));
+    m_cache.insert(key, std::make_unique<ApplicationInfo>(info));
     return info;
+}
+
+const std::unordered_map<std::string, std::string> &ApplicationInfoCache::execs()
+{
+    if (m_execs)
+        return *m_execs;
+    m_execs.emplace();
+    // Reversed, so an entry in an earlier directory shadows a later one.
+    for (auto directory = m_directories.rbegin(); directory != m_directories.rend(); ++directory) {
+        for (const std::string &file : desktopFiles(*directory)) {
+            const std::string path = *directory + '/' + file;
+            const DesktopEntry entry = readDesktopEntry(path);
+            if (entry.valid && !entry.execName.empty())
+                (*m_execs)[entry.execName] = path;
+        }
+    }
+    return *m_execs;
 }
 
 const std::unordered_map<std::string, std::string> &ApplicationInfoCache::wmClasses()

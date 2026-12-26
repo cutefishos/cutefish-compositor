@@ -73,6 +73,7 @@ public:
     bool renderToTexture(std::unique_ptr<render::Texture> &texture, const base::Rect &rect,
                          const std::function<void()> &paint) override
     {
+        ++textureCalls;
         const size_t before = calls.size();
         paint();
         if (!texture || texture->size() != rect.size())
@@ -85,6 +86,7 @@ public:
     }
 
     std::map<const render::Texture *, const render::Texture *> contents;
+    int textureCalls = 0;
 
     void drawBackgroundBlur(const base::Rect &bounds, int, const base::Rect &,
                             const render::GlassParams &, const ui::Path &, uint64_t) override
@@ -349,6 +351,49 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
+TEST_F(OverviewTest, TheDockBehavesAsOnAnEmptyDeskInOverview)
+{
+    DockLayoutManager layout {&manager};
+    Window *dock = makeWindow(base::Rect(200, 720, 600, 80));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    Window *maximized = makeWindow(base::Rect(100, 100, 500, 400));
+    maximized->activate();
+    maximized->maximize();
+    layout.update();
+    layout.advance(double(now));
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    ASSERT_TRUE(dock->isPresentationHidden());
+
+    ASSERT_TRUE(overview->enter());
+    paint();
+    // Halfway through the overview transition the dock is half-way up:
+    // its reveal follows the overview's own progress 1:1.
+    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_LT(dock->presentationOffset().y(), 80);
+    EXPECT_FALSE(dock->isPresentationHidden());
+    const double shownAt = double(now) + scene::OverviewNode::kTransitionDurationMs;
+    layout.advance(shownAt);
+    layout.advance(shownAt + DockLayoutManager::kSlideDurationMs);
+    EXPECT_EQ(base::Point(), dock->presentationOffset());
+    EXPECT_FALSE(dock->isPresentationHidden());
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(dock));
+
+    settle();
+    overview->exit();
+    // Halfway out the dock is half-way back down, following the
+    // overview's own progress on the way out too.
+    layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_LT(dock->presentationOffset().y(), 80);
+    settle();
+    layout.advance(double(now));
+    layout.advance(double(now + DockLayoutManager::kSlideDurationMs));
+    EXPECT_TRUE(dock->isPresentationHidden());
+}
+
 TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
 {
     DockLayoutManager layout {&manager};
@@ -532,7 +577,7 @@ TEST_F(OverviewTest, AClickedDeskSlidesInWhileTheDeskBarGoes)
     show();
 
     click(overview->bars()[0].desks[1].bounds.center());
-    EXPECT_EQ(1, screenshots);
+    EXPECT_EQ(0, screenshots);
     ASSERT_NE(nullptr, desks->animation());
     EXPECT_TRUE(switchNode->isActive());
     EXPECT_EQ(desk(1), desks->activeDesk());
@@ -554,6 +599,220 @@ TEST_F(OverviewTest, AClickedDeskSlidesInWhileTheDeskBarGoes)
     EXPECT_EQ(State::Hidden, overview->state());
     EXPECT_EQ(desk(1), desks->activeDesk());
     EXPECT_FALSE(node->isActive());
+}
+
+TEST_F(OverviewTest, ASwitchingDeskWhileShownSlidesInsideTheOverview)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    int screenshots = 0;
+    desks->setScreenshotter([this, &screenshots](const std::function<void(render::Renderer &)> &paint) {
+        ++screenshots;
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    Window *first = makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow(base::Rect(200, 100, 500, 400));
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    show();
+    ASSERT_EQ(State::Shown, overview->state());
+    ASSERT_GE(indexOf(first), 0);
+    ASSERT_LT(indexOf(second), 0);
+
+    // The keyboard path, not a mini-view click: the overview stays up and
+    // the two desks' windows slide inside it.
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    EXPECT_EQ(0, screenshots);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(switchNode->isLive());
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_EQ(desk(1), desks->activeDesk());
+    // The bar's active outline flips to the ending desk at once, before
+    // the slide has moved.
+    EXPECT_TRUE(overview->bars()[0].desks[1].active);
+    EXPECT_FALSE(overview->bars()[0].desks[0].active);
+
+    flush();
+    compositor.frameStarted(double(now));
+    EXPECT_TRUE(node->hasDeskTransition());
+    now += 150;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_TRUE(node->hasDeskTransition());
+    EXPECT_GT(node->deskTransitionSlide(), 0);
+    EXPECT_LT(node->deskTransitionSlide(), 1000);
+
+    settle();
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_EQ(desk(1), desks->activeDesk());
+    EXPECT_FALSE(node->hasDeskTransition());
+    EXPECT_LT(indexOf(first), 0);
+    EXPECT_GE(indexOf(second), 0);
+}
+
+TEST_F(OverviewTest, ASwipeInTheOverviewFollowsTheFingersToTheNextDesk)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    Window *first = makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow(base::Rect(200, 100, 500, 400));
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    show();
+    ASSERT_EQ(State::Shown, overview->state());
+
+    const double t0 = double(now);
+    ASSERT_TRUE(desks->startSwipeAnimation(false));
+    desks->updateSwipeAnimation(-0.5, t0 + 16);
+    compositor.frameStarted(t0 + 16);
+    flush();
+    EXPECT_EQ(State::Shown, overview->state());
+    ASSERT_TRUE(node->hasDeskTransition());
+    // Half a desk over, following the fingers one to one, and the bar's
+    // active outline already on the desk most of the strip is showing.
+    EXPECT_GT(node->deskTransitionSlide(), 300);
+    EXPECT_LT(node->deskTransitionSlide(), 700);
+    EXPECT_TRUE(overview->bars()[0].desks[1].active);
+    EXPECT_FALSE(overview->bars()[0].desks[0].active);
+
+    desks->endSwipeAnimation(t0 + 32);
+    now = int64_t(t0 + 32);
+    settle();
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(State::Shown, overview->state());
+    EXPECT_EQ(desk(1), desks->activeDesk());
+    EXPECT_FALSE(node->hasDeskTransition());
+    EXPECT_LT(indexOf(first), 0);
+    EXPECT_GE(indexOf(second), 0);
+}
+
+TEST_F(OverviewTest, TheDeskBarScrollsInsteadOfShrinkingItsThumbnails)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int i = 0; i < 20; ++i)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    const auto &desksBar = overview->bars()[0].desks;
+    ASSERT_EQ(21u, desksBar.size());
+    // Full-size thumbnails (80 logical px tall, 100 wide at this output),
+    // the strip simply runs off the right edge.
+    EXPECT_DOUBLE_EQ(100, desksBar[0].bounds.width());
+    EXPECT_GT(desksBar[20].bounds.x(), 1000);
+
+    // Wheel over the bar scrolls the strip.
+    const double before = desksBar[0].bounds.x();
+    ASSERT_TRUE(overview->onPointerAxis(at(now), overview->bars()[0].bounds.center(),
+                                        base::PointF(0, 5), true));
+    EXPECT_LT(overview->bars()[0].desks[0].bounds.x(), before);
+
+    // Switching to the last desk scrolls it into view.
+    desks->activateDesk(desk(20), DesksSwitchSource::DeskRestored);
+    const auto &last = overview->bars()[0].desks[20];
+    EXPECT_GE(last.bounds.x(), 0);
+    EXPECT_LE(last.bounds.right(), 1000);
+    EXPECT_TRUE(last.active);
+}
+
+TEST_F(OverviewTest, LeavingTheOverviewEarlyRestoresFadedWindowOpacity)
+{
+    Window *floating = makeWindow(base::Rect(100, 100, 500, 400));
+    floating->setAlwaysOnTop(true);
+    auto *animation = static_cast<scene::WindowAnimation *>(floating->node());
+    ASSERT_NE(nullptr, animation);
+    show();
+    overview->advance(double(now));
+    ASSERT_FLOAT_EQ(0, animation->opacity());
+
+    overview->exit();
+    now += 100;
+    overview->advance(double(now));
+    ASSERT_LT(animation->opacity(), 1);
+
+    // Ending the exit right here (as a desk switch immediately after the
+    // exit key does) restores the opacity at once, not on some later frame.
+    overview->exitImmediately();
+    EXPECT_FLOAT_EQ(1, animation->opacity());
+}
+
+TEST_F(OverviewTest, HittingTheWallIsSkippedWhileTheOverviewIsUp)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+    show();
+
+    // Past the first desk while shown: no wall bounce over the overview.
+    EXPECT_TRUE(desks->activateAdjacentDesk(true, DesksSwitchSource::DeskSwitchShortcut));
+    EXPECT_FALSE(switchNode->isActive());
+    EXPECT_EQ(State::Shown, overview->state());
+
+    // Nor on the way out, mid-exit.
+    overview->exit();
+    EXPECT_EQ(State::Exiting, overview->state());
+    EXPECT_TRUE(desks->activateAdjacentDesk(true, DesksSwitchSource::DeskSwitchShortcut));
+    EXPECT_FALSE(switchNode->isActive());
+
+    settle();
+    EXPECT_EQ(State::Hidden, overview->state());
+}
+
+TEST_F(OverviewTest, OpeningTheOverviewStopsAWallHitInFlight)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+
+    ASSERT_TRUE(desks->activateAdjacentDesk(true, DesksSwitchSource::DeskSwitchShortcut));
+    ASSERT_TRUE(switchNode->isActive());
+
+    overview->toggle();
+    EXPECT_FALSE(switchNode->isActive());
+    settle();
+    EXPECT_EQ(State::Shown, overview->state());
 }
 
 TEST_F(OverviewTest, ClickingTheDeskItIsOnTakesItAway)
@@ -1016,6 +1275,7 @@ TEST_F(OverviewTest, ClosingTheActiveDeskSwitchesAtOnceWithoutTheRemovalStrip)
     ASSERT_EQ(State::Shown, overview->state());
     EXPECT_TRUE(overview->items().empty());
 
+    moveTo(overview->bars()[0].desks[1].bounds.center());
     const base::RectF preview = overview->bars()[0].desks[1].bounds;
     moveTo(preview.center());
     click(scene::OverviewDeskBarNode::closeButtonRect(preview).center());
@@ -1028,6 +1288,193 @@ TEST_F(OverviewTest, ClosingTheActiveDeskSwitchesAtOnceWithoutTheRemovalStrip)
     EXPECT_EQ(here, overview->items()[0].window);
     paint();
     EXPECT_TRUE(drewContentOf(here));
+}
+
+TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerForTheNextClick)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    show();
+
+    const base::RectF plus = overview->bars()[0].newDesk;
+    click(plus.center());
+    ASSERT_EQ(2u, desks->desks().size());
+    // The + has not moved: the row shifted left and the new desk sits
+    // immediately to its left.
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+    EXPECT_EQ(plus.left(),
+              overview->bars()[0].desks[1].bounds.right() + 26);
+
+    click(plus.center());
+    ASSERT_EQ(3u, desks->desks().size());
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+
+    // Leaving the + while the row still fits centers it again.
+    moveTo(base::PointF(100, 300));
+    EXPECT_NEAR(overview->bars()[0].desks.front().bounds.left(),
+                kOutput.right() - overview->bars()[0].newDesk.right(), 1);
+    const base::RectF centeredPlus = overview->bars()[0].newDesk;
+
+    // However many desks are added, the + stays put under the pointer
+    // and the row spills off the left edge of the screen instead.
+    for (int count = 4; count <= 9; ++count) {
+        click(centeredPlus.center());
+        ASSERT_EQ(static_cast<size_t>(count), desks->desks().size());
+        EXPECT_EQ(centeredPlus, overview->bars()[0].newDesk);
+    }
+    EXPECT_LT(overview->bars()[0].desks.front().bounds.left(), 0);
+
+    // Too wide to center now: leaving the + sends it far right instead.
+    moveTo(base::PointF(100, 300));
+    EXPECT_NEAR(overview->bars()[0].newDesk.right(), kOutput.right() - 24, 1);
+}
+
+TEST_F(OverviewTest, ClickingPlusKeepsItUnderThePointerWhenTheRowStartsOverflowing)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int index = 0; index < 6; ++index)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    ASSERT_EQ(7u, desks->desks().size());
+    show();
+
+    // The first + click of the session is the one that first overflows
+    // the bar: the + must not jump then either.
+    const base::RectF plus = overview->bars()[0].newDesk;
+    click(plus.center());
+    ASSERT_EQ(8u, desks->desks().size());
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+
+    click(plus.center());
+    ASSERT_EQ(9u, desks->desks().size());
+    EXPECT_EQ(plus, overview->bars()[0].newDesk);
+}
+
+TEST_F(OverviewTest, ClosingADeskLeavesTheNextCloseButtonUnderThePointer)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    const base::RectF preview = overview->bars()[0].desks[1].bounds;
+    moveTo(preview.center());
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    // Click left of the button's center, outside the preview: the next
+    // close button must still appear under the pointer on its own.
+    const base::PointF leftOfButton(button.left() + 2, button.center().y());
+    moveTo(leftOfButton);
+    click(leftOfButton);
+    ASSERT_EQ(2u, desks->desks().size());
+
+    // The right neighbour slid into the removed desk's place: its close
+    // button is exactly where the pointer already is, already shown.
+    EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[1].bounds));
+    EXPECT_TRUE(overview->bars()[0].desks[1].closeShown);
+    EXPECT_TRUE(overview->bars()[0].desks[1].closeHovered);
+    click(leftOfButton);
+    EXPECT_EQ(1u, desks->desks().size());
+
+    // Hand off the button and the row settles back to centered.
+    moveTo(base::PointF(100, 300));
+    EXPECT_NEAR(overview->bars()[0].desks.front().bounds.left(),
+                kOutput.right() - overview->bars()[0].newDesk.right(), 1);
+}
+
+TEST_F(OverviewTest, ClosingTheLastDeskLeavesTheLeftCloseButtonUnderThePointer)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    const base::RectF preview = overview->bars()[0].desks[1].bounds;
+    moveTo(preview.center());
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    moveTo(button.center());
+    click(button.center());
+    ASSERT_EQ(1u, desks->desks().size());
+
+    // No right neighbour: the left one slid right into its place.
+    EXPECT_EQ(button, scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[0].bounds));
+}
+
+TEST_F(OverviewTest, AHundredDesksDoNotRenderOffscreenBarPreviews)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int index = 0; index < 99; ++index)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+    settle();
+
+    renderer.textureCalls = 0;
+    paint();
+
+    // The bar is scrollable and 100 desks exist, but only visible bar
+    // thumbnails and leaving previews may render; offscreen thumbnails
+    // must not be captured or painted just because the model has them.
+    EXPECT_LT(renderer.textureCalls, 10);
+    EXPECT_EQ(100u, desks->desks().size());
+}
+
+TEST_F(OverviewTest, ClosingNearTheRightEdgeKeepsTheNextCloseButtonUnderThePointer)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    for (int index = 0; index < 20; ++index)
+        ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+    // Scroll to the very end: the last desk's right edge is at the room's.
+    desks->activateDesk(desk(20), DesksSwitchSource::DeskRestored);
+    ASSERT_LE(overview->bars()[0].desks[20].bounds.right(), 1000);
+
+    // Start deleting a bit left of the rightmost desk.
+    const base::RectF preview = overview->bars()[0].desks[18].bounds;
+    moveTo(preview.center());
+    const base::RectF button = scene::OverviewDeskBarNode::closeButtonRect(preview);
+    const base::PointF leftOfButton(button.left() + 2, button.center().y());
+    moveTo(leftOfButton);
+    click(leftOfButton);
+    ASSERT_EQ(20u, desks->desks().size());
+
+    // The right neighbour's close button is exactly where the pointer is,
+    // even though the row end has reached the screen edge.
+    EXPECT_EQ(button,
+              scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[18].bounds));
+    EXPECT_TRUE(overview->bars()[0].desks[18].closeHovered);
+    click(leftOfButton);
+    EXPECT_EQ(19u, desks->desks().size());
+    EXPECT_EQ(button,
+              scene::OverviewDeskBarNode::closeButtonRect(overview->bars()[0].desks[18].bounds));
+}
+
+TEST_F(OverviewTest, SwitchingDesksWhileExitingStillAnimates)
+{
+    auto *switchNode = static_cast<scene::DeskSwitchNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::DeskSwitchNode>([this] {
+                return now;
+            })));
+    manager.setDeskOverlays({node, switchNode, bar});
+    desks->setSwitchNode(switchNode);
+    desks->setScreenshotter([this](const std::function<void(render::Renderer &)> &paint) {
+        paint(renderer);
+        scene::DeskSwitchNode::Frames frames;
+        frames["out"] = std::make_unique<FrameTexture>(kOutput.size());
+        return frames;
+    });
+    makeWindow(base::Rect(100, 100, 500, 400));
+    ASSERT_NE(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    show();
+
+    // On the way out, immediately switch desks: the switch must slide
+    // the real desks instead of landing instantly through the
+    // departing overview.
+    overview->exit();
+    ASSERT_EQ(OverviewController::State::Exiting, overview->state());
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(switchNode->isLive());
+    EXPECT_EQ(OverviewController::State::Hidden, overview->state());
+
+    settle();
+    EXPECT_EQ(nullptr, desks->animation());
+    ASSERT_EQ(desk(1), desks->activeDesk());
 }
 
 TEST_F(OverviewTest, EvenOneDeskGetsAPreview)

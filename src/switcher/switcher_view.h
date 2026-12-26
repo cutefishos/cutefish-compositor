@@ -79,6 +79,7 @@ public:
     // preload() once `delay` has passed; the view going first cancels it.
     void preloadAfter(std::chrono::milliseconds delay);
 
+
     static constexpr int kWarmDelayMs = 200;
 
     void showWindowCycle(const std::vector<wm::Window *> &entries, int selected,

@@ -326,6 +326,7 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
     m_seat.setDragIconContainer(m_dragIconContainer);
     m_seat.setCursorContainer(m_clientCursorContainer);
     m_windowManager.setDisplayManager(&m_displayManager);
+    m_windowManager.setDockLayoutManager(&m_dockLayout);
     m_windowManager.setFrameProvider(&m_decorationProvider);
     m_windowManager.setVisualStyle(m_decorationTheme.visualStyle());
     m_decorationTheme.addObserver(this);
@@ -976,6 +977,9 @@ bool CompositorShell::initWayland()
     imageCapture->setCaptureAllowed([this] {
         return m_sessionController.allowsCapture();
     });
+    m_compositor.setCaptureDriven([imageCapture](const compositor::Surface *surface) {
+        return surface && imageCapture->capturesNode(surface->node());
+    });
     m_seat.addObserver(this);
     m_sessionTeardown.setCaptureAbort([imageCapture] {
         imageCapture->failPending();
@@ -1107,8 +1111,8 @@ std::vector<compositor::Output *> CompositorShell::outputModels() const
 void CompositorShell::publishDisplayState()
 {
     display::DisplayRuntime::initialize(m_displayManager, m_backend.get(), outputModels(),
-                                        m_compositorInstanceId, m_compositor,
-                                        m_inputManager);
+                                        m_compositorInstanceId, m_compositor, m_inputManager,
+                                        m_options.customModes);
     if (!std::exchange(m_cursorProbed, true))
         probeCursor();
 }
@@ -1233,6 +1237,7 @@ bool CompositorShell::initDrm()
         return false;
 
     m_backend = std::make_unique<backend::DrmBackend>(m_session.get());
+    m_backend->setCustomModes(m_options.customModes);
     if (!m_backend->open(m_options.drmDevice))
         return false;
     if (!m_backend->createOutputs())
@@ -1326,7 +1331,7 @@ bool CompositorShell::initDisplay()
     m_displayRuntime = std::make_unique<display::DisplayRuntime>(
             m_displayManager, m_backend.get(), outputModels(), m_outputGlobals, m_outputGlobal,
             m_server->display(), m_compositor, m_inputManager, m_windowManager, m_scene, m_cursor,
-            m_cursorRouter.get(), m_updatingOutput);
+            m_cursorRouter.get(), m_updatingOutput, m_options.customModes);
     m_displayRuntime->carryOverWhileSecure = m_options.login;
     m_displayRuntime->setStartupCover(
             m_startupCover,

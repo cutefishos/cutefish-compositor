@@ -11,6 +11,8 @@
 
 #include <algorithm>
 
+#include <linux/input-event-codes.h>
+
 
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
@@ -83,12 +85,21 @@ bool Seat::setKeyboardLayout(const std::string &name)
 {
     if (!m_xkbTracker->updateKeyboardLayout(name))
         return false;
-    for (const auto &[code, state] : m_pressedKeys)
-        m_xkbTracker->updateKey(code, true);
+    // Lock keys are not replayed: updateKeyboardLayout already carried their
+    // locked state over, and pressing them again would toggle it.
+    const auto lockKey = [](uint32_t code) {
+        return code == KEY_CAPSLOCK || code == KEY_NUMLOCK;
+    };
+    for (const auto &[code, state] : m_pressedKeys) {
+        if (!lockKey(code))
+            m_xkbTracker->updateKey(code, true);
+    }
     // The same keymap compiled again cannot fail where the first did not.
     m_clientXkbTracker->updateKeyboardLayout(name);
-    for (const uint32_t code : m_keyTranslator.deliveredKeys())
-        m_clientXkbTracker->updateKey(code, true);
+    for (const uint32_t code : m_keyTranslator.deliveredKeys()) {
+        if (!lockKey(code))
+            m_clientXkbTracker->updateKey(code, true);
+    }
     for (SeatObserver *observer : std::vector<SeatObserver *>(m_observers)) {
         if (std::find(m_observers.begin(), m_observers.end(), observer) != m_observers.end())
             observer->onKeyboardLayoutUpdated();

@@ -160,8 +160,35 @@ void ShellSurface::updateWindowBoundsFromClient()
         bounds = placeNormalWindow(size);
     } else {
         const base::Size oldSize = bounds.size();
+        // A client that rounds its size to a grid (a terminal's cells, say)
+        // must not pull an edge it shares flush with a neighbour away from
+        // it: keep the shared edge put and let the opposite edge absorb the
+        // difference, unless both opposite edges are shared.
+        bool flushLeft = false, flushRight = false, flushTop = false, flushBottom = false;
+        for (Window *other : m_manager->windows()) {
+            if (other == m_window || other->isPopup() || !other->isVisible())
+                continue;
+            const base::Rect otherBounds = other->bounds();
+            const bool verticalOverlap = bounds.y() < otherBounds.bottom()
+                    && otherBounds.y() < bounds.bottom();
+            const bool horizontalOverlap = bounds.x() < otherBounds.right()
+                    && otherBounds.x() < bounds.right();
+            flushLeft |= verticalOverlap && otherBounds.right() == bounds.x();
+            flushRight |= verticalOverlap && otherBounds.x() == bounds.right();
+            flushTop |= horizontalOverlap && otherBounds.bottom() == bounds.y();
+            flushBottom |= horizontalOverlap && otherBounds.y() == bounds.bottom();
+        }
+        const bool anchorRight = flushRight && !flushLeft;
+        const bool anchorBottom = flushBottom && !flushTop;
+        const int previousRight = bounds.right();
+        const int previousBottom = bounds.bottom();
         bounds.setSize(m_window->frameInsets().outset(size));
-        if (m_surface->resizeAnchor() == compositor::ResizeAnchor::Center) {
+        if (anchorRight)
+            bounds.setX(previousRight - bounds.width());
+        if (anchorBottom)
+            bounds.setY(previousBottom - bounds.height());
+        if (!anchorRight && !anchorBottom
+            && m_surface->resizeAnchor() == compositor::ResizeAnchor::Center) {
             // Halves of the difference: an integer centre would drift a pixel on every odd-sized step.
             bounds.translate((oldSize.width() - bounds.width()) / 2,
                              (oldSize.height() - bounds.height()) / 2);

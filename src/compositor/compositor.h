@@ -9,6 +9,7 @@
 #define CUTEFISH_COMPOSITOR_COMPOSITOR_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -109,6 +110,14 @@ public:
 
     // Null for none. The producer outlives the compositor or unsets itself.
     void setContentProducer(ContentProducer *producer) { m_contentProducer = producer; }
+
+    // A surface being captured keeps receiving frame callbacks even
+    // while its window is not shown (another desk, mid slide), or the
+    // client would stop drawing and the capture would freeze.
+    void setCaptureDriven(std::function<bool(const Surface *)> driven)
+    {
+        m_captureDriven = std::move(driven);
+    }
     ContentProducer *contentProducer() const { return m_contentProducer; }
 
     void updateTextures(render::Renderer &renderer);
@@ -148,6 +157,7 @@ private:
     scene::Node *m_inputMethodContainer = nullptr;
     render::DmaBufDevice *m_dmaBufDevice = nullptr;
     ContentProducer *m_contentProducer = nullptr;
+    std::function<bool(const Surface *)> m_captureDriven;
     std::vector<Surface *> m_surfaces;
     std::unordered_map<const scene::Node *, Surface *> m_surfaceByNode;
     int m_placementIndex = 0;

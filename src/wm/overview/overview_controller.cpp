@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -108,12 +109,123 @@ void OverviewController::setNodes(scene::OverviewNode *node, scene::OverviewDesk
 
 bool OverviewController::isOverviewWindow(const Window *window) const
 {
-    if (!window || window->isShellWindow() || layerFor(window) != StackingLayer::Normal
+    return isOverviewWindowFor(window, m_manager->desks()->activeDesk());
+}
+
+bool OverviewController::isOverviewWindowFor(const Window *window, const Desk *desk) const
+{
+    if (!window || !desk || window->isShellWindow() || layerFor(window) != StackingLayer::Normal
         || !canIncludeWindowInMruList(window) || window->state()->isMinimized()
         || window->isHidden() || window->isDragPreview()
         || !animationOf(window) || window->bounds().isEmpty())
         return false;
-    return m_manager->desks()->belongsToActiveDesk(window);
+    return m_manager->desks()->deskOf(window) == desk;
+}
+
+std::vector<scene::OverviewNode::Item> OverviewController::nodeItemsForDesk(const Desk *desk) const
+{
+    std::vector<scene::OverviewNode::Item> items;
+    if (!desk)
+        return items;
+    const std::vector<Window *> &windows = m_manager->windows();
+    std::vector<Window *> roots;
+    for (Window *window : windows) {
+        if (isOverviewWindowFor(window, desk))
+            roots.push_back(window);
+    }
+    const auto outputs = m_manager->outputAreas();
+    std::map<Window *, base::RectF> places;
+    for (size_t index = 0; index < outputs.size(); ++index) {
+        const auto &output = outputs[index];
+        std::vector<Window *> onOutput;
+        std::vector<base::Rect> rects;
+        for (Window *window : roots) {
+            const base::Point centre = centerPixel(window->bounds());
+            const bool here = output.bounds.contains(centre)
+                    || (std::none_of(outputs.begin(), outputs.end(),
+                                     [centre](const auto &other) {
+                                         return other.bounds.contains(centre);
+                                     })
+                        && m_manager->outputBoundsFor(window) == output.bounds);
+            if (!here)
+                continue;
+            onOutput.push_back(window);
+            rects.push_back(window->bounds());
+        }
+        const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
+        const int top = index < m_bars.size() ? int(std::ceil(m_bars[index].bounds.bottom()))
+                                              : work.top();
+        const base::Rect area = base::Rect::fromEdges(work.left() + kMargin, top + kMargin / 2,
+                                                      work.right() - kMargin, work.bottom() - kMargin);
+        const auto spread = overview::spreadLayout(rects, area, kWindowGap, output.scale);
+        for (size_t i = 0; i < onOutput.size() && i < spread.size(); ++i)
+            places[onOutput[i]] = spread[i];
+    }
+    for (Window *root : roots) {
+        const auto place = places.find(root);
+        if (place == places.end())
+            continue;
+        scene::OverviewNode::Item node;
+        node.windows.push_back(animationOf(root));
+        for (Window *window : windows) {
+            if (window != root && m_manager->desks()->deskOf(window) == desk
+                && transientRoot(window) == root && animationOf(window))
+                node.windows.push_back(animationOf(window));
+        }
+        node.to = place->second;
+        node.title = root->title();
+        items.push_back(std::move(node));
+    }
+    return items;
+}
+
+void OverviewController::applyDeskTransition(const std::set<int> &stripDesks, double position)
+{
+    if (!isActive() || !m_node || stripDesks.empty())
+        return;
+    const std::vector<int> desks(stripDesks.begin(), stripDesks.end());
+    const double last = double(desks.size()) - 1;
+    int lowerDesk = desks.front();
+    int upperDesk = desks.front();
+    double slide = position;
+    bool rubber = false;
+    if (position < 0) {
+        rubber = true;
+    } else if (position > last) {
+        lowerDesk = upperDesk = desks.back();
+        slide = position - last;
+        rubber = true;
+    } else {
+        const int slot = int(std::floor(position));
+        lowerDesk = desks[slot];
+        if (slot < int(desks.size()) - 1) {
+            upperDesk = desks[slot + 1];
+            slide = position - slot;
+        } else {
+            upperDesk = lowerDesk;
+            slide = 0;
+        }
+    }
+    DesksController *desksController = m_manager->desks();
+    const auto itemsFor = [&](int index) -> const std::vector<scene::OverviewNode::Item> & {
+        auto it = m_transitionCache.find(index);
+        if (it == m_transitionCache.end())
+            it = m_transitionCache.emplace(index, nodeItemsForDesk(desksController->deskAt(index))).first;
+        return it->second;
+    };
+    const double width = m_node->geometry().width() > 0 ? m_node->geometry().width()
+                                                       : m_manager->outputBounds().width();
+    m_node->setDeskTransition(itemsFor(lowerDesk),
+                              rubber ? std::vector<scene::OverviewNode::Item> {}
+                                     : itemsFor(upperDesk),
+                              slide * width);
+}
+
+void OverviewController::endDeskTransition()
+{
+    m_transitionCache.clear();
+    if (m_node)
+        m_node->clearDeskTransition();
 }
 
 std::string OverviewController::deskName(int index) const
@@ -163,8 +275,12 @@ void OverviewController::buildBars()
     DesksController *desks = m_manager->desks();
     const int count = int(desks->desks().size());
     const bool canAdd = desks->canCreateDesks();
+    const int chosen = desks->deskIndex(desks->chosenDesk());
+    const bool revealChosen = chosen != m_barChosenDesk;
+    m_barChosenDesk = chosen;
     m_bars.clear();
     m_barDesks.clear();
+    size_t barIndex = 0;
     for (const auto &output : m_manager->outputAreas()) {
         const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
         const int top = output.bounds.top();
@@ -181,13 +297,41 @@ void OverviewController::buildBars()
                     + (canAdd ? kBarSpacing + newDesk : 0);
         };
         const double room = work.width() - 2 * kMargin;
-        if (total() > room && total() > 0) {
-            const double shrink = room / total();
-            height = std::floor(height * shrink);
-            width = std::floor(width * shrink);
-            newDesk = canAdd ? std::floor(width / 2) : 0;
+        const double leftEdge = work.left() + kMargin;
+        // Thumbnails keep their size; a strip wider than the output
+        // scrolls instead, kept clamped to reveal the chosen desk. The
+        // scroll is also the row's horizontal anchor: it starts
+        // centered, and adding or removing desks from the bar nudges it
+        // so the button under the pointer stays under the pointer.
+        const double centered = (total() - room) / 2;
+        const double minScroll = std::min(0.0, total() - room);
+        // While a bar button is anchored under the pointer (+ or a
+        // close button), the row may slide past the screen edge by as
+        // many added desks as it takes (+), or leave a gap at the right
+        // edge as desks are deleted from there (close): the button
+        // under the pointer does not move until the pointer leaves.
+        const bool anchored = int(barIndex) == m_barAnchorBar;
+        const double maxScroll = anchored ? std::numeric_limits<double>::infinity()
+                                          : std::max(0.0, total() - room);
+        double scroll = barIndex < m_barScrolls.size() ? m_barScrolls[barIndex] : centered;
+        if (int(barIndex) == m_barSlideBar)
+            // Leaving the +: a row that fits centers; one that
+            // overflows stays far right, as it was.
+            scroll = m_barSlideRight && total() > room ? total() - room : centered;
+        scroll = std::clamp(scroll, minScroll, maxScroll);
+        if (revealChosen && chosen >= 0 && total() > room) {
+            const double deskStart = chosen * (width + kBarSpacing);
+            if (deskStart < scroll)
+                scroll = deskStart;
+            else if (deskStart + width > scroll + room)
+                scroll = deskStart + width - room;
+            scroll = std::clamp(scroll, minScroll, maxScroll);
         }
-        double x = std::round(centerPixel(work).x() + 0.5 - total() / 2);
+        if (barIndex >= m_barScrolls.size())
+            m_barScrolls.resize(barIndex + 1, centered);
+        m_barScrolls[barIndex] = scroll;
+        ++barIndex;
+        double x = leftEdge - scroll;
         const double y = top + margin;
         for (int index = 0; index < count; ++index) {
             scene::OverviewDeskBarNode::Desk desk;
@@ -208,6 +352,7 @@ void OverviewController::buildBars()
     }
     if (m_deskDrag)
         arrangeDraggedDesk();
+    m_barSlideBar = -1;
 }
 
 void OverviewController::arrangeDraggedDesk()
@@ -265,6 +410,7 @@ void OverviewController::rebuild(bool animate, bool keepPlaces)
 {
     if (!m_node)
         return;
+    m_transitionCache.clear();
     std::map<Window *, base::RectF> kept;
     if (keepPlaces) {
         for (const Item &item : m_items)
@@ -515,8 +661,15 @@ bool OverviewController::acceptsPresses() const
 
 void OverviewController::landDeskSwitch()
 {
-    if (DeskAnimationBase *animation = m_manager->desks()->animation())
+    if (DeskAnimationBase *animation = m_manager->desks()->animation()) {
         animation->finishNow();
+    } else if (scene::DeskSwitchNode *switchNode = m_manager->desks()->switchNode();
+               switchNode && switchNode->isActive()) {
+        // A wall-hit bounce is no desk animation object, so finishNow above
+        // misses it; stop its snapshot here instead of letting it play
+        // over the overview taking over the screen.
+        switchNode->stop();
+    }
     if (m_node)
         m_node->setContentHidden(false);
 }
@@ -556,6 +709,10 @@ void OverviewController::begin()
         showDesktop->exitImmediately();
     m_hovered = m_selected = m_dragged = -1;
     m_barHover = {};
+    m_barScrolls.clear();
+    m_barAnchorBar = -1;
+    m_barSlideBar = -1;
+    m_barChosenDesk = -1;
     m_press.reset();
     m_deskDrag.reset();
     m_node->setGeometry(m_manager->outputBounds());
@@ -574,6 +731,12 @@ void OverviewController::begin()
 
 void OverviewController::finish()
 {
+    // Restore faded windows now, not on the next frame's advance(): when
+    // the overview ends early (a desk switch right after the exit key) no
+    // further frame may be drawn for a while, and they would stay dimmed.
+    for (Window *window : m_faded)
+        window->setOpacity(1);
+    m_faded.clear();
     m_state = State::Hidden;
     m_items.clear();
     m_bars.clear();
@@ -649,6 +812,14 @@ void OverviewController::exit(Window *window)
         return;
     landDeskSwitch();
     leave(window);
+}
+
+void OverviewController::leaveForDeskSwitch()
+{
+    if (!isActive() || !m_node)
+        return;
+    m_node->setContentHidden(true);
+    leave(nullptr);
 }
 
 void OverviewController::leave(Window *window)
@@ -791,6 +962,20 @@ void OverviewController::press(const Hit &hit, const base::PointF &location,
 void OverviewController::move(const base::PointF &location)
 {
     m_pointer = location;
+    if (m_barAnchorBar >= 0 && !m_press && !m_deskDrag) {
+        // Leaving the anchored button ends the anchor: the close
+        // button's bar recenters; the + sends an overflowing row far
+        // right and centers one that fits.
+        const bool left = m_barAnchorPlus ? !m_barAnchorRect.contains(location)
+                                          : hitTest(location).bar != m_barAnchorBar;
+        if (left) {
+            m_barSlideBar = m_barAnchorBar;
+            m_barSlideRight = m_barAnchorPlus;
+            m_barAnchorBar = -1;
+            buildBars();
+            updateChrome();
+        }
+    }
     if (m_press && m_dragged < 0 && m_press->hit.type == Hit::Type::Item
         && m_state == State::Shown && distance(location, m_press->location) >= kDragThreshold) {
         m_dragged = m_press->hit.index;
@@ -894,21 +1079,71 @@ void OverviewController::release(const base::PointF &location)
                 exit();
                 break;
             }
-            m_node->setContentHidden(true);
-            leave(nullptr);
+            leaveForDeskSwitch();
         }
         break;
     case Hit::Type::DeskClose:
         if (canCloseDesks() && press.hit.bar < int(m_barDesks.size())
             && press.hit.index < int(m_barDesks[press.hit.bar].size())) {
+            // Removing the last desk slides the row so the left
+            // neighbour's close button takes the removed one's place
+            // under the pointer, ready for the next click. Any other
+            // removal already lands the right neighbour's button there
+            // as the row recomputes from the same left edge.
+            // Anchor before the removal, so the rebuild it triggers
+            // already runs unclamped at the right edge too.
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())) {
+                m_barAnchorBar = press.hit.bar;
+                m_barAnchorPlus = false;
+            }
+            if (press.hit.index == int(m_barDesks[press.hit.bar].size()) - 1
+                && press.hit.bar < int(m_bars.size()) && !m_bars[press.hit.bar].desks.empty()
+                && press.hit.bar < int(m_barScrolls.size()))
+                m_barScrolls[press.hit.bar] -= m_bars[press.hit.bar].desks.front().bounds.width()
+                        + kBarSpacing;
             if (Desk *desk = m_barDesks[press.hit.bar][press.hit.index])
                 desks->removeDesk(desk, DesksCreationRemovalSource::Button);
+            // Whichever close button ended up under the pointer after
+            // the row shifted (the right neighbour, or the left one
+            // when the scroll clamp moved the row instead) shows right
+            // away. A plain hit test would miss it when the pointer
+            // sits left of the button's center, outside its preview,
+            // and rapid closing would stall.
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())) {
+                const auto &bar = m_bars[press.hit.bar];
+                bool found = false;
+                for (size_t index = 0; index < bar.desks.size() && !found; ++index) {
+                    if (!containsWithEdges(
+                                scene::OverviewDeskBarNode::closeButtonRect(bar.desks[index].bounds),
+                                location))
+                        continue;
+                    setHover(Hit {Hit::Type::DeskClose, int(index), press.hit.bar});
+                    found = true;
+                }
+                if (found)
+                    break;
+            }
         }
         setHover(hitTest(location));
         break;
     case Hit::Type::NewDesk:
-        if (desks->canCreateDesks())
+        if (desks->canCreateDesks()) {
+            // Keep the + under the pointer: the row shifts left by one
+            // slot and the new desk lands immediately left of it. The
+            // anchor is set before the desk is created, so the rebuild
+            // it triggers already runs unclamped on the first click of
+            // a session too (say, the one that first overflows the bar).
+            if (press.hit.bar >= 0 && press.hit.bar < int(m_bars.size())
+                && !m_bars[press.hit.bar].desks.empty()) {
+                m_barAnchorBar = press.hit.bar;
+                m_barAnchorPlus = true;
+                m_barAnchorRect = m_bars[press.hit.bar].newDesk;
+                if (press.hit.bar < int(m_barScrolls.size()))
+                    m_barScrolls[press.hit.bar] += m_bars[press.hit.bar].desks.front().bounds.width()
+                            + kBarSpacing;
+            }
             desks->newDesk(DesksCreationRemovalSource::Button);
+        }
         break;
     case Hit::Type::Panel:
         break;
@@ -1061,6 +1296,20 @@ bool OverviewController::onPointerAxis(input::Timestamp timestamp, const base::P
 {
     if (!capturesInput() || hitTest(location).type == Hit::Type::Panel)
         return m_next && m_next->onPointerAxis(timestamp, location, offset, discrete);
+    // Wheel or touchpad scrolling over a desk bar scrolls the strip.
+    const double delta = offset.y() != 0 ? offset.y() : offset.x();
+    if (delta != 0) {
+        for (size_t index = 0; index < m_bars.size(); ++index) {
+            if (!m_bars[index].bounds.contains(location))
+                continue;
+            if (index >= m_barScrolls.size())
+                m_barScrolls.resize(index + 1, 0);
+            m_barScrolls[index] += delta * 40;
+            buildBars();
+            updateChrome();
+            break;
+        }
+    }
     return true;
 }
 

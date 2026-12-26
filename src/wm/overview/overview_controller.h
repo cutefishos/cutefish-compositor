@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_WM_OVERVIEW_OVERVIEW_CONTROLLER_H_
 #define CUTEFISH_WM_OVERVIEW_OVERVIEW_CONTROLLER_H_
 
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -75,6 +76,13 @@ public:
     // Activates `window` first when given.
     void exit(Window *window = nullptr);
     void exitImmediately();
+    // Drives an in-overview desk switch: slide the strip desks' items by
+    // the strip position while the overview stays up.
+    void applyDeskTransition(const std::set<int> &stripDesks, double position);
+    void endDeskTransition();
+    // A desk switch slides the real windows underneath; hide the presented
+    // content and play the exit out while it slides.
+    void leaveForDeskSwitch();
     void retranslate();
     // Not while the fingers hold it.
     void completeTransition();
@@ -141,6 +149,8 @@ private:
     };
 
     bool isOverviewWindow(const Window *window) const;
+    bool isOverviewWindowFor(const Window *window, const Desk *desk) const;
+    std::vector<scene::OverviewNode::Item> nodeItemsForDesk(const Desk *desk) const;
     void rebuild(bool animate, bool keepPlaces = false);
     void buildBars();
     void arrangeDraggedDesk();
@@ -181,6 +191,20 @@ private:
     input::EventSink *m_next = nullptr;
     State m_state = State::Hidden;
     std::vector<Item> m_items;
+    std::map<int, std::vector<scene::OverviewNode::Item>> m_transitionCache;
+    // Per-bar scroll offsets, so a strip of desks wider than the output
+    // scrolls (wheel over the bar) instead of shrinking its thumbnails.
+    std::vector<double> m_barScrolls;
+    // After a + or close click the row stays anchored so the same
+    // button remains under the pointer for the next click. Leaving the
+    // close anchor's bar recenters the row; leaving the + itself sends
+    // it far right. While the pointer is on the +, the + does not move.
+    int m_barAnchorBar = -1;
+    bool m_barAnchorPlus = false;
+    base::RectF m_barAnchorRect;
+    int m_barSlideBar = -1;
+    bool m_barSlideRight = false;
+    int m_barChosenDesk = -2;
     std::vector<scene::OverviewDeskBarNode::Bar> m_bars;
     std::vector<std::vector<Desk *>> m_barDesks;
 

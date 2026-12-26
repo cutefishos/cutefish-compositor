@@ -23,6 +23,7 @@
 #include "render/renderer.h"
 #include "scene/damage_tracker.h"
 #include "scene/node.h"
+#include "scene/window_animation.h"
 #include "wayland/protocols/wl_output.h"
 #include "wayland/protocols/wl_shm.h"
 
@@ -618,6 +619,20 @@ bool ImageCaptureManager::hasPending(const std::string &output) const
     });
 }
 
+bool ImageCaptureManager::capturesNode(const scene::Node *node) const
+{
+    for (const scene::Node *current = node; current; current = current->parent()) {
+        for (const auto &weak : m_state->sessions) {
+            const auto session = weak.lock();
+            if (session && !session->stopped && session->source && session->source->active
+                && session->source->kind == compositor::CaptureSource::Kind::Window
+                && session->source->node == current)
+                return true;
+        }
+    }
+    return false;
+}
+
 void ImageCaptureManager::renderPending(render::Renderer &renderer,
                                         const std::function<void(bool)> &paint)
 {
@@ -677,7 +692,9 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
         }
         // A minimized window paints nothing; the frame waits for it to come
         // back, so the stream holds its last picture instead of going blank.
-        if (window && !source->node->isVisible())
+        // A window merely on another desk (or mid slide with one) still
+        // paints below, complete and in place.
+        if (window && source->minimized)
             continue;
 
         render::OutputRenderContext context = outputContext;
@@ -712,7 +729,14 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
 
         const auto paint = [&] {
             if (window) {
-                source->node->render(renderer);
+                // Presented at the window's own bounds: desk-switch
+                // offsets and desk-hidden state must not shift or blank
+                // what a recorder sees of this window.
+                if (const auto *animation =
+                            dynamic_cast<const scene::WindowAnimation *>(source->node))
+                    animation->renderPresented(renderer, {base::RectF(source->bounds), 1, 0, 0});
+                else
+                    source->node->render(renderer);
                 if (session->cursors && painters.cursors)
                     painters.cursors();
             } else if (painters.scene) {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "base/signal.h"
+#include "display/custom_mode.h"
 #include "display/display_identity.h"
 #include "base/timer.h"
 #include "core/main_loop.h"
@@ -66,7 +67,8 @@ public:
                    wl_global *&primaryGlobal, wl_display *display,
                    compositor::Compositor &compositor, input::InputManager &input,
                    wm::WindowManager &wm, scene::Scene &scene, cursor::Cursor &cursor,
-                   cursor::OutputCursorRouter *router, bool &updating);
+                   cursor::OutputCursorRouter *router, bool &updating,
+                   const std::vector<CustomModeSpec> &customModes = {});
     ~DisplayRuntime();
     DisplayRuntime(const DisplayRuntime &) = delete;
     DisplayRuntime &operator=(const DisplayRuntime &) = delete;
@@ -74,7 +76,8 @@ public:
                            const std::vector<compositor::Output *> &outputModels,
                            const std::string &compositorInstanceId,
                            compositor::Compositor &compositor,
-                           input::InputManager &inputManager);
+                           input::InputManager &inputManager,
+                           const std::vector<CustomModeSpec> &customModes = {});
     std::optional<HardwareSnapshot> reprobe();
     bool secureScanout = false;
     void replaceOutputs(std::vector<compositor::Output *> models);
@@ -148,7 +151,8 @@ private:
     static HardwareSnapshot discover(backend::DrmBackend *backend,
                                      const std::vector<compositor::Output *> &models,
                                      const std::string &instance, uint64_t generation,
-                                     DisplayIdentity &identity);
+                                     DisplayIdentity &identity,
+                                     const std::vector<CustomModeSpec> &customModes);
     base::Subscription activityConnection;
     std::set<DisplayId> wakeOnInput;
     DisplayIdentity identity;
@@ -163,6 +167,7 @@ private:
 
     DisplayManager &displayManager;
     backend::DrmBackend *backend;
+    std::vector<CustomModeSpec> customModeSpecs;
     std::vector<compositor::Output *> outputModels;
     std::vector<wl_global *> &outputGlobals;
     wl_global *&outputGlobal;

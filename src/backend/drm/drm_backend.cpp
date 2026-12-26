@@ -24,6 +24,7 @@
 
 #include "backend/drm/amdgpu_boost.h"
 #include "backend/drm/drm_configuration_planner.h"
+#include "backend/drm/drm_custom_mode.h"
 #include "backend/drm/drm_device.h"
 #include "backend/drm/drm_framebuffer.h"
 #include "backend/drm/drm_hotplug_monitor.h"
@@ -390,10 +391,14 @@ bool DrmBackend::createOutputs()
                                       .value("non-desktop");
         if (!isDesktopOutput(info))
             continue;
+        // The starting mode is chosen from the connector's own modes, so a
+        // generated one can never become the boot mode by being largest;
+        // customs are offered beside them afterwards.
         auto modes = distinctModes(connector->modes, connector->count_modes);
         const auto mode = selectMode(modes.data(), int(modes.size()));
         if (!mode)
             continue;
+        appendCustomModes(modes, m_customModes);
         ConnectedConnector entry;
         entry.connector = connector;
         entry.name = connectorName(connector->connector_type, connector->connector_type_id);
@@ -739,6 +744,7 @@ bool DrmBackend::refreshDevices()
             continue;
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
+        device->m_customModes = m_customModes;
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
             CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path;
             continue;

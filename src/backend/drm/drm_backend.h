@@ -7,10 +7,12 @@
 
 #include "backend/drm/drm_output.h"
 #include "base/signal.h"
+#include "display/custom_mode.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct gbm_device;
@@ -41,6 +43,14 @@ public:
     bool open(const std::string &devicePath = {});
 
     bool createOutputs();
+
+    // Extra CVT timings offered on every connector beside the EDID modes.
+    // Set before createOutputs; secondary devices inherit them.
+    void setCustomModes(std::vector<display::CustomModeSpec> modes)
+    {
+        m_customModes = std::move(modes);
+    }
+
     bool tryNextConfigurationResources();
     bool reprobe();
     void retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event);
@@ -136,6 +146,7 @@ private:
     std::vector<std::unique_ptr<DrmOutput>> m_outputs;
     std::vector<std::unique_ptr<DrmOutput>> m_retiringOutputs;
     std::unique_ptr<DrmHotplugMonitor> m_hotplugMonitor;
+    std::vector<display::CustomModeSpec> m_customModes;
     uint64_t m_topologyEpoch = 0;
     std::vector<std::unique_ptr<DrmOutput::FlipEvent>> m_retiredEvents;
 };

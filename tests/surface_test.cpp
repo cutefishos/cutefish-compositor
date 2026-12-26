@@ -442,6 +442,35 @@ TEST_F(SurfaceTest, OutputViewportDrivesOnlyIntersectingSurfaceCallbacks)
     EXPECT_EQ(m_fired.front(), std::optional<uint32_t>(55));
 }
 
+TEST_F(SurfaceTest, ACapturedHiddenSurfaceStillSubmitsFrameCallbacks)
+{
+    m_surface->attach(makeBuffer(base::Size(40, 40)), {});
+    m_surface->setPosition({10, 10});
+    m_surface->requestFrameCallback([this](std::optional<uint32_t> time) {
+        m_fired.push_back(time);
+    });
+    m_surface->commit();
+    m_surface->node()->setVisible(false);
+
+    // Not shown and not captured: the callback stays queued.
+    m_compositor.frameSubmittedForOutput(base::Rect(0, 0, 100, 100), 9);
+    EXPECT_EQ(1u, m_surface->committedFrameCallbackCount());
+    EXPECT_FALSE(m_compositor.awaitsFrame(base::Rect(0, 0, 100, 100)));
+
+    // Captured: callbacks submit and the frame is awaited, so the
+    // client keeps drawing for the recorder while hidden.
+    m_compositor.setCaptureDriven([this](const compositor::Surface *surface) {
+        return surface == m_surface.get();
+    });
+    EXPECT_TRUE(m_compositor.awaitsFrame(base::Rect(0, 0, 100, 100)));
+    m_compositor.frameSubmittedForOutput(base::Rect(0, 0, 100, 100), 10);
+    EXPECT_EQ(0u, m_surface->committedFrameCallbackCount());
+    EXPECT_EQ(1u, m_surface->inFlightFrameCallbackCount());
+    m_compositor.frameDrawn(55, 10);
+    ASSERT_EQ(1u, m_fired.size());
+    EXPECT_EQ(m_fired.front(), std::optional<uint32_t>(55));
+}
+
 TEST_F(SurfaceTest, PreferredScaleUsesHighestIntersectedOutput)
 {
     m_surface->attach(makeBuffer(base::Size(80, 40)), {});

@@ -7,6 +7,8 @@
 
 #include "display/display_configuration_validator.h"
 
+#include "display/custom_mode.h"
+
 #include <algorithm>
 #include <set>
 
@@ -75,7 +77,11 @@ DisplayConfigurationValidator::Result DisplayConfigurationValidator::validateExt
             continue;
         enabled.insert(displayRequest.display);
 
-        if (!displayRequest.mode.isValid() || !containsMode(*display, displayRequest.mode))
+        // A mode no connector advertised is still a request, provided its
+        // timings are well-formed; the native test commit decides whether
+        // the hardware can scan it out.
+        if (!containsMode(*display, displayRequest.mode)
+            && !isWellFormedCustomMode(displayRequest.mode))
             return failure(DisplayErrorCode::UnsupportedMode,
                            "The requested mode is unavailable",
                            {displayRequest.display});

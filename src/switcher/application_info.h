@@ -35,11 +35,14 @@ public:
     // Checked once per list rather than once per entry: it reads each directory's time.
     void refresh();
 
-    // `fallbackName` names an application with no desktop entry.
-    ApplicationInfo lookup(const std::string &applicationId, const std::string &fallbackName);
+    // `fallbackName` names an application with no desktop entry. With a
+    // pid, an entry whose program the process runs matches as well, for
+    // windows whose app id names no entry (a custom --app-id, say).
+    ApplicationInfo lookup(const std::string &applicationId, const std::string &fallbackName, int64_t pid = 0);
 
 private:
     const std::unordered_map<std::string, std::string> &wmClasses();
+    const std::unordered_map<std::string, std::string> &execs();
     int64_t applicationsStamp() const;
 
     std::vector<std::string> m_directories;
@@ -47,6 +50,7 @@ private:
     // Bounded: application ids come from clients, and misses are cached too.
     base::LruCache<std::string, ApplicationInfo> m_cache {256};
     std::optional<std::unordered_map<std::string, std::string>> m_wmClasses;
+    std::optional<std::unordered_map<std::string, std::string>> m_execs;
 };
 
 } // namespace cutefish::switcher

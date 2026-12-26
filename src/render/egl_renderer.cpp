@@ -452,7 +452,15 @@ bool EglRenderer::renderToTexture(std::unique_ptr<Texture> &texture, const base:
 {
     if (!m_current)
         return false;
-    return m_pass.render(*this, texture, bounds, paint, repaint);
+    // A captured texture is drawn later under whatever opacity applies
+    // then; baking the caller's transient opacityScale into its pixels
+    // would leave windows (the desktop's icons above all, redrawn rarely)
+    // translucent after a fade that only passed through here.
+    const float opacity = opacityScale;
+    opacityScale = 1;
+    const bool result = m_pass.render(*this, texture, bounds, paint, repaint);
+    opacityScale = opacity;
+    return result;
 }
 
 std::unique_ptr<Texture> EglRenderer::renderShadow(const base::Size &size,
