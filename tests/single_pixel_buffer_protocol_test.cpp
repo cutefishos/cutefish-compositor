@@ -204,10 +204,37 @@ TEST_F(SinglePixelBufferProtocolTest, ManagerDestructionDoesNotDestroyItsPixelBu
     ASSERT_GE(roundtrip(), 0);
     EXPECT_EQ(releases, 2);
     ASSERT_TRUE(feedback->empty());
+    auto *node = model->node();
+    ASSERT_NE(node, nullptr);
+    ASSERT_EQ(node->parent(), nullptr); // A bare wire surface has no visible role.
+    const auto content = node->presentationContent();
+    ASSERT_TRUE(content);
+    ASSERT_TRUE(content->isPending());
+    const base::Rect output(0, 0, 200, 200);
+    renderer.setOutputContext({"test-output", output, output.size()});
+    render::PresentationSubmission detached;
+    renderer.presentationSubmission = &detached;
+    scene.render(renderer);
+    renderer.presentationSubmission = nullptr;
+    EXPECT_FALSE(detached.contains(content));
+    EXPECT_TRUE(feedback->empty());
+
+    // As in the regular presentation wire fixture, simulate the role owner's
+    // placement before testing the renderer's real feedback submission.
+    model->reparentNode(compositor.surfaceContainer());
+    model->setPosition({0, 0});
+    ASSERT_EQ(node->parent(), compositor.surfaceContainer());
+    ASSERT_TRUE(model->isMapped());
+    ASSERT_TRUE(node->isEffectivelyVisible());
+    ASSERT_TRUE(output.contains(node->absoluteGeometry()));
+    ASSERT_EQ(node->presentationContent(), content);
+    ASSERT_TRUE(content->isPending());
+
     render::PresentationSubmission submission;
     renderer.presentationSubmission = &submission;
     scene.render(renderer);
     renderer.presentationSubmission = nullptr;
+    ASSERT_TRUE(submission.contains(content));
     ASSERT_TRUE(feedback->empty());
     render::PresentationResult result;
     result.presented = true;
