@@ -631,6 +631,35 @@ TEST_F(DrmOutputTest, ConfigurationTestDoesNotChangeModeOrRetireScanout)
     EXPECT_EQ(released, previousReleased + 1);
 }
 
+TEST_F(DrmOutputTest, AModesetInvalidatesTheLastAcceptedCursorPosition)
+{
+    cutefish::testing::FakeDrmDevice other;
+    auto output = secondOutput(false, &other);
+    ASSERT_TRUE(output);
+    ASSERT_TRUE(output->enable());
+    const uint8_t pixel[] = {10, 20, 30, 255};
+    render::CursorImage image;
+    image.pixels = pixel;
+    image.size = {1, 1};
+    image.stride = 4;
+    image.hotspot = {};
+    ASSERT_TRUE(output->setCursorImage(image));
+    output->moveCursor({5, 6});
+    ASSERT_EQ(other.moveCursorCalls, 1);
+    output->moveCursor({5, 6});
+    EXPECT_EQ(other.moveCursorCalls, 1);
+
+    auto mode = output->mode();
+    mode.clock += 5;
+    ASSERT_TRUE(Output::configure({{output.get(), mode, true}}, true)); // No native change.
+    output->moveCursor({5, 6});
+    EXPECT_EQ(other.moveCursorCalls, 1);
+    ASSERT_TRUE(Output::configure({{output.get(), mode, true}}, false));
+    output->moveCursor({5, 6});
+    EXPECT_EQ(other.moveCursorCalls, 2);
+    EXPECT_EQ(other.cursorPosition, base::Point(5, 6));
+}
+
 TEST_F(DrmOutputTest, ConfigurationFailurePreservesModeAndOldScanout)
 {
     ASSERT_TRUE(drm->enable());

@@ -634,6 +634,13 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
     const auto committed = DrmMultiDeviceCommitCoordinator::run(transactions, 0, [&] {
         return valid() ? 0 : 1;
     });
+    // A successful native modeset may have changed where the cursor plane
+    // is, including when compensation restored the old mode afterward.
+    for (const auto &item : prepared) {
+        auto *output = item->output;
+        if (batchFor(output->m_device)->committed && output->m_cursor)
+            output->m_cursor->invalidatePosition();
+    }
     if (!committed.succeeded) {
         detail = committed.failedDevice + ": " + committed.message;
         CF_WARNING(cfDrm) << detail;
@@ -1411,6 +1418,8 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         return false;
     }
 
+    if (modeset && m_cursor)
+        m_cursor->invalidatePosition();
     if (frame && m_cursor)
         m_cursor->setFlipPending(true);
     if (frame && !m_flipTimeout.isActive())

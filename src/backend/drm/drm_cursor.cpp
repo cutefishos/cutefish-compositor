@@ -139,6 +139,9 @@ bool DrmCursor::upload()
         }
     }
 
+    // Installing an image may disturb the native position, even when its
+    // hotspot is unchanged.
+    invalidatePosition();
     if (!m_device->setCursor(m_crtcId, buffer.info.handle, m_size, m_hotspot)) {
         CF_INFO(cfDrm) << "The driver rejected the hardware cursor; compositing it instead";
         m_failed = true;
@@ -150,13 +153,14 @@ bool DrmCursor::upload()
     m_visible = true;
     if (m_positioned) {
         m_moveDeferred = false;
-        m_device->moveCursor(m_crtcId, m_position - m_hotspot);
+        moveNative();
     }
     return true;
 }
 
 void DrmCursor::hide()
 {
+    invalidatePosition();
     m_uploadDeferred = false;
     m_moveDeferred = false;
     if (!m_visible)
@@ -175,7 +179,18 @@ void DrmCursor::move(const base::Point& position)
         m_moveDeferred = true;
         return;
     }
-    m_device->moveCursor(m_crtcId, position - m_hotspot);
+    moveNative();
+}
+
+void DrmCursor::moveNative()
+{
+    const base::Point native = m_position - m_hotspot;
+    if (m_appliedPosition && *m_appliedPosition == native)
+        return;
+    if (m_device->moveCursor(m_crtcId, native))
+        m_appliedPosition = native;
+    else
+        invalidatePosition();
 }
 
 void DrmCursor::setFlipPending(bool pending)
@@ -191,7 +206,7 @@ void DrmCursor::setFlipPending(bool pending)
         return;
     m_moveDeferred = false;
     if (m_visible)
-        m_device->moveCursor(m_crtcId, m_position - m_hotspot);
+        moveNative();
 }
 
 } // namespace cutefish::backend
