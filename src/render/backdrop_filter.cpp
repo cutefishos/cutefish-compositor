@@ -18,6 +18,50 @@
 
 namespace cutefish::render {
 
+namespace {
+
+// Only inspect textures owned by the filter's unique_ptrs; a draw's raw
+// result/frost/source aliases are not additional allocations. These fields
+// are created as ordinary 2D GL textures, not client DMA-BUF imports.
+uint64_t ownedBytes(const std::unique_ptr<Texture> &texture)
+{
+    const auto *gl = dynamic_cast<const GlTexture *>(texture.get());
+    return gl && gl->target() == GL_TEXTURE_2D ? gl->bytes() : 0;
+}
+
+} // namespace
+
+uint64_t BackdropFilter::Frost::bytes() const
+{
+    return ownedBytes(wide) + ownedBytes(reduced) + ownedBytes(temp) + ownedBytes(result);
+}
+
+uint64_t BackdropFilter::Scratch::bytes() const
+{
+    return ownedBytes(capture) + ownedBytes(opaqueCapture) + ownedBytes(source)
+            + ownedBytes(temp) + ownedBytes(result) + frost.bytes();
+}
+
+uint64_t BackdropFilter::scratchBytes() const
+{
+    uint64_t bytes = 0;
+    for (const Scratch &entry : m_scratch)
+        bytes += entry.bytes();
+    return bytes;
+}
+
+BackdropFilter::MemoryStats BackdropFilter::memoryStats() const
+{
+    MemoryStats result = m_memory;
+    result.scratchBytes = scratchBytes();
+    for (const Mask &mask : m_masks)
+        result.maskBytes += ownedBytes(mask.texture);
+    for (const Kept &entry : m_kept)
+        result.keptBytes += ownedBytes(entry.result) + entry.frost.bytes();
+    result.opaqueBytes = ownedBytes(m_opaque);
+    return result;
+}
+
 bool BackdropFilter::initialize(const char *fragmentOverride)
 {
     GlProgram blur =
@@ -62,6 +106,35 @@ void BackdropFilter::frameEnded()
     m_masks.remove_if(stale);
     if (m_kept.remove_if(stale))
         m_mayHoldUnshown = true;
+    trimScratchCache();
+}
+
+void BackdropFilter::trimScratchCache()
+{
+    uint64_t bytes = scratchBytes();
+    const uint64_t limit = m_memory.scratchCapBytes;
+    m_memory.frameCapEvictions = 0;
+    m_memory.frameCapEvictedBytes = 0;
+
+    // This list is ordered newest first. At frame end all draws/passes are
+    // done, and no scratch pointer is retained outside a draw. Preserve this
+    // frame and its predecessor, plus sets a retained backdrop (also on a
+    // different or idle output) might need for a partial redo.
+    // fitsKept also protects anonymous sets: their scope is not known.
+    for (auto it = m_scratch.end(); limit && bytes > limit && it != m_scratch.begin();) {
+        --it;
+        if (m_frame - it->used <= 2 || fitsKept(*it))
+            continue;
+        const uint64_t removed = it->bytes();
+        it = m_scratch.erase(it);
+        bytes -= removed;
+        ++m_memory.frameCapEvictions;
+        m_memory.frameCapEvictedBytes += removed;
+    }
+    m_memory.frameScratchBytes = bytes;
+    m_memory.frameProtectedOverageBytes = limit && bytes > limit ? bytes - limit : 0;
+    m_memory.capEvictions += m_memory.frameCapEvictions;
+    m_memory.capEvictedBytes += m_memory.frameCapEvictedBytes;
 }
 
 void BackdropFilter::releaseUnshown()

@@ -156,7 +156,7 @@ double mib(uint64_t bytes)
     return double(bytes) / (1 << 20);
 }
 
-std::vector<std::string> memoryStats(shell::Wallpaper *wallpaper)
+std::vector<std::string> memoryStats(shell::Wallpaper *wallpaper, render::EglRenderer *renderer)
 {
     std::vector<std::string> lines;
     const struct mallinfo2 heap = mallinfo2();
@@ -192,6 +192,20 @@ std::vector<std::string> memoryStats(shell::Wallpaper *wallpaper)
     if (wallpaper) {
         const auto [images, bytes] = wallpaper->cache().memory();
         lines.push_back(formatted("wallpaper decodes: %d, %.1f MiB", images, mib(bytes)));
+    }
+    if (renderer) {
+        const auto backdrop = renderer->backdropMemoryStats();
+        lines.push_back("backdrop owned estimate bytes: scratch=" + std::to_string(backdrop.scratchBytes)
+                        + " mask=" + std::to_string(backdrop.maskBytes)
+                        + " kept=" + std::to_string(backdrop.keptBytes)
+                        + " opaque=" + std::to_string(backdrop.opaqueBytes));
+        lines.push_back("backdrop scratch cap: bytes=" + std::to_string(backdrop.scratchCapBytes)
+                        + " last_frame_bytes=" + std::to_string(backdrop.frameScratchBytes)
+                        + " protected_overage_bytes=" + std::to_string(backdrop.frameProtectedOverageBytes)
+                        + " last_frame_evicted_sets=" + std::to_string(backdrop.frameCapEvictions)
+                        + " last_frame_evicted_bytes=" + std::to_string(backdrop.frameCapEvictedBytes)
+                        + " total_evicted_sets=" + std::to_string(backdrop.capEvictions)
+                        + " total_evicted_bytes=" + std::to_string(backdrop.capEvictedBytes));
     }
     return lines;
 }
@@ -688,7 +702,9 @@ bool CompositorShell::init()
             }
             return lines;
         });
-        m_windowDebugService->setMemoryStats([this] { return memoryStats(m_wallpaper); });
+        m_windowDebugService->setMemoryStats([this] {
+            return memoryStats(m_wallpaper, m_backend ? m_backend->renderer() : nullptr);
+        });
         if (!m_windowDebugService->registerService())
             CF_WARNING(cfWayland) << "The window debug service is unavailable";
     }
@@ -1253,6 +1269,7 @@ bool CompositorShell::initDrm()
         return false;
     if (!m_backend->initRenderer() || !m_backend->refreshDevices())
         return false;
+    m_backend->renderer()->setBackdropScratchCacheCap(m_options.backdropScratchCacheCapBytes);
     // The policy was told the first state before the backend existed.
     m_gpuSleepPolicy.onSessionStateChanged(m_sessionController.state());
 

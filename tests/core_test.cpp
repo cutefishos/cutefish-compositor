@@ -42,6 +42,7 @@ TEST(CompositorOptionsTest, Defaults)
     EXPECT_EQ(options->scale.numerator(), 120u);
     EXPECT_EQ(options->displayConfigService, "org.cutefish.DisplayConfig");
     EXPECT_TRUE(options->clipboardClients.empty());
+    EXPECT_EQ(options->backdropScratchCacheCapBytes, 0u);
     EXPECT_TRUE(options->logRules.empty());
 }
 
@@ -100,6 +101,23 @@ TEST(CompositorOptionsTest, DistinguishesAutomaticAndExplicitDisplayRate)
     }
     for (const auto *invalid : {"-1", "0.000001", "1001", "nan", "inf", "4oops"})
         EXPECT_FALSE(parse({"--frame-rate-cap-hz", invalid})) << invalid;
+}
+
+TEST(CompositorOptionsTest, BackdropScratchCacheCapUsesBoundedMiB)
+{
+    for (unsigned value : {0u, 96u, 4096u}) {
+        const auto options = parse({"--backdrop-scratch-cache-mib=" + std::to_string(value)});
+        ASSERT_TRUE(options);
+        EXPECT_EQ(options->backdropScratchCacheCapBytes, uint64_t(value) << 20);
+    }
+    for (const char *invalid : {"-1", "+1", "4097", "1.5", "64MiB", "0x20", "NaN",
+                                "999999999999999999999", " 1", "1 "})
+        EXPECT_FALSE(parse({"--backdrop-scratch-cache-mib=" + std::string(invalid)})) << invalid;
+
+    const auto combined = parse({"--backdrop-scratch-cache-mib=96", "--frame-rate-cap-hz=0"});
+    ASSERT_TRUE(combined);
+    EXPECT_EQ(combined->backdropScratchCacheCapBytes, uint64_t(96) << 20);
+    EXPECT_EQ(combined->frameRateCapHz, 0.0);
 }
 
 TEST(CompositorOptionsTest, TakesTheReadyDescriptor)

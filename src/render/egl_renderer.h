@@ -151,6 +151,11 @@ public:
 
     const std::string &glesVersion() const { return m_context->glVersion(); }
 
+    // Shared by every output on this renderer; also remembered before the
+    // first output creates its GL programs.
+    void setBackdropScratchCacheCap(uint64_t bytes);
+    BackdropFilter::MemoryStats backdropMemoryStats() const;
+
 private:
     friend class EglRendererTestAccess;
 
@@ -252,6 +257,7 @@ private:
     GlTextureUploader m_upload;
     GlRenderPass m_pass;
     std::unique_ptr<BackdropFilter> m_backdrop;
+    uint64_t m_backdropScratchCacheCap = 0;
     std::unique_ptr<DropShadow> m_dropShadow;
     GlProgram m_colorProgram;
     GlProgram m_textureProgram;

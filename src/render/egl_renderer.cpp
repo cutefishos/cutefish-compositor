@@ -99,6 +99,7 @@ bool EglRenderer::initPrograms(const char *fragmentOverride, const char *externa
     // A driver that cannot build blur and glass still gets a desktop without
     // them.
     auto backdrop = std::make_unique<BackdropFilter>(m_context);
+    backdrop->setScratchCacheCap(m_backdropScratchCacheCap);
     if (backdrop->initialize(backdropOverride))
         m_backdrop = std::move(backdrop);
     else
@@ -513,6 +514,20 @@ bool EglRenderer::endFrame()
     paintClip.reset();
     m_current = nullptr;
     return ok;
+}
+
+void EglRenderer::setBackdropScratchCacheCap(uint64_t bytes)
+{
+    m_backdropScratchCacheCap = bytes;
+    if (m_backdrop)
+        m_backdrop->setScratchCacheCap(bytes);
+}
+
+BackdropFilter::MemoryStats EglRenderer::backdropMemoryStats() const
+{
+    auto stats = m_backdrop ? m_backdrop->memoryStats() : BackdropFilter::MemoryStats();
+    stats.scratchCapBytes = m_backdropScratchCacheCap;
+    return stats;
 }
 
 void EglRenderer::scheduleBackdropRelease()

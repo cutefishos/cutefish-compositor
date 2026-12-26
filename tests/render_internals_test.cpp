@@ -455,6 +455,232 @@ protected:
     std::unique_ptr<EglRenderTarget> output;
 };
 
+TEST_F(BackdropRelease, DisabledScratchCapRetainsExistingExpiryBehavior)
+{
+    EXPECT_EQ(renderer->backdropMemoryStats().scratchCapBytes, 0u);
+    for (int width : {40, 60, 80})
+        frame(output.get(), 1, {{7, {10, 10, width, 24}}});
+    const auto stats = renderer->backdropMemoryStats();
+    EXPECT_EQ(holding().scratch, 3u);
+    EXPECT_GT(stats.scratchBytes, 0u);
+    EXPECT_EQ(stats.scratchBytes, stats.frameScratchBytes);
+    EXPECT_EQ(stats.frameProtectedOverageBytes, 0u);
+    EXPECT_EQ(stats.capEvictions, 0u);
+    EXPECT_EQ(stats.capEvictedBytes, 0u);
+}
+
+TEST_F(BackdropRelease, ScratchCapRetainsTheCurrentAndPreviousFrameAndRemakesAnOldSet)
+{
+    renderer->setBackdropScratchCacheCap(1);
+    const std::vector<Blur> first {{7, {10, 10, 40, 24}}};
+    const auto fresh = capturedFrame(output.get(), 1, first);
+    ASSERT_FALSE(fresh.isNull());
+    const auto firstStats = renderer->backdropMemoryStats();
+    ASSERT_EQ(holding().scratch, 1u);
+    ASSERT_GT(firstStats.scratchBytes, 1u);
+    EXPECT_EQ(firstStats.frameProtectedOverageBytes, firstStats.scratchBytes - 1);
+    EXPECT_EQ(firstStats.frameCapEvictions, 0u);
+    EXPECT_FALSE(EglRendererTestAccess::backdropReleaseArmed(*renderer));
+
+    ASSERT_FALSE(capturedFrame(output.get(), 1, {{7, {10, 10, 60, 32}}}).isNull());
+    ASSERT_EQ(holding().scratch, 2u);
+    EXPECT_EQ(renderer->backdropMemoryStats().frameCapEvictions, 0u);
+    const bool existingIdleRelease = EglRendererTestAccess::backdropReleaseArmed(*renderer);
+    ASSERT_FALSE(capturedFrame(output.get(), 1, {{7, {10, 10, 80, 40}}}).isNull());
+    const auto trimmed = renderer->backdropMemoryStats();
+    EXPECT_EQ(holding().scratch, 2u);
+    EXPECT_EQ(holding().kept, 1u);
+    EXPECT_EQ(holding().masks, 3u);
+    EXPECT_EQ(trimmed.frameCapEvictions, 1u);
+    EXPECT_EQ(trimmed.frameCapEvictedBytes, firstStats.scratchBytes);
+    EXPECT_EQ(trimmed.capEvictions, 1u);
+    EXPECT_EQ(trimmed.capEvictedBytes, firstStats.scratchBytes);
+    EXPECT_EQ(trimmed.frameScratchBytes, trimmed.scratchBytes);
+    EXPECT_EQ(trimmed.frameProtectedOverageBytes, trimmed.scratchBytes - 1);
+    EXPECT_EQ(EglRendererTestAccess::backdropReleaseArmed(*renderer), existingIdleRelease);
+    EXPECT_EQ(capturedFrame(output.get(), 1, first), fresh);
+    EXPECT_EQ(holding().scratch, 2u);
+    EXPECT_EQ(renderer->backdropMemoryStats().capEvictions, 2u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(BackdropRelease, ScratchCapExpiresOnlyTheOldestSetsNeededToMeetTheSoftLimit)
+{
+    frame(output.get(), 1, {{7, {10, 10, 40, 24}}});
+    const uint64_t first = renderer->backdropMemoryStats().scratchBytes;
+    frame(output.get(), 1, {{7, {10, 10, 60, 32}}});
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    const uint64_t total = renderer->backdropMemoryStats().scratchBytes;
+    ASSERT_GT(total, first);
+    renderer->setBackdropScratchCacheCap(total - first);
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    const auto trimmed = renderer->backdropMemoryStats();
+    EXPECT_EQ(holding().scratch, 2u);
+    EXPECT_EQ(trimmed.scratchBytes, total - first);
+    EXPECT_EQ(trimmed.frameCapEvictions, 1u);
+    EXPECT_EQ(trimmed.frameCapEvictedBytes, first);
+    EXPECT_EQ(trimmed.frameProtectedOverageBytes, 0u);
+    frame(output.get(), 1, {{7, {10, 10, 80, 40}}});
+    EXPECT_EQ(renderer->backdropMemoryStats().frameCapEvictions, 0u);
+    EXPECT_EQ(renderer->backdropMemoryStats().frameCapEvictedBytes, 0u);
+    EXPECT_EQ(renderer->backdropMemoryStats().capEvictions, 1u);
+}
+
+TEST_F(BackdropRelease, ScratchCapPreservesASetSharedWithAnIdleOutput)
+{
+    renderer->setBackdropScratchCacheCap(1);
+    auto other = makeTarget();
+    ASSERT_TRUE(other);
+    const TargetRetirement retirement {renderer.get(), other.get()};
+    const base::Rect shared(10, 10, 40, 24);
+    frame(output.get(), 1, {{7, shared}});
+    frame(other.get(), 2, {{8, shared}});
+    EXPECT_EQ(holding().scratch, 1u);
+    const auto sharedBytes = renderer->backdropMemoryStats().scratchBytes;
+    for (int width : {60, 80, 50})
+        frame(other.get(), 2, {{8, {10, 10, width, 32}}});
+    EXPECT_EQ(holding().scratch, 3u);
+    EXPECT_EQ(holding().kept, 2u);
+    EXPECT_TRUE(renderer->keepsBackdrop(1, 7));
+    EXPECT_TRUE(renderer->keepsBackdrop(2, 8));
+    const auto kept = renderer->backdropMemoryStats();
+    EXPECT_GT(kept.scratchBytes, sharedBytes);
+    EXPECT_EQ(kept.capEvictions, 1u);
+    // Once the first output explicitly drops its backdrop, its historical
+    // set too is eligible. The other output's working set is not.
+    frame(output.get(), 1, {});
+    EXPECT_EQ(holding().scratch, 1u);
+    EXPECT_EQ(holding().kept, 1u);
+    EXPECT_TRUE(renderer->keepsBackdrop(2, 8));
+    EXPECT_EQ(renderer->backdropMemoryStats().capEvictions, 3u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(BackdropRelease, ScratchCapProtectsAnonymousAndPendingBackdropSets)
+{
+    renderer->setBackdropScratchCacheCap(1);
+    frame(output.get(), 1, {{0, {10, 10, 40, 24}}});
+    frame(output.get(), 1, {{7, {10, 10, 60, 32}}});
+    auto other = makeTarget();
+    ASSERT_TRUE(other);
+    const TargetRetirement retirement {renderer.get(), other.get()};
+    frame(other.get(), 2, {{8, {10, 10, 80, 40}}});
+    ASSERT_TRUE(renderer->beginFrame(output.get()));
+    const base::Rect changed(20, 20, 6, 8);
+    {
+        const BackdropPass pass(*renderer, 1, {{7, changed}});
+        renderer->clear({0, 0, 0, 1});
+    }
+    renderer->endFrame();
+    EXPECT_EQ(renderer->keptBackdropChange(1, 7), changed);
+    EXPECT_EQ(holding().scratch, 3u);
+    EXPECT_EQ(renderer->backdropMemoryStats().capEvictions, 0u);
+    // The ordinary begin-pass policy discards the unfinished retained result.
+    // Only then may the historical scratch of that owner be reclaimed.
+    frame(output.get(), 1, {});
+    EXPECT_EQ(holding().scratch, 2u);
+    EXPECT_EQ(renderer->backdropMemoryStats().capEvictions, 1u);
+    EXPECT_FALSE(renderer->keptBackdropChange(1, 7));
+}
+
+TEST_F(BackdropRelease, ScratchCapPreservesThePixelsOfARetainedPartialRedo)
+{
+    renderer->setBackdropScratchCacheCap(1);
+    const base::Rect lens(60, 60, 80, 40);
+    const base::Rect changed(75, 68, 10, 20);
+    glass.displacement = 0;
+    const auto draw = [&](uint64_t scope, bool patch) {
+        EXPECT_TRUE(renderer->beginFrame(output.get()));
+        const auto image = renderer->captureFrame([&] {
+            const uint64_t owner = scope ? 7 : 0;
+            const BackdropPass pass(*renderer, scope, {{owner, patch ? changed : base::Rect()}});
+            renderer->clear({0, 0, 0, 1});
+            renderer->fillRect({0, 0, 128, 256}, {1, 0, 0, 1});
+            if (patch)
+                renderer->fillRect(changed, {0, 1, 0, 1});
+            renderer->drawBackgroundBlur(lens, 8, layout, glass, {}, owner);
+        });
+        renderer->endFrame();
+        return image;
+    };
+    const auto original = draw(1, false);
+    ASSERT_FALSE(original.isNull());
+    ASSERT_TRUE(renderer->keepsBackdrop(1, 7));
+    auto other = makeTarget();
+    ASSERT_TRUE(other);
+    const TargetRetirement retirement {renderer.get(), other.get()};
+    for (int width : {40, 60, 50})
+        frame(other.get(), 2, {{8, {10, 10, width, 24}}});
+    ASSERT_GT(renderer->backdropMemoryStats().capEvictions, 0u);
+    ASSERT_TRUE(renderer->keepsBackdrop(1, 7));
+    const auto partial = draw(1, true);
+    ASSERT_TRUE(renderer->keepsBackdrop(1, 7));
+    const auto complete = draw(0, true);
+    ASSERT_FALSE(complete.isNull());
+    ASSERT_FALSE(partial.isNull());
+    EXPECT_NE(original, partial);
+    int worst = 0;
+    for (int y = 0; y < layout.height(); ++y) {
+        for (int x = 0; x < layout.width(); ++x) {
+            const uint32_t a = partial.pixel(x, y), b = complete.pixel(x, y);
+            for (int shift = 0; shift < 32; shift += 8)
+                worst = std::max(worst, std::abs(int(a >> shift & 0xff) - int(b >> shift & 0xff)));
+        }
+    }
+    EXPECT_LE(worst, 1);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(BackdropRelease, MemoryEstimatesCountOwnedTexturesIncludingAuraWithoutAliases)
+{
+    const uint64_t before = GlTexture::usage().owned.bytes;
+    const auto check = [&] {
+        const auto stats = renderer->backdropMemoryStats();
+        EXPECT_EQ(GlTexture::usage().owned.bytes - before,
+                  stats.scratchBytes + stats.maskBytes + stats.keptBytes + stats.opaqueBytes);
+        return stats;
+    };
+    const auto oldOpaque = opaqueBackdrop();
+    struct RestoreOpaque {
+        std::optional<Color> old;
+        ~RestoreOpaque() { setOpaqueBackdrop(old); }
+    } restore {oldOpaque};
+    setOpaqueBackdrop(std::nullopt);
+    frame(output.get(), 1, {{7, {10, 10, 40, 24}}});
+    const auto initial = check();
+    ASSERT_GT(initial.maskBytes, 0u);
+    ASSERT_GT(initial.keptBytes, 0u);
+    ASSERT_GT(initial.scratchBytes, 0u);
+    EXPECT_EQ(initial.opaqueBytes, 0u);
+
+    glass.auraSigma = 24;
+    glass.auraSpread = 16;
+    const base::Rect bounds(10, 10, 60, 32);
+    BackdropItem item;
+    item.rect = base::RectF(14, 14, 52, 24);
+    item.radius = 12;
+    const auto aura = [&](uint64_t owner) {
+        EXPECT_TRUE(renderer->beginFrame(output.get()));
+        {
+            const BackdropPass pass(*renderer, 2, {{owner, {}}});
+            renderer->clear({1, 0, 0, 1});
+            renderer->drawBackgroundBlurItems(bounds, {item}, layout, glass, owner);
+        }
+        renderer->endFrame();
+    };
+    aura(0);
+    const auto anonymous = check();
+    EXPECT_GT(anonymous.scratchBytes, initial.scratchBytes);
+    aura(8);
+    const auto named = check();
+    EXPECT_GT(named.keptBytes, anonymous.keptBytes);
+
+    setOpaqueBackdrop(Color {0.6f, 0.5f, 0.4f, 1});
+    frame(output.get(), 3, {{9, {10, 10, 80, 40}}});
+    EXPECT_GT(check().opaqueBytes, 0u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(BackdropRelease, TexturesOfASurfaceThatWentAreReleasedOnceFramesStop)
 {
     frame(output.get(), 1, {{7, {10, 10, 40, 24}}});

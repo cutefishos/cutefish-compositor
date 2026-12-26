@@ -4,6 +4,7 @@
 
 #include "core/compositor_options.h"
 
+#include <charconv>
 #include <fcntl.h>
 
 #include "base/command_line.h"
@@ -62,6 +63,9 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"animation-duration-scale",
                       "Stretch every animation by this factor, to judge motion slowly.", "factor",
                       "1"});
+    parser.addOption({"backdrop-scratch-cache-mib",
+                      "Soft limit on retained backdrop scratch texture estimates, 0 through 4096; "
+                      "0 disables cap expiry.", "MiB", "0"});
     parser.addOption({"log-rules",
                       "Logging rules, e.g. \"cutefish.compositor.debug=true;cutefish.drm=true\".",
                       "rules"});
@@ -140,6 +144,16 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
 #endif
     options.xwaylandReadyFile = parser.value("xwayland-ready-file");
     options.logRules = parser.value("log-rules");
+
+    const std::string cacheMiB = parser.value("backdrop-scratch-cache-mib");
+    unsigned cap = 0;
+    const auto [end, error] = std::from_chars(cacheMiB.data(), cacheMiB.data() + cacheMiB.size(), cap);
+    if (error != std::errc() || end != cacheMiB.data() + cacheMiB.size() || cap > 4096) {
+        CF_CRITICAL(base::LogCategory::defaultCategory())
+                << "Invalid --backdrop-scratch-cache-mib; expected an integer from 0 through 4096";
+        return std::nullopt;
+    }
+    options.backdropScratchCacheCapBytes = uint64_t(cap) << 20;
 
     return options;
 }
