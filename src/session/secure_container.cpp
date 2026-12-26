@@ -13,7 +13,9 @@
 #include "core/main_loop.h"
 #include "core/preferences.h"
 #include "scene/node.h"
+#include "scene/motion.h"
 #include "scene/wallpaper_picture.h"
+#include "scene/wallpaper_node.h"
 #include "ui/bitmap.h"
 #include <algorithm>
 #include <chrono>
@@ -64,6 +66,18 @@ const std::string kDefaultBackgroundColor = "#2B8ADA";
 std::string wallpaperFile(const std::string &setting)
 {
     return base::url::toLocalFile(setting).value_or(setting);
+}
+
+// Settings and appearance may report a file through a different spelling
+// or symlink. A lexical match works when a file has just been replaced.
+bool sameFile(const std::string &left, const std::string &right)
+{
+    if (left.empty() || right.empty())
+        return false;
+    if (std::filesystem::path(left).lexically_normal() == std::filesystem::path(right).lexically_normal())
+        return true;
+    std::error_code error;
+    return std::filesystem::equivalent(left, right, error);
 }
 
 // -1 for a file that is not there.
@@ -157,10 +171,11 @@ class WallpaperNode final : public scene::Node
 {
 public:
     WallpaperNode(const SecureContainer *container, const SecureOutput &output, bool fadesIn,
-                  std::function<void()> onLoaded)
+                  const std::string &phase, std::function<void()> onLoaded)
         : Node("lock-wallpaper")
         , m_container(container)
         , m_path(container->picture())
+        , m_requestedPhase(phase)
         , m_deviceSize(devicePixels(output))
         , m_fadesIn(fadesIn)
         , m_onLoaded(std::move(onLoaded))
@@ -175,6 +190,8 @@ public:
             // The desktop's decode of the same picture at the same size.
             m_request = loader(picture, size, target, [this](const std::shared_ptr<scene::WallpaperPicture> &shared) {
                 m_shared = shared;
+                if (!shared)
+                    m_requestedPhase.clear();
                 loaded();
             });
             return;
@@ -195,37 +212,65 @@ public:
 
     const std::shared_ptr<scene::WallpaperPicture> &shared() const { return m_shared; }
 
-    void reloadShared(const std::string &path)
+    void reloadShared(const std::string &path, const std::string &phase)
     {
         const auto &loader = m_container->pictureLoader();
-        if (!loader || path != m_path)
+        if (!loader || (!phase.empty() && sameFile(path, m_path) && phase == m_requestedPhase))
             return;
+        m_path = path;
+        m_requestedPhase = phase;
         m_loader.cancel();
-        m_request = loader(path, geometry().size(), m_deviceSize, [this](const auto &picture) {
-            // Keep the last good image until its replacement is ready. This
-            // updates only the shield picture, never the panel or the lock state.
-            if (picture) {
+        m_request.reset();
+        const auto generation = ++m_reloadGeneration;
+        auto request = loader(path, geometry().size(), m_deviceSize, [this, generation](const auto &picture) {
+            if (generation != m_reloadGeneration)
+                return;
+            if (!picture)
+                m_requestedPhase.clear(); // preserve last good image; permit a later retry
+            const bool replaced = picture && picture != m_shared;
+            if (replaced) {
+                if (m_loaded && m_container->node()->isEffectivelyVisible()) {
+                    m_previousShared = m_shared;
+                    if (!m_previousShared && !m_image.isNull()) {
+                        m_previousShared = std::make_shared<scene::WallpaperPicture>(
+                                m_image.converted(ui::Bitmap::Format::Argb32Premultiplied), ui::Bitmap(), 0);
+                    }
+                    m_phaseFadeStart = steadyNow();
+                } else {
+                    m_previousShared.reset();
+                }
                 m_shared = picture;
                 m_image = {};
                 m_texture.reset();
             }
             if (!m_loaded) {
                 loaded();
-            } else if (picture) {
+            } else if (replaced) {
                 notifyChanged();
                 if (m_onLoaded)
                     m_onLoaded();
             }
         });
+        // A cache hit can invoke done synchronously; avoid restoring a
+        // handle belonging to a superseded nested request.
+        if (generation == m_reloadGeneration)
+            m_request = std::move(request);
     }
 
-    void releaseOwnTexture() { m_texture.reset(); }
+    void releaseOwnTexture()
+    {
+        m_texture.reset();
+        m_previousShared.reset();
+    }
 
     void releaseRenderResources() override
     {
         m_texture.reset();
         if (m_shared)
             m_shared->releaseTexture();
+        if (m_previousShared)
+            m_previousShared->releaseTexture();
+        m_previousShared.reset();
     }
 
     void render(render::Renderer &renderer) const override
@@ -239,8 +284,25 @@ protected:
     void paint(render::Renderer &renderer, const base::Rect &bounds) const override
     {
         if (m_shared) {
-            if (render::Texture *texture = m_shared->texture(renderer))
-                renderer.drawTexture(texture, bounds, m_container->sample(renderer).backdrop * float(fade(renderer)));
+            auto *texture = m_shared->texture(renderer);
+            auto *previous = m_previousShared ? m_previousShared->texture(renderer) : nullptr;
+            const float opacity = m_container->sample(renderer).backdrop * float(fade(renderer));
+            if (texture) {
+                const double now = renderer.frameTime >= 0 ? renderer.frameTime : steadyNow();
+                const double duration = std::max(1.0, scene::WallpaperNode::kPictureFadeMs
+                                                         * scene::motion::durationScale());
+                const double t = std::clamp((now - m_phaseFadeStart) / duration, 0.0, 1.0);
+                if (previous && t < 1) {
+                    renderer.drawCrossFade(previous, base::RectF(bounds), texture, base::RectF(bounds),
+                                           float(t * t * (3 - 2 * t)), opacity);
+                    notifyChanged();
+                } else {
+                    renderer.drawTexture(texture, bounds, opacity);
+                    m_previousShared.reset();
+                }
+            } else if (previous) {
+                renderer.drawTexture(previous, bounds, opacity);
+            }
             return;
         }
         if (m_image.isNull())
@@ -287,13 +349,17 @@ private:
     }
 
     const SecureContainer *m_container;
-    const std::string m_path;
+    std::string m_path;
+    std::string m_requestedPhase;
+    uint64_t m_reloadGeneration = 0;
     const base::Size m_deviceSize;
     const bool m_fadesIn;
     std::function<void()> m_onLoaded;
     base::Job m_loader;
     std::shared_ptr<void> m_request;
     std::shared_ptr<scene::WallpaperPicture> m_shared;
+    mutable std::shared_ptr<scene::WallpaperPicture> m_previousShared;
+    double m_phaseFadeStart = 0;
     ui::Bitmap m_image;
     bool m_loaded = false;
     std::optional<double> m_fadeStart;
@@ -437,14 +503,45 @@ void SecureContainer::requestAnimationFrame() const
         panel->notifyChanged();
 }
 
-void SecureContainer::refreshSharedPicture(const std::string &selected)
+void SecureContainer::setPictureLoader(PictureLoader loader)
 {
-    if (selected.empty() || selected != m_picture)
+    m_pictureLoader = std::move(loader);
+    if (!m_pictureLoader) {
+        m_managedCover.clear();
+        m_managedPhase.clear();
+    }
+}
+
+void SecureContainer::refreshSharedPicture(const std::string &selected, const std::string &phase,
+                                            const std::string &settingsFile)
+{
+    if (!m_pictureLoader)
         return;
+    const bool desktopOwned = sameFile(settingsFile, m_settingsFile);
+    if (selected.empty()) {
+        if (desktopOwned && !m_managedCover.empty()) {
+            m_managedCover.clear();
+            m_managedPhase.clear();
+            if (!m_blocked)
+                refreshWallpaper();
+        }
+        return;
+    }
+    // The ordinary lock follows the current appearance from the same
+    // settings owner, even if its disk snapshot is stale while blocked.
+    // If another settings file supplied this background (e.g. login),
+    // a different static image must remain untouched.
+    if (!desktopOwned && !sameFile(selected, m_picture))
+        return;
+    if (desktopOwned) {
+        m_managedCover = selected;
+        m_picture = selected;
+    }
+    m_managedPhase = phase;
     for (const auto *shield : m_shieldRects) {
         for (scene::Node *child : shield->children()) {
             if (auto *node = dynamic_cast<WallpaperNode *>(child))
-                node->reloadShared(selected);
+                node->reloadShared(selected, phase);
         }
     }
 }
@@ -505,13 +602,17 @@ void SecureContainer::setSettingsFile(const std::string &path, bool crossfade)
     if (path == m_settingsFile)
         return;
     m_settingsFile = path;
+    m_managedCover.clear();
+    m_managedPhase.clear();
     refreshWallpaper(crossfade);
 }
 
 void SecureContainer::refreshWallpaper(bool crossfade)
 {
     const base::Settings settings(m_settingsFile);
-    const std::string path = settings.stringValue("Appearance/Wallpaper", kDefaultWallpaper);
+    const bool managed = m_pictureLoader && !m_managedCover.empty();
+    const std::string path = managed ? m_managedCover
+            : settings.stringValue("Appearance/Wallpaper", kDefaultWallpaper);
     const std::string file = wallpaperFile(path);
     if (base::EventLoop *loop = core::mainLoop()) {
         // The settings file and the wallpaper are replaced by rename; their
@@ -534,8 +635,8 @@ void SecureContainer::refreshWallpaper(bool crossfade)
         follow(settings.path(), m_watchedSettings, m_settingsWatch, false);
         follow(file, m_watchedWallpaper, m_wallpaperWatch, true);
     }
-    m_picture = settings.intValue("Appearance/BackgroundType", 0) == 0 ? file : std::string();
-    const std::string key = path + '|' + settings.stringValue("Appearance/BackgroundType", "0")
+    m_picture = managed || settings.intValue("Appearance/BackgroundType", 0) == 0 ? file : std::string();
+    const std::string key = path + '|' + (managed ? "0" : settings.stringValue("Appearance/BackgroundType", "0"))
             + '|' + settings.stringValue("Appearance/BackgroundColor", kDefaultBackgroundColor)
             + '|' + std::to_string(modifiedMs(file));
     if (key == m_wallpaperKey)
@@ -568,7 +669,8 @@ void SecureContainer::rebuildShield(bool crossfade)
         }
         if (core::mainLoop())
             shield->addChild(
-                    std::make_unique<WallpaperNode>(this, m_outputs[i], shown, [this] { wallpaperLoaded(); }));
+                    std::make_unique<WallpaperNode>(this, m_outputs[i], shown, m_managedPhase,
+                                                    [this] { wallpaperLoaded(); }));
     }
 }
 

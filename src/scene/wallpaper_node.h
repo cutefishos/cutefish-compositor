@@ -20,7 +20,8 @@ public:
     ~WallpaperNode() override;
 
     // Covering the node; null shows the colour instead.
-    void setPicture(std::shared_ptr<WallpaperPicture> picture);
+    static constexpr double kPictureFadeMs = 800.0;
+    void setPicture(std::shared_ptr<WallpaperPicture> picture, bool crossfade = false);
     const std::shared_ptr<WallpaperPicture> &picture() const { return m_picture; }
     void setColor(const render::Color &color);
     render::Color color() const { return m_color; }
@@ -50,6 +51,9 @@ private:
     void paintInto(render::Renderer &renderer, const base::RectF &target, bool mapped) const;
 
     std::shared_ptr<WallpaperPicture> m_picture;
+    // One previous frame, retained only for the finite transition.
+    mutable std::shared_ptr<WallpaperPicture> m_previousPicture;
+    double m_pictureFadeStart = 0;
     render::Color m_color {0, 0, 0, 1};
     std::optional<Gradient> m_gradient;
 

@@ -99,7 +99,7 @@ private:
     void refreshPhase(bool force = false);
     void applyPhase(const Background &background, bool force = false);
     void onSessionSleepingChanged(bool sleeping) override;
-    void onSessionStateChanged(session::SessionState) override {}
+    void onSessionStateChanged(session::SessionState state) override;
     class CaptureNode;
 
     void updateOutputs();

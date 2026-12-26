@@ -191,7 +191,7 @@ void Wallpaper::followSession(session::SessionController *session)
             return loadPicture(path, size, deviceSize, std::move(done));
         });
         if (m_phases)
-            secure->refreshSharedPicture(m_selection.path);
+            secure->refreshSharedPicture(m_selection.path, m_background.path, m_servicesSettings);
     }
     onSessionSleepingChanged(session->isSleeping());
     session->addObserver(this);
@@ -207,6 +207,17 @@ void Wallpaper::onSessionSleepingChanged(bool sleeping)
             m_phases->clock->stop();
     } else {
         refreshPhase();
+    }
+}
+
+void Wallpaper::onSessionStateChanged(session::SessionState state)
+{
+    if (!m_phases || !m_session || m_sleeping || state == session::SessionState::Login)
+        return;
+    if (state == session::SessionState::Locking || state == session::SessionState::Locked) {
+        refreshPhase();
+        if (auto *secure = m_session->secureContainer())
+            secure->refreshSharedPicture(m_selection.path, m_background.path, m_servicesSettings);
     }
 }
 
@@ -326,8 +337,9 @@ void Wallpaper::applyPhase(const Background &background, bool force)
     m_background = background;
     for (const std::unique_ptr<Screen> &screen : m_screens)
         reload(*screen);
-    if (m_phases && m_session && m_session->secureContainer())
-        m_session->secureContainer()->refreshSharedPicture(m_selection.path);
+    if (m_session && m_session->secureContainer())
+        m_session->secureContainer()->refreshSharedPicture(
+                m_phases ? m_selection.path : std::string(), m_background.path, m_servicesSettings);
     backgroundChanged();
 }
 
@@ -443,7 +455,10 @@ std::shared_ptr<void> Wallpaper::loadPicture(const std::string &path, const base
                                              const base::Size &deviceSize, WallpaperCache::PictureDone done)
 {
     const int rows = barRowsFor(size, deviceSize);
-    if (!m_phases || path != m_selection.path || path == m_background.path)
+    std::error_code equivalentError;
+    const bool sameCover = path == m_selection.path
+            || (m_phases && std::filesystem::equivalent(path, m_selection.path, equivalentError));
+    if (!m_phases || !sameCover || path == m_background.path)
         return m_cache.loadPicture(path, deviceSize, rows, std::move(done));
 
     // Keep both asynchronous requests cancellable, also when the lock's decode
@@ -529,7 +544,11 @@ void Wallpaper::tryCommit(Screen &screen)
     }
 
     if (swap) {
-        screen.node->setPicture(screen.pendingPicture);
+        // Only managed HEIC frames crossfade; the first valid image and
+        // ordinary static wallpaper changes retain their original behavior.
+        const bool phaseFade = m_phases && screen.showingImage
+                && screen.pendingPath != screen.shownPath && screen.pendingSize == screen.shownSize;
+        screen.node->setPicture(screen.pendingPicture, phaseFade);
         screen.shownPath = screen.pendingPath;
         screen.shownSize = screen.pendingSize;
         screen.pendingPicture.reset();
