@@ -647,6 +647,70 @@ TEST_F(DmaBufTest, AScanoutCandidateGetsAScanoutTrancheFirstAndLosesItAgain)
     EXPECT_FALSE(manager->isScanoutCandidate(surface));
 }
 
+TEST_F(DmaBufTest, OverlayRoleTransitionSendsSingleFeedbackAndLegacyPlaneFiltersModifiers)
+{
+    auto* manager = m_dmabufGlobal->feedbackManager();
+    manager->setScanoutFormats([] {
+        return wayland::ScanoutFormats { { DRM_FORMAT_XRGB8888, { kModifierA } } };
+    });
+    manager->setOverlayFormats([] {
+        return wayland::ScanoutFormats { { DRM_FORMAT_ARGB8888, { kModifierA } },
+                                         { DRM_FORMAT_NV12, {} } };
+    });
+
+    TestClient client;
+    client.start(m_server->socketName(), [](ClientContext& context) {
+        ClientProxy<wl_surface, wl_surface_destroy> surface(
+            context.display, wl_compositor_create_surface(context.compositor));
+        ASSERT_TRUE(surface.get());
+        ClientProxy<zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_feedback_v1_destroy> feedback(
+            context.display, zwp_linux_dmabuf_v1_get_surface_feedback(context.dmabuf, surface));
+        ASSERT_TRUE(feedback.get());
+        zwp_linux_dmabuf_feedback_v1_add_listener(feedback, &feedbackListener(),
+                                                  context.result);
+        wl_display_roundtrip(context.display);
+
+        context.result->reachedHold = true;
+        EXPECT_TRUE(context.result->waitForRelease());
+        wl_display_roundtrip(context.display);
+
+        feedback.reset();
+        surface.reset();
+        wl_display_roundtrip(context.display);
+    }, 4);
+    ASSERT_TRUE(waitFor([&client] { return client.result.reachedHold.load(); }));
+    ASSERT_EQ(m_compositor->surfaces().size(), 1u);
+    compositor::Surface* surface = m_compositor->surfaces().front();
+
+    // Fullscreen -> Overlay via setScanoutRole sends only ONE feedback update (not two).
+    manager->setScanoutRole(surface, wayland::DmaBufFeedbackManager::ScanoutRole::Fullscreen);
+    manager->setScanoutRole(surface, wayland::DmaBufFeedbackManager::ScanoutRole::Overlay);
+    EXPECT_FALSE(manager->isScanoutCandidate(surface));
+    EXPECT_TRUE(manager->isOverlayCandidate(surface));
+    client.result.release();
+    ASSERT_TRUE(waitFor([&client] { return client.result.finished.load(); }));
+    client.join();
+    ASSERT_FALSE(client.result.failed);
+
+    // 1 initial + 1 Fullscreen + 1 Overlay = 3 (would be 4 with separate setScanout/setOverlay).
+    EXPECT_EQ(client.result.feedbackDone, 3);
+    std::lock_guard<std::mutex> lock(client.result.mutex);
+    ASSERT_GE(client.result.tranches.size(), 2u);
+    const auto& lastScanout = client.result.tranches[client.result.tranches.size() - 2];
+    EXPECT_EQ(lastScanout.flags, ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT);
+    std::vector<std::pair<uint32_t, uint64_t>> overlayFormats;
+    for (uint16_t index : lastScanout.formats) {
+        ASSERT_LT(index, client.result.formatTable.size());
+        const FormatTableEntry& entry = client.result.formatTable[index];
+        overlayFormats.emplace_back(entry.format, entry.modifier);
+    }
+    const std::vector<std::pair<uint32_t, uint64_t>> expected = {
+        { DRM_FORMAT_NV12, DRM_FORMAT_MOD_INVALID },
+        { DRM_FORMAT_ARGB8888, kModifierA },
+    };
+    EXPECT_EQ(overlayFormats, expected);
+}
+
 TEST_F(DmaBufTest, NoGlobalWithoutAnImportableFormat)
 {
     class EmptyDevice : public render::DmaBufDevice

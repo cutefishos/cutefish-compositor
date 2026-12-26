@@ -22,6 +22,7 @@ public:
     int fd() const override { return m_fd; }
 
     gbm_device *gbmDevice() const override { return m_gbm; }
+    bool canPrimeFallback() const override { return m_canPrimeFallback; }
 
     bool addFramebuffer(const FramebufferParams &params, uint32_t *framebufferId) override;
     bool removeFramebuffer(uint32_t framebufferId) override;
@@ -58,6 +59,7 @@ private:
     bool m_hasCursor2 = true;
     bool m_cursorWaitsForFlips = false;
     bool m_flipTimesMarkRefresh = false;
+    bool m_canPrimeFallback = false;
 };
 
 } // namespace cutefish::backend
