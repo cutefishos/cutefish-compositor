@@ -44,6 +44,8 @@ public:
     // libinput is told so that it re-reads device state on resume.
     void setActive(bool active);
 
+    const input::TouchpadSettings &touchpadSettings() const { return m_touchpadSettings; }
+
     void onSurfaceFocused(compositor::Surface *, compositor::Surface *) override { }
     void onKeyboardModifierUpdated() override;
     void onKeyboardLayoutUpdated() override { onKeyboardModifierUpdated(); }

@@ -465,10 +465,14 @@ void InputManager::onPointerAxisStop(Timestamp timestamp)
 void InputManager::onPointerGestureBegin(Timestamp timestamp, GestureType type, uint32_t fingers)
 {
     userActivity();
+    m_gestureClaimed = false;
+    m_gestureSuppressed = false;
     // Only the begin is gated: a gesture that began is ended by its own pointer
     // when focus leaves its surface, lock screen included.
-    if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput())
+    if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput()) {
+        m_gestureSuppressed = true;
         return;
+    }
     m_gestureClaimed = m_gestureFilter && m_gestureFilter->claimGesture(timestamp, type, fingers);
     if (m_gestureClaimed)
         return;
@@ -480,9 +484,18 @@ void InputManager::onPointerGestureUpdate(Timestamp timestamp, GestureType type,
                                           double scale, double rotation)
 {
     userActivity();
+    if (m_gestureSuppressed)
+        return;
     const base::PointF logicalDelta = m_topology.empty() ? delta / m_deviceScale : delta;
     const GestureUpdate update {logicalDelta, unacceleratedDelta, scale, rotation};
     if (m_gestureClaimed) {
+        if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput()) {
+            m_gestureClaimed = false;
+            m_gestureSuppressed = true;
+            if (m_gestureFilter)
+                m_gestureFilter->onGestureEnd(timestamp, true);
+            return;
+        }
         if (m_gestureFilter)
             m_gestureFilter->onGestureUpdate(timestamp, update);
         return;
@@ -493,6 +506,10 @@ void InputManager::onPointerGestureUpdate(Timestamp timestamp, GestureType type,
 void InputManager::onPointerGestureEnd(Timestamp timestamp, GestureType type, bool cancelled)
 {
     userActivity();
+    if (std::exchange(m_gestureSuppressed, false))
+        return;
+    if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput())
+        cancelled = true;
     if (std::exchange(m_gestureClaimed, false)) {
         if (m_gestureFilter)
             m_gestureFilter->onGestureEnd(timestamp, cancelled);

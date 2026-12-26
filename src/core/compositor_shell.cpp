@@ -1301,8 +1301,17 @@ bool CompositorShell::initDrm()
     });
 
     m_inputBackend = backend::LibinputBackend::create(m_session.get(), &m_inputManager);
-    if (!m_inputBackend)
+    if (!m_inputBackend) {
         CF_WARNING(cfInput) << "Continuing without input devices";
+    } else if (m_gestureHandler) {
+        m_gestureHandler->setNaturalScroll([this]() {
+            return m_inputBackend ? m_inputBackend->touchpadSettings().naturalScroll() : true;
+        });
+        m_gestureHandler->setScrollSpeed([this]() {
+            return m_inputBackend ? m_inputBackend->touchpadSettings().scrollSpeed()
+                                  : input::TouchpadSettings::kDefaultScrollSpeed;
+        });
+    }
 
     m_backendSubscriptions.push_back(m_session->activeChanged.connect([this](bool active) {
         CF_INFO(base::LogCategory::defaultCategory()) << "Compositor seat active" << active;

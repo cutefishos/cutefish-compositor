@@ -190,11 +190,12 @@ bool DeskActivationAnimation::updateSwipeAnimation(double deskDelta, double time
     return true;
 }
 
-bool DeskActivationAnimation::endSwipeAnimation(double timeMs)
+bool DeskActivationAnimation::endSwipeAnimation(double timeMs, bool cancelled)
 {
     if (!m_isContinuousGestureAnimation)
         return false;
-    m_endingDesk = m_node->endSwipeAnimation(timeMs);
+    m_endingDesk = m_node->endSwipeAnimation(
+            timeMs, cancelled ? std::optional<int>(m_startingDesk) : std::nullopt);
     m_chosenDesk = -1;
     if (m_node->endingScreenshotTaken())
         stopScreenshotTimeout();

@@ -505,11 +505,18 @@ void OverviewNode::updateCoast()
     m_coast = tweenTo(m_coastStart, position, *velocity > 0 ? 1 : 0, *velocity);
 }
 
-double OverviewNode::endTracking(double timeMs)
+double OverviewNode::endTracking(double timeMs, std::optional<double> forcedTarget)
 {
     if (m_motion != Motion::Tracking)
         return target();
     const double now = double(m_now());
+    if (forcedTarget) {
+        const double current = progress(now);
+        m_coast.reset();
+        m_fingers.clear();
+        settle(now, current, *forcedTarget, 0);
+        return *forcedTarget;
+    }
     if (m_coast) {
         m_tween = *m_coast;
         m_motion = Motion::Tween;

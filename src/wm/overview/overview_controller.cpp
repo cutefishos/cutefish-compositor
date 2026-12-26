@@ -679,6 +679,9 @@ bool OverviewController::startSwipe(bool upward)
         return false;
     m_manager->dismissPopupGrabs();
     landDeskSwitch();
+    m_swipeStartTarget = m_state == State::Hidden ? 0.0
+                       : m_state == State::Shown ? 1.0
+                       : m_node->target();
     if (m_state == State::Hidden)
         begin();
     cancelPress();
@@ -701,11 +704,12 @@ void OverviewController::updateSwipe(double delta, double timeMs)
         m_node->updateTracking(delta, timeMs);
 }
 
-void OverviewController::endSwipe(double timeMs)
+void OverviewController::endSwipe(double timeMs, bool cancelled)
 {
     if (!m_node || !m_node->isTracking())
         return;
-    const double target = m_node->endTracking(timeMs);
+    const double target = m_node->endTracking(
+            timeMs, cancelled ? std::optional<double>(m_swipeStartTarget) : std::nullopt);
     Window *window = std::exchange(m_swipeTarget, nullptr);
     if (target >= 1) {
         m_state = State::Entering;

@@ -239,9 +239,9 @@ void DesksController::updateSwipeAnimation(double deskDelta, double timeMs)
         m_animation->updateSwipeAnimation(deskDelta, timeMs);
 }
 
-void DesksController::endSwipeAnimation(double timeMs)
+void DesksController::endSwipeAnimation(double timeMs, bool cancelled)
 {
-    if (m_animation && m_animation->endSwipeAnimation(timeMs))
+    if (m_animation && m_animation->endSwipeAnimation(timeMs, cancelled))
         notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
 }
 

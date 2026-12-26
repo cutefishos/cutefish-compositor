@@ -153,6 +153,7 @@ private:
     EventSink *m_eventSink = nullptr;
     GestureFilter *m_gestureFilter = nullptr;
     bool m_gestureClaimed = false;
+    bool m_gestureSuppressed = false;
     std::set<uint32_t> m_secureKeys;
     // Physical key to the code it went down as, so that its release matches
     // whatever convention is in force by then.
