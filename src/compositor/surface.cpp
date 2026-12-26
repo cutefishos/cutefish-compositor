@@ -654,14 +654,17 @@ void Surface::applyCachedState()
     m_state.basicState = m_cached.basicState;
     m_state.basicState.offset = offset;
     m_cached.basicState.offset = {};
+    bool replacesScanout = false;
     if (m_cached.buffer) {
         auto incoming = m_cached.buffer->buffer.lock();
         // Attach before detach, so a prior upload by another surface cannot
         // release our cached pixels.
         if (incoming)
             incoming->onAttach();
-        if (auto outgoing = m_state.buffer ? m_state.buffer->buffer.lock() : nullptr)
+        if (auto outgoing = m_state.buffer ? m_state.buffer->buffer.lock() : nullptr) {
+            replacesScanout = outgoing->heldForScanout();
             outgoing->onDetach();
+        }
         if (incoming)
             incoming->onDetach(true);
         if (incoming) {
@@ -730,9 +733,19 @@ void Surface::applyCachedState()
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
         m_node->setContentGlass(contentGlassItems(), contentGlass());
     }
-    if (m_node)
-        m_node->notifyDamage(damageRegion());
-    if (m_compositor && m_node && m_node->isEffectivelyVisible())
+    const base::Region damage = damageRegion();
+    if (m_node) {
+        // Texture preparation is shared by all outputs. An upload on A must
+        // not consume B's only reason to replace an old plane (or acquire the
+        // same buffer again). Each output tracks this node revision itself.
+        if (replacesScanout && damage.intersected(base::Region(base::Rect(contentSize()))).isEmpty())
+            m_node->notifyChanged();
+        else
+            m_node->notifyDamage(damage);
+    }
+    // Geometry, mapping and effect changes invalidate their own scene nodes.
+    if (m_compositor && m_node && m_node->isEffectivelyVisible()
+        && (!damage.isEmpty() || frameDemand() != render::FrameDemand::None))
         m_compositor->scheduleRepaint();
 }
 
@@ -1263,12 +1276,20 @@ void Surface::frameSubmitted(uint64_t generation)
     m_state.frameCallbacks.clear();
 }
 
-bool Surface::awaitsFrame() const
+render::FrameDemand Surface::frameDemand() const
 {
     if (!isMapped() || !m_node || !m_node->isEffectivelyVisible())
-        return false;
+        return render::FrameDemand::None;
+    // A fresh buffer, even a same-size attachment with no damage, still has
+    // to transfer its acquire/release and texture or scanout ownership.
     const auto presentation = m_node->presentationContent();
-    return !m_state.frameCallbacks.empty() || (presentation && presentation->isPending());
+    if (m_textureDirty || (presentation && presentation->isPending()))
+        return render::FrameDemand::Draw;
+    if (m_state.frameCallbacks.empty())
+        return render::FrameDemand::None;
+    // Do not move callbacks off a frame that already has a real submission.
+    return m_inFlightFrameCallbacks.empty() ? render::FrameDemand::CallbacksOnly
+                                            : render::FrameDemand::Draw;
 }
 
 bool Surface::updatePlacement()

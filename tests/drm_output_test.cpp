@@ -1087,7 +1087,7 @@ TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
     bool needed = false;
     drm->setBeginFrameCallback([&](double frameTime) {
         begun.push_back(frameTime);
-        return needed;
+        return needed ? render::FrameDemand::Draw : render::FrameDemand::None;
     });
     const auto settle = [] {
         test::runFor(std::chrono::milliseconds(60));
@@ -1115,6 +1115,45 @@ TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
     ASSERT_TRUE(waitEvents(4));
 }
 
+TEST_F(DrmOutputTest, AFrameOwedOnlyForFrameCallbacksIsNeitherDrawnNorFlipped)
+{
+    int begun = 0, answered = 0;
+    render::FrameDemand demand = render::FrameDemand::CallbacksOnly;
+    drm->setBeginFrameCallback([&](double) {
+        ++begun;
+        return demand;
+    });
+    auto connection = drm->frameCallbacksDue.connect([&] {
+        ++answered;
+    });
+    const auto settle = [] {
+        test::runFor(std::chrono::milliseconds(60));
+    };
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    flip(1);
+    const int drawn = prepared;
+    const int begunBefore = begun;
+    const int answeredBefore = answered;
+    drm->scheduleFrame();
+    settle();
+    // The clients waiting on a frame are answered; nothing is prepared, and no
+    // flip is asked of the display.
+    EXPECT_EQ(begun, begunBefore + 1);
+    EXPECT_EQ(answered, answeredBefore + 1);
+    EXPECT_EQ(prepared, drawn);
+    EXPECT_EQ(events.size(), 2u);
+    demand = render::FrameDemand::Draw;
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    EXPECT_EQ(prepared, drawn + 1);
+    flip(2);
+    connection.reset();
+}
+
 TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
 {
     int counted = 0;
@@ -1123,7 +1162,7 @@ TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
     };
     bool needed = true;
     drm->setBeginFrameCallback([&](double) {
-        return needed;
+        return needed ? render::FrameDemand::Draw : render::FrameDemand::None;
     });
     update();
     ASSERT_TRUE(drm->enable());
@@ -1151,7 +1190,7 @@ TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
 TEST_F(DrmOutputTest, ATintFlipsWithNothingNewToDrawAndSurvivesAWake)
 {
     drm->setBeginFrameCallback([](double) {
-        return false;
+        return render::FrameDemand::None;
     });
     const auto settle = [] {
         test::runFor(std::chrono::milliseconds(60));

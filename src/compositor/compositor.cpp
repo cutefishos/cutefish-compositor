@@ -124,10 +124,7 @@ void Compositor::abandonUnsubmittedPresentation(const base::Rect &viewport,
                                                 const render::PresentationSubmission &submission)
 {
     // Discarding runs client callbacks, which may destroy any surface.
-    std::vector<std::shared_ptr<Surface *>> snapshot;
-    for (Surface *surface : m_surfaces)
-        snapshot.push_back(surface->lifetimeToken());
-    for (const auto &token : snapshot) {
+    for (const auto &token : snapshotSurfaces()) {
         Surface *surface = *token;
         const scene::Node *node = surface ? surface->node() : nullptr;
         if (!node)
@@ -143,20 +140,28 @@ void Compositor::abandonUnsubmittedPresentation(const base::Rect &viewport,
     }
 }
 
+std::vector<std::shared_ptr<Surface *>> Compositor::snapshotSurfaces() const
+{
+    std::vector<std::shared_ptr<Surface *>> snapshot;
+    snapshot.reserve(m_surfaces.size());
+    for (Surface *surface : m_surfaces)
+        snapshot.push_back(surface->lifetimeToken());
+    return snapshot;
+}
+
 void Compositor::frameDiscarded(uint64_t generation)
 {
+    const auto snapshot = snapshotSurfaces();
     outputDiscarded(generation);
-    for (Surface *surface : m_surfaces)
-        surface->frameDiscarded(generation);
+    for (const auto &token : snapshot)
+        if (*token)
+            (*token)->frameDiscarded(generation);
 }
 
 void Compositor::frameDrawn(uint32_t timeMs, uint64_t generation)
 {
     // Completion may destroy any surface or construct a replacement at its address.
-    std::vector<std::shared_ptr<Surface *>> snapshot;
-    for (Surface *surface : m_surfaces)
-        snapshot.push_back(surface->lifetimeToken());
-    for (const auto &token : snapshot)
+    for (const auto &token : snapshotSurfaces())
         if (*token)
             (*token)->frameDrawn(timeMs, generation);
 }
@@ -183,10 +188,7 @@ void Compositor::setOutputViews(std::vector<OutputView> outputs)
 
 void Compositor::refreshOutputScales()
 {
-    std::vector<std::shared_ptr<Surface *>> snapshot;
-    for (auto *surface : m_surfaces)
-        snapshot.push_back(surface->lifetimeToken());
-    for (const auto &token : snapshot) {
+    for (const auto &token : snapshotSurfaces()) {
         if (*token)
             (*token)->notifyOutputScaleChanged();
     }
@@ -202,14 +204,44 @@ std::vector<std::shared_ptr<Surface *>> Compositor::takeMovedSurfaces()
     return moved;
 }
 
-bool Compositor::awaitsFrame(const base::Rect &viewport) const
+render::FrameDemand Compositor::frameDemand(const base::Rect &viewport) const
 {
     if (m_contentProducer && m_contentProducer->hasPendingContent(viewport))
-        return true;
-    return std::any_of(m_surfaces.begin(), m_surfaces.end(), [&](const Surface *surface) {
+        return render::FrameDemand::Draw;
+    auto demand = render::FrameDemand::None;
+    for (const Surface *surface : m_surfaces) {
         const auto *node = surface->node();
-        return node && node->absoluteGeometry().intersects(viewport) && surface->awaitsFrame();
-    });
+        if (!node || !node->absoluteGeometry().intersects(viewport))
+            continue;
+        switch (surface->frameDemand()) {
+        case render::FrameDemand::Draw:
+            return render::FrameDemand::Draw;
+        case render::FrameDemand::CallbacksOnly:
+            demand = render::FrameDemand::CallbacksOnly;
+            break;
+        case render::FrameDemand::None:
+            break;
+        }
+    }
+    return demand;
+}
+
+void Compositor::finishIdleFrameCallbacks(const base::Rect &viewport, uint32_t timeMs, uint64_t token)
+{
+    // Freeze this slot's batches before invoking anything: a callback may
+    // commit again, destroy a neighbour, or create one at its old address.
+    std::vector<std::shared_ptr<Surface *>> eligible;
+    for (Surface *surface : m_surfaces) {
+        const auto *node = surface->node();
+        if (node && node->absoluteGeometry().intersects(viewport)
+            && surface->frameDemand() == render::FrameDemand::CallbacksOnly) {
+            eligible.push_back(surface->lifetimeToken());
+            surface->frameSubmitted(token);
+        }
+    }
+    for (const auto &alive : eligible)
+        if (*alive)
+            (*alive)->frameDrawn(timeMs, token);
 }
 
 uint32_t Compositor::preferredScaleFor(const Surface *surface) const

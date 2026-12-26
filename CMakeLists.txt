@@ -330,6 +330,7 @@ add_library(cutefish-scene STATIC
     src/render/rounded_shape.h
     src/render/shape_mask.cpp
     src/render/shape_mask.h
+    src/render/frame_demand.h
     src/render/output_render_context.h
     src/render/dmabuf.h
     src/render/texture.h

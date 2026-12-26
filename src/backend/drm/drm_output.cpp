@@ -221,7 +221,7 @@ void DrmOutput::setPrepareCallback(std::function<void(render::Renderer &, uint64
     m_prepareCallback = std::move(callback);
 }
 
-void DrmOutput::setBeginFrameCallback(std::function<bool(double)> callback)
+void DrmOutput::setBeginFrameCallback(std::function<render::FrameDemand(double)> callback)
 {
     m_beginFrameCallback = std::move(callback);
 }
@@ -942,14 +942,18 @@ void DrmOutput::wakeup()
 {
     const auto frame = m_scheduler.begin();
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
-    const bool drawn = frame
-            && (!m_beginFrameCallback
-                || m_beginFrameCallback(std::chrono::duration<double, std::milli>(
-                                                m_scheduler.sampleTime().time_since_epoch())
-                                                .count())
-                || m_forceFrame);
-    if (frame && !drawn) {
+    auto demand = render::FrameDemand::Draw;
+    if (frame && m_beginFrameCallback) {
+        const double timeMs = std::chrono::duration<double, std::milli>(
+                m_scheduler.sampleTime().time_since_epoch()).count();
+        demand = m_beginFrameCallback(timeMs);
+        if (m_forceFrame)
+            demand = render::FrameDemand::Draw;
+    }
+    if (frame && demand != render::FrameDemand::Draw) {
         m_scheduler.skipped(frame);
+        if (demand == render::FrameDemand::CallbacksOnly)
+            frameCallbacksDue();
     } else if (frame) {
         const auto started = m_now();
         if (renderFrame(frame, false)) {

@@ -19,6 +19,7 @@
 #include "base/signal.h"
 
 #include "compositor/output_scale.h"
+#include "render/frame_demand.h"
 
 namespace cutefish::render {
 class DmaBufDevice;
@@ -95,7 +96,14 @@ public:
 
     std::vector<std::shared_ptr<Surface *>> takeMovedSurfaces();
 
-    bool awaitsFrame(const base::Rect &viewport) const;
+    render::FrameDemand frameDemand(const base::Rect &viewport) const;
+    bool awaitsFrame(const base::Rect &viewport) const
+    {
+        return frameDemand(viewport) != render::FrameDemand::None;
+    }
+    // Uses a fresh token just for callback ordering, never a presentation token
+    // associated with an image submission.
+    void finishIdleFrameCallbacks(const base::Rect &viewport, uint32_t timeMs, uint64_t token);
 
     // Null in tests that only exercise protocol behavior.
     scene::Node *surfaceContainer() const { return m_surfaceContainer; }
@@ -142,6 +150,8 @@ public:
     base::Signal<uint64_t> outputDiscarded;
 
 private:
+    std::vector<std::shared_ptr<Surface *>> snapshotSurfaces() const;
+
     OutputScale m_outputScale;
     std::vector<OutputView> m_outputViews;
     scene::Node *m_surfaceContainer = nullptr;

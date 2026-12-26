@@ -27,6 +27,7 @@
 #include "backend/drm/presentation_tracker.h"
 #include "backend/drm/scanout_controller.h"
 #include "render/cursor_sink.h"
+#include "render/frame_demand.h"
 #include "render/gpu_timer.h"
 #include "render/output_render_context.h"
 #include "render/output_scheduler.h"
@@ -176,9 +177,8 @@ public:
     // not it is composited.
     void setPrepareCallback(std::function<void(render::Renderer &, uint64_t)> callback);
 
-    // `double` is the frame time in milliseconds; returns whether the output
-    // has anything to draw.
-    void setBeginFrameCallback(std::function<bool(double)> callback);
+    // Frame time in milliseconds; forced changes still require a real draw.
+    void setBeginFrameCallback(std::function<render::FrameDemand(double)> callback);
 
     // Absent, or returning an empty plan, means everything is composited.
     void setScanoutPlanner(std::function<scene::OverlayPlan(const base::Size &, size_t)> planner);
@@ -266,6 +266,8 @@ public:
     void reportStats() const;
     std::string statsLine() const;
 
+    // This slot has callbacks but no image submission.
+    base::Signal<> frameCallbacksDue;
     // The second value is the refresh it was drawn for, in monotonic
     // nanoseconds.
     base::Signal<uint64_t, uint64_t> frameDrawn;
@@ -348,7 +350,7 @@ private:
 
     std::function<void(render::Renderer &, uint64_t)> m_renderCallback;
     std::function<void(render::Renderer &, uint64_t)> m_prepareCallback;
-    std::function<bool(double)> m_beginFrameCallback;
+    std::function<render::FrameDemand(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
     bool m_compositorChange = false;

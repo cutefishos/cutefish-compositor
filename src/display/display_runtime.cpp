@@ -638,12 +638,15 @@ void DisplayRuntime::bindFrames()
         });
         output->setBeginFrameCallback([this, model](double frameTime) {
             compositor.frameStarted(frameTime);
-            // An output with nothing new that owes no client a frame draws and
-            // flips nothing.
-            return scene.hasDamage(renderContext(*model, 0))
-                    || compositor.awaitsFrame(base::Rect(model->position, model->logicalSize()))
-                    || (capturePending && capturePending(model->name));
+            if ((capturePending && capturePending(model->name))
+                || scene.hasDamage(renderContext(*model, 0)))
+                return render::FrameDemand::Draw;
+            return compositor.frameDemand(base::Rect(model->position, model->logicalSize()));
         });
+        binding.subscriptions.push_back(output->frameCallbacksDue.connect([this, model] {
+            compositor.finishIdleFrameCallbacks(base::Rect(model->position, model->logicalSize()),
+                                                wayland::nowInMilliseconds(), ++nextFrameToken);
+        }));
         output->setPrepareCallback([this, model, tokens](render::Renderer &renderer,
                                                          uint64_t generation) {
             const auto token = ++nextFrameToken;

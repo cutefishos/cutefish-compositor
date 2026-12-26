@@ -442,6 +442,155 @@ TEST_F(SurfaceTest, OutputViewportDrivesOnlyIntersectingSurfaceCallbacks)
     EXPECT_EQ(m_fired.front(), std::optional<uint32_t>(55));
 }
 
+TEST_F(SurfaceTest, ANewSameSizeAttachmentStillNeedsPreparationWithoutDamage)
+{
+    const base::Rect viewport(0, 0, 40, 40);
+    auto first = makeBuffer(viewport.size());
+    auto second = makeBuffer(viewport.size());
+    m_surface->attach(first, {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    ASSERT_TRUE(first->isReleased());
+
+    // The old texture and the new buffer describe the same pixels. Even
+    // without a frame callback, the new storage must not be stranded.
+    m_surface->attach(second, {});
+    m_surface->commit();
+    ASSERT_TRUE(m_surface->damageRegion().isEmpty());
+    EXPECT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::Draw);
+    EXPECT_FALSE(second->isReleased());
+    m_surface->requestFrameCallback([this](auto t) { m_fired.push_back(t); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::Draw);
+    m_compositor.finishIdleFrameCallbacks(viewport, 20, 1);
+    EXPECT_TRUE(m_fired.empty());
+    EXPECT_FALSE(second->isReleased());
+
+    m_compositor.updateTextures(m_renderer);
+    EXPECT_TRUE(second->isReleased());
+    m_compositor.frameSubmittedForOutput(viewport, 2);
+    m_compositor.frameDrawn(21, 2);
+    EXPECT_EQ(m_fired, std::vector<std::optional<uint32_t>> {21});
+    EXPECT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::None);
+}
+
+TEST_F(SurfaceTest, IdleCallbackSlotDoesNotPresentFeedbackOrStealAnInFlightCallback)
+{
+    const base::Rect viewport(0, 0, 40, 40);
+    auto buffer = makeBuffer(viewport.size());
+    m_surface->attach(buffer, {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+
+    const auto feedback = std::make_shared<int>(0);
+    m_surface->requestPresentationCallback([feedback](const auto &) { ++*feedback; });
+    m_surface->requestFrameCallback([this](auto t) { m_fired.push_back(t); });
+    m_surface->commit();
+    ASSERT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::Draw);
+    m_compositor.finishIdleFrameCallbacks(viewport, 10, 1);
+    EXPECT_EQ(*feedback, 0);
+    EXPECT_TRUE(m_fired.empty());
+    m_compositor.frameSubmittedForOutput(viewport, 2);
+
+    m_surface->requestFrameCallback([this](auto t) { m_fired.push_back(t); });
+    m_surface->commit();
+    m_compositor.finishIdleFrameCallbacks(viewport, 11, 3);
+    EXPECT_TRUE(m_fired.empty());
+    m_compositor.frameDrawn(12, 2);
+    ASSERT_EQ(m_fired, std::vector<std::optional<uint32_t>> {12});
+    m_compositor.finishIdleFrameCallbacks(viewport, 13, 4);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {12, 13}));
+}
+
+TEST_F(SurfaceTest, IdleCallbacksAreScopedToShownSurfacesAndASingleSlot)
+{
+    const base::Rect left(0, 0, 100, 100);
+    const base::Rect right(100, 0, 100, 100);
+    const auto callback = [this](auto t) { m_fired.push_back(t); };
+    auto hidden = m_compositor.createSurface();
+    auto other = m_compositor.createSurface();
+    auto buffer = makeBuffer({40, 40});
+    for (Surface *s : {m_surface.get(), hidden.get(), other.get()}) {
+        s->attach(buffer, {});
+        s->requestFrameCallback(callback);
+        s->commit();
+    }
+    other->setPosition({120, 5});
+    hidden->setHidden(true);
+    m_compositor.updateTextures(m_renderer);
+
+    ASSERT_EQ(m_compositor.frameDemand(left), render::FrameDemand::CallbacksOnly);
+    m_compositor.finishIdleFrameCallbacks(left, 11, 1);
+    m_compositor.finishIdleFrameCallbacks(left, 11, 2); // A mirror sees the same surface.
+    EXPECT_EQ(m_fired, std::vector<std::optional<uint32_t>> {11});
+    EXPECT_EQ(hidden->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(other->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(m_compositor.frameDemand(left), render::FrameDemand::None);
+    m_compositor.finishIdleFrameCallbacks(right, 12, 3);
+    hidden->setHidden(false);
+    m_compositor.finishIdleFrameCallbacks(left, 13, 4);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {11, 12, 13}));
+}
+
+TEST_F(SurfaceTest, IdleCallbackReentryCannotConsumeTheNextCommitOrVisitAReplacement)
+{
+    const base::Rect viewport(0, 0, 40, 40);
+    auto other = m_compositor.createSurface();
+    m_surface->setPosition({0, 0});
+    other->setPosition({0, 0});
+    auto buffer = makeBuffer(viewport.size());
+    m_surface->attach(buffer, {});
+    other->attach(buffer, {});
+    const auto record = [this](auto t) { m_fired.push_back(t); };
+    m_surface->requestFrameCallback([&](std::optional<uint32_t> t) {
+        if (!t)
+            return;
+        m_fired.push_back(t);
+        EXPECT_EQ(other->inFlightFrameCallbackCount(), 1u);
+        other.reset(); // Cancels its already-snapshotted callbacks.
+        other = m_compositor.createSurface();
+        other->setPosition({0, 0});
+        other->attach(buffer, {});
+        other->requestFrameCallback(record);
+        other->commit();
+        EXPECT_TRUE(other->isMapped());
+        EXPECT_TRUE(other->node()->isEffectivelyVisible());
+        EXPECT_EQ(other->node()->absoluteGeometry(), viewport);
+        m_surface->requestFrameCallback(record);
+        m_surface->commit();
+    });
+    other->requestFrameCallback(record);
+    m_surface->commit();
+    other->commit();
+    m_compositor.updateTextures(m_renderer);
+    ASSERT_TRUE(other->isMapped());
+    ASSERT_TRUE(other->node()->isEffectivelyVisible());
+    ASSERT_EQ(other->node()->absoluteGeometry(), viewport);
+    m_compositor.finishIdleFrameCallbacks(viewport, 14, 1);
+    ASSERT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {14, std::nullopt}));
+    EXPECT_EQ(other->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    m_compositor.updateTextures(m_renderer);
+    m_compositor.finishIdleFrameCallbacks(viewport, 15, 2);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {14, std::nullopt, 15, 15}));
+}
+
+TEST_F(SurfaceTest, AnEmptyCommitDoesNotWakeTheDisplay)
+{
+    auto buffer = makeBuffer({40, 40});
+    m_surface->attach(buffer, {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+
+    size_t requests = 0;
+    auto subscription = m_compositor.repaintNeeded.connect([&](bool) { ++requests; });
+    m_surface->commit();
+    EXPECT_EQ(requests, 0u);
+    m_surface->requestFrameCallback([](auto) {});
+    m_surface->commit();
+    EXPECT_EQ(requests, 1u);
+}
+
 TEST_F(SurfaceTest, PreferredScaleUsesHighestIntersectedOutput)
 {
     m_surface->attach(makeBuffer(base::Size(80, 40)), {});

@@ -39,6 +39,7 @@
 #include "render/dmabuf.h"
 #include "scene/scene.h"
 #include "scene/surface_node.h"
+#include "shm_test_util.h"
 #include "temporary_directory.h"
 #include "wayland/protocols/dmabuf_feedback_manager.h"
 #include "wayland/protocols/linux_dmabuf.h"
@@ -1018,6 +1019,70 @@ TEST(DmaBufBufferTest, ReleaseWaitsForDetachBecauseClientStorageIsSampled)
     buffer->onDetach();
     EXPECT_EQ(releases, 1);
     EXPECT_TRUE(buffer->isReleased());
+}
+
+TEST(DmaBufBufferTest, AnotherOutputsUploadDoesNotConsumeAScanoutReplacement)
+{
+    const base::Size size(80, 60);
+    const render::OutputRenderContext left {"left", {0, 0, 80, 60}, size};
+    const render::OutputRenderContext right {"right", {80, 0, 80, 60}, size};
+    enum class Replacement { Reattach, DmaBuf, ShmAfterDmaBuf };
+    for (auto kind : {Replacement::Reattach, Replacement::DmaBuf, Replacement::ShmAfterDmaBuf}) {
+        SCOPED_TRACE(int(kind));
+        FakeDmaBufDevice device;
+        std::shared_ptr<compositor::DmaBufBuffer> previous =
+                compositor::DmaBufBuffer::create(&device, makeAttributes(size));
+        ASSERT_TRUE(previous);
+        std::shared_ptr<compositor::Buffer> next = previous;
+        if (kind != Replacement::Reattach)
+            next = compositor::DmaBufBuffer::create(&device, makeAttributes(size));
+        ASSERT_TRUE(next);
+        scene::Scene scene;
+        scene.setSize({160, 60});
+        compositor::Compositor compositor(scene.root());
+        auto surface = compositor.createSurface();
+        surface->setPosition(right.logicalViewport.topLeft());
+        surface->attach(previous, {});
+        surface->commit();
+        testsupport::FakeRenderer renderer;
+        compositor.updateTextures(renderer);
+        renderer.setOutputContext(right);
+        scene.render(renderer);
+        ASSERT_FALSE(scene.hasDamage(right));
+        previous->onScanoutAcquired(); // A plane on the right still owns its old frame.
+
+        if (kind == Replacement::ShmAfterDmaBuf) {
+            // Two commits before any upload. The second buffer never reached
+            // a plane; the first attachment's output invalidation must survive.
+            surface->attach(next, {});
+            surface->commit();
+            auto pool = testsupport::makePool(size.width() * size.height() * 4);
+            ASSERT_TRUE(pool);
+            next = pool->createBuffer(size, 0, size.width() * 4, render::PixelFormat::Bgra8888, nullptr);
+            ASSERT_TRUE(next);
+        }
+        surface->attach(next, {});
+        surface->requestFrameCallback([](auto) {});
+        surface->commit();
+        ASSERT_TRUE(surface->damageRegion().isEmpty()); // No client pixel damage.
+        renderer.setOutputContext(left);
+        compositor.updateTextures(renderer);
+        scene.render(renderer);
+        ASSERT_EQ(surface->frameDemand(), render::FrameDemand::CallbacksOnly);
+        ASSERT_TRUE(scene.hasDamage(right)); // DisplayRuntime must choose Draw, not idle callbacks.
+        EXPECT_FALSE(previous->isReleased());
+        renderer.setOutputContext(right);
+        compositor.frameSubmittedForOutput(right.logicalViewport, 1);
+        scene.render(renderer);
+        compositor.frameDrawn(10, 1);
+        EXPECT_FALSE(scene.hasDamage(right));
+        EXPECT_EQ(surface->committedFrameCallbackCount(), 0u);
+        previous->onScanoutReleased({});
+        EXPECT_EQ(previous->isReleased(), kind != Replacement::Reattach);
+        surface->attach(nullptr, {});
+        surface->commit();
+        EXPECT_TRUE(next->isReleased());
+    }
 }
 
 TEST(DmaBufBufferTest, AFailedImportProducesNoBufferAndClosesThePlaneFds)

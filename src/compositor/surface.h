@@ -24,6 +24,7 @@
 
 #include "compositor/buffer.h"
 #include "compositor/menu_model.h"
+#include "render/frame_demand.h"
 #include "render/glass.h"
 #include "render/presentation.h"
 #include "ui/path.h"
@@ -371,7 +372,7 @@ public:
 
     size_t inFlightFrameCallbackCount() const { return m_inFlightFrameCallbacks.size(); }
 
-    bool awaitsFrame() const;
+    render::FrameDemand frameDemand() const;
 
     // Returns whether that changed since the last call.
     bool updatePlacement();
