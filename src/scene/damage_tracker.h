@@ -34,6 +34,10 @@ public:
     // Needs a root that is the viewport.
     void setChildRange(size_t begin, size_t end)
     {
+        if (m_childBegin == begin && m_childEnd == end)
+            return;
+        // The sibling range is local to this tracker, not a scene mutation.
+        m_cached.reset();
         m_childBegin = begin;
         m_childEnd = end;
     }
@@ -105,6 +109,12 @@ private:
         base::Rect outside;
     };
 
+    struct Step {
+        base::Region damage;
+        base::Rect blurred;
+        size_t blur = SIZE_MAX;
+    };
+
     struct Frame {
         base::Region damage;
         std::map<uint64_t, Entry> history;
@@ -135,12 +145,11 @@ private:
         Frame frame;
         bool filtered = false;
         const base::Point origin = viewport.topLeft();
-        struct Step {
-            base::Region damage;
-            base::Rect blurred;
-            size_t blur = SIZE_MAX;
-        };
+        // Move the empty backing store out while traversing: nested queries
+        // still get independent stacks. Never cache a scene's virtual draw
+        // decisions just because its node revisions have not changed.
         std::vector<Step> steps;
+        steps.swap(m_steps);
         // A hidden node, under a sibling occluding the viewport, is drawn by
         // nothing: its history is kept, its damage and blurs are not.
         const auto visit = [&](const auto &self, const Node &node, bool ancestorChanged,
@@ -292,6 +301,13 @@ private:
         if (full)
             damage = base::Rect(base::Point(), viewport.size());
         damage = damage.translated(origin).intersected(viewport);
+        // Keep capacity, not rectangles or Region storage. An exceptional
+        // scene should not permanently inflate every per-window tracker.
+        constexpr size_t kRetainedSteps = 512;
+        if (steps.capacity() <= kRetainedSteps && steps.capacity() > m_steps.capacity()) {
+            steps.clear();
+            steps.swap(m_steps);
+        }
         return frame;
     }
 
@@ -325,6 +341,7 @@ private:
     base::Rect m_viewport;
     std::vector<Blur> m_blurs;
     mutable std::optional<Cached> m_cached;
+    mutable std::vector<Step> m_steps;
 };
 
 } // namespace cutefish::scene
