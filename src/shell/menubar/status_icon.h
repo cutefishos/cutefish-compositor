@@ -38,6 +38,7 @@ public:
 
     const std::string &iconName() const { return m_iconName; }
     const std::string &glyph() const { return m_glyph; }
+    const std::string &label() const { return m_label; }
 
     double preferredWidth() const;
     std::function<void()> onPreferredWidthChanged;

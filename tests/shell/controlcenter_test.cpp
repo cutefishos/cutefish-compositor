@@ -285,6 +285,39 @@ TEST_F(ControlCenterTest, TheControlCentreHangsBelowTheBarWithThePanelGlass)
     EXPECT_FALSE(center->isOpen(Panel::ControlCenter));
 }
 
+TEST_F(ControlCenterTest, TheControlCentreHangsAboveTheDock)
+{
+    const int dockTop = kOutput.height() - kDock;
+    const base::Rect anchor(1200, dockTop - 40, 40, 28);
+    center->openPanelFromDock(Panel::ControlCenter, bar.get(), anchor);
+    frame();
+    ASSERT_TRUE(center->isOpen(Panel::ControlCenter));
+    shell::ShellWindow *window = center->popupWindow(Panel::ControlCenter);
+    ASSERT_NE(nullptr, window);
+    const base::Rect bounds = window->drawnBounds();
+    EXPECT_GT(bounds.height(), 400);
+    EXPECT_GE(bounds.y(), 0);
+    // Clear of the dock, like the profile menu.
+    EXPECT_LE(bounds.bottom(), dockTop - 6);
+    EXPECT_GT(bounds.bottom(), dockTop - 20);
+    EXPECT_GE(bounds.x(), 6);
+    EXPECT_LE(bounds.right(), kOutput.width() - 6);
+}
+
+TEST_F(ControlCenterTest, AStatusPanelHangsAboveTheDock)
+{
+    const int dockTop = kOutput.height() - kDock;
+    center->openPanelFromDock(Panel::Volume, bar.get(), base::Rect(1200, dockTop - 40, 40, 28));
+    frame();
+    ASSERT_TRUE(center->isOpen(Panel::Volume));
+    shell::ShellWindow *window = center->popupWindow(Panel::Volume);
+    ASSERT_NE(nullptr, window);
+    const base::Rect bounds = window->drawnBounds();
+    EXPECT_GT(bounds.height(), 0);
+    EXPECT_LE(bounds.bottom(), dockTop - 6);
+    EXPECT_GE(bounds.y(), 0);
+}
+
 TEST_F(ControlCenterTest, CardsToggleTheirServices)
 {
     center->openPanel(Panel::ControlCenter, bar.get(), item(178));

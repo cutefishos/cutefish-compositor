@@ -45,6 +45,13 @@ void NotificationUi::openPanel(Panel panel, ShellWindow *bar, const base::Rect &
     m_centre->open(bar, base::Point(bar->geometry().x() + anchor.x() + 3, bar->geometry().bottom()));
 }
 
+void NotificationUi::openPanelFromDock(Panel panel, ShellWindow *bar, const base::Rect &anchor)
+{
+    if (panel != Panel::NotificationCenter || !bar)
+        return;
+    m_centre->openFromDock(bar, anchor);
+}
+
 void NotificationUi::closePanels()
 {
     m_centre->close();

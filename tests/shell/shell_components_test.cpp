@@ -24,13 +24,18 @@
 #include "render/renderer.h"
 #include "shell/common/app_launcher.h"
 #include "shell/common/count_badge.h"
+#include "shell/common/file_thread.h"
 #include "shell/common/task_manager.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
+#include "shell/dock/dock_status.h"
 #include "shell/dock/minimized_windows.h"
 #include "shell/dock/dock_tooltip.h"
 #include "shell/dock/dock_window.h"
+#include "shell/menubar/menu_bar.h"
+#include "shell/menubar/menu_bar_window.h"
+#include "shell/menubar/status_icon.h"
 #include "shell/osd/level_track.h"
 #include "shell/osd/osd.h"
 #include "shell/shell.h"
@@ -82,6 +87,43 @@ public:
     bool m_microphoneMuted = false;
     int m_brightness = 63;
     int m_keyboard = 1;
+};
+
+class FakeDockPanels final : public shell::MenuBarPanels
+{
+public:
+    using Panel = shell::MenuBarPanels::Panel;
+
+    bool hasPanel(Panel panel) const override { return panel != Panel::NotificationCenter; }
+
+    void openPanel(Panel panel, shell::ShellWindow *, const base::Rect &) override
+    {
+        opened.push_back(panel);
+        m_open = panel;
+        m_isOpen = true;
+        panelsChanged();
+    }
+
+    void openPanelFromDock(Panel panel, shell::ShellWindow *bar, const base::Rect &anchor) override
+    {
+        openPanel(panel, bar, anchor);
+    }
+
+    void closePanels() override
+    {
+        if (!m_isOpen)
+            return;
+        m_isOpen = false;
+        panelsChanged();
+    }
+
+    bool isOpen(Panel panel) const override { return m_isOpen && m_open == panel; }
+
+    std::vector<Panel> opened;
+
+private:
+    Panel m_open = Panel::ControlCenter;
+    bool m_isOpen = false;
 };
 
 constexpr uint32_t kIconColor = 0xff3366cc;
@@ -173,6 +215,17 @@ protected:
         input.onPointerButton(at(ms + 1), button, false);
     }
 
+    static shell::StatusIcon *statusIcon(shell::DockStatus *status, const std::string &name)
+    {
+        for (const auto &row : status->children()) {
+            for (const auto &child : row->children()) {
+                if (child->name() == name)
+                    return static_cast<shell::StatusIcon *>(child.get());
+            }
+        }
+        return nullptr;
+    }
+
     static base::PointF centreOf(shell::DockWindow *dock, shell::DockIcon *icon)
     {
         const base::Rect window = dock->window()->geometry();
@@ -248,6 +301,118 @@ protected:
 };
 
 } // namespace
+
+TEST_F(ShellComponentsTest, TheDockShowsTheMenuBarStatusWhileTheBarIsHidden)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *menuBarWindow = shell->addComponent(
+            std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(menuBarWindow, nullptr);
+    EXPECT_FALSE(dock->statusShown());
+    EXPECT_FALSE(dock->status()->isVisible());
+    const int barWidth = dock->panelRect().width();
+
+    menuBarWindow->menuBar().setBarShown(false);
+    EXPECT_TRUE(dock->statusShown());
+    frame();
+    EXPECT_TRUE(dock->status()->isVisible());
+    EXPECT_GT(dock->status()->preferredWidth(), 0);
+    // The status sits outside the app panel, against the window's right edge.
+    EXPECT_EQ(dock->panelRect().width(), barWidth);
+    const base::Rect panel = dock->panelRect();
+    EXPECT_GE(dock->status()->geometry().x, panel.x() + panel.width());
+
+    menuBarWindow->menuBar().setBarShown(true);
+    EXPECT_FALSE(dock->statusShown());
+    frame();
+    EXPECT_FALSE(dock->status()->isVisible());
+    EXPECT_EQ(dock->panelRect().width(), barWidth);
+    shell::waitForFileThread();
+
+    dock->setStatusSources(nullptr, nullptr);
+}
+
+TEST_F(ShellComponentsTest, TheDockStatusTakesClicksAndOpensItsPanels)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    FakeDockPanels panels;
+    bar->addPanels(&panels);
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    ASSERT_TRUE(dock->statusShown());
+    ASSERT_TRUE(dock->status()->isVisible());
+
+    // The sound button stays, muted, before an output appears.
+    shell::StatusIcon *volume = statusIcon(dock->status(), "volume");
+    ASSERT_NE(nullptr, volume);
+    EXPECT_TRUE(volume->isVisible());
+
+    const base::Rect window = dock->window()->geometry();
+    const auto centre = [&](shell::StatusIcon *icon) {
+        const ui::PointF point = icon->mapToWindow(
+                {icon->geometry().width / 2, icon->geometry().height / 2});
+        return base::PointF(window.x() + point.x, window.y() + point.y);
+    };
+    const base::PointF sound = centre(volume);
+    ASSERT_TRUE(dock->window()->surface()->inputRegion());
+    EXPECT_TRUE(dock->window()->surface()->inputRegion()->contains(
+            base::Point(int(sound.x() - window.x()), int(sound.y() - window.y()))));
+
+    click(1, sound.x(), sound.y(), BTN_LEFT);
+    ASSERT_EQ(1u, panels.opened.size());
+    EXPECT_EQ(FakeDockPanels::Panel::Volume, panels.opened.front());
+
+    shell::StatusIcon *user = statusIcon(dock->status(), "user");
+    ASSERT_NE(nullptr, user);
+    EXPECT_TRUE(user->isVisible());
+    const base::PointF profile = centre(user);
+    click(2, profile.x(), profile.y(), BTN_LEFT);
+    ASSERT_NE(nullptr, dock->statusMenu());
+    EXPECT_TRUE(dock->statusMenu()->isOpen());
+    click(3, profile.x(), profile.y(), BTN_LEFT);
+    EXPECT_FALSE(dock->statusMenu()->isOpen());
+
+    bar->removePanels(&panels);
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
+TEST_F(ShellComponentsTest, TheDockBatteryFollowsThePercentageSetting)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    shell::StatusIcon *battery = statusIcon(dock->status(), "battery");
+    ASSERT_NE(nullptr, battery);
+
+    // The dock reads the bar's setting, so "Show percentage in menu bar" off
+    // leaves the dock with the icon alone too.
+    EXPECT_TRUE(battery->label().empty());
+    bar->menuBar().battery().setShowPercentage(true);
+    ASSERT_FALSE(battery->label().empty());
+    EXPECT_EQ('%', battery->label().back());
+    bar->menuBar().battery().setShowPercentage(false);
+    EXPECT_TRUE(battery->label().empty());
+
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
 
 TEST_F(ShellComponentsTest, TheOsdShowsTopCentreBelowTheBarAndGoes)
 {
