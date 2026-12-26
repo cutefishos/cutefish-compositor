@@ -93,10 +93,17 @@ public:
     // Through its CTM, or a gamma LUT where it has no CTM; cursor plane
     // included.
     bool supportsColorTransform() const;
+    bool supportsColorTransform(const render::ColorTransform &transform) const;
+
+    enum class ColorTransformResult {
+        Updated,
+        Unchanged,
+        Failed,
+    };
 
     // Returns whether the next commit changes; a CRTC that cannot take it stays
     // untinted.
-    bool setColorTransform(const render::ColorTransform &transform);
+    ColorTransformResult setColorTransform(const render::ColorTransform &transform);
 
     // Cached on the buffer; zero when this device cannot scan it out.
     uint32_t framebufferFor(render::ScanoutBuffer &buffer, uint32_t *format, uint64_t *modifier);
@@ -116,7 +123,8 @@ private:
     };
 
     AtomicRequest buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                               uint32_t modeBlobId, bool off, bool secure = false) const;
+                               uint32_t modeBlobId, bool off, bool secure = false,
+                               bool includeColor = true) const;
     void destroyBlobs(const ColorPipeline &color);
     std::vector<const DrmPlane *> allPlanes() const;
     void addPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
@@ -134,6 +142,7 @@ private:
     ColorPipeline m_color;
     bool m_colorPending = false;
     bool m_colorRejected = false;
+    bool m_nonDiagonalCtmRejected = false;
     uint64_t m_testFailures = 0;
     uint64_t m_importFailures = 0;
 };

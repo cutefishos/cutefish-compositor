@@ -2089,3 +2089,46 @@ TEST_F(DrmOutputTest, DpmsWakeWhileLockedComesBackSecureFromItsFirstFrame)
     EXPECT_TRUE(found) << "the overlay plane survived the wake";
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
 }
+
+TEST_F(DrmOutputTest, NonDiagonalSoftwareBlendResetsCleanlyToIdentity)
+{
+    drm->setRenderCallback([](render::Renderer &renderer, uint64_t) {
+        renderer.clear({0.8f, 0.8f, 0.8f, 1});
+    });
+    recordPixel = true;
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    ASSERT_TRUE(drm->supportsColorTransform());
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {204, 204, 204}));
+
+    // Reject only commits carrying a non-zero CTM blob so non-diagonal CTM falls
+    // back to software blending while diagonal/identity remains hardware-supported.
+    accept = [](const auto &commit) {
+        return propertyValue(commit.request, 7, 24) == 0;
+    };
+    const auto nonDiagonal = render::ColorTransform::fromMatrix({
+        1.0f, 0.0f, 0.0f,
+        0.0f, 0.5f, 0.05f,
+        0.0f, 0.0f, 0.25f,
+    });
+    drm->setColorTransform(nonDiagonal);
+    ASSERT_TRUE(waitEvents(2));
+    flip(1);
+    EXPECT_FALSE(drm->supportsColorTransform());
+    EXPECT_TRUE(drm->blendsColorTransform());
+
+    accept = {};
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    EXPECT_NE(lastPixel, (std::array<uint8_t, 3> {204, 204, 204}));
+    flip(2);
+
+    // Returning to identity leaves ScanoutController unchanged (already identity),
+    // but must still clear software blending and schedule an untinted repaint.
+    drm->setColorTransform({});
+    EXPECT_FALSE(drm->blendsColorTransform());
+    EXPECT_TRUE(drm->supportsColorTransform());
+    ASSERT_TRUE(waitEvents(4));
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {204, 204, 204}));
+    flip(3);
+}

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -40,8 +41,16 @@ public:
 
     // Receives SetNightLight's strength, 0 to 1, and how long to take to it.
     using NightLightHandler = std::function<void(double, std::chrono::milliseconds)>;
+    // Receives SetTrueToneMatrix's 9-element row-major 3x3 matrix and enabled flag.
+    using TrueToneHandler = std::function<void(const std::array<float, 9>&, bool)>;
+    using TrueToneEnabledGetter = std::function<bool()>;
 
     void setNightLightHandler(NightLightHandler handler) { m_nightLight = std::move(handler); }
+    void setTrueToneHandler(TrueToneHandler handler) { m_trueTone = std::move(handler); }
+    void setTrueToneEnabledGetter(TrueToneEnabledGetter getter)
+    {
+        m_trueToneEnabled = std::move(getter);
+    }
 
 private:
     void addMethods();
@@ -58,6 +67,8 @@ private:
     base::dbus::Connection* m_connection = nullptr;
     SessionActive m_sessionActive;
     NightLightHandler m_nightLight;
+    TrueToneHandler m_trueTone;
+    TrueToneEnabledGetter m_trueToneEnabled;
     std::string m_serviceName;
     std::unique_ptr<base::dbus::Object> m_object;
     base::dbus::Match m_ownerChanges;

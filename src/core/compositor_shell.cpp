@@ -1403,9 +1403,14 @@ bool CompositorShell::initDisplay()
             m_displayController->apply(*restored, "internal", 0);
     }
 
-    m_nightLight = std::make_unique<display::NightLight>(
+    m_colorPipeline = std::make_unique<display::ColorPipeline>(
             [this](const render::ColorTransform &transform) {
                 m_displayRuntime->setColorTransform(transform);
+            },
+            preferencesFile("compositor"));
+    m_nightLight = std::make_unique<display::NightLight>(
+            [this](const render::ColorTransform &transform) {
+                m_colorPipeline->setNightLightTransform(transform);
             });
     m_displayService = std::make_unique<display::ipc::DisplayConfigService>(
             &m_displayManager, m_displayController.get(),
@@ -1416,6 +1421,13 @@ bool CompositorShell::initDisplay()
             [this](double strength, std::chrono::milliseconds duration) {
                 m_nightLight->animateTo(strength, duration);
             });
+    m_displayService->setTrueToneHandler(
+            [this](const std::array<float, 9> &matrix, bool enabled) {
+                m_colorPipeline->setTrueToneMatrix(matrix, enabled);
+            });
+    m_displayService->setTrueToneEnabledGetter([this] {
+        return m_colorPipeline && m_colorPipeline->trueToneEnabled();
+    });
     if (!m_displayService->registerService(m_options.displayConfigService))
         CF_WARNING(cfWayland) << "Native display configuration D-Bus service is unavailable";
     return true;
