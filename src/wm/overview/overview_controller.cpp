@@ -671,7 +671,7 @@ void OverviewController::exitImmediately()
     finish();
 }
 
-bool OverviewController::startSwipe(bool upward)
+bool OverviewController::startSwipe(bool upward, bool touchscreen)
 {
     if (!m_node || !m_manager->allowsActivation())
         return false;
@@ -683,7 +683,8 @@ bool OverviewController::startSwipe(bool upward)
         begin();
     cancelPress();
     const int target = m_hovered >= 0 ? m_hovered : m_selected;
-    m_swipeTarget = !upward && m_state == State::Shown && target >= 0
+    // A downward swipe on the screen should not act on a stale pointer hover.
+    m_swipeTarget = !touchscreen && !upward && m_state == State::Shown && target >= 0
             ? m_items[target].window
             : nullptr;
     m_node->setRaised(m_swipeTarget ? target : -1);
@@ -691,7 +692,7 @@ bool OverviewController::startSwipe(bool upward)
     updateChrome();
     takePointer();
     m_state = State::Entering;
-    m_node->startTracking();
+    m_node->startTracking(/*allowCoasting=*/!touchscreen);
     return true;
 }
 

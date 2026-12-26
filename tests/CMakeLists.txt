@@ -129,6 +129,8 @@ cutefish_add_test(accelerator_dispatch_test cutefish-accelerators cutefish-sessi
     cutefish-scene)
 cutefish_add_test(accelerator_switching_test cutefish-accelerators cutefish-session cutefish-wm
     cutefish-scene)
+cutefish_add_test(touchscreen_gesture_test cutefish-accelerators cutefish-session cutefish-wm
+    cutefish-scene)
 cutefish_add_test(xdg_decoration_protocol_test cutefish-wayland-shell cutefish-wayland-input
     cutefish-decoration PkgConfig::WaylandClient)
 add_executable(cutefish-subsurface-demo manual/subsurface_client.cpp)

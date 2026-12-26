@@ -110,6 +110,7 @@ class DemoController;
 class DeskPreferences;
 class QuitAll;
 class WindowCycleController;
+class TouchscreenGestureHandler;
 class WmGestureHandler;
 } // namespace wm
 
@@ -289,6 +290,7 @@ private:
     scene::OverviewDeskBarNode *m_overviewBarNode = nullptr;
     std::unique_ptr<wm::DeskPreferences> m_deskPreferences;
     std::unique_ptr<wm::WmGestureHandler> m_gestureHandler;
+    std::unique_ptr<wm::TouchscreenGestureHandler> m_touchscreenGestures;
     // Keyboard shortcuts sit in front of the window manager in the event sink
     // chain, so they are destroyed before it.
     std::unique_ptr<wm::WindowCycleController> m_windowCycle;

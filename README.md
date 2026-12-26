@@ -24,6 +24,25 @@ sudo make install
 
 Pass `-DBUILD_TESTING=ON` to build the tests.
 
+## Touchscreen navigation
+
+To try navigation gestures, set `navigationGestures=true` in the
+`[Touchscreen]` section of `~/.config/cutefish/compositor.conf` and sign in
+again. The setting defaults to false.
+
+| Gesture | Action |
+| --- | --- |
+| Swipe up or down with three fingers | Open or leave Overview |
+| Swipe sideways with three fingers | Select an application, then lift to switch |
+| Swipe sideways with four fingers | Move between desks |
+| Pinch or spread four or five fingers | Show the desktop or restore the windows |
+
+One and two fingers go straight to the application. With three or more,
+the application still receives the initial touches. Once the compositor
+recognizes a navigation gesture it sends `wl_touch.cancel` and takes over
+until all fingers lift. Adding a finger during a recognized gesture cancels
+the action. Touchpad settings are independent.
+
 ## Open-source references
 
 Parts of the compositor were written with an open-source project as their
