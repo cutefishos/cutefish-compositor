@@ -8,9 +8,11 @@
 #include <gbm.h>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -598,6 +600,56 @@ TEST_F(RenderInternals, APartialPassRedrawsOnlyItsRectAndKeepsTheRest)
     EXPECT_EQ(image.pixel(12, 6), test::kRed);
     EXPECT_EQ(image.pixel(2, 1), test::kRed);
     EXPECT_EQ(image.pixel(2, 6), test::kRed);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(RenderInternals, ActiveClipsReadTheActualViewportAfterAnUnclippedDraw)
+{
+    const base::Rect bounds(10, 20, 32, 32);
+    const RoundedShape clip {base::RectF(bounds), 5};
+    const Color white {1, 1, 1, 1};
+    const auto check = [](int count, float outline, std::optional<std::array<GLfloat, 4>> viewport) {
+        GLint program = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        GLint actualCount = -1;
+        glGetUniformiv(program, glGetUniformLocation(program, "uClipCount"), &actualCount);
+        EXPECT_EQ(actualCount, count);
+        GLfloat width = -1;
+        glGetUniformfv(program, glGetUniformLocation(program, "uOutlineWidth"), &width);
+        EXPECT_EQ(width, outline);
+        GLfloat corners = -1;
+        glGetUniformfv(program, glGetUniformLocation(program, "uContinuousCorners"), &corners);
+        EXPECT_EQ(corners, continuousCorners() ? 1.0f : 0.0f);
+        if (viewport) {
+            std::array<GLfloat, 4> actual {};
+            glGetUniformfv(program, glGetUniformLocation(program, "uViewportRect"), actual.data());
+            EXPECT_EQ(actual, *viewport);
+        }
+    };
+
+    glViewport(2, 3, 23, 17);
+    renderer->pushRoundedClip(clip);
+    renderer->fillRect(bounds, white);
+    check(1, 0, std::array<GLfloat, 4> {2, 3, 23, 17});
+    renderer->popRoundedClip();
+    // The glass shader uses the corner setting even without a clipping stack.
+    const bool previousCorners = continuousCorners();
+    setContinuousCorners(!previousCorners);
+    renderer->fillRect(bounds, white);
+    check(0, 0, std::nullopt);
+    setContinuousCorners(previousCorners);
+
+    // No renderer-side viewport setter: a cached viewport from the last
+    // clipped draw would put both the outline and the clip in the wrong place.
+    glViewport(1, 4, 19, 21);
+    renderer->drawRoundedOutline(clip, white, 2);
+    check(0, 2, std::array<GLfloat, 4> {1, 4, 19, 21});
+    renderer->fillRect(bounds, white);
+    check(0, 0, std::nullopt);
+    renderer->pushRoundedClip(clip);
+    renderer->fillRect(bounds, white);
+    check(1, 0, std::array<GLfloat, 4> {1, 4, 19, 21});
+    renderer->popRoundedClip();
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
