@@ -205,6 +205,8 @@ private:
     void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu);
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
     static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id);
+    // The files and folders the application used last, which open with it; true when there were any.
+    bool addRecentDocuments(ui::Menu &menu, const std::string &id);
     void popupMenu(DockIcon *icon, std::unique_ptr<ui::Menu> menu);
 
     Shell *m_shell;
