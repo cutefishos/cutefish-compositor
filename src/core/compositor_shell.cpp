@@ -54,6 +54,7 @@
 #include "render/gl_texture.h"
 #include "render/renderer.h"
 #include "scene/desk_switch_node.h"
+#include "scene/motion.h"
 #include "scene/overview_node.h"
 #include "scene/slide_out_node.h"
 #include "session/session_state.h"
@@ -329,6 +330,10 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
     m_windowManager.setFrameProvider(&m_decorationProvider);
     m_windowManager.setVisualStyle(m_decorationTheme.visualStyle());
     m_decorationTheme.addObserver(this);
+    m_powerQualityChanged = m_powerQuality.levelChanged.connect([this](PowerQuality) {
+        applyPowerQuality();
+    });
+    applyPowerQuality();
     m_compositorSubscriptions.push_back(
             m_compositor.frameStarted.connect([this](double frameTimeMs) {
                 m_dockLayout.advance(frameTimeMs);
@@ -1149,6 +1154,16 @@ void CompositorShell::releaseCursor()
     m_cursor.setHeld(false);
 }
 
+void CompositorShell::applyPowerQuality()
+{
+    // Theme notification invalidates scene-root keyed window snapshots and schedules
+    // repaint on every output. Never persist profile choices as appearance preferences.
+    m_decorationTheme.setPowerSaver(m_powerQuality.level() == PowerQuality::Saver);
+    scene::motion::setDurationScale(m_options.animationDurationScale * m_powerQuality.motionScale());
+    if (m_backend)
+        m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
+}
+
 void CompositorShell::applyScale()
 {
     m_updatingOutput = true;
@@ -1235,7 +1250,7 @@ bool CompositorShell::initDrm()
     m_backend = std::make_unique<backend::DrmBackend>(m_session.get());
     if (!m_backend->open(m_options.drmDevice))
         return false;
-    m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(0));
+    m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
     if (!m_backend->createOutputs())
         return false;
     if (!m_backend->initRenderer() || !m_backend->refreshDevices())
@@ -1455,6 +1470,7 @@ bool CompositorShell::notifyReady()
 
 CompositorShell::~CompositorShell()
 {
+    m_powerQualityChanged.reset();
     m_decorationTheme.removeObserver(this);
     m_seat.removeObserver(this);
     // Input stops before the clients do: a pointer or keyboard must not be

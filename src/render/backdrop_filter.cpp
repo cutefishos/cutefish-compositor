@@ -455,7 +455,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     coverage.moveTop(std::clamp(coverage.top(), output.top(),
                                 std::max(output.top(), output.bottom() - coverage.height())));
     coverage = coverage.intersected(output);
-    const std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
+    const std::optional<Color> opaque = effectiveOpaqueBackdrop(glass);
     // Wide enough that the glass's sampling margin stays inside it.
     const base::Size reduced = opaque
             ? base::Size(kOpaqueSide, kOpaqueSide)

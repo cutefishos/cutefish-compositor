@@ -18,6 +18,7 @@
 #include "compositor/output.h"
 #include "core/compositor_options.h"
 #include "core/main_loop.h"
+#include "core/power_quality.h"
 #include "cursor/cursor.h"
 #include "cursor/output_cursor_router.h"
 #include "cursor/preferences.h"
@@ -167,6 +168,7 @@ private:
     void probeCursor();
     void releaseCursor();
     void applyScale();
+    void applyPowerQuality();
 
     // Recomputed once per event-loop turn, after every pending scene mutation.
     void scheduleSceneSync();
@@ -220,6 +222,8 @@ private:
     };
 
     const CompositorOptions m_options;
+    PowerQualityController m_powerQuality;
+    base::Subscription m_powerQualityChanged;
 
     // Declared first so they outlive everything holding GL resources.
     std::unique_ptr<backend::LibseatSession> m_session;

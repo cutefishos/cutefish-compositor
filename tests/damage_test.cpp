@@ -335,6 +335,31 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     render::setOpaqueBackdrop(std::nullopt);
 }
 
+TEST(Damage, ChangingBackdropPrecedenceInvalidatesACachedEmptyFrame)
+{
+    scene::Node root;
+    auto *surface = static_cast<scene::SurfaceNode *>(
+            root.addChild(std::make_unique<scene::SurfaceNode>()));
+    const base::Rect viewport(0, 0, 80, 80);
+    surface->setGeometry(viewport);
+    render::GlassParams exempt;
+    exempt.ignoresOpaqueBackdrop = true;
+    surface->setBackgroundBlur(viewport, 8, exempt);
+    const render::Color color {0.9f, 0.9f, 0.9f, 1};
+    render::setOpaqueBackdrop(color);
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    render::setOpaqueBackdrop(color, true);
+    EXPECT_TRUE(tracker.hasDamage(root, viewport));
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    EXPECT_TRUE(tracker.samples().empty());
+    render::setOpaqueBackdrop(color);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    EXPECT_FALSE(tracker.samples().empty());
+    render::setOpaqueBackdrop(std::nullopt);
+}
+
 TEST(Damage, AWindowCoveringTheViewportHidesTheDamageAndBlursBelowIt)
 {
     scene::Node root;

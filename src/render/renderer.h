@@ -49,11 +49,15 @@ struct ShadowLobe {
 
 // The material's fill, tint and lighting still apply.
 std::optional<Color> opaqueBackdrop();
-void setOpaqueBackdrop(std::optional<Color> color);
+// A power-saving override forbids even materials that normally opt out of the
+// appearance preference. Set the color and its precedence as one change.
+void setOpaqueBackdrop(std::optional<Color> color, bool mandatory = false);
+std::optional<Color> effectiveOpaqueBackdrop(const GlassParams &glass);
+uint64_t backdropPolicyRevision();
 
 inline bool usesOpaqueBackdrop(const GlassParams &glass)
 {
-    return !glass.ignoresOpaqueBackdrop && opaqueBackdrop().has_value();
+    return effectiveOpaqueBackdrop(glass).has_value();
 }
 
 // A non-empty `changed` is the logical rectangle of its backdrop that changed

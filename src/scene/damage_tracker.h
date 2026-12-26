@@ -49,6 +49,7 @@ public:
         else
             frame = collect(root, viewport, scale, transform, backdropChanged);
         m_cached.reset();
+        m_backdropRevision = render::backdropPolicyRevision();
         m_history = std::move(frame.history);
         m_viewport = viewport;
         m_blurs = std::move(frame.blurs);
@@ -60,7 +61,7 @@ public:
                    uint32_t transform = 0) const
     {
         m_cached.emplace(Cached {Node::mutations(), &root, viewport, scale, transform,
-                                 render::opaqueBackdrop().has_value(),
+                                 render::backdropPolicyRevision(),
                                  collect(root, viewport, scale, transform, {})});
         return !m_cached->frame.damage.isEmpty();
     }
@@ -116,14 +117,14 @@ private:
         base::Rect viewport;
         double scale;
         uint32_t transform;
-        bool opaqueBackdrop;
+        uint64_t backdropRevision;
         Frame frame;
 
         bool matches(const Node &node, const base::Rect &rect, double s, uint32_t t) const
         {
             return mutations == Node::mutations() && root == &node && viewport == rect
                     && scale == s && transform == t
-                    && opaqueBackdrop == render::opaqueBackdrop().has_value();
+                    && backdropRevision == render::backdropPolicyRevision();
         }
     };
 
@@ -261,7 +262,8 @@ private:
         for (const auto &[id, previous] : m_history)
             if (!frame.history.contains(id))
                 damage += previous.bounds;
-        const bool full = m_history.empty() || viewport.size() != m_viewport.size() || filtered;
+        const bool full = m_history.empty() || viewport.size() != m_viewport.size() || filtered
+                || m_backdropRevision != render::backdropPolicyRevision();
         for (const Step &step : steps) {
             if (step.blur == SIZE_MAX) {
                 damage += step.damage;
@@ -318,6 +320,7 @@ private:
     bool m_rootIsViewport = false;
     size_t m_childBegin = 0;
     size_t m_childEnd = SIZE_MAX;
+    uint64_t m_backdropRevision = 0;
     std::map<uint64_t, Entry> m_history;
     base::Rect m_viewport;
     std::vector<Blur> m_blurs;

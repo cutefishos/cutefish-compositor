@@ -968,6 +968,8 @@ add_executable(cutefish-compositor
     src/main.cpp
     src/core/compositor_options.cpp
     src/core/compositor_options.h
+    src/core/power_quality.cpp
+    src/core/power_quality.h
     src/core/computer_control_environment.cpp
     src/core/computer_control_environment.h
     src/core/compositor_shell.cpp
@@ -979,7 +981,8 @@ target_compile_definitions(cutefish-compositor PRIVATE
     CUTEFISH_PORTAL_BACKEND="${CMAKE_INSTALL_FULL_LIBEXECDIR}/xdg-desktop-portal-cutefish"
     CUTEFISH_SCREEN_RECORDER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/cutefish-screenrecorder")
 target_link_libraries(cutefish-compositor
-    PRIVATE cutefish-wayland cutefish-compositor-core cutefish-backend cutefish-scene
+    PRIVATE Cutefish::UPowerClient Cutefish::PowerProfilesClient
+            cutefish-wayland cutefish-compositor-core cutefish-backend cutefish-scene
             cutefish-input cutefish-wayland-input cutefish-wm
             cutefish-wayland-shell cutefish-decoration cutefish-wayland-dmabuf
             cutefish-wayland-private-shell cutefish-display-ipc cutefish-input-method-settings

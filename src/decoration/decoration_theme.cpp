@@ -84,9 +84,20 @@ void Theme::setLook(const Look &look)
     notifyObservers();
 }
 
+void Theme::setPowerSaver(bool saver)
+{
+    if (saver == m_powerSaver)
+        return;
+    m_powerSaver = saver;
+    applyOpaqueBackdrop();
+    notifyObservers();
+}
+
 void Theme::applyOpaqueBackdrop()
 {
-    render::setOpaqueBackdrop(m_reduceTransparency ? std::optional(palette().opaqueBackdrop) : std::nullopt);
+    const bool opaque = m_reduceTransparency || m_powerSaver;
+    render::setOpaqueBackdrop(opaque ? std::optional(palette().opaqueBackdrop) : std::nullopt,
+                              m_powerSaver);
 }
 
 void Theme::setCaptionPointSize(double points)

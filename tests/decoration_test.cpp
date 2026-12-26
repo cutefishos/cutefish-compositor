@@ -104,6 +104,27 @@ TEST(DecorationThemeTest, ReduceTransparencySetsTheModesOpaqueBackdrop)
     theme.removeObserver(&observer);
 }
 
+TEST(DecorationThemeTest, SaverOverridesMaterialExemptionsWithoutChangingUserPreference)
+{
+    decoration::Theme theme;
+    render::GlassParams dock;
+    dock.ignoresOpaqueBackdrop = true;
+    theme.setReduceTransparency(true);
+    EXPECT_FALSE(render::usesOpaqueBackdrop(dock));
+    const auto before = render::backdropPolicyRevision();
+    theme.setPowerSaver(true);
+    EXPECT_EQ(render::effectiveOpaqueBackdrop(dock), theme.palette().opaqueBackdrop);
+    EXPECT_NE(render::backdropPolicyRevision(), before);
+    const auto forced = render::backdropPolicyRevision();
+    theme.setPowerSaver(true);
+    EXPECT_EQ(render::backdropPolicyRevision(), forced);
+    theme.setPowerSaver(false);
+    EXPECT_TRUE(theme.reduceTransparency());
+    EXPECT_FALSE(render::usesOpaqueBackdrop(dock));
+    EXPECT_TRUE(render::usesOpaqueBackdrop({}));
+    theme.setReduceTransparency(false);
+}
+
 TEST(DecorationRasterTest, WindowSilhouetteCornersAreContinuous)
 {
     decoration::Image window({20, 20});
