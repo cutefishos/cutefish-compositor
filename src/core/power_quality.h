@@ -28,7 +28,7 @@ enum class PowerQuality {
     Full,
     // The theme as it is, with decorative frames capped at 60 Hz.
     Balanced,
-    // No backdrop blur, shorter animations and a 30 Hz cap.
+    // No backdrop capture and a 30 Hz decorative cap.
     Saver,
 };
 
@@ -48,9 +48,6 @@ public:
     // The rate decorative frames are drawn at; zero follows the display. A
     // client's own frames, input and forced frames are never held back by it.
     double frameRateCapHz() const;
-
-    // Multiplies whatever --animation-duration-scale asked for.
-    double motionScale() const;
 
     // What the sources say now.
     void refresh();

@@ -54,7 +54,6 @@
 #include "render/gl_texture.h"
 #include "render/renderer.h"
 #include "scene/desk_switch_node.h"
-#include "scene/motion.h"
 #include "scene/overview_node.h"
 #include "scene/slide_out_node.h"
 #include "session/session_state.h"
@@ -1159,7 +1158,6 @@ void CompositorShell::applyPowerQuality()
     // Theme notification invalidates scene-root keyed window snapshots and schedules
     // repaint on every output. Never persist profile choices as appearance preferences.
     m_decorationTheme.setPowerSaver(m_powerQuality.level() == PowerQuality::Saver);
-    scene::motion::setDurationScale(m_options.animationDurationScale * m_powerQuality.motionScale());
     if (m_backend)
         m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
 }

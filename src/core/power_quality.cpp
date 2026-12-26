@@ -18,9 +18,6 @@ namespace {
 
 const base::LogCategory cfPowerQuality("cutefish.core.power");
 
-// Shorter animations: the same motion, less of it on screen.
-constexpr double kSaverMotionScale = 0.7;
-
 const char *name(PowerQuality level)
 {
     switch (level) {
@@ -92,11 +89,6 @@ double PowerQualityController::frameRateCapHz() const
         break;
     }
     return 0;
-}
-
-double PowerQualityController::motionScale() const
-{
-    return m_level == PowerQuality::Saver ? kSaverMotionScale : 1;
 }
 
 PowerQuality PowerQualityController::resolve() const
