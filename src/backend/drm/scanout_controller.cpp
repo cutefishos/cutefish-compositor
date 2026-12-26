@@ -72,6 +72,19 @@ ScanoutController::~ScanoutController()
     destroyBlobs(m_color);
 }
 
+bool ScanoutController::vrrKmsCapable() const
+{
+    return m_config.connectorProperties.id("vrr_capable")
+            && m_config.connectorProperties.value("vrr_capable") == 1
+            && m_config.crtcProperties.id("VRR_ENABLED");
+}
+
+void ScanoutController::recordFixedRefresh()
+{
+    m_acceptedVrrHint = m_config.crtcProperties.id("VRR_ENABLED")
+            ? std::optional<bool>(false) : std::nullopt;
+}
+
 bool ScanoutController::supportsColorTransform() const
 {
     const DrmPropertyMap &properties = m_config.crtcProperties;
@@ -306,7 +319,8 @@ std::vector<const DrmPlane *> ScanoutController::allPlanes() const
 }
 
 AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                                              uint32_t modeBlobId, bool off, bool secure) const
+                                              uint32_t modeBlobId, bool off, bool secure,
+                                              bool previousVrrHint) const
 {
     AtomicRequest request;
 
@@ -315,6 +329,11 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
                     off ? 0 : m_config.crtcId);
         request.add(m_config.crtcId, m_config.crtcProperties.id("MODE_ID"), off ? 0 : modeBlobId);
         request.add(m_config.crtcId, m_config.crtcProperties.id("ACTIVE"), off ? 0 : 1);
+        // A former DRM master may have enabled VRR. Our scheduler still uses
+        // a fixed refresh grid, so every owned modeset establishes fixed
+        // refresh. Only compensation can request the prior accepted hint.
+        request.add(m_config.crtcId, m_config.crtcProperties.id("VRR_ENABLED"),
+                    !off && previousVrrHint ? 1 : 0);
     }
     // A modeset replaces the colour pipeline a previous DRM master left; a flip
     // carries ours only when it changed.
@@ -408,6 +427,8 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
         m_colorRejected = true;
     }
     m_colorPending = false;
+    if (modeset)
+        recordFixedRefresh();
 
     m_activePlanes.clear();
     for (const PlaneContent &content : planes) {
@@ -429,6 +450,7 @@ bool ScanoutController::disable()
     const AtomicRequest request = buildRequest(planes, true, 0, true);
     if (!m_device->atomicCommit(request, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr))
         return false;
+    recordFixedRefresh();
     m_activePlanes.clear();
     return true;
 }

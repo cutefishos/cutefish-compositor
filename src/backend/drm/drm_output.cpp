@@ -443,6 +443,15 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             || primaryPlanes.contains({output->m_device, output->m_config.planeId}))
             return report(DrmCommitStatus::InvalidRequest);
         device = output->m_device;
+        if (output->m_enabled && output->m_config.crtcProperties.id("VRR_ENABLED")
+            && !output->m_scanout->acceptedVrrHint().has_value()) {
+            // A failed compensation invalidated our knowledge of this CRTC.
+            // We cannot prepare an ordinary rollback with an invented old
+            // value; recovery must reprobe and establish the fixed baseline.
+            detail = "CRTC " + std::to_string(output->m_config.crtcId)
+                    + " has no confirmed refresh hint; reprobe required";
+            return report(DrmCommitStatus::Invalidated);
+        }
         connectors.insert({device, output->m_config.connectorId});
         crtcs.insert({device, output->m_config.crtcId});
         primaryPlanes.insert({device, output->m_config.planeId});
@@ -564,8 +573,14 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             disabled.planeId = output->m_config.planeId;
             oldPlanes.push_back(disabled);
         }
+        // Compensation restores the prior owned route and its last accepted
+        // hint, not the property snapshot from another DRM master. An
+        // inactive route always restores disabled with fixed refresh.
+        const auto acceptedVrr = output->m_scanout->acceptedVrrHint();
+        const bool previousVrr = output->m_enabled && acceptedVrr && *acceptedVrr;
         const auto previous = output->m_scanout->buildRequest(oldPlanes, true, output->m_modeBlobId,
-                                                              !output->m_enabled);
+                                                              !output->m_enabled, false,
+                                                              previousVrr);
         batch->previous.properties.insert(batch->previous.properties.end(),
                                           previous.properties.begin(), previous.properties.end());
         prepared.push_back(std::move(item));
@@ -648,6 +663,10 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         if (!item->enabled || item->blanked)
             output->hideCursor();
         output->m_scanout->m_activePlanes.clear();
+        if (committed.succeeded)
+            output->m_scanout->recordFixedRefresh();
+        else
+            output->m_scanout->m_acceptedVrrHint.reset(); // Native recovery is required.
         if (!item->enabled)
             continue;
         output->m_renderer->releaseTarget(output->m_target.get());
@@ -794,7 +813,11 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
                                });
         });
     };
-    if (m_scanout && !(keepRoute && connectorExists && !showsClientBuffer())) {
+    // Keep an unowned former master's route until the new output's first
+    // modeset, as before. For our own route do not carry an uncertain hint.
+    const bool knownFixed = !m_enabled || !m_config.crtcProperties.id("VRR_ENABLED")
+            || acceptedVrrHint() == false;
+    if (m_scanout && !(keepRoute && connectorExists && !showsClientBuffer() && knownFixed)) {
         auto request = m_scanout->buildRequest({}, true, 0, true);
         if (!connectorExists) {
             std::erase_if(request.properties, [this](const auto &property) {
@@ -803,6 +826,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
         }
         if (!m_device->atomicCommit(request, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr))
             return false;
+        m_scanout->recordFixedRefresh();
     }
     m_enabled = false;
     for (const uint64_t frame : dropOutstandingFrames())
@@ -828,9 +852,15 @@ void DrmOutput::disable()
         frameDiscarded(frame);
     // An inactive session may still have old scanout references; both frames
     // are kept until their flip retires or a modeset replaces them.
-    if (m_enabled && m_sessionActive && m_sessionActive() && m_scanout && m_scanout->disable()) {
-        releaseScanoutBuffers();
-        m_bufferFrame = 0;
+    if (m_enabled && m_scanout) {
+        if (m_sessionActive && m_sessionActive() && m_scanout->disable()) {
+            releaseScanoutBuffers();
+            m_bufferFrame = 0;
+        } else {
+            // We can no longer rely on our hint when another master owns the
+            // CRTC or disabling the route failed.
+            m_scanout->m_acceptedVrrHint.reset();
+        }
     }
     if (m_cursor)
         m_cursor->hide();
@@ -1315,6 +1345,11 @@ std::string DrmOutput::statsLine() const
     add(refreshRate());
     add("pacing-Hz");
     add(pacingRate());
+    add("vrr-kms-capable");
+    add(vrrKmsCapable());
+    add("vrr-last-accepted-hint");
+    const auto vrr = acceptedVrrHint();
+    add(vrr ? (*vrr ? "enabled" : "disabled") : "unknown");
     add("period-ns");
     add(std::chrono::duration_cast<std::chrono::nanoseconds>(m_scheduler.period()).count());
     for (const auto &[label, value] : {std::pair<const char *, uint64_t> {"renders", m_frameCount},

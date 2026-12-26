@@ -82,6 +82,8 @@ uint64_t propertyValue(const backend::AtomicRequest &request, uint32_t objectId,
 class DrmOutputTest : public PresentationProtocolTest
 {
 protected:
+    virtual void addVrrProperties(Output::Config &) const { }
+
     cutefish::testing::FakeDrmDevice device;
     ScopedFd gbmFd;
     std::unique_ptr<gbm_device, decltype(&gbm_device_destroy)> gbmDevice {nullptr,
@@ -144,6 +146,7 @@ protected:
         config.crtcProperties.insert("OUT_FENCE_PTR", 23, 0);
         config.crtcProperties.insert("CTM", 24, 0);
         config.connectorProperties.insert("CRTC_ID", 22, 0);
+        addVrrProperties(config);
         backend::DrmPlane primary;
         primary.id = 10;
         primary.type = DRM_PLANE_TYPE_PRIMARY;
@@ -391,6 +394,202 @@ protected:
         compositor.surfaces().front()->node()->setScanoutBuffer(storage);
     }
 };
+
+class DrmVrrOutputTest : public DrmOutputTest
+{
+protected:
+    static constexpr uint32_t kVrrHint = 25;
+    static constexpr uint32_t kVrrCapability = 26;
+
+    void addVrrProperties(Output::Config &config) const override
+    {
+        config.crtcProperties.insert("VRR_ENABLED", kVrrHint, 1); // Former master.
+        config.connectorProperties.insert("vrr_capable", kVrrCapability, 1);
+    }
+
+    static void expectFixed(const backend::AtomicRequest &request, uint32_t crtc = 7)
+    {
+        size_t count = 0;
+        for (const auto &property : request.properties) {
+            EXPECT_NE(property.propertyId, kVrrCapability);
+            if (property.objectId != crtc || property.propertyId != kVrrHint)
+                continue;
+            EXPECT_EQ(property.value, 0u);
+            ++count;
+        }
+        EXPECT_EQ(count, 1u);
+    }
+};
+
+TEST_F(DrmOutputTest, VrrRequiresTheCorrectObjectsAndAConnectorCapability)
+{
+    EXPECT_FALSE(drm->vrrKmsCapable());
+    EXPECT_FALSE(drm->acceptedVrrHint());
+    ASSERT_TRUE(drm->enable());
+    bool written = false;
+    propertyValue(device.commits.back().request, 7, 25, &written);
+    EXPECT_FALSE(written);
+
+    // Well-named properties on wrong objects do not authorize these writes.
+    cutefish::testing::FakeDrmDevice wrong;
+    initialConfig.crtcProperties.insert("vrr_capable", 25, 1);
+    initialConfig.connectorProperties.insert("VRR_ENABLED", 26, 1);
+    auto output = secondOutput(false, &wrong);
+    ASSERT_TRUE(output);
+    EXPECT_FALSE(output->vrrKmsCapable());
+    ASSERT_TRUE(output->enable());
+    for (const auto &property : wrong.commits.back().request.properties) {
+        EXPECT_NE(property.propertyId, 25u);
+        EXPECT_NE(property.propertyId, 26u);
+    }
+}
+
+TEST_F(DrmOutputTest, EvenAnIncapableConnectorDisablesAnInheritedCrtcVrrHint)
+{
+    cutefish::testing::FakeDrmDevice other;
+    initialConfig.crtcProperties.insert("VRR_ENABLED", 25, 1);
+    initialConfig.connectorProperties.insert("vrr_capable", 26, 0);
+    auto output = secondOutput(false, &other);
+    ASSERT_TRUE(output);
+    EXPECT_FALSE(output->vrrKmsCapable());
+    EXPECT_FALSE(output->acceptedVrrHint());
+    ASSERT_TRUE(output->enable());
+    bool written = false;
+    EXPECT_EQ(propertyValue(other.commits.back().request, 7, 25, &written), 0u);
+    EXPECT_TRUE(written);
+    EXPECT_EQ(output->acceptedVrrHint(), std::optional<bool>(false));
+}
+
+TEST_F(DrmVrrOutputTest, TestOnlyAndFailedModesetDoNotPublishAnAcceptedHint)
+{
+    EXPECT_TRUE(drm->vrrKmsCapable());
+    EXPECT_FALSE(drm->acceptedVrrHint());
+    const std::vector<Output::Configuration> change = {{drm.get(), drm->mode(), true}};
+    ASSERT_TRUE(Output::configure(change, true));
+    ASSERT_EQ(device.commits.size(), 1u);
+    expectFixed(device.commits.back().request);
+    EXPECT_FALSE(drm->acceptedVrrHint());
+    EXPECT_FALSE(drm->isEnabled());
+
+    accept = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    EXPECT_FALSE(Output::configure(change, false));
+    expectFixed(device.commits.back().request);
+    EXPECT_FALSE(drm->acceptedVrrHint());
+    EXPECT_FALSE(drm->isEnabled());
+
+    accept = {};
+    ASSERT_TRUE(Output::configure(change, false));
+    expectFixed(device.commits.back().request);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+}
+
+TEST_F(DrmVrrOutputTest, OrdinaryFlipsDoNotReprogramVrrButDisableAndResumeDo)
+{
+    ASSERT_TRUE(drm->enable());
+    expectFixed(device.commits.back().request);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    flip(0);
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_FALSE(device.commits.back().flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+    bool written = false;
+    propertyValue(device.commits.back().request, drm->crtcId(), kVrrHint, &written);
+    EXPECT_FALSE(written);
+    flip(1);
+
+    drm->disable();
+    expectFixed(device.commits.back().request);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    ASSERT_TRUE(drm->enable());
+    expectFixed(device.commits.back().request);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    ASSERT_TRUE(drm->retireForReprobe(false));
+    expectFixed(device.commits.back().request);
+    for (const auto &property : device.commits.back().request.properties)
+        EXPECT_NE(property.objectId, drm->connectorId());
+}
+
+TEST_F(DrmVrrOutputTest, JointModesetUsesOneHintPerCrtc)
+{
+    auto second = secondOutput();
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true},
+                                  {second.get(), second->mode(), true}}, false));
+    for (const auto &commit : device.commits) {
+        expectFixed(commit.request, drm->crtcId());
+        expectFixed(commit.request, second->crtcId());
+        for (const auto &property : commit.request.properties) {
+            if (property.propertyId == kVrrHint)
+                EXPECT_TRUE(property.objectId == drm->crtcId()
+                            || property.objectId == second->crtcId());
+        }
+    }
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(second->acceptedVrrHint(), std::optional<bool>(false));
+}
+
+TEST_F(DrmVrrOutputTest, CompensationRestoresTheAcceptedFixedHintRatherThanTheProbe)
+{
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(drm->enable());
+    ASSERT_TRUE(second->enable());
+    const auto oldBlob = propertyValue(device.commits.back().request, drm->crtcId(), 20);
+    device.commits.clear();
+    other.commits.clear();
+    const auto mode = drm->mode();
+    auto next = mode;
+    next.clock += 5;
+    other.commitFilter = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), next, true},
+                                   {second.get(), next, true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    ASSERT_EQ(device.realCommitCount(), 2u);
+    expectFixed(device.commits.back().request);
+    EXPECT_EQ(propertyValue(device.commits.back().request, drm->crtcId(), 20), oldBlob);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(second->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(drm->mode().clock, mode.clock);
+    EXPECT_EQ(second->mode().clock, mode.clock);
+}
+
+TEST_F(DrmVrrOutputTest, FailedCompensationInvalidatesHintKnowledge)
+{
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(drm->enable());
+    ASSERT_TRUE(second->enable());
+    int writes = 0;
+    accept = [&](const auto &commit) {
+        return (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) || ++writes == 1;
+    };
+    other.commitFilter = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    auto mode = drm->mode();
+    mode.clock += 5;
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true},
+                                   {second.get(), mode, true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_FALSE(drm->acceptedVrrHint());
+    EXPECT_EQ(second->acceptedVrrHint(), std::optional<bool>(false));
+
+    // A second ordinary configuration cannot invent a prior hint while
+    // native recovery is pending. It must fail before any atomic request.
+    device.commits.clear();
+    other.commits.clear();
+    accept = {};
+    other.commitFilter = {};
+    std::string diagnostic;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true},
+                                   {second.get(), mode, true}}, false, &status, &diagnostic));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_NE(diagnostic.find("reprobe required"), std::string::npos);
+    EXPECT_TRUE(device.commits.empty());
+    EXPECT_TRUE(other.commits.empty());
+}
 
 TEST_F(DrmOutputTest, ProbedCursorIsThePreviousMastersCursorPlane)
 {

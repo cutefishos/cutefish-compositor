@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "backend/drm/drm_device_api.h"
@@ -86,6 +87,11 @@ public:
 
     bool disable();
 
+    // Native KMS property availability, not a selectable adaptive refresh
+    // mode or proof of what the panel actually does.
+    bool vrrKmsCapable() const;
+    std::optional<bool> acceptedVrrHint() const { return m_acceptedVrrHint; }
+
     // Our hardware cursor uses the legacy cursor calls, so a modeset leaves
     // that plane alone.
     void setHardwareCursor(bool owned) { m_hardwareCursor = owned; }
@@ -116,7 +122,11 @@ private:
     };
 
     AtomicRequest buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                               uint32_t modeBlobId, bool off, bool secure = false) const;
+                               uint32_t modeBlobId, bool off, bool secure = false,
+                               bool previousVrrHint = false) const;
+    // This version only accepts fixed refresh. Remember the hint for
+    // compensation of an already-owned route, never a probed former master.
+    void recordFixedRefresh();
     void destroyBlobs(const ColorPipeline &color);
     std::vector<const DrmPlane *> allPlanes() const;
     void addPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
@@ -134,6 +144,7 @@ private:
     ColorPipeline m_color;
     bool m_colorPending = false;
     bool m_colorRejected = false;
+    std::optional<bool> m_acceptedVrrHint;
     uint64_t m_testFailures = 0;
     uint64_t m_importFailures = 0;
 };

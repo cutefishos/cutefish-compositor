@@ -216,6 +216,12 @@ public:
     static bool isSecureConfiguration(const std::vector<PlaneContent> &planes);
 
     bool supportsColorTransform() const;
+    // Diagnostics only. A KMS hint is not a measured adaptive refresh rate.
+    bool vrrKmsCapable() const { return m_scanout && m_scanout->vrrKmsCapable(); }
+    std::optional<bool> acceptedVrrHint() const
+    {
+        return m_scanout ? m_scanout->acceptedVrrHint() : std::nullopt;
+    }
 
     bool blendsColorTransform() const
     {
