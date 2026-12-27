@@ -42,6 +42,23 @@ using test::gtkLink;
 using test::layout;
 using test::menuWithFileAndEdit;
 
+namespace cutefish::shell {
+
+// Exercise the ordering where an already queued ID is removed before the
+// zero-delay timer fires, without depending on D-Bus/event-loop scheduling.
+class DBusMenuTestAccess
+{
+public:
+    static void schedule(DBusMenu &menu, int32_t id) { menu.scheduleLayoutUpdate(id); }
+    static size_t queued(const DBusMenu &menu) { return menu.m_pendingLayoutUpdates.size(); }
+    static void apply(DBusMenu &menu, int32_t parent, const dbus::Variant &layout)
+    {
+        menu.applyLayout(parent, layout);
+    }
+};
+
+} // namespace cutefish::shell
+
 namespace {
 
 dbus::Connection *sessionBus()
@@ -284,6 +301,77 @@ TEST(DBusMenuTest, FetchesOneLevelAtATimeAndFollowsUpdates)
     auto activation = menu.activationRequested.connect([&](int32_t id) { requested = id; });
     exporter.object.emitSignal("ItemActivationRequested", int32_t(2), uint32_t(0));
     EXPECT_TRUE(test::runUntil([&] { return requested == 2; }));
+}
+
+TEST(DBusMenuTest, UnknownLayoutSignalsDoNotRequestLayoutsBeforeDiscovery)
+{
+    test::DBusTestClient application;
+    FakeMenuExporter exporter(application.connection.get(), "/MenuBar");
+    exporter.layouts[0] = menuWithFileAndEdit();
+    exporter.layouts[1] = layout(1, {}, {layout(10, {{"label", dbus::Variant(std::string("_Open"))}})});
+    exporter.layouts[3] = layout(3, {}, {layout(30, {{"label", dbus::Variant(std::string("_About"))}})});
+    shell::DBusMenu menu(sessionBus(), application.connection->uniqueName(), "/MenuBar");
+    ASSERT_TRUE(test::runUntil([&] { return menu.root().childrenLoaded; }));
+    ASSERT_EQ(menu.root().children, (std::vector<int32_t> {1, 2}));
+
+    // Parent 3 doesn't exist in our model yet. A later root layout exposes it;
+    // opening that submenu must still discover its current children.
+    exporter.layouts[0] = layout(
+            0, {},
+            {layout(1, {{"label", dbus::Variant(std::string("_File"))},
+                        {"children-display", dbus::Variant(std::string("submenu"))}}),
+             layout(3, {{"label", dbus::Variant(std::string("_Help"))},
+                        {"children-display", dbus::Variant(std::string("submenu"))}})});
+    exporter.object.emitSignal("LayoutUpdated", uint32_t(2), int32_t(3));
+    exporter.object.emitSignal("LayoutUpdated", uint32_t(2), int32_t(-17));
+    for (int32_t id = 10000; id < 10064; ++id)
+        exporter.object.emitSignal("LayoutUpdated", uint32_t(2), id);
+    exporter.object.emitSignal("LayoutUpdated", uint32_t(2), int32_t(0));
+    exporter.object.emitSignal("LayoutUpdated", uint32_t(2), int32_t(1));
+    ASSERT_TRUE(test::runUntil([&] {
+        return menu.item(3) && menu.item(1)->childrenLoaded && menu.item(10);
+    }));
+    test::runFor(std::chrono::milliseconds(20));
+    EXPECT_EQ(exporter.count("GetLayout 0 1"), 2);
+    EXPECT_EQ(exporter.count("GetLayout 1 1"), 1);
+    EXPECT_EQ(exporter.count("GetLayout -17 1"), 0);
+    EXPECT_EQ(exporter.count("GetLayout 3 1"), 0);
+    for (int32_t id = 10000; id < 10064; ++id)
+        EXPECT_EQ(exporter.count("GetLayout " + std::to_string(id) + " 1"), 0);
+    EXPECT_FALSE(menu.item(3)->childrenLoaded);
+    menu.aboutToShow(3);
+    ASSERT_TRUE(test::runUntil([&] { return menu.item(3)->childrenLoaded && menu.item(30); }));
+    EXPECT_TRUE(exporter.called("AboutToShow 3"));
+    EXPECT_TRUE(exporter.called("Event 3 opened"));
+    EXPECT_EQ(exporter.count("GetLayout 3 1"), 1);
+}
+
+TEST(DBusMenuTest, RemovingASubtreeDropsItsAlreadyQueuedLayoutIds)
+{
+    test::DBusTestClient application;
+    FakeMenuExporter exporter(application.connection.get(), "/MenuBar");
+    exporter.layouts[0] = menuWithFileAndEdit();
+    exporter.layouts[1] = layout(
+            1, {},
+            {layout(10, {{"label", dbus::Variant(std::string("_Recent"))},
+                         {"children-display", dbus::Variant(std::string("submenu"))}})});
+    shell::DBusMenu menu(sessionBus(), application.connection->uniqueName(), "/MenuBar");
+    ASSERT_TRUE(test::runUntil([&] { return menu.root().childrenLoaded; }));
+    menu.prepare(1);
+    ASSERT_TRUE(test::runUntil([&] { return menu.item(10) != nullptr; }));
+    const int before = exporter.count("GetLayout 1 1");
+
+    shell::DBusMenuTestAccess::schedule(menu, 1);
+    shell::DBusMenuTestAccess::schedule(menu, 10);
+    ASSERT_EQ(shell::DBusMenuTestAccess::queued(menu), 2u);
+    const auto editOnly = layout(0, {}, {layout(2, {{"label", dbus::Variant(std::string("_Edit"))}})});
+    shell::DBusMenuTestAccess::apply(menu, 0, editOnly);
+    EXPECT_FALSE(menu.item(1));
+    EXPECT_FALSE(menu.item(10));
+    EXPECT_EQ(shell::DBusMenuTestAccess::queued(menu), 0u);
+    test::runFor(std::chrono::milliseconds(20));
+    EXPECT_EQ(exporter.count("GetLayout 1 1"), before);
+    EXPECT_EQ(exporter.count("GetLayout 10 1"), 0);
 }
 
 TEST(DBusMenuTest, DecodesIconsAndRefusesHugeOnes)

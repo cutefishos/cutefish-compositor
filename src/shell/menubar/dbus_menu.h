@@ -49,6 +49,10 @@ public:
     void activate(int32_t id) override;
 
 private:
+    friend class DBusMenuTestAccess;
+
+    void scheduleLayoutUpdate(int32_t id);
+    void flushLayoutUpdates();
     void applyLayout(int32_t parentId, const base::dbus::Variant &layout);
     void applyProperties(compositor::MenuItem &item, const base::dbus::VariantMap &properties, bool created);
     void resetProperty(compositor::MenuItem &item, const std::string &key);
@@ -65,6 +69,7 @@ private:
     std::unordered_map<int32_t, compositor::MenuItem> m_items;
     std::vector<base::dbus::Match> m_matches;
     PendingCalls m_calls;
+    // A subset of the live item IDs, bounded by kMaxItems even under churn.
     std::set<int32_t> m_pendingLayoutUpdates;
     std::set<int32_t> m_open;
     base::Timer m_layoutTimer;
