@@ -96,6 +96,10 @@ public:
     Time sampleTime() const { return m_sampleTime; }
 
     State state() const { return m_state; }
+    bool isRendering(uint64_t frame) const
+    {
+        return frame && m_state == State::Rendering && m_frame == frame;
+    }
 
     const Stats& stats() const { return m_stats; }
 

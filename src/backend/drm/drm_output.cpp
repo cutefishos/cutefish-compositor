@@ -1234,8 +1234,9 @@ void DrmOutput::commitQueued()
     QueuedFrame queued = std::move(*m_queuedFrame);
     m_queuedFrame.reset();
     const auto submitStart = m_now();
-    const uint64_t nativeEpoch = m_nativeEpoch;
-    const bool attempted = m_enabled && !m_blanked;
+    const uint64_t nativeEpoch = queued.nativeEpoch;
+    const bool attempted = nativeEpoch == m_nativeEpoch && canScheduleImages()
+            && !m_configuring && m_scheduler.state() != render::OutputScheduler::State::Suspended;
     if (!attempted || !commit(queued.submitted.planes, false, queued.frame)) {
         const bool retry = attempted && markFailedImage(nativeEpoch);
         retire(queued.submitted, render::SyncFence());
@@ -1325,6 +1326,7 @@ void DrmOutput::wakeup()
     // during a failed native ioctl's callbacks. Do not retry that route.
     if (!canScheduleImages())
         return;
+    const uint64_t nativeEpoch = m_nativeEpoch;
     const auto frame = m_scheduler.begin();
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
     auto demand = render::FrameDemand::Draw;
@@ -1335,6 +1337,15 @@ void DrmOutput::wakeup()
         if (m_forceFrame)
             demand = render::FrameDemand::Draw;
     }
+    // beginFrame advances the compositor and may reenter native layout or
+    // seat operations. Its old selection cannot render a replacement route.
+    if (frame && (nativeEpoch != m_nativeEpoch || !canScheduleImages()
+                  || m_configuring || !m_scheduler.isRendering(frame))) {
+        if (nativeEpoch == m_nativeEpoch && m_scheduler.isRendering(frame))
+            m_scheduler.skipped(frame); // no callback/presentation: it never drew
+        armWakeup();
+        return;
+    }
     if (frame && demand != render::FrameDemand::Draw) {
         m_scheduler.skipped(frame);
         if (demand == render::FrameDemand::CallbacksOnly) {
@@ -1343,7 +1354,6 @@ void DrmOutput::wakeup()
         }
     } else if (frame) {
         const auto started = m_now();
-        const uint64_t nativeEpoch = m_nativeEpoch;
         if (renderFrame(frame, false)) {
             m_forceFrame = false;
             m_scheduler.submitted(frame);
@@ -1373,9 +1383,11 @@ void DrmOutput::wakeup()
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 {
     bool prepared = false;
+    const uint64_t nativeEpoch = m_nativeEpoch;
     if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared))
         return true;
-    if (!m_directScanoutEnabled || !m_enabled)
+    if (!m_directScanoutEnabled || !canScheduleImages() || nativeEpoch != m_nativeEpoch
+        || !m_scheduler.isRendering(frame))
         return false;
 
     // A configuration that passed TEST_ONLY can still fail the real commit; the
@@ -1387,9 +1399,10 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
                               bool retry)
 {
-    if (!m_enabled || m_blanked || !m_renderer->beginFrame(m_target.get()))
+    if (!canScheduleImages() || !m_renderer->beginFrame(m_target.get()))
         return false;
 
+    const uint64_t nativeEpoch = m_nativeEpoch;
     render::PresentationSubmission presentation;
 
     struct ResetCapture {
@@ -1491,6 +1504,13 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             planes.front() = std::move(primary);
     }
 
+    // A prepare/paint observer may have changed the native route. A
+    // non-modeset render selected for the old token must not submit now.
+    if (!modeset && (nativeEpoch != m_nativeEpoch || !canScheduleImages()
+                    || !m_scheduler.isRendering(frame))) {
+        clearPromotions();
+        return false;
+    }
     const bool queue = !modeset && m_bufferFrame != 0;
     const auto submitStart = m_now();
     if (!queue && !commit(planes, modeset, frame)) {
@@ -1531,7 +1551,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             frameDiscarded(stale);
             m_scheduler.failed(stale);
         }
-        m_queuedFrame = QueuedFrame {frame, std::move(submitted)};
+        m_queuedFrame = QueuedFrame {frame, std::move(submitted), nativeEpoch};
     } else if (modeset) {
         // A blocking modeset has already taken effect, so the previous frame is
         // done being read the moment it returns.

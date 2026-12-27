@@ -317,6 +317,7 @@ private:
     struct QueuedFrame {
         uint64_t frame = 0;
         SubmittedFrame submitted;
+        uint64_t nativeEpoch = 0;
     };
 
     static bool configureImpl(const std::vector<Configuration> &configuration, bool testOnly,

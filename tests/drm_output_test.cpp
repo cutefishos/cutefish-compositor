@@ -2024,6 +2024,77 @@ TEST_F(DrmOutputTest, RejectedQueuedImageRetriesEvenAfterItsDemandAndDamageWereC
     accept = {};
 }
 
+TEST_F(DrmOutputTest, InactiveSeatDiscardsPreparedQueueWithoutAnotherNativeCommit)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    auto *model = compositor.surfaces().front();
+    auto first = colorBuffer(65), next = colorBuffer(198);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(next);
+    model->attach(first, {});
+    model->damage(base::Rect(drm->size()));
+    model->commit();
+    ASSERT_TRUE(waitEvents(3));
+    const int before = prepared;
+    model->attach(next, {});
+    model->damage(base::Rect(drm->size()));
+    model->commit();
+    ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 3u);
+    unsigned nativeAttempts = 0;
+    accept = [&](const auto &commit) {
+        if (commit.userData)
+            ++nativeAttempts;
+        return true;
+    };
+    std::vector<uint64_t> discarded;
+    auto discard = drm->frameDiscarded.connect([&](uint64_t frame) { discarded.push_back(frame); });
+    active = false; // seat callback has not called disable yet
+    flip(2, 0);
+    EXPECT_EQ(nativeAttempts, 0u);
+    ASSERT_EQ(discarded.size(), 1u);
+    test::runFor(std::chrono::milliseconds(100));
+    EXPECT_EQ(nativeAttempts, 0u);
+    EXPECT_EQ(events.size(), 3u);
+    drm->disable();
+    accept = {};
+}
+
+TEST_F(DrmOutputTest, BeginFrameObserverCanReplaceRouteWithoutSubmittingOldSelection)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    const uint64_t oldSelection = events.back().frame + 1;
+    const auto failures = statCounter(*drm, "failures");
+    bool replaced = false;
+    std::vector<uint64_t> drawn, discarded;
+    auto draw = drm->frameDrawn.connect([&](uint64_t frame, uint64_t) { drawn.push_back(frame); });
+    auto discard = drm->frameDiscarded.connect([&](uint64_t frame) { discarded.push_back(frame); });
+    drm->setBeginFrameCallback([&](double) {
+        if (!replaced) {
+            replaced = true;
+            active = false;
+            drm->disable(); // retains old scanout, resets scheduler/epoch
+            active = true;
+            EXPECT_TRUE(drm->enable()); // new synchronous modeset, new token
+        }
+        return render::FrameDemand::Draw;
+    });
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return replaced; }, std::chrono::seconds(2)));
+    ASSERT_TRUE(drm->isEnabled());
+    ASSERT_GE(events.size(), 3u);
+    EXPECT_NE(events[2].frame, oldSelection);
+    EXPECT_EQ(std::count(drawn.begin(), drawn.end(), oldSelection), 0);
+    EXPECT_EQ(std::count(discarded.begin(), discarded.end(), oldSelection), 0);
+    EXPECT_EQ(statCounter(*drm, "failures"), failures);
+    EXPECT_TRUE(std::none_of(events.begin(), events.end(), [&](const auto &event) {
+        return event.frame == oldSelection;
+    }));
+    drm->setBeginFrameCallback({});
+}
+
 TEST_F(DrmOutputTest, FailedImageDoesNotRetryAfterDiscardObserverDisablesRoute)
 {
     const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
