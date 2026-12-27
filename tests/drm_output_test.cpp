@@ -19,6 +19,7 @@
 #include "loop_test_util.h"
 #include "presentation_wire_fixture.h"
 #include "wayland/protocols/image_capture.h"
+#include "wayland/protocols/wp_fifo.h"
 #include "wayland/server_util.h"
 #include <GLES2/gl2.h>
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include <ext-image-capture-source-v1-client-protocol.h>
 #include <ext-image-copy-capture-v1-client-protocol.h>
 #include <fcntl.h>
+#include <fifo-v1-client-protocol.h>
 #include <gbm.h>
 #include <optional>
 #include <set>
@@ -742,6 +744,180 @@ TEST_F(DrmFifoBridgeTest, NewIncarnationRejectsOldQueuedTicketAndWithdrawalUnblo
     ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
     EXPECT_EQ(model->buffer(), b);
     EXPECT_EQ(accepted, 0u);
+}
+
+// Real generated client requests over the existing socketpair. The registry
+// sees only the live production bridge's selected fixed-refresh DRM route.
+class DrmFifoWireTest : public DrmFifoBridgeTest
+{
+protected:
+    std::unique_ptr<wayland::FifoRegistry> advertisement;
+    wl_registry *watch = nullptr;
+    wp_fifo_manager_v1 *fifoManager = nullptr;
+    wp_fifo_v1 *fifo = nullptr;
+    uint32_t name = 0;
+    unsigned announcements = 0, removals = 0;
+    std::vector<wl_buffer *> wireBuffers;
+
+    void SetUp() override
+    {
+        DrmFifoBridgeTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        advertisement = std::make_unique<wayland::FifoRegistry>(server, compositor);
+        watch = wl_display_get_registry(client);
+        ASSERT_TRUE(watch);
+        static const wl_registry_listener listener = {
+            [](void *p, wl_registry *, uint32_t id, const char *interface, uint32_t version) {
+                auto &test = *static_cast<DrmFifoWireTest *>(p);
+                if (!std::strcmp(interface, wp_fifo_manager_v1_interface.name)) {
+                    ++test.announcements;
+                    test.name = id;
+                    EXPECT_EQ(version, 1u);
+                }
+            },
+            [](void *p, wl_registry *, uint32_t id) {
+                auto &test = *static_cast<DrmFifoWireTest *>(p);
+                if (id == test.name)
+                    ++test.removals;
+            },
+        };
+        ASSERT_EQ(wl_registry_add_listener(watch, &listener, this), 0);
+        ASSERT_GE(roundtrip(), 0);
+        ASSERT_EQ(announcements, 0u); // output exists, no actual clock proof
+    }
+
+    void bindAfterMeasuredFlip()
+    {
+        ASSERT_NO_FATAL_FAILURE(start());
+        ASSERT_GE(roundtrip(), 0);
+        ASSERT_EQ(announcements, 1u);
+        ASSERT_NE(name, 0u);
+        fifoManager = static_cast<wp_fifo_manager_v1 *>(
+                wl_registry_bind(watch, name, &wp_fifo_manager_v1_interface, 1));
+        ASSERT_TRUE(fifoManager);
+        fifo = wp_fifo_manager_v1_get_fifo(fifoManager, surface);
+        ASSERT_TRUE(fifo);
+        ASSERT_GE(roundtrip(), 0);
+    }
+
+    wl_buffer *makeWireBuffer(uint8_t grey)
+    {
+        std::array<uint32_t, 16 * 16> pixels;
+        pixels.fill(0xff000000u | uint32_t(grey) * 0x010101u);
+        ScopedFd fd(testsupport::makeMemfd(sizeof(pixels)));
+        if (!fd.isValid() || pwrite(fd.get(), pixels.data(), sizeof(pixels), 0) != sizeof(pixels))
+            return nullptr;
+        auto *pool = wl_shm_create_pool(shm, fd.get(), sizeof(pixels));
+        if (!pool)
+            return nullptr;
+        auto *wire = wl_shm_pool_create_buffer(pool, 0, 16, 16, 64, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_destroy(pool);
+        if (wire)
+            wireBuffers.push_back(wire);
+        return wire;
+    }
+
+    void commitWaitPair()
+    {
+        wp_fifo_v1_set_barrier(fifo);
+        wl_surface_commit(surface);
+        wp_fifo_v1_wait_barrier(fifo);
+        wl_surface_commit(surface);
+        ASSERT_GE(roundtrip(), 0);
+    }
+
+    void TearDown() override
+    {
+        if (fifo)
+            wp_fifo_v1_destroy(fifo);
+        if (fifoManager)
+            wp_fifo_manager_v1_destroy(fifoManager);
+        for (auto *wire : wireBuffers)
+            wl_buffer_destroy(wire);
+        if (watch)
+            wl_registry_destroy(watch);
+        advertisement.reset();
+        DrmFifoBridgeTest::TearDown();
+    }
+};
+
+TEST_F(DrmFifoWireTest, WireShmWaitsForRealAcceptanceNotQueuedPainting)
+{
+    ASSERT_NO_FATAL_FAILURE(bindAfterMeasuredFlip());
+    auto *first = makeWireBuffer(71);
+    auto *next = makeWireBuffer(173);
+    ASSERT_TRUE(first && next);
+    const auto before = prepared;
+    recordPixel = true;
+    wl_surface_attach(surface, first, 0, 0);
+    wl_surface_damage(surface, 0, 0, 16, 16);
+    wp_fifo_v1_set_barrier(fifo);
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    const auto firstModel = model->buffer();
+    ASSERT_TRUE(firstModel);
+    wl_surface_attach(surface, next, 0, 0);
+    wl_surface_damage(surface, 0, 0, 16, 16);
+    wp_fifo_v1_wait_barrier(fifo);
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {71, 71, 71}));
+    EXPECT_EQ(model->buffer(), firstModel);
+    EXPECT_EQ(model->heldCommitCount(), 1u);
+    unsigned latched = 0;
+    auto acceptance = drm->fifoImageAccepted.connect([&](uint64_t) { ++latched; });
+    ASSERT_NO_FATAL_FAILURE(retirePriorImage());
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(latched, 1u);
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_NE(model->buffer(), firstModel);
+    EXPECT_EQ(announcements, 1u);
+    EXPECT_EQ(removals, 0u);
+}
+
+TEST_F(DrmFifoWireTest, BlankingReleasesWaitWithoutRemovingGlobalOrFakingALatch)
+{
+    ASSERT_NO_FATAL_FAILURE(bindAfterMeasuredFlip());
+    ASSERT_NO_FATAL_FAILURE(commitWaitPair());
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    unsigned accepted = 0, idle = 0;
+    auto a = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    auto i = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), false}}, false));
+    ASSERT_FALSE(drm->isEnabled());
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    ASSERT_NO_FATAL_FAILURE(commitWaitPair()); // existing object is still usable
+    EXPECT_FALSE(compositor.hasFifoBarriers());
+    EXPECT_EQ(model->heldCommitCount(), 0u);
+    EXPECT_EQ(announcements, 1u);
+    EXPECT_EQ(removals, 0u);
+    EXPECT_EQ(accepted, 0u);
+    EXPECT_EQ(idle, 0u);
+}
+
+TEST_F(DrmFifoWireTest, MovingOffscreenReleasesWireWaitWithoutAnOutputLatch)
+{
+    ASSERT_NO_FATAL_FAILURE(bindAfterMeasuredFlip());
+    ASSERT_NO_FATAL_FAILURE(commitWaitPair());
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    unsigned accepted = 0, idle = 0;
+    auto a = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    auto i = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    const auto committed = events.size();
+    model->setPosition({32, 0});
+    compositor.takeMovedSurfaces();
+    ASSERT_FALSE(compositor.fifoPacerFor(model));
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    ASSERT_NO_FATAL_FAILURE(commitWaitPair());
+    EXPECT_EQ(model->heldCommitCount(), 0u);
+    EXPECT_EQ(events.size(), committed);
+    EXPECT_EQ(accepted, 0u);
+    EXPECT_EQ(idle, 0u);
+    EXPECT_EQ(announcements, 1u);
+    EXPECT_EQ(removals, 0u);
 }
 
 TEST_F(DrmOutputTest, RuntimeLogicalOnlyPublicationCannotAcceptAQueuedOldMappingTicket)
