@@ -128,6 +128,24 @@ TEST(CompositorOptionsTest, BackdropScratchCacheCapUsesBoundedMiB)
     EXPECT_EQ(combined->frameRateCapHz, 0.0);
 }
 
+TEST(CompositorOptionsTest, StatsIntervalIsOptInBoundedAndDrmOnly)
+{
+    ASSERT_TRUE(parse({}));
+    EXPECT_EQ(parse({})->statsIntervalMs, 0u);
+    for (unsigned value : {0u, 1000u, 2345u, 60000u}) {
+        const auto options = parse({"--stats-interval-ms=" + std::to_string(value)});
+        ASSERT_TRUE(options);
+        EXPECT_EQ(options->statsIntervalMs, value);
+    }
+    for (const char *invalid : {"-1", "+1000", "1", "999", "60001", "1.5", "1000ms",
+                                "0x10", "NaN", "999999999999999999999", " 1000", "1000 "})
+        EXPECT_FALSE(parse({"--stats-interval-ms=" + std::string(invalid)})) << invalid;
+    const auto headless = parse({"--no-drm", "--stats-interval-ms=0"});
+    ASSERT_TRUE(headless);
+    EXPECT_EQ(headless->statsIntervalMs, 0u);
+    EXPECT_FALSE(parse({"--no-drm", "--stats-interval-ms=1000"}));
+}
+
 TEST(CompositorOptionsTest, TakesTheReadyDescriptor)
 {
     int fds[2];

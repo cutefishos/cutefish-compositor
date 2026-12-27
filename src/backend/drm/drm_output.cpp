@@ -1292,8 +1292,10 @@ void DrmOutput::wakeup()
     }
     if (frame && demand != render::FrameDemand::Draw) {
         m_scheduler.skipped(frame);
-        if (demand == render::FrameDemand::CallbacksOnly)
+        if (demand == render::FrameDemand::CallbacksOnly) {
+            ++m_callbacksOnlySkips;
             frameCallbacksDue();
+        }
     } else if (frame) {
         const auto started = m_now();
         if (renderFrame(frame, false)) {
@@ -1513,6 +1515,7 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
     ++m_completions; // Lifetime count, not a native timing-epoch sample.
     const uint32_t timeMs = seconds * 1000u + microseconds / 1000u;
     if (event.mapped()->nativeEpoch != m_nativeEpoch) {
+        ++m_kernelUnclassified;
         m_presentations.abandon(frame);
         finishFlip(frame, timeMs, std::nullopt);
         return;
@@ -1527,6 +1530,18 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
                        << "Hz instead of the mode's" << refreshRate();
     }
     m_epochLastSequence = sequence;
+    // Classify only the unique callback's matching current-epoch image,
+    // before presentation callbacks or finishFlip can advance it.
+    if (frame == m_bufferFrame && !m_pendingFrame.planes.empty()) {
+        if (m_pendingFrame.composited)
+            ++m_kernelComposited;
+        else
+            ++m_kernelDirect;
+        if (m_pendingFrame.planes.size() > 1)
+            ++m_kernelOverlay;
+    } else {
+        ++m_kernelUnclassified;
+    }
     m_lastSequence = sequence;
     m_lastTimeMs = timeMs;
     // std::steady_clock is CLOCK_MONOTONIC on Linux, the clock a monotonic
@@ -1605,6 +1620,7 @@ void DrmOutput::onFlipTimeout()
         return;
     const auto oldest = m_events.begin();
     const uint64_t frame = oldest->first;
+    ++m_flipTimeouts;
     CF_WARNING(cfDrm) << "No page flip event on" << m_config.name << "for frame" << frame
                       << "within"
                       << std::chrono::duration_cast<std::chrono::milliseconds>(m_flipTimeout.interval())
@@ -1675,6 +1691,11 @@ std::string DrmOutput::statsLine() const
                                        {"KMS-commits", m_commits},
                                        {"normal-commits", m_flipCommits},
                                        {"unique-completions", m_completions},
+                                       {"kernel-composited-events", m_kernelComposited},
+                                       {"kernel-direct-events", m_kernelDirect},
+                                       {"kernel-overlay-events", m_kernelOverlay},
+                                       {"kernel-unclassified-events", m_kernelUnclassified},
+                                       {"flip-timeouts", m_flipTimeouts},
                                        {"missed-slots", s.missed},
                                        {"late-demand", s.lateDemand},
                                        {"requests", s.requests},
@@ -1682,6 +1703,7 @@ std::string DrmOutput::statsLine() const
                                        {"failures", s.failures},
                                        {"stale-completions", s.staleCompletions},
                                        {"skipped", s.skips},
+                                       {"callbacks-only-skips", m_callbacksOnlySkips},
                                        {"direct-scanout-frames", m_directScanoutFrames},
                                        {"overlay-frames", m_overlayFrames},
                                        {"plane-test-failures",
@@ -1701,6 +1723,19 @@ std::string DrmOutput::statsLine() const
     add(ms(m_scheduler.drawBudget()));
     add("slowest-draw-ms");
     add(ms(m_scheduler.slowestDrawTime()));
+    const auto timing = m_scheduler.drawCompletionStats();
+    add("draw-completion-samples");
+    add(timing.samples);
+    add("draw-completion-p50-ms");
+    if (timing.samples)
+        add(ms(timing.p50));
+    else
+        add("unavailable");
+    add("draw-completion-p95-ms");
+    if (timing.samples)
+        add(ms(timing.p95));
+    else
+        add("unavailable");
     add("reasons startup/resume/scene/surface/decoration");
     for (int i = 0; i < 5; ++i)
         add(s.reasons[i]);

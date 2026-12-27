@@ -337,6 +337,7 @@ private:
     bool m_cursorHeld = false;
     base::Timer m_cursorRelease {mainLoop()};
     base::Timer m_sceneSync {mainLoop()};
+    base::Timer m_statsTimer {mainLoop()};
     std::string m_compositorInstanceId;
 
     std::unique_ptr<wayland::ExecutableSecurityDelegate> m_security;

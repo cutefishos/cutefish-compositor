@@ -44,6 +44,8 @@ struct CompositorOptions {
     std::string xwaylandReadyFile;
     // base::logging rules, e.g. "cutefish.compositor.debug=true".
     std::string logRules;
+    // Optional DRM stats polling; zero leaves the timing path unchanged.
+    unsigned statsIntervalMs = 0;
     // Soft limit for historical backdrop scratch allocations; zero disables.
     uint64_t backdropScratchCacheCapBytes = 0;
     // Experimental: at most half capture density for large tracked glass.

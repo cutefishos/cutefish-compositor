@@ -278,6 +278,26 @@ bool OutputScheduler::behindPendingFrame(Time now) const
     return aimed <= now || aimed > slotAt(now) + m_period / 2;
 }
 
+OutputScheduler::DrawCompletionStats OutputScheduler::drawCompletionStats() const
+{
+    // A query is cold-path only, reusing the bounded scheduler window.
+    // No additional allocation, timing query, or per-frame bookkeeping.
+    DrawCompletionStats result;
+    result.samples = m_drawTimes.size();
+    if (!result.samples)
+        return result;
+    std::array<Duration, kDrawTimeWindow> ordered;
+    std::copy(m_drawTimes.begin(), m_drawTimes.end(), ordered.begin());
+    std::sort(ordered.begin(), ordered.begin() + result.samples);
+    const auto rank = [&](size_t percentile) {
+        // Nearest rank: ceil(N * percentile / 100), converted to a zero-based index.
+        return ordered[(result.samples * percentile + 99) / 100 - 1];
+    };
+    result.p50 = rank(50);
+    result.p95 = rank(95);
+    return result;
+}
+
 void OutputScheduler::drawn(uint64_t frame, Time done)
 {
     const auto it = std::find_if(m_pending.begin(), m_pending.end(), [frame](const auto &p) {

@@ -759,6 +759,17 @@ bool CompositorShell::init()
 
     if (!initDisplay())
         return false;
+    if (m_backend && m_options.statsIntervalMs) {
+        // Diagnostic polling is opt-in. Pick up the current outputs at each
+        // tick, rather than retaining pointers across a hotplug.
+        m_statsTimer.onTimeout = [this] {
+            if (m_backend) {
+                for (const auto *output : m_backend->allOutputs())
+                    output->reportStats();
+            }
+        };
+        m_statsTimer.start(std::chrono::milliseconds(m_options.statsIntervalMs));
+    }
     // After the ready byte, so the session does not wait for the toolkit's start.
     mainLoop()->post([this] { initShell(); });
     return true;
@@ -1462,6 +1473,7 @@ bool CompositorShell::initDisplay()
 
 void CompositorShell::stop()
 {
+    m_statsTimer.stop();
     if (m_server)
         m_server->stop();
 }
@@ -1485,6 +1497,7 @@ bool CompositorShell::notifyReady()
 
 CompositorShell::~CompositorShell()
 {
+    m_statsTimer.stop();
     m_powerQualityChanged.reset();
     m_decorationTheme.removeObserver(this);
     m_seat.removeObserver(this);

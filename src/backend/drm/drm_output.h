@@ -428,6 +428,9 @@ private:
     // committed, queued, or a modeset's; gone once presented or discarded.
     std::vector<uint64_t> m_outstanding;
     uint64_t m_frameCount = 0, m_commits = 0, m_flipCommits = 0, m_completions = 0;
+    // Classified unique kernel callbacks, never the timeout completion path.
+    uint64_t m_kernelDirect = 0, m_kernelComposited = 0, m_kernelOverlay = 0;
+    uint64_t m_kernelUnclassified = 0, m_flipTimeouts = 0, m_callbacksOnlySkips = 0;
     std::clock_t m_cpuStart = std::clock();
     uint32_t m_lastSequence = 0, m_lastTimeMs = 0;
     uint64_t m_nativeEpoch = 0;

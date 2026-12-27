@@ -1588,13 +1588,27 @@ TEST_F(DrmOutputTest, InitialModesetHasMeasuredWireCompletionAndSchedulesAgain)
     EXPECT_EQ(b.events.size(), 2u);
 }
 
-double slowestDrawMs(const Output &output)
+std::string statField(const Output &output, const std::string &label)
 {
     const std::vector<std::string> fields = base::strings::split(output.statsLine(), ' ');
-    const auto field = std::find(fields.begin(), fields.end(), "slowest-draw-ms");
-    if (field == fields.end() || field + 1 == fields.end())
-        return -1;
-    return base::strings::toDouble(*(field + 1)).value_or(0);
+    const auto field = std::find(fields.begin(), fields.end(), label);
+    if (field != fields.end() && field + 1 != fields.end())
+        return *(field + 1);
+    ADD_FAILURE() << "Missing statistics field " << label;
+    return {};
+}
+
+uint64_t statCounter(const Output &output, const std::string &label)
+{
+    const auto value = base::strings::toNumber<uint64_t>(statField(output, label));
+    if (!value)
+        ADD_FAILURE() << "Invalid counter " << label;
+    return value.value_or(0);
+}
+
+double slowestDrawMs(const Output &output)
+{
+    return base::strings::toDouble(statField(output, "slowest-draw-ms")).value_or(-1);
 }
 
 TEST_F(DrmOutputTest, EachLandedFrameTellsTheSchedulerWhenItWasDrawn)
@@ -1602,6 +1616,9 @@ TEST_F(DrmOutputTest, EachLandedFrameTellsTheSchedulerWhenItWasDrawn)
     ASSERT_TRUE(drm->enable());
     flip(0);
     EXPECT_EQ(slowestDrawMs(*drm), 0);
+    EXPECT_EQ(statCounter(*drm, "draw-completion-samples"), 0u);
+    EXPECT_EQ(statField(*drm, "draw-completion-p50-ms"), "unavailable");
+    EXPECT_EQ(statField(*drm, "draw-completion-p95-ms"), "unavailable");
     for (unsigned frame = 1; frame <= 3; ++frame) {
         update();
         drm->scheduleFrame();
@@ -1613,6 +1630,12 @@ TEST_F(DrmOutputTest, EachLandedFrameTellsTheSchedulerWhenItWasDrawn)
     if (!egl->marksDrawn() && !gbmDevice)
         GTEST_SKIP() << "Neither timestamp queries nor native fences";
     EXPECT_GT(slowestDrawMs(*drm), 0);
+    EXPECT_GT(statCounter(*drm, "draw-completion-samples"), 0u);
+    const auto p50 = base::strings::toDouble(statField(*drm, "draw-completion-p50-ms"));
+    const auto p95 = base::strings::toDouble(statField(*drm, "draw-completion-p95-ms"));
+    ASSERT_TRUE(p50 && p95);
+    EXPECT_LE(*p50, *p95);
+    EXPECT_LE(*p95, slowestDrawMs(*drm));
 }
 
 TEST_F(DrmOutputTest, WithoutColourPropertiesTheTintIsBlendedOverEachFrame)
@@ -1759,6 +1782,8 @@ TEST_F(DrmOutputTest, ALostFlipEventStopsHoldingLaterFrames)
     auto &a = update();
     ASSERT_TRUE(drm->enable());
     flip(0);
+    const auto initial = statCounter(*drm, "unique-completions");
+    const auto initialTimeouts = statCounter(*drm, "flip-timeouts");
     EXPECT_EQ(a.events, std::vector<char> {'p'});
     auto &b = update();
     drm->scheduleFrame();
@@ -1770,12 +1795,16 @@ TEST_F(DrmOutputTest, ALostFlipEventStopsHoldingLaterFrames)
     EXPECT_EQ(b.events, std::vector<char> {'d'});
     EXPECT_TRUE(c.events.empty());
     EXPECT_EQ(pacing, 2);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), initial);
+    EXPECT_EQ(statCounter(*drm, "flip-timeouts"), initialTimeouts + 1);
     flip(2, 44);
     EXPECT_EQ(c.events, std::vector<char> {'p'});
     EXPECT_EQ(c.seqLo, 44u);
     flip(1, 43);
     EXPECT_EQ(b.events, std::vector<char> {'d'});
     EXPECT_EQ(pacing, 3);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), initial + 1);
+    EXPECT_EQ(statCounter(*drm, "flip-timeouts"), initialTimeouts + 1);
 }
 
 TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
@@ -1797,11 +1826,15 @@ TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
     flip(1);
     const int drawn = prepared;
     const size_t began = begun.size();
+    const auto beforeSkips = statCounter(*drm, "skipped");
+    const auto beforeCallbackSkips = statCounter(*drm, "callbacks-only-skips");
     drm->scheduleFrame();
     settle();
     EXPECT_EQ(begun.size(), began + 1);
     EXPECT_EQ(prepared, drawn);
     EXPECT_EQ(events.size(), 2u);
+    EXPECT_EQ(statCounter(*drm, "skipped"), beforeSkips + 1);
+    EXPECT_EQ(statCounter(*drm, "callbacks-only-skips"), beforeCallbackSkips);
     needed = true;
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(3));
@@ -1835,6 +1868,9 @@ TEST_F(DrmOutputTest, AFrameOwedOnlyForFrameCallbacksIsNeitherDrawnNorFlipped)
     const int drawn = prepared;
     const int begunBefore = begun;
     const int answeredBefore = answered;
+    const auto beforeSkips = statCounter(*drm, "skipped");
+    const auto beforeCallbackSkips = statCounter(*drm, "callbacks-only-skips");
+    const auto beforeEvents = statCounter(*drm, "unique-completions");
     drm->scheduleFrame();
     settle();
     // The clients waiting on a frame are answered; nothing is prepared, and no
@@ -1843,11 +1879,16 @@ TEST_F(DrmOutputTest, AFrameOwedOnlyForFrameCallbacksIsNeitherDrawnNorFlipped)
     EXPECT_EQ(answered, answeredBefore + 1);
     EXPECT_EQ(prepared, drawn);
     EXPECT_EQ(events.size(), 2u);
+    EXPECT_EQ(statCounter(*drm, "skipped"), beforeSkips + 1);
+    EXPECT_EQ(statCounter(*drm, "callbacks-only-skips"), beforeCallbackSkips + 1);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), beforeEvents);
     demand = render::FrameDemand::Draw;
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(3));
     EXPECT_EQ(prepared, drawn + 1);
     flip(2);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), beforeEvents + 1);
+    EXPECT_EQ(statCounter(*drm, "callbacks-only-skips"), beforeCallbackSkips + 1);
     connection.reset();
 }
 
@@ -2086,6 +2127,9 @@ TEST_F(DrmOutputTest, MixedCompositionAndOverlayHaveDifferentWireFlags)
     update();
     ASSERT_TRUE(drm->enable());
     flip(0);
+    const auto beforeEvents = statCounter(*drm, "unique-completions");
+    const auto beforeOverlay = statCounter(*drm, "kernel-overlay-events");
+    const auto beforeComposited = statCounter(*drm, "kernel-composited-events");
     auto &background = update();
     auto *backgroundSurface = surface;
     surface = wl_compositor_create_surface(factory);
@@ -2106,9 +2150,14 @@ TEST_F(DrmOutputTest, MixedCompositionAndOverlayHaveDifferentWireFlags)
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
     EXPECT_EQ(drm->overlayFrames(), 1u);
+    EXPECT_EQ(statCounter(*drm, "kernel-overlay-events"), beforeOverlay);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), beforeEvents);
     EXPECT_TRUE(background.events.empty());
     EXPECT_TRUE(overlay.events.empty());
     flip(1, 43);
+    EXPECT_EQ(statCounter(*drm, "kernel-overlay-events"), beforeOverlay + 1);
+    EXPECT_EQ(statCounter(*drm, "kernel-composited-events"), beforeComposited + 1);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), beforeEvents + 1);
     EXPECT_EQ(background.flags, 7u);
     EXPECT_EQ(overlay.flags, 15u);
     EXPECT_EQ(storage->references, 1);
@@ -2499,11 +2548,21 @@ TEST_F(DrmOutputTest, PopupDemotionAndReturnRetireOnlyOnReplacementFlip)
     update();
     ASSERT_TRUE(drm->enable());
     flip(0);
+    const auto before = statCounter(*drm, "unique-completions");
+    const auto directBefore = statCounter(*drm, "kernel-direct-events");
+    const auto composedBefore = statCounter(*drm, "kernel-composited-events");
+    const auto unknownBefore = statCounter(*drm, "kernel-unclassified-events");
+    EXPECT_EQ(before, directBefore + composedBefore + unknownBefore);
+    flip(0); // Duplicate or retired cookie.
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), before);
     update();
     promote();
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
+    EXPECT_EQ(drm->directScanoutFrames(), 1u);
+    EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directBefore);
     flip(1);
+    EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directBefore + 1);
     ASSERT_EQ(storage->references, 1);
     auto *popup =
             scene.root()->addChild(std::make_unique<scene::ColorNode>(render::Color {0, 1, 0, 1}));
@@ -2519,6 +2578,10 @@ TEST_F(DrmOutputTest, PopupDemotionAndReturnRetireOnlyOnReplacementFlip)
     flip(3);
     EXPECT_EQ(storage->references, 1);
     EXPECT_EQ(drm->directScanoutFrames(), 2u);
+    EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directBefore + 2);
+    EXPECT_EQ(statCounter(*drm, "kernel-composited-events"), composedBefore + 1);
+    EXPECT_EQ(statCounter(*drm, "kernel-unclassified-events"), unknownBefore);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), before + 3);
 }
 
 TEST_F(DrmOutputTest, TestOnlyRejectionComposesTheSameFrameAndCanPromoteAgain)

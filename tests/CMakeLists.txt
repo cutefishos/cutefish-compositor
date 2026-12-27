@@ -153,6 +153,9 @@ cutefish_add_test(output_scheduler_test cutefish-output-scheduler cutefish-compo
 add_executable(frame_rate_cap_test frame_rate_cap_test.cpp)
 target_link_libraries(frame_rate_cap_test PRIVATE cutefish-output-scheduler GTest::gtest_main)
 add_test(NAME frame_rate_cap_test COMMAND frame_rate_cap_test)
+add_executable(output_scheduler_metrics_test output_scheduler_metrics_test.cpp)
+target_link_libraries(output_scheduler_metrics_test PRIVATE cutefish-output-scheduler GTest::gtest_main)
+add_test(NAME output_scheduler_metrics_test COMMAND output_scheduler_metrics_test)
 
 cutefish_add_test(clipboard_protocol_test cutefish-wayland-input PkgConfig::WaylandClient)
 set_tests_properties(clipboard_protocol_test PROPERTIES TIMEOUT 30)

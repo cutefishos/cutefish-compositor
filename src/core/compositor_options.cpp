@@ -71,6 +71,9 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"log-rules",
                       "Logging rules, e.g. \"cutefish.compositor.debug=true;cutefish.drm=true\".",
                       "rules"});
+    parser.addOption({"stats-interval-ms",
+                      "Log DRM output scheduling stats every 1000–60000 milliseconds; 0 is off.",
+                      "ms", "0"});
     parser.addOption({"frame-rate-cap-hz",
                       "Target decorative frame rate (1–1000 Hz); 0 follows the display, "
                       "omitting the option follows automatic policy.", "hz"});
@@ -116,6 +119,23 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     }
 
     options.noDrm = parser.isSet("no-drm");
+    const std::string statsInterval = parser.value("stats-interval-ms");
+    unsigned interval = 0;
+    const auto [statsEnd, statsError] = std::from_chars(statsInterval.data(),
+                                                         statsInterval.data() + statsInterval.size(),
+                                                         interval);
+    if (statsError != std::errc() || statsEnd != statsInterval.data() + statsInterval.size()
+        || (interval != 0 && (interval < 1000 || interval > 60000))) {
+        CF_CRITICAL(base::LogCategory::defaultCategory())
+                << "Invalid --stats-interval-ms; expected 0 or an integer from 1000 through 60000";
+        return std::nullopt;
+    }
+    if (options.noDrm && interval) {
+        CF_CRITICAL(base::LogCategory::defaultCategory())
+                << "--stats-interval-ms is only supported for DRM outputs";
+        return std::nullopt;
+    }
+    options.statsIntervalMs = interval;
     if (options.noDrm) {
         const auto count = base::strings::toNumber<int>(parser.value("headless-outputs"));
         if (!count || *count < 1 || *count > 16) {

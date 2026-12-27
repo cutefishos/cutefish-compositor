@@ -119,6 +119,16 @@ public:
     // Zero without one.
     Duration fullRepaintDrawTime() const;
 
+    // Snapshot of the already measured recent begin-to-draw-completion
+    // elapsed estimates, not pure GPU execution or presentation latency.
+    struct DrawCompletionStats {
+        size_t samples = 0;
+        Duration p50 {};
+        Duration p95 {};
+    };
+    // Nearest rank percentiles; samples == 0 means there is no measurement.
+    DrawCompletionStats drawCompletionStats() const;
+
     Duration slowestDrawTime() const
     {
         return m_drawTimes.empty() ? Duration::zero()

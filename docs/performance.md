@@ -111,3 +111,45 @@ clients, checks output visibility and exits nonzero if the scenario fails.
 Compare real DRM statistics (presentations, direct scanout, missed slots) and
 frame timings in addition to energy. No scenario establishes a target rate or
 speedup until actually measured.
+
+## Optional DRM scheduling telemetry
+
+The existing output stats (logs on seat activity/exit and the existing
+`org.cutefish.WindowDebug1.OutputStats` request) now also report:
+
+| Field | Meaning |
+| --- | --- |
+| `draw-completion-samples` | Size of the scheduler's recent timing window, at most 60 measured draws. Empty after a mode-period change or suspension until new measurements arrive. |
+| `draw-completion-p50-ms`, `draw-completion-p95-ms` | Nearest-rank percentiles of elapsed time from scheduler begin to observed draw completion (mapped GPU query/fence timestamp). This includes CPU/driver/queue time before the completion; it is neither pure GPU execution time nor presentation latency. `unavailable` if the window is empty. |
+| `unique-completions` | Unique accepted DRM kernel-event callbacks, including modeset callbacks and virtual devices. A kernel callback does not guarantee physical refresh or scanout visibility. |
+| `kernel-composited-events`, `kernel-direct-events`, `kernel-unclassified-events` | Partition of those callbacks: matched pending composited frame, matched pending direct frame, or no matching current-epoch pending-frame classification (including a blocking modeset or stale native epoch). |
+| `kernel-overlay-events` | Subset of matched kernel events carrying more than one plane; not an additional total. |
+| `callbacks-only-skips` | Subset of `skipped` answering frame callbacks without rendering/flipping. |
+| `flip-timeouts` | Lost-event recovery; never counted as a unique kernel callback or a real presentation sample. |
+
+Legacy `renders` counts attempted frame renders (possibly retried), while
+`direct-scanout-frames` and `overlay-frames` count prepared/accepted plans
+including queued frames, which may later be discarded. Legacy
+`process-CPU-ms` is **whole-process** CPU time, not per-output work: don't sum
+it across outputs. On an unsynced/virtual output the scheduler may estimate
+landing for pacing; the new metrics do not fabricate a hardware timestamp.
+A draw-completion sample may be available from a valid query/fence even on a
+lost-event recovery.
+
+For an explicitly instrumented run on a dedicated DRM test system, pass
+`--stats-interval-ms=1000` to the compositor. The permitted positive range
+is 1000–60000 integer milliseconds. The default and explicit zero leave periodic
+logging disabled; `--no-drm` rejects a positive interval instead of silently
+reporting fake output metrics. The periodic diagnostic uses the current DRM
+outputs, including after hotplug, and stops at shutdown. Sorting at most
+60 values happens only when stats are requested/logged; there is no new per-frame
+file write, GPU query, synchronization or polling by default.
+
+Take two snapshots from the same output lifetime and compare counter deltas;
+output replacement resets its counters. The percentile window counts
+samples rather than wall-clock duration, and excludes unmeasured/direct
+frames. For honest power A/B set the same stats interval on both supporting
+builds, or leave it off on both. Do not add periodic logging to only one
+side of an idle-power comparison. This is not a benchmark result and does
+not measure panel power, GPU execution time or physical VRR. A per-frame
+file trace is intentionally deferred until its buffering/overhead is qualified.
