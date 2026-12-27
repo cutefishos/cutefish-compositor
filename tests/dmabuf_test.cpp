@@ -1085,6 +1085,67 @@ TEST(DmaBufBufferTest, AnotherOutputsUploadDoesNotConsumeAScanoutReplacement)
     }
 }
 
+TEST(DmaBufBufferTest, StaleDamageDoesNotStandInForANewScanoutReplacement)
+{
+    const base::Size size(80, 60);
+    const render::OutputRenderContext left {"left", {0, 0, 80, 60}, size};
+    const render::OutputRenderContext right {"right", {80, 0, 80, 60}, size};
+    FakeDmaBufDevice device;
+    auto previous = compositor::DmaBufBuffer::create(&device, makeAttributes(size));
+    auto next = compositor::DmaBufBuffer::create(&device, makeAttributes(size));
+    ASSERT_TRUE(previous);
+    ASSERT_TRUE(next);
+    scene::Scene scene;
+    scene.setSize({160, 60});
+    compositor::Compositor compositor(scene.root());
+    auto surface = compositor.createSurface();
+    surface->setPosition(right.logicalViewport.topLeft());
+    surface->attach(previous, {});
+    ASSERT_TRUE(surface->commit());
+    testsupport::FakeRenderer renderer;
+    compositor.updateTextures(renderer);
+    renderer.setOutputContext(right);
+    scene.render(renderer);
+    scene::DamageTracker tracker;
+    tracker.update(*scene.root(), right.logicalViewport);
+    previous->onScanoutAcquired();
+
+    const base::Region oldDamage(base::Rect(4, 5, 6, 7));
+    surface->damage({4, 5, 6, 7});
+    ASSERT_TRUE(surface->commit());
+    // Sampling may enlarge pixel damage by the filter's footprint, but it
+    // must remain partial before a genuinely new scanout attachment.
+    const auto partial = tracker.update(*scene.root(), right.logicalViewport);
+    EXPECT_TRUE(partial.intersects(base::Rect(4, 5, 6, 7)));
+    EXPECT_NE(partial, base::Region(base::Rect(size)));
+    scene.render(renderer);
+    ASSERT_FALSE(scene.hasDamage(right));
+    ASSERT_EQ(surface->damageRegion(), oldDamage);
+    const auto revision = surface->node()->revision();
+    const auto content = surface->node()->contentRevision();
+
+    surface->attach(next, {});
+    ASSERT_TRUE(surface->commit()); // No new damage or callback.
+    EXPECT_EQ(surface->damageRegion(), oldDamage);
+    EXPECT_EQ(surface->node()->contentRevision(), content);
+    EXPECT_GT(surface->node()->revision(), revision);
+    EXPECT_EQ(surface->frameDemand(), render::FrameDemand::Draw);
+    renderer.setOutputContext(left);
+    compositor.updateTextures(renderer);
+    scene.render(renderer);
+    ASSERT_EQ(surface->frameDemand(), render::FrameDemand::None);
+    EXPECT_TRUE(scene.hasDamage(right));
+    EXPECT_EQ(tracker.update(*scene.root(), right.logicalViewport),
+              base::Region(base::Rect(size)));
+    EXPECT_FALSE(previous->isReleased());
+
+    renderer.setOutputContext(right);
+    scene.render(renderer);
+    EXPECT_FALSE(scene.hasDamage(right));
+    previous->onScanoutReleased({});
+    EXPECT_TRUE(previous->isReleased());
+}
+
 TEST(DmaBufBufferTest, AFailedImportProducesNoBufferAndClosesThePlaneFds)
 {
     FakeDmaBufDevice device;

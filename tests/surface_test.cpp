@@ -591,6 +591,75 @@ TEST_F(SurfaceTest, AnEmptyCommitDoesNotWakeTheDisplay)
     EXPECT_EQ(requests, 1u);
 }
 
+TEST_F(SurfaceTest, AppliedDamageIsNotRepeatedByLaterEmptyCommits)
+{
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    auto *node = m_surface->node();
+    const base::Rect first(1, 2, 3, 4);
+    const base::Rect second(12, 15, 2, 3);
+    m_surface->damage(first);
+    m_surface->commit(); // Damage without a new attachment remains accumulated.
+    ASSERT_EQ(m_surface->damageRegion(), base::Region(first));
+    const auto content = node->contentRevision();
+    const auto revision = node->revision();
+    size_t requests = 0;
+    auto subscription = m_compositor.repaintNeeded.connect([&](bool) { ++requests; });
+    for (int i = 0; i < 120; ++i)
+        m_surface->commit();
+    EXPECT_EQ(requests, 0u);
+    EXPECT_EQ(node->contentRevision(), content);
+    EXPECT_EQ(node->revision(), revision);
+    EXPECT_EQ(m_surface->damageRegion(), base::Region(first));
+
+    m_surface->damage(second);
+    m_surface->commit();
+    EXPECT_GT(requests, 0u);
+    EXPECT_EQ(node->contentRevision(), content + 1);
+    EXPECT_EQ(node->damageSince(content), base::Region(second));
+    EXPECT_EQ(m_surface->damageRegion(), base::Region(first) + base::Region(second));
+}
+
+TEST_F(SurfaceTest, CommittedDamageKeepsItsOldCoordinatesAcrossMappingChanges)
+{
+    const base::Rect unscaled(0, 0, 40, 20);
+    m_surface->attach(makeBuffer(unscaled.size()), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    auto *node = m_surface->node();
+    // Surface damage may extend outside current content. Even after changing
+    // the transform and crop, the accumulated API retains those coordinates.
+    const base::Rect outside(100, 101, 3, 4);
+    m_surface->damage(outside);
+    m_surface->commit();
+    ASSERT_EQ(m_surface->damageRegion(), base::Region(outside));
+    const auto beforeTransform = node->contentRevision();
+    m_surface->setBufferTransform(Transform::Rotate90);
+    m_surface->damageBuffer({0, 0, 10, 5});
+    m_surface->commit();
+    const base::Region transformDamage = base::Region(unscaled)
+            + base::Region(base::Rect(0, 0, 20, 40));
+    EXPECT_EQ(m_surface->damageRegion(), transformDamage + base::Region(outside));
+    EXPECT_EQ(node->damageSince(beforeTransform), transformDamage);
+    const auto transformed = node->contentRevision();
+
+    m_surface->damageBuffer({0, 0, 10, 5});
+    m_surface->commit();
+    EXPECT_EQ(node->damageSince(transformed), base::Region(base::Rect(0, 30, 5, 10)));
+    EXPECT_EQ(m_surface->damageRegion(), transformDamage + base::Region(outside));
+
+    const auto beforeCrop = node->contentRevision();
+    m_surface->setCrop(base::RectF(0, 0, 10, 20));
+    m_surface->commit();
+    EXPECT_EQ(m_surface->contentSize(), base::Size(10, 20));
+    EXPECT_EQ(node->damageSince(beforeCrop), base::Region(base::Rect(0, 0, 20, 40)));
+    EXPECT_EQ(m_surface->damageRegion(), transformDamage + base::Region(outside));
+    const auto cropped = node->contentRevision();
+    m_surface->commit();
+    EXPECT_EQ(node->contentRevision(), cropped);
+}
+
 TEST_F(SurfaceTest, PreferredScaleUsesHighestIntersectedOutput)
 {
     m_surface->attach(makeBuffer(base::Size(80, 40)), {});

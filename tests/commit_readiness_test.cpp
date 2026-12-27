@@ -27,6 +27,7 @@
 #include "loop_test_util.h"
 #include "render/drm_syncobj.h"
 #include "scene/scene.h"
+#include "scene/surface_node.h"
 
 using namespace cutefish;
 using namespace cutefish::compositor;
@@ -301,6 +302,38 @@ TEST_F(CommitReadinessTest, EmptyFifoSetNeedsAnOpportunityButNotAnImageOrCallbac
     m_compositor.completeFifoOpportunity(latch, "left", 1, true);
     ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
     EXPECT_EQ(m_compositor.frameDemand({0, 0, 100, 100}), render::FrameDemand::None);
+}
+
+TEST_F(CommitReadinessTest, FifoHeldDamageIsPublishedOnlyAtAdmission)
+{
+    fifoOutputs();
+    auto pixels = mapFifo(m_surface.get());
+    testsupport::FakeRenderer renderer;
+    ASSERT_TRUE(m_surface->updateTexture(renderer));
+    auto *node = m_surface->node();
+    const base::Region first(base::Rect(1, 2, 3, 4));
+    const base::Region second(base::Rect(11, 12, 3, 4));
+    m_surface->damage({1, 2, 3, 4});
+    ASSERT_TRUE(m_surface->commit());
+    const auto before = node->contentRevision();
+    ASSERT_EQ(m_surface->damageRegion(), first);
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    m_surface->requestFifoWait();
+    m_surface->damage({11, 12, 3, 4});
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    EXPECT_EQ(node->contentRevision(), before);
+    EXPECT_EQ(m_surface->damageRegion(), first);
+    auto latch = m_compositor.captureFifoOpportunity(
+            "left", 1, Compositor::FifoOpportunityKind::Idle);
+    m_compositor.completeFifoOpportunity(latch, "left", 1, true);
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_EQ(node->contentRevision(), before + 1);
+    EXPECT_EQ(node->damageSince(before), second);
+    EXPECT_EQ(m_surface->damageRegion(), first + second);
+    ASSERT_TRUE(m_surface->commit());
+    EXPECT_EQ(node->contentRevision(), before + 1);
 }
 
 TEST_F(CommitReadinessTest, FifoWorkTargetsOnlyItsOwnerAndNeverAPlainRepaint)
@@ -951,6 +984,36 @@ TEST_F(CommitReadinessTest, LaterCommitsWaitBehindAHeldOne)
     EXPECT_EQ(buffer, m_surface->buffer());
     EXPECT_EQ(2u, m_surface->committedFrameCallbackCount());
     EXPECT_TRUE(m_fired.empty());
+}
+
+TEST_F(CommitReadinessTest, AcquireHeldDamageAndLaterEmptyCommitDoNotReplayDamage)
+{
+    auto pixels = mapFifo(m_surface.get());
+    testsupport::FakeRenderer renderer;
+    ASSERT_TRUE(m_surface->updateTexture(renderer));
+    auto *node = m_surface->node();
+    const base::Region first(base::Rect(3, 4, 5, 6));
+    const base::Region second(base::Rect(14, 15, 5, 6));
+    m_surface->damage({3, 4, 5, 6});
+    ASSERT_TRUE(m_surface->commit());
+    const auto before = node->contentRevision();
+    FakeFence acquire;
+    auto next = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(next, {});
+    m_surface->setAcquireFence(acquire.take());
+    m_surface->damage({14, 15, 5, 6});
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 2u);
+    EXPECT_EQ(node->contentRevision(), before);
+    EXPECT_EQ(m_surface->damageRegion(), first);
+    acquire.signal();
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_EQ(m_surface->buffer(), next);
+    EXPECT_EQ(node->contentRevision(), before + 1);
+    EXPECT_EQ(node->damageSince(before), second);
+    EXPECT_EQ(m_surface->damageRegion(), first + second);
+    EXPECT_EQ(m_surface->frameDemand(), render::FrameDemand::Draw);
 }
 
 TEST_F(CommitReadinessTest, RoleStateIsTakenWhenTheClientCommits)

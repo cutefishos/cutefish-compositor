@@ -886,8 +886,12 @@ void Surface::applyCachedState()
         for (const base::Rect &rect : m_cached.damage)
             m_uploadDamage += surfaceRectToBuffer(rect);
     }
-    m_state.damage += m_cached.damage;
-    m_state.bufferDamage += m_cached.bufferDamage;
+    // Only this applied commit invalidates scene content. Keep accumulated
+    // surface damage in m_state, in coordinates under its original
+    // mapping, without reporting that old damage to the node again.
+    base::Region commitDamage = m_cached.damage;
+    for (const base::Rect &rect : m_cached.bufferDamage)
+        commitDamage += bufferRectToSurface(rect);
     m_cached.damage = {};
     m_cached.bufferDamage = {};
     m_state.frameCallbacks.insert(m_state.frameCallbacks.end(),
@@ -896,12 +900,11 @@ void Surface::applyCachedState()
     m_cached.frameCallbacks.clear();
     if ((mappingChanged || m_cached.fullDamage)
         && (!oldSize.isEmpty() || m_state.basicState.crop || m_state.basicState.viewport)) {
-        m_state.damage += base::Rect(base::Point(), oldSize);
-        m_state.damage += base::Rect(base::Point(), contentSize());
+        commitDamage += base::Rect(base::Point(), oldSize);
+        commitDamage += base::Rect(base::Point(), contentSize());
     }
     m_cached.fullDamage = false;
-    m_state.damage = damageRegion();
-    m_state.bufferDamage = {};
+    m_state.damage += commitDamage;
     if (m_node)
         m_node->setTextureMapping(textureMapping());
     for (const SubSurfaceEntry &entry : m_cachedSubSurfaces) {
@@ -939,19 +942,21 @@ void Surface::applyCachedState()
             m_compositor->setFifoBarrierActive(this, true);
     }
     m_cached.fifo = {};
-    const base::Region damage = damageRegion();
     if (m_node) {
         // Texture preparation is shared by all outputs. An upload on A must
         // not consume B's only reason to replace an old plane (or acquire the
         // same buffer again). Each output tracks this node revision itself.
-        if (replacesScanout && damage.intersected(base::Region(base::Rect(contentSize()))).isEmpty())
+        // Use this commit's damage, not stale accumulated damage from an
+        // earlier commit that those outputs may already have drawn.
+        if (replacesScanout
+            && commitDamage.intersected(base::Region(base::Rect(contentSize()))).isEmpty())
             m_node->notifyChanged();
         else
-            m_node->notifyDamage(damage);
+            m_node->notifyDamage(commitDamage);
     }
     // Geometry, mapping and effect changes invalidate their own scene nodes.
     if (m_compositor && m_node && m_node->isEffectivelyVisible()
-        && (!damage.isEmpty() || frameDemand() != render::FrameDemand::None))
+        && (!commitDamage.isEmpty() || frameDemand() != render::FrameDemand::None))
         m_compositor->scheduleRepaint();
 }
 
