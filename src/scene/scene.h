@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SCENE_SCENE_H_
 #define CUTEFISH_SCENE_SCENE_H_
 
+#include <map>
 #include <memory>
 
 #include "scene/damage_tracker.h"

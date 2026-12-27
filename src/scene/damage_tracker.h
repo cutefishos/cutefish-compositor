@@ -5,10 +5,11 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "render/damage.h"
@@ -37,7 +38,7 @@ public:
         if (m_childBegin == begin && m_childEnd == end)
             return;
         // The sibling range is local to this tracker, not a scene mutation.
-        m_cached.reset();
+        discardCached();
         m_childBegin = begin;
         m_childEnd = end;
     }
@@ -52,9 +53,10 @@ public:
             frame = std::move(m_cached->frame);
         else
             frame = collect(root, viewport, scale, transform, backdropChanged);
-        m_cached.reset();
+        discardCached();
         m_backdropRevision = render::backdropPolicyRevision();
-        m_history = std::move(frame.history);
+        m_history.swap(frame.history);
+        recycleHistory(frame.history);
         m_viewport = viewport;
         m_scale = scale;
         m_transform = transform;
@@ -66,9 +68,14 @@ public:
     bool hasDamage(const Node &root, const base::Rect &viewport, double scale = 1,
                    uint32_t transform = 0) const
     {
-        m_cached.emplace(Cached {Node::mutations(), &root, viewport, scale, transform,
-                                 render::backdropPolicyRevision(),
-                                 collect(root, viewport, scale, transform, {})});
+        // The key precedes traversal just as for update's one-shot probe.
+        // Virtual draw decisions can change without a node mutation; a new
+        // probe must still traverse the whole scene before replacing the old.
+        Cached fresh {Node::mutations(), &root, viewport, scale, transform,
+                      render::backdropPolicyRevision(),
+                      collect(root, viewport, scale, transform, {})};
+        discardCached();
+        m_cached.emplace(std::move(fresh));
         return !m_cached->frame.damage.isEmpty();
     }
 
@@ -101,6 +108,11 @@ private:
         uint64_t contentGlassRevision = 0;
     };
 
+    // Collected in paint order; sorted by the immutable damage ID before
+    // the frame is used as history. The older sorted vector stays untouched
+    // during traversal, so reading it needs neither allocations nor hashing.
+    using History = std::vector<std::pair<uint64_t, Entry>>;
+
     struct Blur {
         base::Rect sampled;
         uint64_t owner;
@@ -119,7 +131,7 @@ private:
 
     struct Frame {
         base::Region damage;
-        std::map<uint64_t, Entry> history;
+        History history;
         std::vector<Blur> blurs;
     };
 
@@ -140,11 +152,34 @@ private:
         }
     };
 
+    void recycleHistory(History &retired) const
+    {
+        // No entries survive. Only one spare allocation per tracker, and an
+        // exceptional scene must not permanently enlarge that spare.
+        constexpr size_t kRetainedHistoryEntries = 512;
+        if (retired.capacity() <= kRetainedHistoryEntries
+            && retired.capacity() > m_historyScratch.capacity()) {
+            retired.clear();
+            retired.swap(m_historyScratch);
+        }
+    }
+
+    void discardCached() const
+    {
+        if (!m_cached)
+            return;
+        recycleHistory(m_cached->frame.history);
+        m_cached.reset();
+    }
+
     // Bounds are kept relative to the viewport's origin.
     Frame collect(const Node &root, const base::Rect &viewport, double scale, uint32_t transform,
                   const BackdropChanged &backdropChanged) const
     {
         Frame frame;
+        // Only the empty scratch; neither the active nor a still-unconsumed
+        // probe's history can be overwritten by this collection.
+        frame.history.swap(m_historyScratch);
         bool filtered = false;
         const base::Point origin = viewport.topLeft();
         // Move the empty backing store out while traversing: nested queries
@@ -168,7 +203,13 @@ private:
             const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
             const Entry current {absolute.translated(-origin), node.revision(), node.contentRevision(),
                                  surface ? surface->contentGlassRevision() : 0};
-            const auto previous = m_history.find(node.damageId());
+            const auto id = node.damageId();
+            auto previous = std::lower_bound(m_history.begin(), m_history.end(), id,
+                                             [](const auto &entry, uint64_t key) {
+                                                 return entry.first < key;
+                                             });
+            if (previous != m_history.end() && previous->first != id)
+                previous = m_history.end();
             const bool changed = ancestorChanged || previous == m_history.end()
                     || previous->second.bounds != current.bounds
                     || previous->second.revision != current.revision;
@@ -182,7 +223,7 @@ private:
                                                 node.damageSince(previous->second.contentRevision))
                                   .translated(node.absolutePosition() - origin);
             }
-            frame.history.emplace(node.damageId(), current);
+            frame.history.emplace_back(id, current);
             filtered |= !hidden && node.requiresFullRepaint() && absolute.intersects(viewport);
             const bool redrawsChildren =
                     redrawn || (&node != &root && node.redrawsSubtree(viewport, scale));
@@ -276,10 +317,31 @@ private:
                 self(self, *children[i], changed, redrawsChildren, hidden || i < first);
         };
         visit(visit, root, false, false, false);
+        // Reordering or reparenting may make paint order different from
+        // ID order. That never changes the sequence of Step/blur processing.
+        const auto byId = [](const auto &a, const auto &b) { return a.first < b.first; };
+        if (!std::is_sorted(frame.history.begin(), frame.history.end(), byId))
+            std::stable_sort(frame.history.begin(), frame.history.end(), byId);
+        // Node IDs in the owned tree are unique. Retain the first entry if
+        // that invariant were ever violated in a non-asserting build, as
+        // map::emplace previously did.
+        const auto unique = std::unique(frame.history.begin(), frame.history.end(),
+                                        [](const auto &a, const auto &b) {
+                                            return a.first == b.first;
+                                        });
+        assert(unique == frame.history.end());
+        frame.history.erase(unique, frame.history.end());
+
         base::Region &damage = frame.damage;
-        for (const auto &[id, previous] : m_history)
-            if (!frame.history.contains(id))
+        // Both vectors are sorted, so removed bounds accumulate in the same
+        // ascending ID order as in the map, before the first blur step.
+        auto now = frame.history.begin();
+        for (const auto &[id, previous] : m_history) {
+            while (now != frame.history.end() && now->first < id)
+                ++now;
+            if (now == frame.history.end() || now->first != id)
                 damage += previous.bounds;
+        }
         const bool full = m_history.empty() || viewport.size() != m_viewport.size() || filtered
                 || m_scale != scale || m_transform != transform
                 || m_backdropRevision != render::backdropPolicyRevision();
@@ -347,12 +409,13 @@ private:
     size_t m_childBegin = 0;
     size_t m_childEnd = SIZE_MAX;
     uint64_t m_backdropRevision = 0;
-    std::map<uint64_t, Entry> m_history;
+    History m_history;
     base::Rect m_viewport;
     double m_scale = 1;
     uint32_t m_transform = 0;
     std::vector<Blur> m_blurs;
     mutable std::optional<Cached> m_cached;
+    mutable History m_historyScratch;
     mutable std::vector<Step> m_steps;
 };
 

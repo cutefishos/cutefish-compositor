@@ -317,6 +317,7 @@ set_tests_properties(image_capture_test PROPERTIES TIMEOUT 15)
 
 cutefish_add_test(damage_test cutefish-compositor-core)
 cutefish_add_test(adaptive_glass_damage_test cutefish-scene cutefish-render)
+cutefish_add_test(damage_history_test cutefish-scene cutefish-render)
 cutefish_add_test(damage_pixel_test cutefish-scene cutefish-render)
 set_tests_properties(damage_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 cutefish_add_test(kept_blur_pixel_test cutefish-scene cutefish-render)
