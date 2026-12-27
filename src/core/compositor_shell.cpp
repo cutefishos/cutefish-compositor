@@ -393,12 +393,12 @@ void CompositorShell::initKeyboard()
 
     m_keyboardSettings.setLayoutsApplier([this](const std::vector<std::string> &layouts,
                                                 const std::string &active) {
-        return m_seat.setKeyboardLayouts(layouts, active);
+        return m_seat.setKeyboardLayouts(layouts, active, m_keyboardSettings.xkbOptions());
     });
 
     if (m_options.login) {
         m_authUi.setKeyboardLayoutApplier([this](const std::string &name) {
-            return m_seat.setKeyboardLayout(name);
+            return m_seat.setKeyboardLayout(name, m_keyboardSettings.xkbOptions());
         });
     } else if (!m_options.noDrm) {
         m_seat.setNumLock(m_keyboardSettings.numLock());

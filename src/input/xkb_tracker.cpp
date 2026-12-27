@@ -90,9 +90,10 @@ bool XkbTracker::setActiveLayout(const std::string &name)
     return group && setGroup(*group);
 }
 
-XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::string &name) const
+XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::string &name,
+                                                  const std::string &options) const
 {
-    if (name.empty())
+    if (name.empty() && options.empty())
         return compileKeymapFromNames(nullptr, {});
 
     // Keep the original parsing for saved single-layout settings.
@@ -101,13 +102,15 @@ XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::string &name) cons
     const std::string variant = dash == std::string::npos ? std::string() : name.substr(dash + 1);
     xkb_rule_names names = {};
     names.model = "pc101";
-    names.layout = layout.c_str();
+    names.layout = name.empty() ? "us" : layout.c_str();
     names.variant = variant.c_str();
-    names.options = "";
-    return compileKeymapFromNames(&names, {name});
+    names.options = options.c_str();
+    return compileKeymapFromNames(&names, name.empty() ? std::vector<std::string> {}
+                                                        : std::vector<std::string> {name});
 }
 
-XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::vector<std::string> &layouts) const
+XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::vector<std::string> &layouts,
+                                                  const std::string &options) const
 {
     if (!isValidLayoutList(layouts))
         return {};
@@ -128,7 +131,7 @@ XkbTracker::SharedKeymap XkbTracker::compileKeymap(const std::vector<std::string
     names.model = "pc101";
     names.layout = layoutList.c_str();
     names.variant = variantList.c_str();
-    names.options = "";
+    names.options = options.c_str();
     auto keymap = compileKeymapFromNames(&names, layouts);
     if (keymap && xkb_keymap_num_layouts(keymap->handle.get()) != layouts.size()) {
         CF_WARNING(cfInput) << "The compiled xkb keymap has an unexpected number of layouts";
@@ -192,7 +195,8 @@ XkbTracker::SharedKeymap XkbTracker::compileKeymapFromNames(const xkb_rule_names
             }
         }
     }
-    return std::make_shared<Keymap>(Keymap {std::move(handle), std::move(layouts), std::move(latinGroups)});
+    return std::make_shared<Keymap>(Keymap {std::move(handle), std::move(layouts), std::move(latinGroups),
+                                            names && names->options ? names->options : ""});
 }
 
 XkbTracker::State XkbTracker::prepareState(const Keymap &keymap,
@@ -265,9 +269,9 @@ void XkbTracker::applyKeymap(SharedKeymap keymap, State state)
     m_shiftState.reset();
 }
 
-bool XkbTracker::hasLayouts(const std::vector<std::string> &layouts) const
+bool XkbTracker::hasLayouts(const std::vector<std::string> &layouts, const std::string &options) const
 {
-    return m_keymap && !layouts.empty() && m_keymap->layouts == layouts;
+    return m_keymap && !layouts.empty() && m_keymap->layouts == layouts && m_keymap->options == options;
 }
 
 std::optional<xkb_layout_index_t> XkbTracker::groupFor(const Keymap &keymap, const std::string &name)

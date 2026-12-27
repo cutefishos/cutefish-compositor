@@ -324,6 +324,45 @@ TEST(KeyboardSettings, SystemKeyboardLayoutAppliesWhenNoUserLayoutIsSaved)
     EXPECT_FALSE(stored.contains("Keyboard/layout"));
 }
 
+TEST(KeyboardSettings, InheritsSystemGroupsVariantsAndNonGroupOptions)
+{
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const auto keyboard = directory.filePath("keyboard");
+    ASSERT_TRUE(cutefish::base::file::writeAtomically(
+            keyboard, "XKBLAYOUT=\"us,ru,de\" # positional groups\n"
+                      "XKBVARIANT=\",,neo\"\n"
+                      "XKBOPTIONS=\"caps:escape,grp:alt_shift_toggle,compose:ralt\"\n"));
+    SystemKeyboardFilesGuard guard({keyboard});
+    const auto file = directory.filePath("compositor.conf");
+    KeyboardSettings settings(file);
+    EXPECT_EQ(settings.layouts(), (Layouts {"us", "ru", "de-neo"}));
+    EXPECT_EQ(settings.layout(), "us");
+    EXPECT_EQ(settings.xkbOptions(), "caps:escape,compose:ralt");
+    EXPECT_EQ(settings.layoutSwitchShortcut(), "Alt+Shift");
+
+    Layouts applied;
+    std::string current;
+    settings.setLayoutsApplier([&](const Layouts &layouts, const std::string &active) {
+        applied = layouts;
+        current = active;
+        return true;
+    });
+    EXPECT_EQ(applied, settings.layouts());
+    ASSERT_TRUE(settings.cycleLayout());
+    EXPECT_EQ(current, "ru");
+    EXPECT_EQ(settings.layout(), "ru");
+    ASSERT_TRUE(settings.setLayoutSwitchShortcut("Super+Space"));
+    ASSERT_TRUE(settings.setLayout("fr"));
+    ASSERT_TRUE(settings.setLayout({}));
+    EXPECT_EQ(applied, (Layouts {"us", "ru", "de-neo"}));
+    EXPECT_EQ(current, "us");
+    KeyboardSettings reloaded(file);
+    EXPECT_EQ(reloaded.layoutSwitchShortcut(), "Super+Space");
+    EXPECT_EQ(reloaded.layouts(), settings.layouts());
+    EXPECT_EQ(reloaded.xkbOptions(), settings.xkbOptions());
+}
+
 TEST(KeyboardSettings, InvalidSystemKeyboardLayoutFallsBackToDefault)
 {
     TemporaryDirectory directory;

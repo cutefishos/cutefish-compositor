@@ -832,6 +832,27 @@ TEST_F(InputTest, AGroupSwitchKeepsTheKeymapAndSendsOnlyTheModifiers)
     EXPECT_EQ(1u, seat.clientXkbTracker()->modifiers().group);
 }
 
+TEST_F(InputTest, NonGroupXkbOptionsAreSharedByBothTrackers)
+{
+    const std::vector<std::string> layouts {"us", "ru"};
+    ASSERT_TRUE(seat.setKeyboardLayouts(layouts, "us", "caps:escape"));
+    const auto keymap = seat.xkbTracker()->keymap();
+    EXPECT_EQ(keymap, seat.clientXkbTracker()->keymap());
+    EXPECT_EQ(XKB_KEY_Escape, seat.xkbTracker()->keysym(KEY_CAPSLOCK));
+    EXPECT_EQ(XKB_KEY_Escape, seat.clientXkbTracker()->keysym(KEY_CAPSLOCK));
+    ASSERT_TRUE(seat.setKeyboardLayouts(layouts, "ru", "caps:escape"));
+    EXPECT_EQ(keymap, seat.xkbTracker()->keymap());
+    EXPECT_EQ(1u, seat.clientXkbTracker()->modifiers().group);
+
+    // Changing options alone replaces the keymap instead of reusing the old one.
+    ASSERT_TRUE(seat.setKeyboardLayouts(layouts, "ru"));
+    EXPECT_NE(keymap, seat.xkbTracker()->keymap());
+    EXPECT_EQ(seat.xkbTracker()->keymap(), seat.clientXkbTracker()->keymap());
+    EXPECT_EQ(XKB_KEY_Caps_Lock, seat.clientXkbTracker()->keysym(KEY_CAPSLOCK));
+    ASSERT_TRUE(seat.setKeyboardLayout("us", "caps:escape"));
+    EXPECT_EQ(XKB_KEY_Escape, seat.clientXkbTracker()->keysym(KEY_CAPSLOCK));
+}
+
 TEST_F(InputTest, AnInvalidLayoutListKeepsBothStatesAndSendsNoEvents)
 {
     auto surface = compositor.createSurface();

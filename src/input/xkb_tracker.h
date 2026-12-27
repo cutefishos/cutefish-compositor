@@ -124,6 +124,7 @@ private:
         // The layout IDs in group order; empty for the built-in default.
         std::vector<std::string> layouts;
         std::vector<xkb_layout_index_t> latinGroups;
+        std::string options;
     };
     using SharedKeymap = std::shared_ptr<const Keymap>;
     using State = std::unique_ptr<xkb_state, StateDeleter>;
@@ -131,15 +132,15 @@ private:
     explicit XkbTracker(SharedKeymap keymap);
     // Whether `layouts` can become the groups of one keymap.
     static bool isValidLayoutList(const std::vector<std::string> &layouts);
-    SharedKeymap compileKeymap(const std::string &name) const;
-    SharedKeymap compileKeymap(const std::vector<std::string> &layouts) const;
+    SharedKeymap compileKeymap(const std::string &name, const std::string &options = {}) const;
+    SharedKeymap compileKeymap(const std::vector<std::string> &layouts, const std::string &options = {}) const;
     SharedKeymap compileKeymapFromNames(const xkb_rule_names *names,
                                         std::vector<std::string> layouts) const;
     // A state for `keymap` with `heldKeys` down, replayed in `group`, and the locks this state had.
     State prepareState(const Keymap &keymap, std::span<const uint32_t> heldKeys,
                        xkb_layout_index_t group) const;
     void applyKeymap(SharedKeymap keymap, State state);
-    bool hasLayouts(const std::vector<std::string> &layouts) const;
+    bool hasLayouts(const std::vector<std::string> &layouts, const std::string &options) const;
     // The group of `keymap` that `name` selects; an empty name is the first.
     static std::optional<xkb_layout_index_t> groupFor(const Keymap &keymap, const std::string &name);
     std::optional<xkb_layout_index_t> groupFor(const std::string &name) const;

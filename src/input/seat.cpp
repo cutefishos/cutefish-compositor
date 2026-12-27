@@ -79,12 +79,13 @@ void Seat::removeObserver(SeatObserver *observer)
                       m_observers.end());
 }
 
-bool Seat::setKeyboardLayout(const std::string &name)
+bool Seat::setKeyboardLayout(const std::string &name, const std::string &options)
 {
-    return applyKeymap(m_xkbTracker->compileKeymap(name), name);
+    return applyKeymap(m_xkbTracker->compileKeymap(name, options), name);
 }
 
-bool Seat::setKeyboardLayouts(const std::vector<std::string> &layouts, const std::string &active)
+bool Seat::setKeyboardLayouts(const std::vector<std::string> &layouts, const std::string &active,
+                              const std::string &options)
 {
     // Nothing changes unless the whole request can be met.
     if (!XkbTracker::isValidLayoutList(layouts))
@@ -93,7 +94,7 @@ bool Seat::setKeyboardLayouts(const std::vector<std::string> &layouts, const std
         return false;
 
     // The same list is only a group switch, which keeps the keymap both trackers share.
-    if (m_xkbTracker->hasLayouts(layouts) && m_clientXkbTracker->hasLayouts(layouts)) {
+    if (m_xkbTracker->hasLayouts(layouts, options) && m_clientXkbTracker->hasLayouts(layouts, options)) {
         const auto group = m_xkbTracker->groupFor(active);
         if (!group)
             return false;
@@ -103,7 +104,7 @@ bool Seat::setKeyboardLayouts(const std::vector<std::string> &layouts, const std
         return true;
     }
 
-    return applyKeymap(m_xkbTracker->compileKeymap(layouts), active);
+    return applyKeymap(m_xkbTracker->compileKeymap(layouts, options), active);
 }
 
 bool Seat::applyKeymap(XkbTracker::SharedKeymap keymap, const std::string &active)

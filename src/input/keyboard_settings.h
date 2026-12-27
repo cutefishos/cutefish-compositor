@@ -64,6 +64,7 @@ public:
     const std::vector<std::string> &layouts() const { return m_layouts; }
     // "Super+Space", "Alt+Shift" or "Ctrl+Shift".
     const std::string &layoutSwitchShortcut() const { return m_layoutSwitchShortcut; }
+    const std::string &xkbOptions() const { return m_systemOptions; }
 
     ShortcutConvention shortcutConvention() const { return m_shortcutConvention; }
 
@@ -109,7 +110,9 @@ private:
     std::string m_layout;
     std::vector<std::string> m_layouts;
     std::string m_layoutSwitchShortcut;
-    std::string m_systemLayout;
+    std::vector<std::string> m_systemLayouts;
+    std::string m_systemOptions;
+    std::string m_defaultLayoutSwitchShortcut;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
     bool m_numLock = false;
     std::unique_ptr<DBusExport> m_object;

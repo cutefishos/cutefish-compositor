@@ -83,12 +83,13 @@ public:
     }
 
     // Keys held across the change stay held in the new state.
-    bool setKeyboardLayout(const std::string &name);
+    bool setKeyboardLayout(const std::string &name, const std::string &options = {});
 
     // A nonempty list of layout IDs, in XKB group order; `active` picks the group and must
     // be one of them, or empty for the first. The same list only switches the group, which
     // keeps the compiled keymap, so no client is sent a new one.
-    bool setKeyboardLayouts(const std::vector<std::string> &layouts, const std::string &active);
+    bool setKeyboardLayouts(const std::vector<std::string> &layouts, const std::string &active,
+                            const std::string &options = {});
 
     void setNumLock(bool enabled);
 
