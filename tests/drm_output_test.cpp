@@ -2045,6 +2045,10 @@ TEST_F(DrmOutputTest, QueuedImageRetiringInsideRejectedLayoutTestStillReachesThe
     ASSERT_EQ(events.size(), 3u); // latest is painted but not submitted
     ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
     const auto beforeTest = prepared;
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {179, 179, 179}));
+    // Preparing a proposed mode legitimately acquires a black target. It is
+    // not a submitted application image and must not be compared to one.
+    checkPixel.reset();
     bool nested = false;
     accept = [&](const auto &commit) {
         if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
@@ -2062,6 +2066,7 @@ TEST_F(DrmOutputTest, QueuedImageRetiringInsideRejectedLayoutTestStillReachesThe
     ASSERT_TRUE(nested);
     ASSERT_EQ(drm->size(), base::Size(16, 16));
     accept = {};
+    checkPixel = 179;
     ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
     ASSERT_TRUE(waitEvents(4)); // no further damage, frame callback or client request
     EXPECT_EQ(prepared, beforeTest + 1);
