@@ -275,6 +275,10 @@ bool Cursor::pushToSink()
     cursorImage.size = image.size();
     cursorImage.stride = static_cast<int>(image.stride());
     cursorImage.hotspot = deviceHotspot();
+    // The router has no pointer observer while the globally verified
+    // software cursor is selected. Seed the actual seat position, not its
+    // cached last hardware position, before programming a new image.
+    m_sink->prepareCursorPosition(m_seat.cursorPosition());
     return m_sink->setCursorImage(cursorImage);
 }
 
@@ -292,6 +296,8 @@ void Cursor::updatePresentation()
 
     if (m_sink && !m_hardware)
         m_sink->hideCursor();
+    if (!m_hardware)
+        m_node->setPointerPosition(m_seat.cursorPosition());
     m_node->setVisible(m_node->wantsDisplay() && !m_hardware);
 }
 

@@ -23,8 +23,13 @@ public:
 
     void hideCursor() override { ++hides; }
 
-    void moveCursor(const base::PointF& point) override { position = point; }
+    void moveCursor(const base::PointF& point) override
+    {
+        ++moves;
+        position = point;
+    }
 
+    int moves = 0;
     int images = 0;
     int hides = 0;
     base::PointF position;
@@ -137,4 +142,39 @@ TEST(OutputCursorRouter, ImageBetweenOutputsStaysOnTheActiveOutput)
     EXPECT_EQ(right.hides, 0);
     EXPECT_EQ(left.images, 0);
     EXPECT_EQ(router.activeTarget(), 1);
+}
+
+
+TEST(OutputCursorRouter, DetachedSoftwareLayoutDoesNotTouchNativeTargetsOrRestoreOldImage)
+{
+    Sink old;
+    Sink replacement;
+    cursor::OutputCursorRouter router;
+    router.setTargets({{{0, 0, 100, 100}, &old}});
+    router.prepareCursorPosition({40, 50});
+    uint32_t pixel = 0xffffffff;
+    ASSERT_TRUE(router.setCursorImage({reinterpret_cast<const uint8_t*>(&pixel), {1, 1}, 4, {}}));
+    const auto images = old.images;
+    const auto hides = old.hides;
+    const auto moves = old.moves;
+
+    // The native transaction, not the detached legacy router, owns cursor
+    // plane clearance and the new layout while the scene cursor is selected.
+    router.setTargetsWhileDetached({{{100, 0, 100, 100}, &replacement}});
+    router.refresh();
+    router.moveCursor({150, 50});
+    EXPECT_EQ(old.images, images);
+    EXPECT_EQ(old.hides, hides);
+    EXPECT_EQ(old.moves, moves);
+    EXPECT_EQ(replacement.images, 0);
+    EXPECT_EQ(replacement.hides, 0);
+    EXPECT_EQ(replacement.moves, 0);
+    EXPECT_EQ(router.activeTarget(), -1);
+
+    // The restored hardware route only receives a fresh image at the seat's
+    // current position, never the cached image from before software mode.
+    router.prepareCursorPosition({175, 25});
+    ASSERT_TRUE(router.setCursorImage({reinterpret_cast<const uint8_t*>(&pixel), {1, 1}, 4, {}}));
+    EXPECT_EQ(replacement.images, 1);
+    EXPECT_EQ(replacement.position, base::PointF(75, 25));
 }

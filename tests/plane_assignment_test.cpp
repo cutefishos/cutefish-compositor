@@ -99,6 +99,32 @@ TEST(DrmPlaneTest, APlaneOnAnotherCrtcIsUnusable)
     EXPECT_TRUE(plane.canUseForCrtc(1));
 }
 
+TEST(DrmPlaneTest, SharedCursorCompatibilityDoesNotGrantAnotherCrtcOwnership)
+{
+    DrmPlane assigned = makePlane(40, DRM_PLANE_TYPE_CURSOR, 0b11, {{DRM_FORMAT_ARGB8888, {}}});
+    uint32_t propertyId = 1;
+    for (const auto &name : DrmPlane::requiredProperties())
+        assigned.properties.insert(name, propertyId++, name == "type" ? DRM_PLANE_TYPE_CURSOR : 0);
+    auto current = assigned;
+    const auto crtc = assigned.properties.id("CRTC_ID");
+    const auto fb = assigned.properties.id("FB_ID");
+    current.properties.insert("CRTC_ID", crtc, 8);
+    current.properties.insert("FB_ID", fb, 123);
+
+    // The plane is compatible with both CRTCs but belongs exclusively to 8.
+    EXPECT_TRUE(assigned.matchesNativeAssignment(current, 1, 8));
+    EXPECT_FALSE(assigned.matchesNativeAssignment(current, 0, 7));
+    current.properties.insert("FB_ID", fb, 0); // inconsistent attachment
+    EXPECT_FALSE(assigned.matchesNativeAssignment(current, 1, 8));
+    current.properties.insert("CRTC_ID", crtc, 0);
+    EXPECT_TRUE(assigned.matchesNativeAssignment(current, 1, 8));
+    current.properties.insert("CRTC_ID", crtc + 100, 0); // changed native identity
+    EXPECT_FALSE(assigned.matchesNativeAssignment(current, 1, 8));
+    current = assigned;
+    current.possibleCrtcs = 0b01; // the peer is no longer compatible
+    EXPECT_FALSE(assigned.matchesNativeAssignment(current, 1, 8));
+}
+
 TEST(PlaneAssignmentTest, ThePrimaryPlaneTakesTheZeroOrderRequest)
 {
     const auto assignments = assignPlanes(typicalPlanes(), 0, {primary()});

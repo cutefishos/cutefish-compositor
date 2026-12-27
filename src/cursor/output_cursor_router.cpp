@@ -27,6 +27,24 @@ void OutputCursorRouter::setTargets(std::vector<Target> targets)
         moveCursor(m_position);
 }
 
+void OutputCursorRouter::setTargetsWhileDetached(std::vector<Target> targets)
+{
+    // Old targets may have been atomically detached, replaced or retired.
+    // Forget the legacy-plane cache without calling any native sink.
+    m_activeTargets.clear();
+    m_pixels.clear();
+    m_image = {};
+    m_targets = std::move(targets);
+}
+
+void OutputCursorRouter::moveTarget(int index)
+{
+    const auto &target = m_targets[index];
+    target.sink->moveCursor(target.mirrorTransform.isValid()
+            ? target.mirrorTransform.logicalToNative(m_position)
+            : m_position - base::PointF(target.logicalBounds.topLeft()));
+}
+
 bool OutputCursorRouter::upload(int index)
 {
     if (index < 0 || index >= static_cast<int>(m_targets.size()) || !m_targets[index].sink ||
@@ -54,9 +72,17 @@ bool OutputCursorRouter::setCursorImage(const render::CursorImage& image)
     if (targets.empty() && !m_targets.empty())
         targets.push_back(0);
     std::vector<int> uploaded;
-    for (int target : targets)
+    for (int target : targets) {
+        // A newly selected image (especially the first after a software
+        // interval) starts at the intended position rather than flashing at
+        // the output's old position. Ordinary movement retains its existing
+        // hide, upload and move sequence below.
+        if (target >= 0 && target < static_cast<int>(m_targets.size()) && m_targets[target].sink
+            && std::find(m_activeTargets.begin(), m_activeTargets.end(), target) == m_activeTargets.end())
+            moveTarget(target);
         if (upload(target))
             uploaded.push_back(target);
+    }
     for (int target : m_activeTargets)
         if (std::find(uploaded.begin(), uploaded.end(), target) == uploaded.end() &&
             target >= 0 && target < static_cast<int>(m_targets.size()) && m_targets[target].sink)
@@ -91,10 +117,7 @@ void OutputCursorRouter::moveCursor(const base::PointF& position)
                 m_activeTargets.push_back(target);
     }
     for (int target : m_activeTargets)
-        m_targets[target].sink->moveCursor(
-            m_targets[target].mirrorTransform.isValid()
-                ? m_targets[target].mirrorTransform.logicalToNative(position)
-                : position - base::PointF(m_targets[target].logicalBounds.topLeft()));
+        moveTarget(target);
 }
 
 } // namespace cutefish::cursor

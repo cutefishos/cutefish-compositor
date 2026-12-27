@@ -1615,6 +1615,35 @@ protected:
         });
     }
 
+    std::unique_ptr<Output> privateCandidatePeer(bool vrrCapable = true)
+    {
+        auto config = initialConfig;
+        config.name = "independent-native-peer";
+        config.connectorId = 4;
+        config.crtcId = 8;
+        config.crtcIndex = 1;
+        config.planeId += 10;
+        config.connectorProperties.insert("vrr_capable", config.connectorProperties.id("vrr_capable"),
+                                          vrrCapable ? 1 : 0);
+        for (auto &plane : config.planes) {
+            plane.id += 10;
+            plane.possibleCrtcs = 2;
+            if (plane.type == DRM_PLANE_TYPE_CURSOR)
+                plane.properties.insert("CRTC_ID", plane.properties.id("CRTC_ID"), config.crtcId);
+            device.currentPlanes.insert_or_assign(plane.id, plane.properties);
+        }
+        auto peer = std::make_unique<Output>(&device, config, [this] { return active; }, true,
+                [this] { return frozenClock.value_or(std::chrono::steady_clock::now() + clockOffset); });
+        auto target = createTarget({16, 16});
+        if (!target || !peer->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                                  [this](base::Size size) { return createTarget(size); }))
+            return nullptr;
+        peer->setExperimentalVrr(true);
+        peer->setVrrRouteQuery([] { return true; }, false);
+        peer->setBeginFrameCallback([](double) { return render::FrameDemand::None; });
+        return peer;
+    }
+
     void actual(size_t index, std::chrono::milliseconds offset = {})
     {
         ASSERT_LT(index, events.size());
@@ -1801,6 +1830,178 @@ TEST_F(ExperimentalVrrOutputTest, ProspectivePrivateReservationPublishesOnlyAcce
     EXPECT_EQ(device.currentPlanes.at(kCursorPlane).value("CRTC_ID"), 0u);
     EXPECT_EQ(device.setCursorCalls, 0); // no inherited legacy cursor ioctl
     EXPECT_EQ(acquired - released, 1);
+}
+
+TEST_F(ExperimentalVrrOutputTest, MultiplePristineReservationsAreAtomicAndObservationalUntilCommit)
+{
+    configureExperiment(false);
+    auto peer = privateCandidatePeer();
+    ASSERT_TRUE(peer);
+    const std::vector<Output::Configuration> changes {{drm.get(), drm->mode(), true, false, true},
+                                                      {peer.get(), peer->mode(), true, false, true}};
+    const auto checkUnchanged = [&] {
+        EXPECT_FALSE(drm->usesPrivateCursorPolicy());
+        EXPECT_FALSE(peer->usesPrivateCursorPolicy());
+        EXPECT_TRUE(drm->permitsFifoRoute());
+        EXPECT_TRUE(peer->permitsFifoRoute());
+        EXPECT_EQ(drm->nativeEpoch(), 0u);
+        EXPECT_EQ(peer->nativeEpoch(), 0u);
+        EXPECT_EQ(device.currentPlanes.at(kCursorPlane).value("FB_ID"), 5678u);
+        EXPECT_EQ(device.currentPlanes.at(kCursorPlane + 10).value("FB_ID"), 5678u);
+        EXPECT_EQ(acquired, released);
+        EXPECT_EQ(device.setCursorCalls, 0);
+    };
+    const auto checkBoth = [&](const auto &commit) {
+        expectFixed(commit.request, drm->crtcId());
+        expectFixed(commit.request, peer->crtcId());
+        for (const auto id : {kCursorPlane, kCursorPlane + 10}) {
+            const auto &properties = device.currentPlanes.at(id);
+            bool found = false;
+            EXPECT_EQ(propertyValue(commit.request, id, properties.id("FB_ID"), &found), 0u);
+            EXPECT_TRUE(found);
+            EXPECT_EQ(propertyValue(commit.request, id, properties.id("CRTC_ID"), &found), 0u);
+            EXPECT_TRUE(found);
+        }
+    };
+
+    ASSERT_TRUE(Output::configure(changes, true));
+    checkBoth(device.commits.back());
+    checkUnchanged();
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    accept = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure(changes, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    checkUnchanged();
+
+    accept = {};
+    ASSERT_TRUE(Output::configure(changes, false));
+    ASSERT_TRUE(drm->usesPrivateCursorPolicy());
+    ASSERT_TRUE(peer->usesPrivateCursorPolicy());
+    EXPECT_TRUE(drm->privateSoftwareCursorReady());
+    EXPECT_TRUE(peer->privateSoftwareCursorReady());
+    EXPECT_FALSE(drm->permitsFifoRoute());
+    EXPECT_FALSE(peer->permitsFifoRoute());
+    EXPECT_EQ(device.setCursorCalls, 0);
+    EXPECT_EQ(acquired - released, 2);
+    checkBoth(device.commits.back());
+}
+
+TEST_F(ExperimentalVrrOutputTest, PartialMultiDeviceAdmissionKeepsOnlyAcceptedPrivateOwner)
+{
+    configureExperiment(false);
+    cutefish::testing::FakeDrmDevice other;
+    for (const auto &plane : initialConfig.planes)
+        other.currentPlanes.emplace(plane.id, plane.properties);
+    auto peer = secondOutput(false, &other);
+    ASSERT_TRUE(peer);
+    peer->setExperimentalVrr(true);
+    peer->setVrrRouteQuery([] { return true; }, false);
+    other.commitFilter = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    backend::DrmCommitStatus status;
+    const bool configured = Output::configure({{drm.get(), drm->mode(), true, false, true},
+                                               {peer.get(), peer->mode(), true, false, true}}, false, &status);
+    other.commitFilter = {};
+    EXPECT_FALSE(configured);
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy()); // the accepted native image remains ours
+    EXPECT_FALSE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->acceptedVrrHint()); // no invented compensation hint
+    EXPECT_TRUE(peer->permitsFifoRoute());
+    EXPECT_FALSE(peer->usesPrivateCursorPolicy());
+    EXPECT_EQ(peer->nativeEpoch(), 0u);
+    EXPECT_EQ(other.currentPlanes.at(kCursorPlane).value("FB_ID"), 5678u);
+    EXPECT_EQ(acquired - released, 1);
+    ASSERT_TRUE(drm->retireForReprobe(true));
+}
+
+TEST_F(ExperimentalVrrOutputTest, NewPrivatePeerDoesNotModesetAnUnchangedAdaptiveCrtc)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    const auto epoch = drm->nativeEpoch();
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    auto peer = privateCandidatePeer();
+    ASSERT_TRUE(peer);
+    device.commits.clear();
+
+    ASSERT_TRUE(Output::configure({{peer.get(), peer->mode(), true, false, true}}, false));
+    ASSERT_EQ(device.realCommitCount(), 1u);
+    EXPECT_TRUE(peer->usesPrivateCursorPolicy());
+    EXPECT_TRUE(peer->privateSoftwareCursorReady());
+    EXPECT_EQ(peer->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(drm->nativeEpoch(), epoch);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_TRUE(drm->isEnabled());
+    for (const auto &commit : device.commits)
+        for (const auto &property : commit.request.properties) {
+            EXPECT_NE(property.objectId, drm->crtcId());
+            EXPECT_NE(property.objectId, kCursorPlane);
+        }
+}
+
+TEST_F(ExperimentalVrrOutputTest, UnsupportedCandidateBecomesVerifiedOrdinarySoftwarePeer)
+{
+    configureExperiment(false);
+    auto peer = privateCandidatePeer(false);
+    ASSERT_TRUE(peer);
+    const std::vector<Output::Configuration> changes {{drm.get(), drm->mode(), true, false, true},
+                                                      {peer.get(), peer->mode(), true, false, true}};
+    ASSERT_TRUE(Output::configure(changes, true));
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_TRUE(peer->permitsFifoRoute());
+    EXPECT_FALSE(peer->ordinarySoftwareCursorReady());
+
+    ASSERT_TRUE(Output::configure(changes, false));
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy());
+    EXPECT_TRUE(drm->privateSoftwareCursorReady());
+    EXPECT_TRUE(peer->permitsFifoRoute());
+    EXPECT_TRUE(peer->ordinarySoftwareCursorReady());
+    EXPECT_EQ(device.currentPlanes.at(kCursorPlane + 10).value("CRTC_ID"), 0u);
+    EXPECT_EQ(device.currentPlanes.at(kCursorPlane + 10).value("FB_ID"), 0u);
+    EXPECT_EQ(device.setCursorCalls, 0);
+}
+
+TEST_F(ExperimentalVrrOutputTest, UnprovedFallbackPeerVetoesOnlyProspectiveExperiment)
+{
+    configureExperiment(false);
+    auto peer = privateCandidatePeer(false);
+    ASSERT_TRUE(peer);
+    auto &cursor = device.currentPlanes.at(kCursorPlane + 10);
+    cursor.insert("CRTC_ID", cursor.id("CRTC_ID"), 999); // another CRTC owns it
+    const std::vector<Output::Configuration> changes {{drm.get(), drm->mode(), true, false, true},
+                                                      {peer.get(), peer->mode(), true, false, true}};
+    ASSERT_TRUE(Output::configure(changes, false)); // ordinary fixed configuration remains allowed
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_TRUE(peer->permitsFifoRoute());
+    EXPECT_FALSE(drm->usesPrivateCursorPolicy());
+    EXPECT_FALSE(peer->ordinarySoftwareCursorReady());
+    EXPECT_EQ(cursor.value("CRTC_ID"), 999u);
+    EXPECT_EQ(device.setCursorCalls, 0);
+}
+
+TEST_F(ExperimentalVrrOutputTest, ConflictingNonPrimaryPlaneAssignmentsRejectBeforeNativeQuery)
+{
+    configureExperiment(false);
+    // The old fixture offset +2 collides first cursor 13 and peer overlay
+    // 13 even though connector, CRTC and primary plane differ.
+    auto peer = secondOutput();
+    ASSERT_TRUE(peer);
+    peer->setExperimentalVrr(true);
+    peer->setVrrRouteQuery([] { return true; }, false);
+    unsigned reads = 0;
+    device.onPlaneRead = [&](uint32_t, backend::DrmPropertyMap &) { ++reads; };
+    backend::DrmCommitStatus status;
+    const bool accepted = Output::configure({{drm.get(), drm->mode(), true, false, true},
+                                             {peer.get(), peer->mode(), true, false, true}}, false, &status);
+    device.onPlaneRead = {};
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(status, backend::DrmCommitStatus::InvalidRequest);
+    EXPECT_EQ(reads, 0u);
+    EXPECT_EQ(device.commits.size(), 0u);
+    EXPECT_EQ(acquired, 0);
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_TRUE(peer->permitsFifoRoute());
 }
 
 TEST_F(ExperimentalVrrOutputTest, ProspectiveReservationInvalidatedInsideTestDoesNotBecomePrivate)

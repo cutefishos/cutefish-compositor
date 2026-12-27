@@ -32,6 +32,11 @@ public:
 
     virtual void hideCursor() = 0;
 
+    // A routed sink can remember the current pointer before the first image
+    // upload after a software interval. Do not activate an old native image
+    // in this method. Unrouted sinks retain their existing motion behavior.
+    virtual void prepareCursorPosition(const base::PointF&) { }
+
     // Logical desktop coordinates for the cursor's own sink, output pixels for
     // an output.
     virtual void moveCursor(const base::PointF& position) = 0;

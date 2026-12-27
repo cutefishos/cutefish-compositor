@@ -35,6 +35,11 @@ struct DrmPlane {
 
     bool supportsFormat(uint32_t format, uint64_t modifier) const;
 
+    // Validate a fresh plane identity and its current attachment against
+    // this exact assigned CRTC. Compatibility with another CRTC alone is
+    // not permission to take the plane from its assigned route.
+    bool matchesNativeAssignment(const DrmPlane &native, int crtcIndex, uint32_t crtcId) const;
+
     static std::vector<std::string> requiredProperties();
 };
 

@@ -30,16 +30,24 @@ public:
 
     void setTargets(std::vector<Target> targets);
 
+    // Only while the router is NOT the selected cursor sink: update logical
+    // mappings and retire cached routing state with zero native cursor IO.
+    // The verified software/private native transaction owns clearing planes;
+    // a detached router must never try to restore its last hardware image.
+    void setTargetsWhileDetached(std::vector<Target> targets);
+
     void refresh() { setTargets(m_targets); }
 
     bool setCursorImage(const render::CursorImage &image) override;
     void hideCursor() override;
+    void prepareCursorPosition(const base::PointF &position) override { m_position = position; }
     void moveCursor(const base::PointF &position) override;
 
     int activeTarget() const { return m_activeTargets.empty() ? -1 : m_activeTargets.front(); }
 
 private:
     bool upload(int index);
+    void moveTarget(int index);
 
     std::vector<Target> m_targets;
     std::vector<uint8_t> m_pixels;
