@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -537,7 +538,10 @@ private:
     void recoverVrrTimingFault();
     bool verifiedPrivateDark() const;
     enum class CursorPlaneCheck { CanDetach, CursorDetached, AllDetached };
-    bool checkAssignedCursorPlanes(CursorPlaneCheck check, bool requireCursor = true) const;
+    bool checkAssignedCursorPlanes(CursorPlaneCheck check, bool requireCursor = true,
+                                   bool strictCursorInventory = true,
+                                   const std::set<uint32_t> &changingCrtcs = {},
+                                   bool preserveLegacyCursor = false) const;
     bool recordPrivateCursorClear(uint64_t authority, bool off);
     void settlePrivateConfiguration();
     bool privateCursorClearKnown() const;
@@ -605,7 +609,7 @@ private:
     void clearPromotions();
     // Hands the buffers of a retired frame back, with the fence that says when
     // the display actually stopped reading them.
-    void retire(SubmittedFrame &frame, const render::SyncFence &fence);
+    static void retire(SubmittedFrame &frame, const render::SyncFence &fence);
 
     DrmBackend *m_backend = nullptr;
     Config m_config;
@@ -639,7 +643,7 @@ private:
     std::unique_ptr<DrmCursor> m_cursor;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.
-    std::vector<scene::SurfaceNode *> m_promoted;
+    std::vector<base::WeakPtr<scene::SurfaceNode>> m_promoted;
     PresentationTracker m_presentations;
     SubmittedFrame m_pendingFrame;
     SubmittedFrame m_scanoutFrame;

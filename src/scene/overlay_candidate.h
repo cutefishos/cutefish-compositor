@@ -12,6 +12,7 @@
 #define CUTEFISH_SCENE_OVERLAY_CANDIDATE_H_
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 
@@ -19,6 +20,7 @@
 #include "render/scanout.h"
 #include "render/sync_fence.h"
 #include "base/geometry.h"
+#include "base/weak_ptr.h"
 
 namespace cutefish::scene {
 
@@ -28,6 +30,23 @@ void removeOccludedPresentation(Node& root, const base::Rect& viewport,
                                 uint64_t nativeCursorNode = 0);
 
 class SurfaceNode;
+
+// Selection-time identity, deliberately not a native buffer owner. A live
+// object can change its attachment, presentation, geometry or membership;
+// a destroyed one must not look like an intentionally node-less candidate.
+struct OverlayNodeWitness {
+    uint64_t nodeId = 0;
+    uint64_t revision = 0;
+    uint64_t contentRevision = 0;
+    uint64_t scanoutRevision = 0;
+    uint64_t parentId = 0;
+    uint64_t rootId = 0;
+    base::Rect absoluteGeometry;
+
+    bool current(const base::WeakPtr<SurfaceNode> &node,
+                 const std::shared_ptr<render::ScanoutBuffer> &buffer,
+                 const std::shared_ptr<render::PresentationContent> &presentation) const;
+};
 
 struct OverlayCandidate {
     OverlayCandidate() = default;
@@ -54,8 +73,14 @@ struct OverlayCandidate {
     // 0 is the primary plane; overlays are above it in ascending order.
     int zOrder = 0;
 
-    // Never dereferenced after the frame it was proposed for.
-    SurfaceNode* node = nullptr;
+    // A transient promotion may survive a reentrant test/paint callback,
+    // but the scene node itself need not survive it.
+    base::WeakPtr<SurfaceNode> node;
+    OverlayNodeWitness nodeWitness;
+    std::shared_ptr<render::PresentationContent> presentation;
+
+    void captureNode(SurfaceNode &surface);
+    bool nodeCurrent() const { return nodeWitness.current(node, buffer, presentation); }
 };
 
 struct OverlayPlan {
@@ -68,6 +93,11 @@ struct OverlayPlan {
 
     // Z ascending, all above the primary plane.
     std::vector<OverlayCandidate> overlays;
+
+    // Pure planner observation. No use after the owning render selection
+    // starts its deliberate promotion mutations.
+    std::optional<uint64_t> sceneMutation;
+    bool current() const;
 
     bool hasDirectScanout() const { return primary.isValid(); }
     bool isEmpty() const { return !primary.isValid() && overlays.empty(); }

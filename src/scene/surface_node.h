@@ -17,6 +17,7 @@
 #include "scene/node.h"
 #include "base/region.h"
 #include "base/transform.h"
+#include "base/weak_ptr.h"
 #include "ui/path.h"
 
 namespace cutefish::scene {
@@ -27,6 +28,9 @@ class SurfaceNode : public Node
 public:
     explicit SurfaceNode(std::string name = {});
     ~SurfaceNode() override;
+
+    base::WeakPtr<SurfaceNode> weakPtr() { return m_weakFactory.getWeakPtr(); }
+    uint64_t scanoutRevision() const { return m_scanoutRevision; }
 
     const base::AffineTransform &textureMapping() const { return m_textureMapping; }
 
@@ -45,6 +49,8 @@ public:
 
     void setPresentationContent(std::shared_ptr<render::PresentationContent> content)
     {
+        if (m_presentationContent != content)
+            ++m_scanoutRevision;
         m_presentationContent = std::move(content);
     }
 
@@ -145,7 +151,13 @@ public:
     // Every reader waits on it first.
     const render::SyncFence &acquireFence() const { return m_acquireFence; }
 
-    void setAcquireFence(render::SyncFence fence) { m_acquireFence = std::move(fence); }
+    void setAcquireFence(render::SyncFence fence)
+    {
+        // A newly prepared attachment may reuse the very same buffer (and
+        // even have no fence). It is not the previous scanout selection.
+        ++m_scanoutRevision;
+        m_acquireFence = std::move(fence);
+    }
 
     Content content() const override
     {
@@ -189,6 +201,8 @@ private:
     bool m_opaque = false;
     bool m_prefersMediaOverlay = false;
     std::optional<base::Region> m_contentShape;
+    uint64_t m_scanoutRevision = 0;
+    base::WeakPtrFactory<SurfaceNode> m_weakFactory {this};
 };
 
 } // namespace cutefish::scene

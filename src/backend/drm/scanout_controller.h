@@ -48,12 +48,24 @@ struct PlaneContent {
     // Held while KMS may read the buffer; null for the compositor's own
     // framebuffer.
     std::shared_ptr<render::ScanoutBuffer> buffer;
-    scene::SurfaceNode *node = nullptr;
+    base::WeakPtr<scene::SurfaceNode> node;
     // Unspecified is accepted by legacy callers; a typed set resolves the
     // native assignment and never infers the role from the number of planes.
     PlaneRole role = PlaneRole::Unspecified;
     // Trusted compositor cursor image, held independently of client buffers.
     std::shared_ptr<const DrmFramebuffer> cursorFramebuffer;
+    scene::OverlayNodeWitness nodeWitness;
+    std::shared_ptr<render::PresentationContent> presentation;
+
+    bool nodeCurrent() const { return nodeWitness.current(node, buffer, presentation); }
+    // Once accepted, native ownership and presentation tokens are separate
+    // from the scene observation that originally authorized the selection.
+    void clearNodeWitness()
+    {
+        node.reset();
+        nodeWitness = {};
+        presentation.reset();
+    }
 
     bool isDirectScanout() const { return buffer != nullptr; }
 

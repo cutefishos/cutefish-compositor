@@ -504,7 +504,7 @@ void DisplayRuntime::replaceOutputs(std::vector<compositor::Output *> models)
 
 std::optional<HardwareSnapshot> DisplayRuntime::reprobe()
 {
-    if (!backend)
+    if (!backend || !backend->canReprobe())
         return std::nullopt;
     invalidateVrrResumeAuthorities();
     const bool privateOwner = hasPrivateOwner(backend->allOutputs())
@@ -1047,11 +1047,19 @@ void DisplayRuntime::bindFrames()
         // paced by flips, a client behind a queued frame draws every other
         // refresh.
         binding.subscriptions.push_back(output->frameDrawn.connect(
-                [this, tokens](uint64_t generation, uint64_t aimedNs) {
-                    if (!tokens->contains(generation))
+                [this, tokens, alive = std::weak_ptr<bool>(binding.sceneAcceptance)](
+                        uint64_t generation, uint64_t aimedNs) {
+                    const auto entry = tokens->find(generation);
+                    if (entry == tokens->end() || alive.expired())
                         return;
-                    compositor.frameDrawn(wayland::nowInMilliseconds(), tokens->at(generation));
-                    compositor.outputDrawn(tokens->at(generation), aimedNs);
+                    const auto token = entry->second;
+                    compositor.frameDrawn(wayland::nowInMilliseconds(), token);
+                    // Client callbacks can retire this image or its binding.
+                    // Never re-read an erased mapping or signal capture for the
+                    // replacement generation after a nested discard.
+                    const auto current = tokens->find(generation);
+                    if (!alive.expired() && current != tokens->end() && current->second == token)
+                        compositor.outputDrawn(token, aimedNs);
                 }));
         binding.subscriptions.push_back(output->framePresented.connect(
                 [this, tokens, model, output](uint32_t, uint64_t generation) {

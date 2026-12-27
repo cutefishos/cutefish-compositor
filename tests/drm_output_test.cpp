@@ -84,6 +84,8 @@ public:
 namespace {
 using Output = backend::DrmOutput;
 
+uint64_t statCounter(const Output &output, const std::string &label);
+
 std::vector<uint8_t> solidRgba(const base::Size &size, const std::array<uint8_t, 4> &color)
 {
     std::vector<uint8_t> pixels;
@@ -226,6 +228,9 @@ protected:
         primary.properties.insert("zpos", 100, 1);
         config.planes.push_back(primary);
         addTestPlanes(config);
+        for (auto &plane : config.planes)
+            if (!plane.properties.id("type"))
+                plane.properties.insert("type", 109, plane.type);
         initialConfig = config;
         for (const auto &plane : config.planes)
             device.currentPlanes.emplace(plane.id, plane.properties);
@@ -428,8 +433,12 @@ protected:
                 plane.possibleCrtcs = 2;
             }
         }
+        auto *pinnedDevice = otherDevice ? otherDevice : &device;
+        if (auto *fake = dynamic_cast<cutefish::testing::FakeDrmDevice *>(pinnedDevice))
+            for (const auto &plane : config.planes)
+                fake->currentPlanes.try_emplace(plane.id, plane.properties);
         auto result = std::make_unique<Output>(
-                otherDevice ? otherDevice : &device, config,
+                pinnedDevice, config,
                 [&] {
                     return active;
                 },
@@ -728,6 +737,7 @@ TEST_F(DrmFifoBridgeTest, FuturePendingStampCannotAcquireQueuedFifoLatchAfterObs
     ASSERT_TRUE(attached); // feedback belongs to actual earlier pending image, not queued A
     ASSERT_TRUE(drm->fifoPacingAvailable());
     const auto oldPacing = pacing;
+    const auto oldCompletions = statCounter(*drm, "unique-completions");
     unsigned accepted = 0, idle = 0;
     auto image = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
     auto slot = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
@@ -737,7 +747,8 @@ TEST_F(DrmFifoBridgeTest, FuturePendingStampCannotAcquireQueuedFifoLatchAfterObs
     ASSERT_TRUE(callbackRan);
     ASSERT_GT(*frozenClock, future);
     EXPECT_TRUE(drm->isEnabled());
-    EXPECT_EQ(pacing, oldPacing + 1); // actual owner still retires; no untrusted hardware feedback
+    EXPECT_EQ(pacing, oldPacing); // No presentation signal for an untrusted phase.
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), oldCompletions + 1); // Real receipt.
     EXPECT_EQ(events.size(), 3u); // queued A really entered the native slot
     EXPECT_FALSE(drm->fifoPacingAvailable());
     EXPECT_FALSE(compositor.fifoPacerFor(model));
@@ -983,7 +994,8 @@ TEST_F(DrmFifoWireTest, FutureFirstStampCannotAdvertiseFifoAfterPresentationObse
     flipAt(0, future, 42);
     ASSERT_TRUE(callbackRan);
     ASSERT_GT(*frozenClock, future);
-    EXPECT_EQ(pacing, 1); // the real ordinary owner still retires
+    EXPECT_EQ(pacing, 0); // Real receipt is not a proven presentation phase.
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), 1u);
     ASSERT_GE(roundtrip(), 0);
     EXPECT_FALSE(drm->fifoPacingAvailable());
     EXPECT_FALSE(compositor.hasProvenFifoPacing());
@@ -1543,7 +1555,75 @@ TEST_F(DrmOutputTest, RuntimeLogicalOnlyPublicationCannotAcceptAQueuedOldMapping
         wayland::removeOutputGlobal(global);
 }
 
-TEST_F(DrmOutputTest, RuntimeDirectAcceptanceKeepsAnUnchangedCallbackSlotIdle)
+TEST_F(DrmOutputTest, RuntimeDrawnCallbackDoesNotNotifyCaptureAfterNestedDiscard)
+{
+    struct IsolatedSeat final : backend::Session {
+        std::string seatName() const override { return "seat0"; }
+        bool isActive() const override { return true; }
+        int openDevice(const std::string &, int *) override { return -1; }
+        void closeDevice(int) override {}
+        void switchSession(int) override {}
+    } injectedSeat;
+    backend::DrmBackend native(&injectedSeat);
+    Output *bound = drm.get();
+    cutefish::testing::NativeOutputFixture::adopt(native, std::move(drm));
+    repaintNeeded.reset();
+    outputSubscriptions.clear();
+    input::Seat seat {&compositor};
+    input::InputManager input {&seat};
+    wm::WindowManager wm {&compositor, &seat};
+    cursor::Cursor cursor {seat, *scene.root()};
+    cursor.setHeld(true);
+    display::DisplayManager manager;
+    wm.setDisplayManager(&manager);
+    output.name = output.model = bound->name();
+    output.physicalSizeMm = {0, 0};
+    output.refreshMilliHz = int(std::lround(bound->refreshRate() * 1000));
+    display::DisplayRuntime::initialize(manager, nullptr, {&output}, "drawn-runtime",
+                                        compositor, input);
+    std::vector<wl_global *> globals {nullptr};
+    wl_global *primary = nullptr;
+    bool updating = false;
+    auto runtime = std::make_unique<display::DisplayRuntime>(
+            manager, &native, std::vector<compositor::Output *> {&output}, globals, primary,
+            server, compositor, input, wm, scene, cursor, nullptr, updating);
+    update();
+    auto *model = compositor.surfaces().front();
+    auto callbackRan = std::make_shared<bool>(false);
+    model->requestFrameCallback([this, bound, callbackRan](auto timestamp) {
+        if (!timestamp)
+            return;
+        *callbackRan = true;
+        ASSERT_FALSE(events.empty());
+        // Exercise the native protocol binding even if the owner normally
+        // defers retirement until its notification stack has unwound.
+        bound->frameDiscarded(events.back().frame);
+    });
+    ASSERT_TRUE(model->commit());
+    std::vector<uint64_t> captureNotifications;
+    auto drawn = compositor.outputDrawn.connect([&](uint64_t token, uint64_t) {
+        captureNotifications.push_back(token);
+    });
+    ASSERT_TRUE(bound->enable());
+    EXPECT_TRUE(*callbackRan);
+    EXPECT_TRUE(captureNotifications.empty());
+    ASSERT_EQ(events.size(), 1u);
+    flip(0, 0);
+
+    model->damage(base::Rect(bound->size()));
+    ASSERT_TRUE(model->commit());
+    bound->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_TRUE(test::runUntil([&] { return !captureNotifications.empty(); }));
+    EXPECT_EQ(captureNotifications.size(), 1u);
+    flip(1, 0);
+    runtime.reset();
+    seat.shutdown();
+    for (auto *global : globals)
+        wayland::removeOutputGlobal(global);
+}
+
+TEST_F(DrmOutputTest, RuntimeDirectAcceptanceKeepsIdleCallbacksAndRejectsAStalePlan)
 {
     struct IsolatedSeat final : backend::Session {
         std::string seatName() const override { return "seat0"; }
@@ -1603,8 +1683,27 @@ TEST_F(DrmOutputTest, RuntimeDirectAcceptanceKeepsAnUnchangedCallbackSlotIdle)
     EXPECT_EQ(device.realCommitCount(), commits);
     EXPECT_EQ(acquired, buffers);
 
-    bound->setDirectScanoutEnabled(false);
-    ASSERT_TRUE(waitEvents(3));
+    // The selected plane originally covered the output, but TEST_ONLY can
+    // synchronously run a scene mutation before the real submission. The
+    // stale plane must not be sent while a later scene snapshot claims the
+    // move has already been displayed.
+    bool movedDuringTest = false;
+    model->damage(base::Rect(model->contentSize()));
+    ASSERT_TRUE(model->commit());
+    accept = [&](const auto &commit) {
+        if (!movedDuringTest && (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            movedDuringTest = true;
+            model->setPosition(viewport.topLeft() + base::Point(1, 0));
+            EXPECT_TRUE(scene.hasDamage(context));
+        }
+        return true;
+    };
+    bound->scheduleFrame();
+    const bool submitted = waitEvents(3);
+    accept = {};
+    ASSERT_TRUE(submitted);
+    ASSERT_TRUE(movedDuringTest);
+    EXPECT_EQ(bound->directScanoutFrames(), 1u);
     flip(2, 0);
     EXPECT_GT(acquired, buffers);
     EXPECT_FALSE(scene.hasDamage(context));
@@ -2743,7 +2842,6 @@ TEST_F(ExperimentalVrrOutputTest, InvalidActualTimestampIsNotALatchOrPresentatio
     EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
 }
 
-uint64_t statCounter(const Output &output, const std::string &label);
 
 TEST_F(ExperimentalVrrOutputTest, LegalFuturePhaseRetiresNativeOwnerBeforePresentationAndDoesNotFault)
 {
@@ -4886,6 +4984,39 @@ TEST_F(ExperimentalVrrOutputTest, UncertainPrivateRetirementJoinsWorkerBeforeRev
     EXPECT_EQ(device.moveCursorCalls, 0);
 }
 
+TEST_F(DrmOutputTest, ReprobePreflightDefersDuringOrdinaryBlockingOwnerInstallation)
+{
+    class Session final : public backend::Session {
+    public:
+        std::string seatName() const override { return "test"; }
+        bool isActive() const override { return true; }
+        int openDevice(const std::string &, int *) override { return -1; }
+        void closeDevice(int) override {}
+        void switchSession(int) override {}
+    } session;
+    backend::DrmBackend nativeBackend(&session);
+    auto *route = drm.get();
+    backend::DrmBackendTestAccess::adopt(nativeBackend, std::move(drm));
+
+    EXPECT_TRUE(nativeBackend.canReprobe());
+    bool tested = false, committed = false;
+    accept = [&](const auto &commit) {
+        EXPECT_FALSE(nativeBackend.canReprobe());
+        EXPECT_FALSE(nativeBackend.reprobe()); // no topology replacement inside either ioctl
+        if (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            tested = true;
+        else
+            committed = true;
+        return true;
+    };
+    const bool configured = Output::configure({{route, route->mode(), true}}, false);
+    accept = {};
+    ASSERT_TRUE(configured);
+    EXPECT_TRUE(tested);
+    EXPECT_TRUE(committed);
+    EXPECT_TRUE(nativeBackend.canReprobe());
+}
+
 TEST_F(DrmOutputTest, UncertainFixedRetirementRetainsClientAndCompositorUntilDeviceRevoked)
 {
     update();
@@ -5476,6 +5607,8 @@ TEST_F(DrmOutputTest, OtherDevicePreparationMustKeepTheOriginalReuseAuthority)
     // A later output's fresh target preparation can run callbacks. Change
     // the first output's capture condition before either reaches TEST_ONLY.
     auto config = initialConfig;
+    for (const auto &plane : config.planes)
+        other.currentPlanes.try_emplace(plane.id, plane.properties);
     auto second = std::make_unique<Output>(&other, config, [&] { return active; }, true);
     auto target = createTarget({16, 16});
     ASSERT_TRUE(target);
@@ -5722,6 +5855,47 @@ TEST_F(DrmOutputTest, BlankedScanoutKeepsBlackFrameUntilUnblanked)
     EXPECT_TRUE(drm->isEnabled());
 }
 
+TEST_F(DrmOutputTest, OrdinaryModesetCannotDetachAPlaneOfAnUnaffectedCrtc)
+{
+    auto peer = secondOutput();
+    ASSERT_TRUE(peer);
+    auto &plane = device.currentPlanes.at(11);
+    plane.insert("CRTC_ID", plane.id("CRTC_ID"), peer->crtcId());
+    plane.insert("FB_ID", plane.id("FB_ID"), 901);
+
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), drm->mode(), false}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_TRUE(device.commits.empty());
+
+    // An inherited attachment may be removed if both CRTCs are in the
+    // exact same blocking native transaction.
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true},
+                                  {peer.get(), peer->mode(), true}}, false));
+    EXPECT_EQ(device.currentPlanes.at(11).value("CRTC_ID"), 0u);
+    EXPECT_EQ(device.currentPlanes.at(11).value("FB_ID"), 0u);
+}
+
+TEST_F(DrmOutputTest, OrdinaryModesetRechecksPlaneAuthorityAfterTestOnly)
+{
+    auto peer = secondOutput();
+    ASSERT_TRUE(peer);
+    accept = [&](const auto &request) {
+        if (request.flags & DRM_MODE_ATOMIC_TEST_ONLY) {
+            auto &plane = device.currentPlanes.at(11);
+            plane.insert("CRTC_ID", plane.id("CRTC_ID"), peer->crtcId());
+            plane.insert("FB_ID", plane.id("FB_ID"), 902);
+        }
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), drm->mode(), false}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    accept = {};
+}
+
 TEST_F(DrmOutputTest, JointConfigurationTestsAndCommitsBothRoutesBeforeNotifying)
 {
     auto second = secondOutput();
@@ -5949,6 +6123,86 @@ TEST_F(DrmOutputTest, LaterDeviceCommitFailureRestoresEarlierNativeDevice)
     EXPECT_EQ(drm->size(), base::Size(16, 16));
     EXPECT_EQ(second->size(), base::Size(16, 16));
     EXPECT_NE(diagnostic.find("restored"), std::string::npos);
+}
+
+TEST_F(DrmOutputTest, BlockingCompensationInstallsRestoredPendingOwnerWithoutOldReceipt)
+{
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    update();
+    ASSERT_TRUE(drm->enable());
+    drm->setFlipTimeout(std::chrono::seconds(10));
+    nativeFlip(0);
+    update();
+    promote();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_EQ(storage->references, 1); // accepted pending direct image
+    ASSERT_TRUE(second->enable());
+    ASSERT_EQ(acquired - released, 2); // earlier primary and second device
+    const auto oldPacing = pacing;
+
+    device.commits.clear();
+    other.commits.clear();
+    other.commitFilter = [](const auto &commit) {
+        return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    };
+    auto mode = drm->mode();
+    mode.hdisplay = 12;
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}}, false,
+                                   &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    EXPECT_EQ(device.realCommitCount(), 2u); // actual restoration
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_EQ(storage->references, 1);
+    EXPECT_EQ(acquired - released, 1); // old primary released by blocking proof
+
+    // That original cookie is obsolete after the compensating modeset;
+    // receiving it cannot complete or recover the restored image.
+    nativeFlip(1, 43);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_GE(storage->references, 1);
+    EXPECT_FALSE(std::ranges::any_of(device.commits, [&](const auto &commit) {
+        bool found = false;
+        return !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+                && propertyValue(commit.request, drm->crtcId(), 21, &found) == 0 && found;
+    }));
+    other.commitFilter = {};
+}
+
+TEST_F(DrmOutputTest, CompensationCannotRestoreAnUnsecureImageDuringLock)
+{
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    update();
+    ASSERT_TRUE(drm->enable());
+    nativeFlip(0);
+    update();
+    promote();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    nativeFlip(1, 43);
+    ASSERT_EQ(storage->references, 1);
+    ASSERT_TRUE(second->enable());
+
+    drm->setSecureScanout(true); // the old live client has not yet been replaced
+    device.commits.clear();
+    other.commits.clear();
+    other.commitFilter = [](const auto &commit) {
+        return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    };
+    auto mode = drm->mode();
+    mode.hdisplay = 12;
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}}, false,
+                                   &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.realCommitCount(), 1u); // no replay of the old client
+    EXPECT_EQ(storage->references, 0); // replaced by accepted blocking primary
+    other.commitFilter = {};
 }
 
 TEST_F(DrmOutputTest, FailedCompensationRetainsActuallyCommittedCandidate)
@@ -6377,6 +6631,36 @@ TEST_F(DrmOutputTest, LostOrdinaryFlipWithRejectedOffKeepsClientAndPendingOwners
     EXPECT_GT(released, releasedBefore);
     EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DrmOutputTest, ReentrantTestCannotReleaseOrSubmitAnObsoleteClientAttachment)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    update();
+    promote();
+    const auto image = storage;
+    bool invalidated = false;
+    accept = [&](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && !invalidated) {
+            invalidated = true;
+            EXPECT_EQ(image->references, 1);
+            // This does not necessarily change a scene geometry/damage
+            // revision. The exact buffer identity is the witness.
+            compositor.surfaces().front()->node()->setScanoutBuffer(nullptr);
+            EXPECT_EQ(image->references, 1); // TEST_ONLY still owns the lease.
+        }
+        return true;
+    };
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2)); // a fresh prepared GPU image, not old direct
+    EXPECT_TRUE(invalidated);
+    EXPECT_EQ(drm->directScanoutFrames(), 0u);
+    EXPECT_EQ(image->references, 0);
+    EXPECT_EQ(image->releases, 1);
+    flip(1, 43);
+    accept = {};
 }
 
 TEST_F(DrmOutputTest, ClientLeaseIsHeldBeforeTheIoctlAndSubmissionObserver)
@@ -7637,7 +7921,8 @@ TEST_F(DrmOutputTest, EqualFuturePhaseCannotPublishSecondHardwarePresentation)
     EXPECT_EQ(phases, (std::vector<uint64_t> {
             uint64_t(std::chrono::nanoseconds(phase.time_since_epoch()).count()), 0}));
     EXPECT_EQ(second.events, std::vector<char> {'d'});
-    EXPECT_EQ(pacing, 2); // Both actual native owners retire.
+    EXPECT_EQ(pacing, 1); // Only the first native phase can be reported.
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), 2u); // Both native receipts arrived.
     EXPECT_FALSE(drm->fifoPacingAvailable());
     EXPECT_EQ(statCounter(*drm, "flip-timeouts"), 0u);
 }
@@ -8780,7 +9065,7 @@ TEST_F(DrmOutputTest, SecureScanoutStopsPromotionAndDisablesTheApplicationPlane)
     EXPECT_TRUE(found) << "the overlay plane was not programmed off";
 
     EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
-    flip(2, 44);
+    nativeFlip(2, 44);
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
 }
 
@@ -8808,8 +9093,31 @@ TEST_F(DrmOutputTest, AFrameDrawnMidLockTransitionIsNotSecure)
     update();
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(3));
-    flip(2, 44);
+    nativeFlip(2, 44);
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DrmOutputTest, ActualReceiptWithoutValidPhaseDoesNotAcknowledgeSecureImage)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    nativeFlip(0, 42);
+    drm->setSecureScanout(true);
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    bool incorrectlySecure = false;
+    auto observed = drm->framePresented.connect([&](uint32_t, uint64_t frame) {
+        if (frame == events[1].frame)
+            incorrectlySecure |= drm->lastPresentedFrameWasSecure();
+    });
+    // Real matching receipt, but a timestamp preceding the ioctl. The
+    // native image can retire its predecessor; it cannot certify a phase.
+    flip(1, 43);
+    EXPECT_FALSE(incorrectlySecure);
+    // A blocking Off or secure replacement, rather than an invented flip,
+    // now establishes the secure barrier.
+    ASSERT_TRUE(test::runUntil([&] { return drm->lastPresentedFrameWasSecure(); }));
+    EXPECT_FALSE(incorrectlySecure);
 }
 
 TEST_F(DrmOutputTest, AFrameInFlightWhenATransitionStartsDoesNotCompleteIt)
@@ -8820,7 +9128,7 @@ TEST_F(DrmOutputTest, AFrameInFlightWhenATransitionStartsDoesNotCompleteIt)
     drm->setSecureScanout(true);
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
-    flip(1, 43);
+    nativeFlip(1, 43);
     ASSERT_TRUE(drm->lastPresentedFrameWasSecure());
 
     update();

@@ -25,6 +25,49 @@ namespace cutefish::scene {
 
 namespace {
 
+uint64_t sceneRootId(const SurfaceNode &surface)
+{
+    const Node *root = &surface;
+    while (root->parent())
+        root = root->parent();
+    return root->damageId();
+}
+
+} // namespace
+
+void OverlayCandidate::captureNode(SurfaceNode &surface)
+{
+    node = surface.weakPtr();
+    nodeWitness = {surface.damageId(), surface.revision(), surface.contentRevision(),
+                   surface.scanoutRevision(), surface.parent() ? surface.parent()->damageId() : 0,
+                   sceneRootId(surface), surface.absoluteGeometry()};
+    presentation = surface.presentationContent();
+}
+
+bool OverlayNodeWitness::current(const base::WeakPtr<SurfaceNode> &node,
+                                  const std::shared_ptr<render::ScanoutBuffer> &buffer,
+                                  const std::shared_ptr<render::PresentationContent> &presentation) const
+{
+    if (!nodeId)
+        return !node; // Deliberately node-less (e.g. compositor/test-owned image).
+    const auto *surface = node.get();
+    return surface && surface->damageId() == nodeId && surface->revision() == revision
+            && surface->contentRevision() == contentRevision && surface->scanoutRevision() == scanoutRevision
+            && surface->scanoutBuffer() == buffer && surface->presentationContent() == presentation
+            && surface->isEffectivelyVisible() && surface->absoluteGeometry() == absoluteGeometry
+            && (surface->parent() ? surface->parent()->damageId() : 0) == parentId
+            && sceneRootId(*surface) == rootId;
+}
+
+bool OverlayPlan::current() const
+{
+    return (!sceneMutation || *sceneMutation == Node::mutations())
+            && (!primary.isValid() || primary.nodeCurrent())
+            && std::ranges::all_of(overlays, [](const auto &candidate) { return candidate.nodeCurrent(); });
+}
+
+namespace {
+
 // Animations advance and retire only in the render path. Promoting the other
 // output is not enough to guarantee progress: the animation's output may be
 // blanked or entirely occluded, or the animation may no longer have an output.
@@ -201,7 +244,7 @@ OverlayCandidate makeCandidate(SurfaceNode &surface, const base::Rect &bounds, b
     candidate.sourceRect = base::Rect(base::Point(0, 0), candidate.buffer->scanoutAttributes().size);
     candidate.opaque = opaque;
     candidate.zOrder = zOrder;
-    candidate.node = &surface;
+    candidate.captureNode(surface);
     return candidate;
 }
 
@@ -294,6 +337,7 @@ OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t max
                             uint64_t nativeCursorNode)
 {
     OverlayPlan plan;
+    plan.sceneMutation = Node::mutations();
     if (outputSize.isEmpty() || outputScale <= 0)
         return plan;
 

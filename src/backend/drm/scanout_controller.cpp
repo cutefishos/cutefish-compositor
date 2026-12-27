@@ -249,7 +249,7 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
         fallback.back().role = PlaneRole::Primary;
     }
 
-    if (!m_primaryPlane || plan.isEmpty())
+    if (!m_primaryPlane || plan.isEmpty() || !plan.current())
         return fallback;
 
     std::vector<PlaneContent> contents;
@@ -284,6 +284,8 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
         }
         content.buffer = candidate.buffer;
         content.node = candidate.node;
+        content.nodeWitness = candidate.nodeWitness;
+        content.presentation = candidate.presentation;
         content.role = role;
         contents.push_back(std::move(content));
         return true;
@@ -300,6 +302,9 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
 
     for (const scene::OverlayCandidate &candidate : plan.overlays)
         resolve(candidate, PlaneRole::Overlay);
+
+    if (!plan.current())
+        return fallback;
 
     while (contents.size() > 1 || (contents.size() == 1 && contents.front().isDirectScanout())) {
         std::vector<PlaneRequest> requests;
@@ -334,8 +339,15 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
                 }
             }
             const AtomicRequest request = buildRequest(contents, false, modeBlobId, false);
-            if (compatible && m_device->atomicCommit(request, DRM_MODE_ATOMIC_TEST_ONLY, nullptr))
-                return contents;
+            if (compatible && plan.current()) {
+                const bool passed = m_device->atomicCommit(request, DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
+                // Do not drop only the dead candidate: a scene mutation can
+                // also invalidate the stacking of the other proposed planes.
+                if (!plan.current())
+                    return fallback;
+                if (passed)
+                    return contents;
+            }
             ++m_testFailures;
         }
 
@@ -407,7 +419,7 @@ bool ScanoutController::validPlaneSet(const PlaneSet &set) const
         if (!plane || !plane->canUseForCrtc(m_config.crtcIndex) || nativeRole(*plane) != role
             || (content.role != PlaneRole::Unspecified && content.role != role)
             || (role == PlaneRole::Primary && plane != m_primaryPlane)
-            || std::ranges::find(used, content.planeId) != used.end())
+            || std::ranges::find(used, content.planeId) != used.end() || !content.nodeCurrent())
             return false;
         const auto &properties = plane->properties;
         if (!content.framebufferId || content.sourceRect.isEmpty() || content.displayRect.isEmpty()
@@ -645,8 +657,12 @@ ScanoutController::CommitResult ScanoutController::commitPlanes(
                 && activePlanes == m_activePlanes && acceptedHint == m_acceptedVrrHint
                 && colorPending == m_colorPending && hardwareCursor == m_hardwareCursor;
     };
+    const auto sourceCurrent = [&] {
+        return std::ranges::all_of(planes, [](const auto &plane) { return plane.nodeCurrent(); });
+    };
     const auto valid = [&] {
-        return snapshotMatches() && (!stillValid || stillValid()) && snapshotMatches();
+        return snapshotMatches() && sourceCurrent() && (!stillValid || stillValid())
+                && snapshotMatches() && sourceCurrent();
     };
     const auto test = [&](const AtomicRequest &request) {
         if (!valid())
@@ -669,7 +685,7 @@ ScanoutController::CommitResult ScanoutController::commitPlanes(
                         reinterpret_cast<uint64_t>(&outFenceFd));
         if (aboutToCommit)
             aboutToCommit();
-        if (!snapshotMatches())
+        if (!snapshotMatches() || !sourceCurrent())
             return CommitResult::Invalidated;
         if (!m_device->atomicCommit(request, flags, userData)) {
             const ScopedFd failedFence(outFenceFd);

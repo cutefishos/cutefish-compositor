@@ -35,6 +35,7 @@ void SurfaceNode::setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer
 {
     if (m_scanoutBuffer == buffer)
         return;
+    ++m_scanoutRevision;
     m_scanoutBuffer = std::move(buffer);
 }
 

@@ -672,6 +672,13 @@ void DrmBackend::retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event)
     m_retiredEvents.push_back(std::move(event));
 }
 
+bool DrmBackend::canReprobe() const
+{
+    // The session callback itself can run observers. Check the busy state
+    // after it so a newly entered native transaction also defers mutation.
+    return m_session && m_session->isActive() && !topologyBusy();
+}
+
 bool DrmBackend::reprobe()
 {
     // The topology coordinator retries a failed probe. Do not move output

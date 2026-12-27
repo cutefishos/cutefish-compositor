@@ -46,6 +46,9 @@ public:
 
     bool createOutputs();
     bool tryNextConfigurationResources();
+    // Callers must not withdraw routing/cursor state while a native owner
+    // installation or a libdrm event batch still prevents replacement.
+    bool canReprobe() const;
     bool reprobe();
     void retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event);
 
