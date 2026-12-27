@@ -40,9 +40,26 @@ inline float backdropSupport(const GlassParams &glass)
     return float(kBackdropBlurSupport);
 }
 
+// The area policy applies only when the ordinary glass would sample at full
+// device density. Use the nominal unclipped lens (not its captured halo, shape
+// union, viewport crop, or rounded allocation): paint and damage can agree
+// on it even for an offscreen or fractional-positioned window.
+inline constexpr double kAdaptiveGlassPixels = 1'000'000;
+
+inline bool halvesLargeGlass(const GlassParams &glass, double scale, const base::SizeF &nominalPixels)
+{
+    if (!adaptiveGlassQuality() || !glass.enabled || scale <= 0
+        || nominalPixels.width() <= 0 || nominalPixels.height() <= 0)
+        return false;
+    const double area = nominalPixels.width() * nominalPixels.height();
+    const float sigma = std::max(glass.blurSigma, 0.05f) * scale;
+    return std::isfinite(area) && area > kAdaptiveGlassPixels && sigma <= kMaxGlassSigma;
+}
+
 // Glass samples per output pixel until its sigma passes Skia's kMaxLinearSigma;
-// the plain blur is in logical pixels.
-inline float backdropQuality(const GlassParams &glass, double scale)
+// the plain blur is in logical pixels. No nominal lens means the old policy.
+inline float backdropQuality(const GlassParams &glass, double scale,
+                             const base::SizeF &nominalPixels = {})
 {
     if (!glass.enabled)
         return kPlainBlurQuality / float(scale);
@@ -50,16 +67,21 @@ inline float backdropQuality(const GlassParams &glass, double scale)
     float quality = 1.0f;
     while (sigma * quality > kMaxGlassSigma)
         quality /= 2;
-    return quality;
+    return halvesLargeGlass(glass, scale, nominalPixels) ? 0.5f : quality;
 }
 
-inline int backdropKernelReach(const GlassParams &glass, double scale)
+inline int backdropKernelReachAtQuality(const GlassParams &glass, double scale, float quality)
 {
     const float sigma =
             (glass.enabled ? std::max(glass.blurSigma, 0.05f) : std::max(glass.plainSigma, 0.05f))
             * float(scale);
-    const float scaledSigma = sigma * backdropQuality(glass, scale);
+    const float scaledSigma = sigma * quality;
     return std::clamp(int(std::ceil(3.5f * scaledSigma)), 0, kGaussianMaxReach);
+}
+
+inline int backdropKernelReach(const GlassParams &glass, double scale)
+{
+    return backdropKernelReachAtQuality(glass, scale, backdropQuality(glass, scale));
 }
 
 // The farthest a reflecting rim reads across its glass, in logical pixels:
@@ -72,10 +94,20 @@ struct BackdropReach {
     int read = 0;
 };
 
-inline BackdropReach backdropReach(const GlassParams &glass, double scale)
+inline BackdropReach backdropReach(const GlassParams &glass, double scale,
+                                   const base::SizeF &nominalPixels = {})
 {
-    const double texel = 1 / (backdropQuality(glass, scale) * scale);
-    const int reach = std::min(kGaussianMaxReach, backdropKernelReach(glass, scale) + 1);
+    const float quality = backdropQuality(glass, scale, nominalPixels);
+    const double texel = 1 / (quality * scale);
+    // A newly half-resolution capture rounds each axis up. Even a one-pixel
+    // clipped axis can have actual density 1; the redo kernel uses the larger
+    // of the two axes. Bound that kernel at density 1, while the logical
+    // texel footprint is still bounded by the chosen half-density quality.
+    // This may read/repaint extra pixels, never fewer, also if paint has to
+    // use the old density (e.g. a rotated source).
+    const float kernelQuality = halvesLargeGlass(glass, scale, nominalPixels) ? 1.0f : quality;
+    const int reach = std::min(kGaussianMaxReach,
+                               backdropKernelReachAtQuality(glass, scale, kernelQuality) + 1);
     const double bend = lensBend(glass);
     // A change shows on the edge across the glass from it.
     const bool reflects = glass.enabled && glass.rim > 0 && glass.rimStyle == GlassRim::Reflection;
@@ -85,9 +117,10 @@ inline BackdropReach backdropReach(const GlassParams &glass, double scale)
 }
 
 // The items' own bends and the aura's blur reach as far.
-inline BackdropReach backdropReach(const GlassParams &glass, const std::vector<BackdropItem> &items, double scale)
+inline BackdropReach backdropReach(const GlassParams &glass, const std::vector<BackdropItem> &items,
+                                   double scale, const base::SizeF &nominalPixels = {})
 {
-    BackdropReach reach = backdropReach(glass, scale);
+    BackdropReach reach = backdropReach(glass, scale, nominalPixels);
     if (!glass.enabled)
         return reach;
     for (const BackdropItem &item : items) {
@@ -96,7 +129,7 @@ inline BackdropReach backdropReach(const GlassParams &glass, const std::vector<B
         GlassParams own = glass;
         own.displacement = item.glass->displacement;
         own.chroma = item.glass->chroma;
-        reach.shown = std::max(reach.shown, backdropReach(own, scale).shown);
+        reach.shown = std::max(reach.shown, backdropReach(own, scale, nominalPixels).shown);
     }
     if (glass.auraSpread > 0 && glass.auraSigma > 0)
         reach.shown = std::max(reach.shown, int(std::ceil(3 * glass.auraSigma)) + 1);

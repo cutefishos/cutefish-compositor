@@ -12,6 +12,11 @@
 
 namespace cutefish::render {
 
+// Experimental startup policy for large, normally sampled surface lenses.
+// A policy change invalidates the backdrop/damage history.
+bool adaptiveGlassQuality();
+void setAdaptiveGlassQuality(bool enabled);
+
 // What the lit part of the rim shows.
 enum class GlassRim {
     // A bright line along the top edge, dimmer along the bottom.

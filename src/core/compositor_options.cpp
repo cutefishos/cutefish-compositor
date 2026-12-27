@@ -63,6 +63,8 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"animation-duration-scale",
                       "Stretch every animation by this factor, to judge motion slowly.", "factor",
                       "1"});
+    parser.addOption({"adaptive-glass-quality",
+                      "Experimental: halve full-density captures of tracked glass lenses over a million device pixels."});
     parser.addOption({"backdrop-scratch-cache-mib",
                       "Soft limit on retained backdrop scratch texture estimates, 0 through 4096; "
                       "0 disables cap expiry.", "MiB", "0"});
@@ -154,6 +156,7 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
         return std::nullopt;
     }
     options.backdropScratchCacheCapBytes = uint64_t(cap) << 20;
+    options.adaptiveGlassQuality = parser.isSet("adaptive-glass-quality");
 
     return options;
 }

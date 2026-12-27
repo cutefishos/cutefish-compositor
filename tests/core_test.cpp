@@ -42,6 +42,7 @@ TEST(CompositorOptionsTest, Defaults)
     EXPECT_EQ(options->scale.numerator(), 120u);
     EXPECT_EQ(options->displayConfigService, "org.cutefish.DisplayConfig");
     EXPECT_TRUE(options->clipboardClients.empty());
+    EXPECT_FALSE(options->adaptiveGlassQuality);
     EXPECT_EQ(options->backdropScratchCacheCapBytes, 0u);
     EXPECT_TRUE(options->logRules.empty());
 }
@@ -101,6 +102,13 @@ TEST(CompositorOptionsTest, DistinguishesAutomaticAndExplicitDisplayRate)
     }
     for (const auto *invalid : {"-1", "0.000001", "1001", "nan", "inf", "4oops"})
         EXPECT_FALSE(parse({"--frame-rate-cap-hz", invalid})) << invalid;
+}
+
+TEST(CompositorOptionsTest, AdaptiveGlassQualityIsOptIn)
+{
+    const auto options = parse({"--adaptive-glass-quality"});
+    ASSERT_TRUE(options);
+    EXPECT_TRUE(options->adaptiveGlassQuality);
 }
 
 TEST(CompositorOptionsTest, BackdropScratchCacheCapUsesBoundedMiB)

@@ -32,6 +32,81 @@ static bool sameWithinRounding(const ui::Bitmap &a, const ui::Bitmap &b)
     return true;
 }
 
+TEST(DamagePixels, AdaptiveGlassPartialRedoMatchesFreshOnThinOddFractionalCrops)
+{
+    struct RestorePolicy {
+        bool enabled = render::adaptiveGlassQuality();
+        ~RestorePolicy() { render::setAdaptiveGlassQuality(enabled); }
+    } restore;
+    render::setAdaptiveGlassQuality(true);
+    for (const double scale : {1.0, 1.25}) {
+        auto renderer = render::EglRendererTestAccess::create();
+        ASSERT_TRUE(renderer);
+        const base::Size logical = scale == 1 ? base::Size(1, 257) : base::Size(4, 205);
+        const base::Size size = scale == 1 ? logical : base::Size(5, 257);
+        const EGLint attributes[] = {EGL_WIDTH, size.width(), EGL_HEIGHT, size.height(), EGL_NONE};
+        const auto eglSurface =
+                eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+        ASSERT_NE(eglSurface, EGL_NO_SURFACE);
+        auto target = std::make_unique<render::EglRenderTarget>(renderer->eglDisplay(), eglSurface,
+                                                                nullptr, size);
+        const render::TargetRetirement retirement {renderer.get(), target.get()};
+        const base::Rect viewport(base::Point(), logical);
+        const render::OutputRenderContext context {"thin-quality", viewport, size, scale, 0, 1};
+        renderer->setOutputContext(context);
+        ASSERT_TRUE(renderer->beginFrame(target.get()));
+
+        scene::Scene scene;
+        scene.setSize(logical);
+        auto *stripe = scene.root()->addChild(std::make_unique<scene::ColorNode>(
+                render::Color {0.9f, 0.1f, 0.4f, 1}));
+        auto *surface = static_cast<scene::SurfaceNode *>(
+                scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+        const base::Rect lens(-500, -300, 1200, 1000);
+        surface->setGeometry(lens);
+        render::GlassParams glass;
+        glass.enabled = true;
+        glass.blurSigma = 3.1f;
+        glass.displacement = 0;
+        glass.sampleReach = 40;
+        surface->setBackgroundBlur({base::Point(), lens.size()}, 12, glass);
+        const uint8_t transparent[4] = {};
+        surface->setTexture(renderer->createTexture({1, 1}, transparent));
+        scene::DamageTracker tracker;
+        const uint64_t scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
+        const auto kept = [&](uint64_t owner) { return renderer->keepsBackdrop(scope, owner); };
+        ASSERT_TRUE(render::halvesLargeGlass(glass, scale, base::SizeF(lens.size()) * scale));
+
+        for (int frame = 0; frame < 3; ++frame) {
+            stripe->setGeometry({0, logical.height() / 2 + 3 * frame, logical.width(), 7});
+            const auto damage = tracker.update(*scene.root(), viewport, scale);
+            const auto repaint = render::coverSamples(render::physicalDamage(damage, context, size),
+                                                       tracker.samples(kept), context, size);
+            const auto retained = tracker.keptBackdrops(kept);
+            if (frame > 0) {
+                ASSERT_EQ(retained.size(), 1u);
+                EXPECT_FALSE(retained.front().stale);
+                EXPECT_FALSE(retained.front().changed.isEmpty());
+                EXPECT_NE(repaint, base::Rect(base::Point(), size));
+            }
+            render::EglRendererTestAccess::applyRepaint(*renderer, repaint);
+            {
+                const render::BackdropPass pass(*renderer, scope, retained);
+                renderer->clear(scene.background());
+                scene.root()->render(*renderer);
+            }
+            ui::Bitmap partial(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, partial.bits());
+            partial = partial.mirrored(false, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+            const auto complete = renderer->captureFrame([&] { scene.render(*renderer); });
+            ASSERT_FALSE(complete.isNull());
+            EXPECT_TRUE(sameWithinRounding(partial, complete)) << scale << " frame " << frame;
+        }
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        renderer->cancelFrame();
+    }
+}
+
 TEST(DamagePixels, AKeptBlurMatchesTheCompleteFrame)
 {
     auto renderer = render::EglRendererTestAccess::create();

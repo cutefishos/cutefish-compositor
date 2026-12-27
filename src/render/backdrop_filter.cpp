@@ -503,7 +503,13 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     const float sigma =
             (glass.enabled ? std::max(glass.blurSigma, 0.05f) : std::max(glass.plainSigma, 0.05f))
             * scale;
-    const float quality = backdropQuality(glass, scale);
+    // Presented/transformed window draws have no owner; keep their old
+    // sampling. A fresh capture can have an owner but no retained scope.
+    // Sources of an unturned nested pass can still include a turned output.
+    const bool adaptive = owner && glass.enabled && adaptiveGlassQuality()
+            && std::none_of(sources.begin(), sources.end(),
+                            [](const BackdropSource &source) { return source.transform != 0; });
+    const float quality = backdropQuality(glass, scale, adaptive ? exactLens.size() : base::SizeF());
     const base::Rect output(sources.front().offset.toPoint(), sources.front().oriented());
     const base::Rect visibleBounds = bounds.intersected(clip).intersected(output);
     if (visibleBounds.isEmpty())

@@ -56,6 +56,8 @@ public:
         m_backdropRevision = render::backdropPolicyRevision();
         m_history = std::move(frame.history);
         m_viewport = viewport;
+        m_scale = scale;
+        m_transform = transform;
         m_blurs = std::move(frame.blurs);
         return frame.damage;
     }
@@ -207,7 +209,9 @@ private:
                             : base::Rect();
                     steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
                     frame.blurs.push_back({sampled, owner, changed || redrawn || outside == sampled,
-                                           render::backdropReach(surface->subsurfaceBlurFill(), scale),
+                                           render::backdropReach(
+                                                   surface->subsurfaceBlurFill(), scale,
+                                                   base::SizeF(surface->subsurfaceBlurRect().size()) * scale),
                                            {}, {}, outside});
                 }
             }
@@ -232,8 +236,9 @@ private:
                         steps.push_back({{}, blurred.adjusted(-1, -1, 1, 1), frame.blurs.size()});
                         frame.blurs.push_back({sampled, node.damageId(),
                                                changed || redrawn || outside == sampled,
-                                               render::backdropReach(surface->glass(),
-                                                                     surface->backgroundBlurItems(), scale),
+                                               render::backdropReach(
+                                                       surface->glass(), surface->backgroundBlurItems(), scale,
+                                                       base::SizeF(surface->backgroundBlurRect().size()) * scale),
                                                {}, {}, outside});
                     }
                 }
@@ -257,10 +262,14 @@ private:
                     // content under it is a change it redoes in part.
                     const bool remade = previous == m_history.end()
                             || previous->second.contentGlassRevision != surface->contentGlassRevision();
+                    const auto &glass = surface->contentGlass();
+                    const base::SizeF nominalPixels = base::SizeF(surface->contentGlassRect().size()) * scale;
+                    const auto reach = render::halvesLargeGlass(glass, scale, nominalPixels)
+                            ? render::backdropReach(glass, surface->contentGlassItems(), scale, nominalPixels)
+                            : render::backdropReach(glass, scale);
                     steps.push_back({{}, lens.adjusted(-1, -1, 1, 1), frame.blurs.size()});
                     frame.blurs.push_back({sampled, owner, changed || remade || redrawn || outside == sampled,
-                                           render::backdropReach(surface->contentGlass(), scale),
-                                           {}, {}, outside});
+                                           reach, {}, {}, outside});
                 }
             }
             for (size_t i = split; i < children.size(); ++i)
@@ -272,6 +281,7 @@ private:
             if (!frame.history.contains(id))
                 damage += previous.bounds;
         const bool full = m_history.empty() || viewport.size() != m_viewport.size() || filtered
+                || m_scale != scale || m_transform != transform
                 || m_backdropRevision != render::backdropPolicyRevision();
         for (const Step &step : steps) {
             if (step.blur == SIZE_MAX) {
@@ -339,6 +349,8 @@ private:
     uint64_t m_backdropRevision = 0;
     std::map<uint64_t, Entry> m_history;
     base::Rect m_viewport;
+    double m_scale = 1;
+    uint32_t m_transform = 0;
     std::vector<Blur> m_blurs;
     mutable std::optional<Cached> m_cached;
     mutable std::vector<Step> m_steps;

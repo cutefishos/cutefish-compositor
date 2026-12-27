@@ -46,6 +46,8 @@ struct CompositorOptions {
     std::string logRules;
     // Soft limit for historical backdrop scratch allocations; zero disables.
     uint64_t backdropScratchCacheCapBytes = 0;
+    // Experimental: at most half capture density for large tracked glass.
+    bool adaptiveGlassQuality = false;
 
     bool demoEnabled() const { return wmDemo || wmDemoScript; }
 };

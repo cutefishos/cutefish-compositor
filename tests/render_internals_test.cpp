@@ -455,6 +455,179 @@ protected:
     std::unique_ptr<EglRenderTarget> output;
 };
 
+struct RestoreGlassPolicies {
+    bool adaptive = adaptiveGlassQuality();
+    std::optional<Color> opaque = opaqueBackdrop();
+    bool mandatory = [] {
+        GlassParams exempt;
+        exempt.ignoresOpaqueBackdrop = true;
+        return effectiveOpaqueBackdrop(exempt).has_value();
+    }();
+
+    ~RestoreGlassPolicies()
+    {
+        setAdaptiveGlassQuality(adaptive);
+        setOpaqueBackdrop(opaque, mandatory);
+    }
+};
+
+TEST_F(BackdropRelease, AdaptiveGlassKeepsItsTierAcrossClipMoveAndFreshTrackedCapture)
+{
+    const RestoreGlassPolicies restore;
+    setOpaqueBackdrop(std::nullopt);
+    struct Sample {
+        ui::Bitmap image;
+        BackdropFilter::MemoryStats memory;
+    };
+    const auto draw = [&](bool adaptive, uint64_t scope, uint64_t owner, const base::Rect &lens,
+                          const base::Rect &clip, uint32_t transform = 0,
+                          bool nested = false, const ui::Path &shape = {}) -> Sample {
+        setAdaptiveGlassQuality(adaptive);
+        renderer->releaseTarget(output.get());
+        renderer->setOutputContext({"quality-test", layout, layout.size(), 1, transform, 1});
+        if (!renderer->beginFrame(output.get())) {
+            ADD_FAILURE() << "Unable to begin frame";
+            return {};
+        }
+        const auto image = renderer->captureFrame([&] {
+            const auto stripes = [&] {
+                renderer->clear({0.2f, 0.1f, 0.4f, 1});
+                for (int x = 0; x < layout.width(); x += 7)
+                    renderer->fillRect({x, 0, 3, layout.height()}, {0.9f, 0.8f, 0.1f, 1});
+            };
+            stripes();
+            const auto lensDraw = [&] {
+                const BackdropPass pass(*renderer, scope, {{owner, {}}});
+                renderer->drawBackgroundBlur(lens, 8, clip, glass, shape, owner);
+            };
+            if (nested) {
+                std::unique_ptr<Texture> layer;
+                EXPECT_TRUE(renderer->renderToTexture(layer, layout, lensDraw));
+                renderer->drawTexture(layer.get(), layout);
+            } else {
+                lensDraw();
+            }
+        });
+        renderer->endFrame();
+        return {image, renderer->backdropMemoryStats()};
+    };
+
+    const base::Rect large(-500, -500, 1200, 1000);
+    const auto full = draw(false, 1, 7, large, layout);
+    const auto half = draw(true, 1, 7, large, layout);
+    ASSERT_FALSE(full.image.isNull());
+    ASSERT_FALSE(half.image.isNull());
+    ASSERT_GT(full.memory.keptBytes, 0u);
+    EXPECT_EQ(half.memory.keptBytes * 4, full.memory.keptBytes);
+    EXPECT_NE(half.image, full.image);
+    const auto fresh = draw(true, 0, 7, large, layout);
+    ASSERT_FALSE(fresh.image.isNull());
+    EXPECT_EQ(fresh.memory.keptBytes, 0u);
+    EXPECT_EQ(fresh.image, half.image);
+
+    const base::Rect moved = large.translated(base::Point(-200, -200));
+    const base::Rect clip(40, 0, 32, 256);
+    const auto clippedFull = draw(false, 1, 7, moved, clip);
+    const auto clippedHalf = draw(true, 1, 7, moved, clip);
+    EXPECT_GT(clippedFull.memory.keptBytes, 0u);
+    EXPECT_EQ(clippedHalf.memory.keptBytes * 4, clippedFull.memory.keptBytes);
+
+    const auto directOld = draw(false, 0, 0, large, layout);
+    const auto directNew = draw(true, 0, 0, large, layout);
+    EXPECT_EQ(directNew.image, directOld.image);
+    EXPECT_EQ(directNew.memory.scratchBytes, directOld.memory.scratchBytes);
+
+    // The shape can extend beyond the lens; it doesn't determine the tier.
+    ui::Path shape;
+    shape.addEllipse(ui::fromBase(base::RectF(-500, -500, 1200, 1000)));
+    const base::Rect small(-500, -500, 900, 900);
+    const auto shapedOld = draw(false, 1, 7, small, layout, 0, false, shape);
+    const auto shapedNew = draw(true, 1, 7, small, layout, 0, false, shape);
+    EXPECT_EQ(shapedNew.memory.keptBytes, shapedOld.memory.keptBytes);
+    EXPECT_EQ(shapedNew.image, shapedOld.image);
+
+    for (bool nested : {false, true}) {
+        const auto turnedOld = draw(false, 1, 7, large, layout, 1, nested);
+        const auto turnedNew = draw(true, 1, 7, large, layout, 1, nested);
+        ASSERT_FALSE(turnedOld.image.isNull());
+        EXPECT_EQ(turnedNew.memory.keptBytes, turnedOld.memory.keptBytes);
+        EXPECT_EQ(turnedNew.image, turnedOld.image);
+    }
+    const auto nestedOld = draw(false, 1, 7, large, layout, 0, true);
+    const auto nestedNew = draw(true, 1, 7, large, layout, 0, true);
+    EXPECT_GT(nestedOld.memory.keptBytes, 0u);
+    EXPECT_EQ(nestedNew.memory.keptBytes * 4, nestedOld.memory.keptBytes);
+
+    setOpaqueBackdrop(Color {0.2f, 0.4f, 0.6f, 1});
+    const auto opaqueOld = draw(false, 1, 7, large, layout);
+    const auto opaqueNew = draw(true, 1, 7, large, layout);
+    EXPECT_GT(opaqueNew.memory.opaqueBytes, 0u);
+    EXPECT_EQ(opaqueNew.memory.scratchBytes, 0u);
+    EXPECT_EQ(opaqueNew.memory.keptBytes, 0u);
+    EXPECT_EQ(opaqueNew.image, opaqueOld.image);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(RenderInternals, AdaptiveGlassLowersTheActualLargeCaptureAndReportsVisualDelta)
+{
+    const RestoreGlassPolicies restore;
+    setOpaqueBackdrop(std::nullopt);
+    // Native-sized capture (not a cropped nominally large lens).
+    const base::Size size(1600, 1000);
+    const base::Rect bounds(base::Point(), size);
+    const OutputRenderContext context {"large-quality", bounds, size, 1, 0, 1};
+    GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 1.2f;
+    struct Sample {
+        ui::Bitmap image;
+        uint64_t keptBytes = 0;
+    };
+    const auto draw = [&](bool enabled) -> Sample {
+        setAdaptiveGlassQuality(enabled);
+        renderer->releaseTarget(target.get());
+        if (!renderer->beginFrame(target.get())) {
+            ADD_FAILURE() << "Unable to begin frame";
+            return {};
+        }
+        const auto image = renderer->captureImage(context, size, [&] {
+            const BackdropPass pass(*renderer, 1, {{7, {}}});
+            renderer->clear({0.12f, 0.35f, 0.6f, 1});
+            for (int x = 0; x < size.width(); x += 9)
+                renderer->fillRect({x, 0, 4, size.height()}, {0.9f, 0.75f, 0.15f, 1});
+            renderer->fillRect({64, 64, 600, 100}, {0.1f, 0.8f, 0.4f, 1});
+            renderer->drawBackgroundBlur(bounds, 16, bounds, glass, {}, 7);
+        });
+        return {image, renderer->backdropMemoryStats().keptBytes};
+    };
+    const auto full = draw(false);
+    const auto reduced = draw(true);
+    ASSERT_FALSE(full.image.isNull());
+    ASSERT_FALSE(reduced.image.isNull());
+    ASSERT_EQ(full.image.size(), reduced.image.size());
+    ASSERT_EQ(full.image.format(), reduced.image.format());
+    EXPECT_EQ(full.keptBytes, uint64_t(size.width()) * size.height() * 4);
+    EXPECT_EQ(reduced.keptBytes * 4, full.keptBytes);
+    uint64_t absoluteDelta = 0;
+    int maxDelta = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        const uint8_t *a = full.image.bits() + size_t(y) * full.image.stride();
+        const uint8_t *b = reduced.image.bits() + size_t(y) * reduced.image.stride();
+        for (int x = 0; x < size.width() * 4; ++x) {
+            const int delta = std::abs(int(a[x]) - int(b[x]));
+            absoluteDelta += delta;
+            maxDelta = std::max(maxDelta, delta);
+        }
+    }
+    EXPECT_GT(absoluteDelta, 0u);
+    RecordProperty("max_rgba8_channel_delta", maxDelta);
+    RecordProperty("mean_rgba8_channel_delta_milli",
+                   int(absoluteDelta * 1000 / (uint64_t(size.width()) * size.height() * 4)));
+    RecordProperty("full_kept_texture_estimate_bytes", std::to_string(full.keptBytes));
+    RecordProperty("half_kept_texture_estimate_bytes", std::to_string(reduced.keptBytes));
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(BackdropRelease, DisabledScratchCapRetainsExistingExpiryBehavior)
 {
     EXPECT_EQ(renderer->backdropMemoryStats().scratchCapBytes, 0u);
