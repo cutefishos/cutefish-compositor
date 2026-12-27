@@ -437,6 +437,10 @@ public:
 private:
     friend class SubSurface;
     friend class Compositor;
+
+    bool canPrepareScanoutMetadata() const;
+    bool prepareScanoutMetadata();
+    bool updateTexture(render::Renderer *renderer);
     friend class CommitTiming;
     struct CommitRequest;
 

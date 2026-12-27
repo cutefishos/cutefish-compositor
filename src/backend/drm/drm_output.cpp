@@ -257,6 +257,7 @@ void DrmOutput::setRenderCallback(std::function<void(render::Renderer &, uint64_
 
 void DrmOutput::setPrepareCallback(std::function<void(render::Renderer &, uint64_t)> callback)
 {
+    m_scanoutMetadataCallback = {}; // A replacement producer must opt in again.
     m_prepareCallback = std::move(callback);
 }
 
@@ -1783,6 +1784,7 @@ bool DrmOutput::fillModesetBuffer(render::EglRenderTarget *target, const base::S
             && m_device->exportCrtcFramebuffer(m_config.crtcId, &current) && current.size == size;
     if (copy)
         m_renderer->setOutputContext({m_config.name, base::Rect(size), size, 1, 0, 0});
+    ++m_gpuOutputBegins;
     if (!m_renderer->beginFrame(target))
         return false;
     ++m_gpuRenderPasses;
@@ -1989,6 +1991,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
     destroyModeBlob();
     m_presentations.abandon();
     m_prepareCallback = {};
+    m_scanoutMetadataCallback = {};
     m_renderCallback = {};
     m_beginFrameCallback = {};
     m_scanoutPlanner = {};
@@ -4047,6 +4050,13 @@ void DrmOutput::wakeup()
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCursor)
 {
     bool prepared = false;
+    // Metadata admission is useful on a route already proven to scan out.
+    // Avoid a second whole-scene plan for ordinary GPU/hybrid desktop frames;
+    // those and the first direct transition retain their established path.
+    const bool metadataEligible = !modeset && !forceSoftwareCursor && !m_secureScanout
+            && !blendsColorTransform() && m_directScanoutEnabled && m_scanoutMetadataCallback
+            && m_scanout && m_scanoutPlanner && !m_bufferFrame
+            && !m_scanoutFrame.planes.empty() && m_scanoutFrame.planes.front().isDirectScanout();
     // Private timing uses the same exact native ownership for direct and
     // composited images, but never acquires a public FIFO selection lease.
     if (m_vrrPrivatePath) {
@@ -4062,11 +4072,20 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
                     && secureGeneration == m_secureGeneration && m_scheduler.isRendering(frame)
                     && (!m_backend || m_backend->topologyEpoch() == topologyEpoch);
         };
-        bool retryCursor = false, retryDirect = false;
-        if (renderAttempt(frame, modeset, true, prepared, 0, false, &retryCursor, &retryDirect))
+        bool retryCursor = false, retryDirect = false, metadataDirect = false;
+        if (metadataEligible) {
+            if (renderAttempt(frame, modeset, true, prepared, 0, false, &retryCursor,
+                              &retryDirect, true, true, &metadataDirect))
+                return true;
+            if (!current())
+                return false;
+        }
+        if (!metadataDirect && renderAttempt(frame, modeset, true, prepared, 0, false,
+                                             &retryCursor, &retryDirect))
             return true;
         if (!current())
             return false;
+        retryDirect |= metadataDirect;
         if (retryDirect) {
             // Direct rejection never installed a native owner. Try the GPU
             // primary with its separately validated hardware cursor, if
@@ -4092,10 +4111,23 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
     base::AutoReset<uint64_t> route(m_fifoSelectingRouteSerial, m_fifoRouteSerial);
     base::AutoReset<bool> image(m_fifoSelectingImage, true);
     base::AutoReset<bool> captured(m_fifoSelectingCaptured, false);
-    if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, fifoSelectionEpoch))
+    bool metadataDirect = false;
+    if (metadataEligible) {
+        const auto secureGeneration = m_secureGeneration;
+        const auto topology = m_backend ? m_backend->topologyEpoch() : 0;
+        if (renderAttempt(frame, modeset, true, prepared, fifoSelectionEpoch, false,
+                          nullptr, nullptr, true, true, &metadataDirect))
+            return true;
+        if (m_vrrPrivatePath || m_vrrRecoveryRequested || m_ordinaryRecoveryRequested
+            || !canScheduleImages() || nativeEpoch != m_nativeEpoch || !m_scheduler.isRendering(frame)
+            || ordinaryPhasePending() || secureGeneration != m_secureGeneration
+            || (m_backend && m_backend->topologyEpoch() != topology))
+            return false;
+    }
+    if (!metadataDirect && renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, fifoSelectionEpoch))
         return true;
-    if (!prepared || m_vrrPrivatePath || m_vrrRecoveryRequested || !m_directScanoutEnabled
-        || !canScheduleImages() || nativeEpoch != m_nativeEpoch || !m_scheduler.isRendering(frame))
+    if ((!prepared && !metadataDirect) || m_vrrPrivatePath || m_vrrRecoveryRequested
+        || (!m_directScanoutEnabled && !metadataDirect) || !canScheduleImages() || nativeEpoch != m_nativeEpoch || !m_scheduler.isRendering(frame))
         return false;
 
     // A configuration that passed TEST_ONLY can still fail the real commit; the
@@ -4106,52 +4138,88 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
 
 bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
                               uint64_t fifoSelectionEpoch, bool retry, bool *retryCursor,
-                              bool *retryDirect, bool allowAtomicCursor)
+                              bool *retryDirect, bool allowAtomicCursor, bool metadataOnly,
+                              bool *metadataDirect)
 {
     const uint64_t secureGeneration = m_secureGeneration;
     const uint64_t topologyEpoch = m_backend ? m_backend->topologyEpoch() : 0;
     const bool secureAtPrepare = m_secureScanout;
     if (!canScheduleImages())
         return false;
-    ++m_renderAttempts;
-    if (!m_renderer->beginFrame(m_target.get()))
-        return false;
-    m_renderer->setNativeCursorNode(0);
-
     const uint64_t nativeEpoch = m_nativeEpoch;
+    const uint64_t metadataAuthority = m_vrrAuthorityEpoch;
+    const auto metadataCurrent = [&] {
+        if (!metadataOnly)
+            return true;
+        const auto current = [&] {
+            return m_scanoutMetadataCallback && m_directScanoutEnabled && !m_secureScanout
+                    && !m_bufferFrame && secureGeneration == m_secureGeneration
+                    && nativeEpoch == m_nativeEpoch && metadataAuthority == m_vrrAuthorityEpoch
+                    && canScheduleImages() && m_scheduler.isRendering(frame) && !ordinaryPhasePending()
+                    && (!m_backend || topologyEpoch == m_backend->topologyEpoch());
+        };
+        const auto veto = m_modeReuseVeto;
+        return current() && !(veto && veto()) && current();
+    };
+    render::OutputRenderContext context;
     render::PresentationSubmission presentation;
-
     struct ResetCapture {
-        render::Renderer *renderer;
+        render::Renderer *renderer = nullptr;
 
         ~ResetCapture()
         {
+            if (!renderer)
+                return;
             renderer->presentationSubmission = nullptr;
             renderer->frameTime = -1;
             renderer->framePeriod = 0;
             renderer->setNativeCursorNode(0);
         }
-    } resetCapture {m_renderer};
-
-    m_renderer->presentationSubmission = &presentation;
-    m_renderer->frameTime = std::chrono::duration<double, std::milli>(
-                                    m_scheduler.sampleTime().time_since_epoch())
-                                    .count();
-    m_renderer->framePeriod =
-            std::chrono::duration<double, std::milli>(m_scheduler.period()).count();
-    ++m_frameCount;
-    if (std::find(m_outstanding.begin(), m_outstanding.end(), frame) == m_outstanding.end())
-        m_outstanding.push_back(frame);
-    if (!prepared && m_prepareCallback)
-        m_prepareCallback(*m_renderer, frame);
-    prepared = true;
+    } resetCapture;
+    if (metadataOnly) {
+        if (!m_scanoutMetadataCallback)
+            return false;
+        if (std::find(m_outstanding.begin(), m_outstanding.end(), frame) == m_outstanding.end())
+            m_outstanding.push_back(frame);
+        auto prepareMetadata = m_scanoutMetadataCallback;
+        auto selectedContext = prepareMetadata(frame);
+        if (!selectedContext)
+            return false;
+        // Do not set renderer state: it may be shared with another output.
+        context = std::move(*selectedContext);
+    } else {
+        ++m_renderAttempts;
+        ++m_gpuOutputBegins;
+        if (!m_renderer->beginFrame(m_target.get()))
+            return false;
+        resetCapture.renderer = m_renderer;
+        m_renderer->setNativeCursorNode(0);
+        m_renderer->presentationSubmission = &presentation;
+        m_renderer->frameTime = std::chrono::duration<double, std::milli>(
+                                        m_scheduler.sampleTime().time_since_epoch()).count();
+        m_renderer->framePeriod =
+                std::chrono::duration<double, std::milli>(m_scheduler.period()).count();
+        ++m_frameCount;
+        if (std::find(m_outstanding.begin(), m_outstanding.end(), frame) == m_outstanding.end())
+            m_outstanding.push_back(frame);
+        if (!prepared && m_prepareCallback)
+            m_prepareCallback(*m_renderer, frame);
+        prepared = true;
+        context = m_renderer->outputContext();
+    }
+    const auto cancelDraw = [&] {
+        if (!metadataOnly)
+            m_renderer->cancelFrame();
+    };
+    if (!metadataCurrent())
+        return false;
     if (m_vrrPrivatePath && (secureGeneration != m_secureGeneration
                              || *m_vrrDeviceAuthorityFault || m_vrrRecoveryRequested || m_vrrRecoveryBlocked
                              || !m_sessionActive || !m_sessionActive())) {
         // Preparation can lose the seat or invalidate the secure generation
         // before cursor tint or any native image submission. Cancel GL and
         // leave old native owner references to the normal recovery path.
-        m_renderer->cancelFrame();
+        cancelDraw();
         m_forceFrame = true;
         if (!m_sessionActive || !m_sessionActive()) {
             invalidateVrrNativeAuthority();
@@ -4211,9 +4279,10 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());
     auto nativeCursor = !modeset && !blended && allowAtomicCursor
             && (!retry || m_vrrPrivatePath)
-            ? prepareAtomicCursor(m_renderer->outputContext()) : std::nullopt;
+            ? prepareAtomicCursor(context) : std::nullopt;
     const uint64_t nativeCursorNode = nativeCursor ? nativeCursor->selection.nodeId : 0;
-    if (nativeCursor)
+    context.nativeCursorNode = nativeCursorNode;
+    if (nativeCursor && !metadataOnly)
         m_renderer->setNativeCursorNode(nativeCursorNode);
     if ((allowPromotion || m_vrrPrivatePath) && !blended && !m_secureScanout && !modeset
         && m_scanout && m_scanoutPlanner) {
@@ -4225,9 +4294,19 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         const bool privateDirect = m_vrrPrivatePath && allowPromotion && vrrRouteEligible()
                 && plan.hasDirectScanout() && plan.overlays.empty()
                 && plan.primary.nodeWitness.nodeId && plan.primary.nodeCurrent();
+        if (metadataOnly) {
+            // Metadata is sufficient only for a single real client primary;
+            // it cannot authorize a GPU or hybrid frame without preparation.
+            if (!(m_vrrPrivatePath ? privateDirect : plan.hasDirectScanout())
+                || !plan.overlays.empty() || !plan.current() || !plan.primary.nodeWitness.nodeId)
+                return false;
+            if (metadataDirect)
+                *metadataDirect = true;
+            ++m_renderAttempts;
+            ++m_frameCount;
+        }
         if ((!m_vrrPrivatePath && allowPromotion) || privateDirect) {
             plannedMutation = scene::Node::mutations();
-            const auto context = m_renderer->outputContext();
             candidateLeases.acquire(plan.primary);
             for (const auto &candidate : plan.overlays)
                 candidateLeases.acquire(candidate);
@@ -4243,9 +4322,9 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             } else {
                 planes = m_scanout->validate(plan, composited, m_modeBlobId);
             }
-            if (!plan.current() || plannedMutation != scene::Node::mutations()
+            if (!metadataCurrent() || !plan.current() || plannedMutation != scene::Node::mutations()
                 || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); })) {
-                m_renderer->cancelFrame();
+                cancelDraw();
                 prepared = false; // Retry with fresh preparation, not stale textures.
                 if (privateDirect && retryDirect)
                     *retryDirect = true;
@@ -4270,12 +4349,14 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
                 content.buffer->onScanoutAcquired();
         }
     const bool direct = !planes.empty() && planes.front().isDirectScanout();
+    if (metadataOnly && !direct)
+        return false;
     const bool promoted = std::ranges::any_of(planes, [](const auto &plane) { return plane.buffer != nullptr; });
     auto acceptedScene = direct ? std::move(directSnapshot) : (m_acceptedSceneFactory
-            ? m_acceptedSceneFactory(m_renderer->outputContext(), false) : std::function<void()>{});
+            ? m_acceptedSceneFactory(context, false) : std::function<void()>{});
     if (promoted && (plannedMutation != scene::Node::mutations()
                     || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); }))) {
-        m_renderer->cancelFrame();
+        cancelDraw();
         prepared = false;
         if (m_vrrPrivatePath && retryDirect)
             *retryDirect = true;
@@ -4294,7 +4375,10 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     render::GpuTimer::Mark drawnMark;
     render::SyncFence drawnFence;
     if (direct) {
-        m_renderer->cancelFrame();
+        if (metadataOnly)
+            m_target->invalidate(); // Same GPU age repair as cancelFrame(), without EGL.
+        else
+            cancelDraw();
     } else {
         // Plane promotion changes pixels without changing scene revisions.
         const auto hasOverlay = [](const std::vector<PlaneContent> &contents) {
@@ -4421,7 +4505,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             && (!m_secureContentCheck || m_secureContentCheck(m_renderer->frameTime));
     // An older selected image cannot be promoted to a secure image or
     // submitted on a replacement native authority by a reentrant observer.
-    if (secureGeneration != m_secureGeneration || submitted.authorityEpoch != m_vrrAuthorityEpoch
+    if (!metadataCurrent() || secureGeneration != m_secureGeneration
+        || submitted.authorityEpoch != m_vrrAuthorityEpoch
         || nativeEpoch != m_nativeEpoch || !canScheduleImages()
         || (m_backend && m_backend->topologyEpoch() != topologyEpoch)
         || (promoted && (readyMutation != scene::Node::mutations()
@@ -5783,6 +5868,7 @@ std::string DrmOutput::statsLine() const
                                        {"KMS-commits", m_commits},
                                        {"normal-commits", m_flipCommits},
                                        {"render-attempts", m_renderAttempts},
+                                       {"gpu-output-begins", m_gpuOutputBegins},
                                        {"gpu-render-passes", m_gpuRenderPasses},
                                        {"gpu-swaps", m_gpuSwaps},
                                        {"accepted-composited-frames", m_acceptedCompositedFrames},

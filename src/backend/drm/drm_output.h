@@ -197,6 +197,13 @@ public:
     // Runs with the GL context current, before the scene is painted, whether or
     // not it is composited.
     void setPrepareCallback(std::function<void(render::Renderer &, uint64_t)> callback);
+    // For an established direct primary: prepare applied attachment metadata
+    // and frame ownership without opening an output render target. Returning
+    // null opts out and leaves the ordinary GL preparation responsible.
+    void setScanoutMetadataCallback(std::function<std::optional<render::OutputRenderContext>(uint64_t)> callback)
+    {
+        m_scanoutMetadataCallback = std::move(callback);
+    }
 
     // Frame time in milliseconds; forced changes still require a real draw.
     void setBeginFrameCallback(std::function<render::FrameDemand(double)> callback);
@@ -645,7 +652,8 @@ private:
     bool renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCursor = false);
     bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
                        uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr,
-                       bool *retryDirect = nullptr, bool allowAtomicCursor = true);
+                       bool *retryDirect = nullptr, bool allowAtomicCursor = true,
+                       bool metadataOnly = false, bool *metadataDirect = nullptr);
     void wakeup();
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
@@ -706,6 +714,7 @@ private:
 
     std::function<void(render::Renderer &, uint64_t)> m_renderCallback;
     std::function<void(render::Renderer &, uint64_t)> m_prepareCallback;
+    std::function<std::optional<render::OutputRenderContext>(uint64_t)> m_scanoutMetadataCallback;
     std::function<render::FrameDemand(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
@@ -805,7 +814,7 @@ private:
     // pass follows. Scene paint/configuration clear passes and successful EGL
     // swaps are independent of native acceptance, and do not measure GPU
     // execution time. Attempts count runtime frame preparation only.
-    uint64_t m_renderAttempts = 0, m_gpuRenderPasses = 0, m_gpuSwaps = 0;
+    uint64_t m_renderAttempts = 0, m_gpuOutputBegins = 0, m_gpuRenderPasses = 0, m_gpuSwaps = 0;
     // Classified unique kernel callbacks, never the timeout completion path.
     uint64_t m_kernelDirect = 0, m_kernelComposited = 0, m_kernelOverlay = 0;
     uint64_t m_kernelUnclassified = 0, m_flipTimeouts = 0, m_callbacksOnlySkips = 0;

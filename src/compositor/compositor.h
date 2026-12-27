@@ -52,6 +52,8 @@ class ContentProducer
 public:
     virtual bool hasPendingContent(const base::Rect &viewport) const = 0;
     virtual void produceContent(render::Renderer &renderer) = 0;
+    // A producer must certify global quiescence, not just this viewport.
+    virtual bool canSkipProduction() const { return false; }
 
 protected:
     virtual ~ContentProducer() = default;
@@ -194,6 +196,10 @@ public:
     ContentProducer *contentProducer() const { return m_contentProducer; }
 
     void updateTextures(render::Renderer &renderer);
+
+    // Prepare only already imported attachments, with no GPU output frame.
+    // Decline if any global texture/shell work needs the renderer.
+    bool prepareScanoutMetadata();
 
     // Snapshot callbacks immediately before composition. Roll back on failed
     // submission or suspension; only the matching completion may finish them.

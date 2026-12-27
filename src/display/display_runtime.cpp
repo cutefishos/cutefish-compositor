@@ -1092,15 +1092,18 @@ void DisplayRuntime::bindFrames()
             compositor.finishIdleFrameCallbacks(base::Rect(model->position, model->logicalSize()),
                                                 wayland::nowInMilliseconds(), ++nextFrameToken);
         }));
-        output->setPrepareCallback([this, model, tokens, output](render::Renderer &renderer,
-                                                         uint64_t generation) {
-            // A stale selection may require fresh texture preparation for
-            // this same native frame. Keep its first logical token so any
-            // frame callbacks already moved in-flight are still completed.
+        const auto frameToken = [this, tokens](uint64_t generation) {
             const auto [entry, inserted] = tokens->try_emplace(generation, 0);
             if (inserted)
                 entry->second = ++nextFrameToken;
-            const auto token = entry->second;
+            return entry->second;
+        };
+        output->setPrepareCallback([this, model, frameToken, output](render::Renderer &renderer,
+                                                                   uint64_t generation) {
+            // A stale selection may require fresh texture preparation for
+            // this same native frame. Keep its first logical token so any
+            // frame callbacks already moved in-flight are still completed.
+            const auto token = frameToken(generation);
             const auto lease = output->permitsFifoRoute()
                     ? fifoPacing.imageLease(*output, generation) : 0;
             renderer.setOutputContext(renderContext(*model, token));
@@ -1111,6 +1114,27 @@ void DisplayRuntime::bindFrames()
                 fifoPacing.imagePrepared(*output, generation, lease);
             compositor.frameSubmittedForOutput(base::Rect(model->position, model->logicalSize()),
                                                token);
+        });
+        output->setScanoutMetadataCallback([this, model, frameToken, output,
+                                             alive = std::weak_ptr<bool>(binding.sceneAcceptance)](
+                                                     uint64_t generation)
+                -> std::optional<render::OutputRenderContext> {
+            if (alive.expired() || (capturePending && capturePending(model->name)))
+                return std::nullopt;
+            const auto lease = output->permitsFifoRoute()
+                    ? fifoPacing.imageLease(*output, generation) : 0;
+            if (!compositor.prepareScanoutMetadata() || alive.expired())
+                return std::nullopt;
+            // Same logical submission token and FIFO preparation as the GL
+            // route, but this context never touches the shared EGL renderer.
+            const auto token = frameToken(generation);
+            auto context = renderContext(*model, token);
+            if (lease)
+                fifoPacing.imagePrepared(*output, generation, lease);
+            if (alive.expired())
+                return std::nullopt;
+            compositor.frameSubmittedForOutput(context.logicalViewport, token);
+            return context;
         });
         output->setRenderCallback([this](render::Renderer &renderer, uint64_t) {
             // A hardware-plane rejection can repaint the same logical

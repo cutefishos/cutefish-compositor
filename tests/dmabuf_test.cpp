@@ -1000,6 +1000,77 @@ TEST(DmaBufBufferTest, TheImportedTextureIsReusedAcrossCommits)
     EXPECT_EQ(buffer->attributes().planes.size(), 1u);
 }
 
+TEST(DmaBufBufferTest, MetadataPreparationDoesNotConsumePendingShmOrShellWork)
+{
+    const base::Size size(8, 8);
+    FakeDmaBufDevice device;
+    auto first = std::shared_ptr<compositor::DmaBufBuffer>(
+            compositor::DmaBufBuffer::create(&device, makeAttributes(size)));
+    auto second = std::shared_ptr<compositor::DmaBufBuffer>(
+            compositor::DmaBufBuffer::create(&device, makeAttributes(size)));
+    ASSERT_TRUE(first && second);
+    scene::Scene scene;
+    scene.setSize({16, 8});
+    compositor::Compositor compositor(scene.root());
+    auto left = compositor.createSurface();
+    auto right = compositor.createSurface();
+    right->setPosition({8, 0});
+    left->attach(first, {});
+    ASSERT_TRUE(left->commit());
+    ASSERT_TRUE(compositor.prepareScanoutMetadata());
+    EXPECT_EQ(left->node()->texture(), first->texture().get());
+    ASSERT_EQ(left->node()->scanoutBuffer().get(), first->scanoutBuffer());
+    first->onScanoutAcquired();
+
+    auto pool = testsupport::makePool(size.area() * 4);
+    ASSERT_TRUE(pool);
+    auto shm = pool->createBuffer(size, 0, size.width() * 4, render::PixelFormat::Bgra8888, nullptr);
+    ASSERT_TRUE(shm);
+    left->attach(second, {});
+    ASSERT_TRUE(left->commit());
+    right->attach(shm, {});
+    ASSERT_TRUE(right->commit());
+    EXPECT_FALSE(compositor.prepareScanoutMetadata());
+    EXPECT_EQ(left->node()->scanoutBuffer().get(), first->scanoutBuffer());
+    EXPECT_FALSE(shm->isReleased());
+    EXPECT_FALSE(first->isReleased()); // KMS still owns it.
+
+    testsupport::FakeRenderer renderer;
+    compositor.updateTextures(renderer);
+    EXPECT_EQ(left->node()->scanoutBuffer().get(), second->scanoutBuffer());
+    EXPECT_TRUE(shm->isReleased());
+    EXPECT_FALSE(first->isReleased());
+    first->onScanoutReleased({});
+    EXPECT_TRUE(first->isReleased());
+
+    struct Producer final : compositor::ContentProducer {
+        bool idle = false;
+        bool hasPendingContent(const base::Rect &) const override { return false; }
+        bool canSkipProduction() const override { return idle; }
+        void produceContent(render::Renderer &) override { ++produced; idle = true; }
+        unsigned produced = 0;
+    } producer;
+    compositor.setContentProducer(&producer);
+    left->attach(first, {});
+    ASSERT_TRUE(left->commit());
+    // No pending content in this viewport is not global quiescence.
+    EXPECT_FALSE(compositor.prepareScanoutMetadata());
+    EXPECT_EQ(left->node()->scanoutBuffer().get(), second->scanoutBuffer());
+    compositor.updateTextures(renderer);
+    EXPECT_EQ(producer.produced, 1u);
+    EXPECT_EQ(left->node()->scanoutBuffer().get(), first->scanoutBuffer());
+    EXPECT_TRUE(compositor.prepareScanoutMetadata());
+    EXPECT_EQ(producer.produced, 1u);
+    compositor.setContentProducer(nullptr);
+
+    left->attach(nullptr, {});
+    ASSERT_TRUE(left->commit());
+    EXPECT_FALSE(compositor.prepareScanoutMetadata()); // no stale direct admission
+    compositor.updateTextures(renderer);
+    EXPECT_FALSE(left->node()->scanoutBuffer());
+    EXPECT_FALSE(left->node()->texture());
+}
+
 TEST(DmaBufBufferTest, ReleaseWaitsForDetachBecauseClientStorageIsSampled)
 {
     FakeDmaBufDevice device;

@@ -147,6 +147,25 @@ void Compositor::updateTextures(render::Renderer &renderer)
         surface->updateTexture(renderer);
 }
 
+bool Compositor::prepareScanoutMetadata()
+{
+    const auto producerIdle = [&] { return !m_contentProducer || m_contentProducer->canSkipProduction(); };
+    if (!producerIdle())
+        return false;
+    const auto surfaces = snapshotSurfaces();
+    for (const auto &alive : surfaces)
+        if (*alive && !(*alive)->canPrepareScanoutMetadata())
+            return false;
+    for (const auto &alive : surfaces)
+        if (*alive && !(*alive)->prepareScanoutMetadata())
+            return false;
+    // No hidden SHM copy, shell production, or newer dirty attachment may
+    // silently become part of the frame selected from these metadata.
+    return producerIdle() && std::none_of(m_surfaces.begin(), m_surfaces.end(), [](const Surface *surface) {
+        return surface->m_node && surface->m_textureDirty;
+    });
+}
+
 void Compositor::frameSubmitted(uint64_t generation)
 {
     for (Surface *surface : m_surfaces)

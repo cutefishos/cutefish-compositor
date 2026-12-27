@@ -30,6 +30,7 @@ public:
 
     bool hasPendingContent(const base::Rect &viewport) const override;
     void produceContent(render::Renderer &renderer) override;
+    bool canSkipProduction() const override { return !m_producing && m_scheduled.empty(); }
 
     uint64_t passCount() const { return m_passCount; }
     const std::vector<const ShellWindow *> &lastPass() const { return m_lastPass; }
@@ -40,6 +41,7 @@ private:
     std::vector<ShellWindow *> m_pass;
     std::vector<const ShellWindow *> m_lastPass;
     uint64_t m_passCount = 0;
+    bool m_producing = false;
 };
 
 } // namespace cutefish::shell

@@ -7,6 +7,7 @@
 #include "backend/drm/drm_mode_fallback_planner.h"
 #include "backend/session/session.h"
 #include "cursor/output_cursor_router.h"
+#include "compositor/dmabuf_buffer.h"
 #include "base/event_loop.h"
 #include "backend/drm/drm_output.h"
 #include "base/strings.h"
@@ -1672,6 +1673,59 @@ TEST_F(DrmOutputTest, RuntimeDirectAcceptanceKeepsIdleCallbacksAndRejectsAStaleP
     ASSERT_EQ(bound->directScanoutFrames(), 1u);
     EXPECT_FALSE(scene.hasDamage(context)); // real accepted image, without Scene::render
     flip(1, 0);
+
+    // The DMA-BUF import already supplies a texture. Install a DIFFERENT
+    // applied attachment through the CPU metadata route, not a manually
+    // pre-populated scanout node, and ensure the shared renderer is untouched.
+    struct AlreadyImported final : render::DmaBufDevice {
+        render::DmaBufFormats formats {{DRM_FORMAT_XRGB8888, {DRM_FORMAT_MOD_LINEAR}}};
+        render::EglRenderer *renderer = nullptr;
+        const render::DmaBufFormats &dmaBufFormats() const override { return formats; }
+        dev_t dmaBufMainDevice() const override { return 0; }
+        std::shared_ptr<render::Texture> importDmaBuf(const render::DmaBufAttributes &attr) override
+        {
+            const auto pixels = solidRgba(attr.size, {127, 127, 127, 255});
+            return renderer->createTexture(attr.size, pixels.data(), attr.size.width() * 4,
+                                           render::PixelFormat::Bgrx8888);
+        }
+    } importer;
+    importer.renderer = egl.get();
+    render::DmaBufAttributes attrs;
+    attrs.size = bound->size();
+    attrs.format = DRM_FORMAT_XRGB8888;
+    attrs.modifier = DRM_FORMAT_MOD_LINEAR;
+    attrs.planes.push_back({ScopedFd(testsupport::makeMemfd(attrs.size.area() * 4)), 0,
+                            uint32_t(attrs.size.width() * 4)});
+    std::shared_ptr<compositor::DmaBufBuffer> incoming =
+            compositor::DmaBufBuffer::create(&importer, std::move(attrs));
+    ASSERT_TRUE(incoming);
+    ASSERT_FALSE(incoming->heldForScanout());
+    const auto begins = statCounter(*bound, "gpu-output-begins");
+    const auto compositedAcquires = acquired;
+    const auto existingContext = egl->outputContext();
+    auto sentinel = existingContext;
+    sentinel.outputId = "untouched-shared-renderer";
+    egl->setOutputContext(sentinel);
+    auto attachmentCallbacks = std::make_shared<unsigned>(0);
+    model->attach(incoming, {});
+    model->requestFrameCallback([attachmentCallbacks](auto timestamp) {
+        *attachmentCallbacks += timestamp.has_value();
+    });
+    ASSERT_TRUE(model->commit());
+    bound->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    ASSERT_TRUE(test::runUntil([&] { return *attachmentCallbacks == 1; }));
+    EXPECT_EQ(bound->directScanoutFrames(), 2u);
+    EXPECT_EQ(statCounter(*bound, "gpu-output-begins"), begins);
+    EXPECT_EQ(acquired, compositedAcquires);
+    EXPECT_EQ(egl->outputContext().outputId, sentinel.outputId);
+    ASSERT_EQ(model->node()->scanoutBuffer().get(), incoming->scanoutBuffer());
+    EXPECT_TRUE(incoming->heldForScanout());
+    EXPECT_FALSE(scene.hasDamage(context));
+    flip(2, 0);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_TRUE(incoming->heldForScanout());
+
     const auto commits = device.realCommitCount();
     const auto buffers = acquired;
 
@@ -1699,12 +1753,13 @@ TEST_F(DrmOutputTest, RuntimeDirectAcceptanceKeepsIdleCallbacksAndRejectsAStaleP
         return true;
     };
     bound->scheduleFrame();
-    const bool submitted = waitEvents(3);
+    const bool submitted = waitEvents(4);
     accept = {};
     ASSERT_TRUE(submitted);
     ASSERT_TRUE(movedDuringTest);
-    EXPECT_EQ(bound->directScanoutFrames(), 1u);
-    flip(2, 0);
+    EXPECT_EQ(bound->directScanoutFrames(), 2u);
+    EXPECT_GT(statCounter(*bound, "gpu-output-begins"), begins);
+    flip(3, 0);
     EXPECT_GT(acquired, buffers);
     EXPECT_FALSE(scene.hasDamage(context));
     runtime.reset();

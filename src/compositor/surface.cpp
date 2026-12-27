@@ -1404,19 +1404,48 @@ void Surface::setPosition(const base::Point &position)
     }
 }
 
-bool Surface::updateTexture(render::Renderer &renderer)
+bool Surface::canPrepareScanoutMetadata() const
 {
     if (!m_textureDirty || !m_node)
+        return true;
+    const auto buffer = m_uploadBuffer ? m_uploadBuffer : this->buffer();
+    return buffer && !buffer->size().isEmpty() && buffer->texture() && buffer->scanoutBuffer();
+}
+
+bool Surface::prepareScanoutMetadata()
+{
+    return !m_textureDirty || !m_node || updateTexture(nullptr);
+}
+
+bool Surface::updateTexture(render::Renderer &renderer)
+{
+    return updateTexture(&renderer);
+}
+
+bool Surface::updateTexture(render::Renderer *renderer)
+{
+    if (!m_textureDirty || !m_node)
+        return false;
+
+    // Texture uploads run after protocol dispatch, which may destroy wl_buffer.
+    // Retain the exact applied attachment (not a cached or pending commit).
+    std::shared_ptr<Buffer> buffer = m_uploadBuffer ? m_uploadBuffer : this->buffer();
+    const bool hasBuffer = buffer && !buffer->size().isEmpty();
+    auto imported = hasBuffer ? buffer->texture() : nullptr;
+    auto *scanout = imported ? buffer->scanoutBuffer() : nullptr;
+    auto fence = hasBuffer ? buffer->acquireFence().duplicate() : render::SyncFence();
+    // In the metadata-only lane, every attachment must already have its
+    // imported texture and exact KMS view. SHM, null attachments and unknown
+    // fences keep their normal renderer path; do not consume that work here.
+    if (!renderer && (!imported || !scanout || (buffer->acquireFence().isValid() && !fence.isValid())))
         return false;
 
     m_textureDirty = false;
     m_hasPreparedAttachment = false;
     m_state.damage = base::Region();
     m_state.bufferDamage = base::Region();
+    m_uploadBuffer.reset();
 
-    // Texture uploads run after protocol dispatch, which may destroy wl_buffer.
-    auto uploadBuffer = std::move(m_uploadBuffer);
-    std::shared_ptr<Buffer> buffer = uploadBuffer ? uploadBuffer : this->buffer();
     // Resource destruction is not a null attachment; the last uploaded contents
     // stay.
     if (!buffer && hasContents()) {
@@ -1432,14 +1461,14 @@ bool Surface::updateTexture(render::Renderer &renderer)
         return false;
     }
 
-    m_node->setAcquireFence(buffer->acquireFence().duplicate());
+    m_node->setAcquireFence(std::move(fence));
 
     // A DMA-BUF is sampled in place, so the release waits for detach instead.
-    if (std::shared_ptr<render::Texture> imported = buffer->texture()) {
+    if (imported) {
         m_node->setTexture(std::move(imported));
         // Aliased so the scanout view keeps the whole wl_buffer alive while KMS
         // shows it.
-        if (render::ScanoutBuffer *scanout = buffer->scanoutBuffer())
+        if (scanout)
             m_node->setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer>(buffer, scanout));
         else
             m_node->setScanoutBuffer(nullptr);
@@ -1464,12 +1493,12 @@ bool Surface::updateTexture(render::Renderer &renderer)
     m_uploadDamage = {};
     buffer->beginPixelAccess();
     if (existing && existing->size() == buffer->size() && existing->format() == buffer->format()) {
-        uploaded = renderer.updateTexture(existing, buffer->pixels(), buffer->stride(),
+        uploaded = renderer->updateTexture(existing, buffer->pixels(), buffer->stride(),
                                           buffer->format(), damage);
     }
     if (!uploaded) {
         std::unique_ptr<render::Texture> texture = render::labelled(
-                renderer.createTexture(buffer->size(), buffer->pixels(), buffer->stride(), buffer->format()),
+                renderer->createTexture(buffer->size(), buffer->pixels(), buffer->stride(), buffer->format()),
                 "surface");
         uploaded = texture != nullptr;
         m_node->setTexture(std::move(texture));
