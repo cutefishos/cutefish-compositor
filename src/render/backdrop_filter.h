@@ -74,7 +74,8 @@ public:
               const std::function<void(const base::RectF &, float *)> &quadFor,
               const std::function<void(const GlProgram &)> &applyRoundedClip,
               uint64_t scope = 0, uint64_t owner = 0,
-              const std::vector<BackdropItem> &items = {});
+              const std::vector<BackdropItem> &items = {},
+              const base::Region *outputDamage = nullptr, int outputHeight = 0);
 
 private:
     struct User {

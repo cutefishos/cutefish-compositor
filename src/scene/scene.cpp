@@ -110,7 +110,7 @@ void Scene::render(render::Renderer &renderer) const
         const auto kept = [&](uint64_t owner) {
             return renderer.keepsBackdrop(scope, owner);
         };
-        renderer.prepareDamage(damage, tracker.samples(kept));
+        renderer.prepareDamage(damage, tracker.samples(kept), tracker.usesBackdropPaint());
         backdrops.emplace(renderer, scope, tracker.keptBackdrops(kept));
     }
     // Under a node covering the output, a clear is a full-screen write for nothing.

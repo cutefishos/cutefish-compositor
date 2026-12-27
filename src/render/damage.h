@@ -8,6 +8,7 @@
 #include "render/output_render_context.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <optional>
 #include <vector>
@@ -136,17 +137,18 @@ inline BackdropReach backdropReach(const GlassParams &glass, const std::vector<B
     return reach;
 }
 
-inline base::Rect physicalDamage(const base::Region &damage, const OutputRenderContext &context,
-                            const base::Size &targetSize)
+inline base::Region physicalDamageRegion(const base::Region &damage, const OutputRenderContext &context,
+                                        const base::Size &targetSize)
 {
     const base::Rect target(base::Point(), targetSize);
     const base::Rect content = context.nativeContentRect.isEmpty() ? target : context.nativeContentRect;
-    if (context.transform > 3 || context.scale <= 0)
+    if (context.transform > 3 || !std::isfinite(context.scale) || context.scale <= 0)
         return target;
     // drawTextureMapped rounds a native-density texture's origin and size
     // apart, which can reach one pixel past the enclosing rect on the far side.
     const double overhang = context.scale == std::floor(context.scale) ? 0 : 1;
-    base::Region result;
+    std::vector<base::Rect> mapped;
+    mapped.reserve(damage.rectCount());
     for (const base::Rect &rect : damage.intersected(context.logicalViewport)) {
         base::RectF local(rect.translated(-context.logicalViewport.topLeft()));
         local = base::RectF(local.topLeft() * context.scale,
@@ -166,9 +168,36 @@ inline base::Rect physicalDamage(const base::Region &damage, const OutputRenderC
             break;
         }
         // Enclose after transforming; adjacent fractional edges must never lose pixels.
-        result += local.translated(content.topLeft()).toEnclosingRect().intersected(content);
+        mapped.push_back(local.translated(content.topLeft()).toEnclosingRect().intersected(content));
     }
-    return result.boundingRect().intersected(target);
+    return base::Region::fromRects(mapped).intersected(target);
+}
+
+// Keep the rectangular API for callers with a single-scissor paint pass.
+inline base::Rect physicalDamage(const base::Region &damage, const OutputRenderContext &context,
+                                 const base::Size &targetSize)
+{
+    return physicalDamageRegion(damage, context, targetSize).boundingRect();
+}
+
+// Limit scissor fan-out per draw and the size of the buffer-age journal.
+// Bounding is a conservative fallback chosen *before* the repaint/blur
+// closure and before any EGL damage declaration or framebuffer writes.
+inline constexpr size_t kMaxOutputDamageRects = 8;
+
+inline base::Region boundedOutputDamage(base::Region damage)
+{
+    if (damage.rectCount() > kMaxOutputDamageRects)
+        return damage.boundingRect();
+    return damage;
+}
+
+inline uint64_t damagePixels(const base::Region &damage)
+{
+    uint64_t area = 0;
+    for (const base::Rect &rect : damage)
+        area += uint64_t(rect.width()) * rect.height();
+    return area;
 }
 
 // None for flips.
@@ -176,7 +205,7 @@ inline std::optional<base::Rect> logicalRepaint(const base::Rect &repaint,
                                            const OutputRenderContext &context,
                                            const base::Size &targetSize)
 {
-    if (context.transform > 3 || context.scale <= 0)
+    if (context.transform > 3 || !std::isfinite(context.scale) || context.scale <= 0)
         return std::nullopt;
     const base::Rect content = context.nativeContentRect.isEmpty() ? base::Rect(base::Point(), targetSize)
                                                               : context.nativeContentRect;
@@ -199,6 +228,22 @@ inline std::optional<base::Rect> logicalRepaint(const base::Rect &repaint,
     return local.toEnclosingRect()
             .adjusted(-1, -1, 1, 1)
             .translated(context.logicalViewport.topLeft());
+}
+
+inline std::optional<base::Region> logicalRepaintRegion(const base::Region &repaint,
+                                                       const OutputRenderContext &context,
+                                                       const base::Size &targetSize)
+{
+    if (context.transform > 3 || !std::isfinite(context.scale) || context.scale <= 0)
+        return std::nullopt;
+    std::vector<base::Rect> mapped;
+    mapped.reserve(repaint.rectCount());
+    for (const base::Rect &rect : repaint) {
+        const auto logical = logicalRepaint(rect, context, targetSize);
+        if (logical)
+            mapped.push_back(*logical);
+    }
+    return base::Region::fromRects(mapped);
 }
 
 // A blur reads all of `samples`, and outside the repaint the target holds a
@@ -229,17 +274,22 @@ inline base::Rect coverSamples(const base::Rect &repaint, const std::vector<base
 class BufferDamageHistory
 {
 public:
-    base::Rect repair(const base::Rect &damage, int age, const base::Rect &full) const
+    base::Region repairRegion(const base::Region &damage, int age, const base::Rect &full) const
     {
         if (age <= 0 || size_t(age - 1) > m_history.size())
             return full;
-        base::Rect result = damage;
+        base::Region result = damage;
         for (int i = 0; i < age - 1; ++i)
-            result = result.united(m_history[i]);
+            result += m_history[i];
         return result.intersected(full);
     }
 
-    void presented(const base::Rect &damage)
+    base::Rect repair(const base::Rect &damage, int age, const base::Rect &full) const
+    {
+        return repairRegion(damage, age, full).boundingRect();
+    }
+
+    void presented(const base::Region &damage)
     {
         m_history.push_front(damage);
         if (m_history.size() > 16)
@@ -249,7 +299,39 @@ public:
     void reset() { m_history.clear(); }
 
 private:
-    std::deque<base::Rect> m_history;
+    std::deque<base::Region> m_history;
 };
+
+struct OutputDamagePlan {
+    base::Region damage; // Pixels changed since the previous image, sent to swap/history.
+    base::Region repaint; // Includes old-buffer repair; actual pixels written this frame.
+};
+
+// BackdropFilter still captures and composites under a single scissor.
+// Choose that conservative path up front even for a retained backdrop with
+// no current sample reads. The actual content and EGL repair then agree.
+inline OutputDamagePlan outputDamagePlan(const BufferDamageHistory &history,
+                                         const base::Region &logicalDamage,
+                                         const std::vector<base::Rect> &samples,
+                                         const OutputRenderContext &context,
+                                         const base::Size &size, int age, bool valid,
+                                         bool singleScissor)
+{
+    const base::Rect full(base::Point(), size);
+    OutputDamagePlan plan;
+    plan.damage = valid ? boundedOutputDamage(physicalDamageRegion(boundedOutputDamage(logicalDamage),
+                                                                     context, size))
+                        : base::Region(full);
+    const bool rectangular = singleScissor || !samples.empty();
+    // Match the established single-scissor damage contract for effects
+    // whose final writes are not independently tracked. Still do not put
+    // older buffer repair or the expanded sample closure into swap history.
+    if (rectangular)
+        plan.damage = plan.damage.boundingRect();
+    plan.repaint = boundedOutputDamage(history.repairRegion(plan.damage, valid ? age : 0, full));
+    if (rectangular)
+        plan.repaint = coverSamples(plan.repaint.boundingRect(), samples, context, size);
+    return plan;
+}
 
 } // namespace cutefish::render

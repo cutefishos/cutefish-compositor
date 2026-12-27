@@ -57,7 +57,10 @@ public:
     bool endFrame() override;
     void cancelFrame() override;
     void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples) override;
+    void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
+                       bool singleScissor) override;
     bool repaints(const base::Rect &logical) const override;
+    bool drawsInto(const base::Rect &logical) const override;
 
     void waitFence(const SyncFence &fence) override;
     SyncFence createReleaseFence() override;
@@ -169,7 +172,8 @@ private:
                       const char *backdropOverride = nullptr);
     bool makeCurrent(EglRenderTarget *target);
     bool makeContextCurrent();
-    void applyRepaint(const base::Rect &repaint);
+    void applyRepaint(const base::Region &repaint);
+    template <typename Draw> void paintDamage(Draw &&draw);
     void scheduleBackdropRelease();
     void releaseUnshownBackdrops();
 
@@ -279,8 +283,12 @@ private:
     RoundedShape m_outlineShape;
     double m_outlineWidth = 0;
     EglSwapState m_swapState;
-    // The scissor of a partial repaint, in target pixels.
-    std::optional<base::Rect> m_repaint;
+    // The actual output repaint, in target pixels. Offscreen render/capture
+    // passes suspend fan-out but cannot erase the root backdrop repair proof.
+    std::optional<base::Region> m_repaint;
+    std::optional<base::Region> m_logicalRepaint;
+    OutputRenderContext m_repaintContext;
+    bool m_renderingOffscreen = false;
     unsigned int m_frameFramebuffer = 0;
     EglRenderTarget *m_current = nullptr;
     EglRenderTarget *m_lastTarget = nullptr;

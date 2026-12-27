@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "render/egl_renderer.h"
+#include "render/gl_damage_clip.h"
 
 #include <GLES3/gl3.h>
 // Extension declarations require the core GL types first.
@@ -17,10 +18,24 @@
 
 namespace cutefish::render {
 
+template <typename Draw>
+void EglRenderer::paintDamage(Draw &&draw)
+{
+    if (!m_current || !m_repaint || m_renderingOffscreen || m_repaint->rectCount() <= 1) {
+        draw();
+        return;
+    }
+    // GLES has one scissor. Keep one scene traversal (all its stateful
+    // backdrop/animation/presentation work), and submit each primitive once
+    // for each canonical, nonoverlapping physical rect. In particular a
+    // translucent primitive cannot blend a shared pixel twice.
+    paintDamageRects(*m_repaint, m_current->size().height(), draw);
+}
+
 void EglRenderer::clear(const Color &color)
 {
     glClearColor(color.r, color.g, color.b, color.a);
-    glClear(GL_COLOR_BUFFER_BIT);
+    paintDamage([] { glClear(GL_COLOR_BUFFER_BIT); });
 }
 
 void EglRenderer::quadFor(const base::RectF &rect, float *vertices) const
@@ -196,7 +211,7 @@ void EglRenderer::fillColorRects(std::initializer_list<base::RectF> rects, const
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    glDrawArrays(GL_TRIANGLES, 0, count / 2);
+    paintDamage([&] { glDrawArrays(GL_TRIANGLES, 0, count / 2); });
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
@@ -306,7 +321,7 @@ void EglRenderer::drawCrossFade(Texture *from, const base::RectF &fromTarget, Te
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    paintDamage([] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); });
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);
@@ -642,10 +657,12 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    if (indices)
-        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
-    else
-        glDrawArrays(GL_TRIANGLES, 0, count);
+    paintDamage([&] {
+        if (indices)
+            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
+        else
+            glDrawArrays(GL_TRIANGLES, 0, count);
+    });
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);
@@ -714,7 +731,9 @@ void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const
             [this](const GlProgram &program) {
                 applyRoundedClip(program);
             },
-            backdropScope, owner);
+            backdropScope, owner, {},
+            !m_renderingOffscreen && m_repaint && m_repaint->rectCount() > 1 ? &*m_repaint : nullptr,
+            m_current->size().height());
 }
 
 void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
@@ -773,7 +792,9 @@ void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::v
             [this](const GlProgram &program) {
                 applyRoundedClip(program);
             },
-            backdropScope, owner, deviceItems);
+            backdropScope, owner, deviceItems,
+            !m_renderingOffscreen && m_repaint && m_repaint->rectCount() > 1 ? &*m_repaint : nullptr,
+            m_current->size().height());
 }
 
 } // namespace cutefish::render

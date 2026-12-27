@@ -594,3 +594,62 @@ TEST(DamagePixels, OpaqueSubsurfacePreservesTheParentsRoundedEdges)
         renderer->cancelFrame();
     }
 }
+
+
+TEST(DamagePixels, DisjointRepaintDoesNotTouchGapOrClipOffscreenTextureAndCapture)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(32, 32);
+    const base::Rect full(base::Point(), size);
+    auto target = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(target);
+    render::TargetRetirement retirement {renderer.get(), target.get()};
+    renderer->setOutputContext({"test", full, size, 1});
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+    renderer->clear({1, 0, 0, 1});
+
+    const base::Region damage {base::Rect(2, 2, 4, 5), base::Rect(25, 25, 4, 5)};
+    render::EglRendererTestAccess::applyRepaintRegion(*renderer, damage);
+    EXPECT_FALSE(renderer->drawsInto({14, 14, 2, 2}));
+    EXPECT_TRUE(renderer->drawsInto({2, 2, 2, 2}));
+
+    std::unique_ptr<render::Texture> texture;
+    ASSERT_TRUE(renderer->renderToTexture(texture, full, [&] {
+        // The offscreen pass must paint *every* pixel, even outside
+        // the two tiny regions of the output now being repaired.
+        renderer->clear({0, 1, 0, 1});
+    }));
+    ASSERT_TRUE(renderer->renderToTexture(texture, full, base::Rect(0, 0, 16, 32), [&] {
+        // Its own single-rect scissor, not the output's disjoint regions.
+        renderer->clear({0, 0, 1, 1});
+    }));
+    renderer->drawTexture(texture.get(), full, 1);
+    const auto capture = renderer->captureFrame([&] {
+        renderer->drawTexture(texture.get(), full, 1);
+    });
+    ASSERT_FALSE(capture.isNull());
+    EXPECT_EQ(capture.pixel(2, 2), 0xff0000ffu);
+    EXPECT_EQ(capture.pixel(15, 15), 0xff0000ffu);
+    EXPECT_EQ(capture.pixel(16, 16), 0xff00ff00u);
+    EXPECT_EQ(capture.pixel(30, 30), 0xff00ff00u);
+
+    std::vector<uint8_t> pixels(32 * 32 * 4);
+    glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    ASSERT_EQ(glGetError(), GL_NO_ERROR);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const auto *pixel = pixels.data() + ((31 - y) * 32 + x) * 4;
+            if (!damage.contains(base::Point(x, y))) {
+                EXPECT_EQ(pixel[0], 255u);
+                EXPECT_EQ(pixel[1], 0u);
+                EXPECT_EQ(pixel[2], 0u);
+            } else {
+                EXPECT_EQ(pixel[0], 0u);
+                EXPECT_EQ(pixel[1], x < 16 ? 0u : 255u);
+                EXPECT_EQ(pixel[2], x < 16 ? 255u : 0u);
+            }
+            EXPECT_EQ(pixel[3], 255u);
+        }
+    renderer->cancelFrame();
+}

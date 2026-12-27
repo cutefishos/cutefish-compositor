@@ -130,6 +130,9 @@ public:
     virtual bool paintsSubtree() const { return false; }
 
     virtual bool requiresFullRepaint() const { return paintsSubtree(); }
+    // Paints a framebuffer-reading or opaque backdrop effect through the
+    // current single-scissor BackdropFilter, even if its texture is cached.
+    virtual bool usesBackdropPaint() const { return false; }
 
     virtual bool paintsWhenHidden() const { return false; }
 

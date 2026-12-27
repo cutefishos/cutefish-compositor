@@ -24,6 +24,19 @@ private:
     bool m_damageFailed = false;
 };
 
+// EGL uses bottom-left coordinates. Zero rectangles means full surface;
+// a single explicit zero-area rectangle represents empty damage.
+inline std::vector<EGLint> eglDamageRects(const base::Region &damage, int height)
+{
+    std::vector<EGLint> rects;
+    rects.reserve(std::max<size_t>(damage.rectCount(), 1) * 4);
+    for (const auto &rect : damage)
+        rects.insert(rects.end(), {rect.x(), height - rect.bottom(), rect.width(), rect.height()});
+    if (rects.empty())
+        rects = {0, 0, 0, 0};
+    return rects;
+}
+
 class EglRenderTarget : public RenderTarget
 {
 public:
@@ -40,17 +53,25 @@ public:
     static std::unique_ptr<EglRenderTarget> createPbuffer(EGLDisplay display, EGLConfig config,
                                                           const base::Size &size);
 
-    void beginFrame() { m_damagePrepared = false; }
+    bool beginFrame();
+
+    void cancelFrame();
 
     bool damagePrepared() const { return m_damagePrepared; }
 
     base::Rect prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
                         const OutputRenderContext &context);
+    base::Region prepareDamageRegion(const base::Region &damage, const std::vector<base::Rect> &samples,
+                                    const OutputRenderContext &context, bool singleScissor = false);
     bool swap(EglSwapState &state);
     void invalidate();
 
 private:
-    base::Rect m_frameDamage;
+    // A successful KHR partial-update declaration is frozen until the next
+    // successful EGL post. A canceled draw must not widen it in place.
+    bool abandonDeclaredUpdate();
+    base::Region m_frameDamage;
+    bool m_damageDeclared = false;
     bool m_damagePrepared = false;
     BufferDamageHistory m_damageHistory;
     OutputRenderContext m_damageContext;

@@ -342,6 +342,9 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(base::Rect(20, 20, 10, 10)) + base::Rect(30, 20, 10, 10));
     EXPECT_TRUE(tracker.samples(kept).empty());
+    // An opaque or retained backdrop still paints with the single-scissor
+    // filter, despite not requiring any framebuffer sample reads now.
+    EXPECT_TRUE(tracker.usesBackdropPaint());
     EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{exempt->damageId()}}));
 

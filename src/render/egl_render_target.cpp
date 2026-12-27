@@ -77,13 +77,54 @@ std::unique_ptr<EglRenderTarget> EglRenderTarget::create(EGLDisplay display, EGL
     return target;
 }
 
+bool EglRenderTarget::abandonDeclaredUpdate()
+{
+    if (!m_damageDeclared)
+        return true;
+    // This posts only an EGL back buffer; DRM never receives it, and its
+    // previous locked front buffer stays owned by the native frame.
+    // A partial declaration cannot be reset or widened before such a post.
+    glFlush();
+    if (!eglSwapBuffers(m_display, eglSurface()))
+        return false;
+    m_damageDeclared = false;
+    return true;
+}
+
+bool EglRenderTarget::beginFrame()
+{
+    if (m_damageDeclared) {
+        invalidate();
+        if (!abandonDeclaredUpdate())
+            return false; // Never draw outside an unresolved declaration.
+    }
+    m_damagePrepared = false;
+    return true;
+}
+
+void EglRenderTarget::cancelFrame()
+{
+    invalidate();
+    m_damagePrepared = false;
+    abandonDeclaredUpdate(); // Failed posts are retried at beginFrame().
+}
+
 base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
-                                     const OutputRenderContext &context)
+                                         const OutputRenderContext &context)
+{
+    return prepareDamageRegion(damage, samples, context, true).boundingRect();
+}
+
+base::Region EglRenderTarget::prepareDamageRegion(const base::Region &damage,
+                                                 const std::vector<base::Rect> &samples,
+                                                 const OutputRenderContext &context,
+                                                 bool singleScissor)
 {
     m_damagePrepared = true;
     const base::Rect full(base::Point(), size());
     const auto &old = m_damageContext;
-    if (old.logicalViewport != context.logicalViewport || old.scale != context.scale
+    if (old.outputId != context.outputId || old.nativeTargetSize != context.nativeTargetSize
+        || old.logicalViewport != context.logicalViewport || old.scale != context.scale
         || old.transform != context.transform
         || old.nativeContentRect != context.nativeContentRect) {
         m_damageValid = false;
@@ -93,26 +134,26 @@ base::Rect EglRenderTarget::prepareDamage(const base::Region &damage, const std:
     EGLint age = 0;
     if (m_bufferAge && !eglQuerySurface(m_display, eglSurface(), EGL_BUFFER_AGE_EXT, &age))
         age = 0;
-    m_frameDamage = physicalDamage(damage, context, size());
-    if (!m_damageValid) {
+    if (!m_damageValid)
         age = 0;
-        m_frameDamage = full;
-    }
-    // Repairing an old buffer must not turn unchanged content into future damage.
-    base::Rect repaint = coverSamples(m_damageHistory.repair(m_frameDamage, age, full), samples,
-                                 context, size());
+    auto plan = outputDamagePlan(m_damageHistory, damage, samples, context, size(), age,
+                                 m_damageValid, singleScissor);
+    m_frameDamage = std::move(plan.damage);
+    auto repaint = std::move(plan.repaint);
     if (m_setDamageRegion) {
-        EGLint rect[] = {repaint.x(), full.height() - repaint.y() - repaint.height(),
-                         repaint.width(), repaint.height()};
-        if (!m_setDamageRegion(m_display, eglSurface(), rect, 1)) {
+        auto rects = eglDamageRects(repaint, full.height());
+        if (!m_setDamageRegion(m_display, eglSurface(), rects.data(), EGLint(rects.size() / 4))) {
+            // No declaration was accepted. Draw and report the entire image.
             repaint = full;
             m_frameDamage = full;
+        } else {
+            m_damageDeclared = true;
         }
     }
     const double ratio = full.isEmpty()
             ? 0
-            : double(repaint.width()) * repaint.height() / (double(full.width()) * full.height());
-    CF_DEBUG(cfRender) << "repaint" << context.outputId << (repaint == full ? "full" : "partial")
+            : double(damagePixels(repaint)) / (double(full.width()) * full.height());
+    CF_DEBUG(cfRender) << "repaint" << context.outputId << (repaint == base::Region(full) ? "full" : "partial")
                       << "damage-ratio" << ratio << "buffer-age" << age;
     return repaint;
 }
@@ -122,10 +163,8 @@ bool EglRenderTarget::swap(EglSwapState &state)
     glFlush();
     bool ok = false;
     if (m_damagePrepared && m_swapBuffersWithDamage && state.damageEnabled()) {
-        EGLint rect[] = {m_frameDamage.x(),
-                         size().height() - m_frameDamage.y() - m_frameDamage.height(),
-                         m_frameDamage.width(), m_frameDamage.height()};
-        ok = m_swapBuffersWithDamage(m_display, eglSurface(), rect, 1);
+        auto rects = eglDamageRects(m_frameDamage, size().height());
+        ok = m_swapBuffersWithDamage(m_display, eglSurface(), rects.data(), EGLint(rects.size() / 4));
         if (!ok) {
             state.damageFailed();
             ok = eglSwapBuffers(m_display, eglSurface());
@@ -134,7 +173,8 @@ bool EglRenderTarget::swap(EglSwapState &state)
         ok = eglSwapBuffers(m_display, eglSurface());
     }
     if (ok) {
-        m_damageHistory.presented(m_damagePrepared ? m_frameDamage : base::Rect(base::Point(), size()));
+        m_damageDeclared = false;
+        m_damageHistory.presented(m_damagePrepared ? m_frameDamage : base::Region(base::Rect(base::Point(), size())));
         m_damageValid = true;
     } else {
         m_damageHistory.reset();

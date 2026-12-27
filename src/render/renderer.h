@@ -170,6 +170,13 @@ public:
     // `samples` are the logical regions backdrop blurs read, which a repaint
     // reaching them covers whole.
     virtual void prepareDamage(const base::Region &, const std::vector<base::Rect> &) { }
+    // A retained backdrop can still paint even when it has no sample reads
+    // this frame. The EGL backdrop pass currently needs a single scissor.
+    virtual void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
+                               bool /*singleScissor*/)
+    {
+        prepareDamage(damage, samples);
+    }
 
     // Everywhere else the target keeps what the last frame left there.
     virtual bool repaints(const base::Rect &) const { return true; }
@@ -179,7 +186,7 @@ public:
     std::optional<base::Rect> paintClip;
 
     // False when a draw inside `logical` would be clipped away whole.
-    bool drawsInto(const base::Rect &logical) const
+    virtual bool drawsInto(const base::Rect &logical) const
     {
         return !paintClip || paintClip->intersects(logical);
     }

@@ -66,6 +66,10 @@ public:
                            const std::vector<render::BackdropItem> &items = {});
 
     bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
+    bool usesBackdropPaint() const override
+    {
+        return hasBackgroundBlur() || hasSubsurfaceBlur() || !m_contentGlassRect.isEmpty();
+    }
     bool readsBackgroundBlur() const
     {
         return hasBackgroundBlur() && !render::usesOpaqueBackdrop(m_glass);

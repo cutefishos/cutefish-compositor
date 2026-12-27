@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "render/backdrop_filter.h"
+#include "render/gl_damage_clip.h"
 
 #include <algorithm>
 #include <cmath>
@@ -486,7 +487,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                           const std::function<void(const base::RectF &, float *)> &quadFor,
                           const std::function<void(const GlProgram &)> &applyRoundedClip,
                           uint64_t scope, uint64_t owner,
-                          const std::vector<BackdropItem> &items)
+                          const std::vector<BackdropItem> &items,
+                          const base::Region *outputDamage, int outputHeight)
 {
     assert(!sources.empty());
     const BackdropSource &target = sources.back();
@@ -651,6 +653,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                             sampledTexels))
         return;
 
+    bool writingResult = false;
     const auto drawQuad = [&](const GlProgram &program, Texture *input, const base::RectF &target,
                               bool inverted, const base::SizeF &share = {1, 1}) {
         const auto *texture = static_cast<GlTexture *>(input);
@@ -669,7 +672,15 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         glVertexAttribPointer(coord, 2, GL_FLOAT, GL_FALSE, 0, inverted ? flipped : coordinates);
         glEnableVertexAttribArray(position);
         glEnableVertexAttribArray(coord);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        // The normal backdrop plan uses one conservative repair rectangle.
+        // Guard final writes even if a new/untracked painter calls this pass
+        // after planning a disjoint region. Never repeat the backdrop capture
+        // or its filter passes for the output scissors.
+        if (writingResult && outputDamage)
+            paintDamageRectsWithinScissor(*outputDamage, outputHeight,
+                                          [] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); });
+        else
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(position);
         glDisableVertexAttribArray(coord);
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -806,6 +817,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             m_mayHoldUnshown = true;
         kept->maskId = maskId;
     }
+    writingResult = true;
     if (!items.empty()) {
         const base::Rect targetRect(target.offset.toPoint(), target.oriented());
         const float auraSpread = float(glass.auraSpread * scale);

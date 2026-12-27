@@ -63,6 +63,7 @@ public:
         m_scale = scale;
         m_transform = transform;
         m_blurs = std::move(frame.blurs);
+        m_usesBackdropPaint = frame.usesBackdropPaint;
         return frame.damage;
     }
 
@@ -80,6 +81,8 @@ public:
         m_cached.emplace(std::move(fresh));
         return !m_cached->frame.damage.isEmpty();
     }
+
+    bool usesBackdropPaint() const { return m_usesBackdropPaint; }
 
     std::vector<base::Rect> samples(const std::function<bool(uint64_t)> &kept = {}) const
     {
@@ -135,6 +138,7 @@ private:
         base::Region damage;
         History history;
         std::vector<Blur> blurs;
+        bool usesBackdropPaint = false;
     };
 
     struct Cached {
@@ -253,6 +257,9 @@ private:
             }
             frame.history.emplace_back(id, current);
             filtered |= !hidden && node.requiresFullRepaint() && absolute.intersects(viewport);
+            // A cached or opaque backdrop may draw even when it currently
+            // has no read region. Plan its single scissor before touching GL.
+            frame.usesBackdropPaint |= !hidden && node.usesBackdropPaint() && absolute.intersects(viewport);
             const bool redrawsChildren =
                     redrawn || (&node != &root && node.redrawsSubtree(viewport, scale));
             const size_t split = std::min(node.childrenBelowParent(), children.size());
@@ -443,6 +450,7 @@ private:
     double m_scale = 1;
     uint32_t m_transform = 0;
     std::vector<Blur> m_blurs;
+    bool m_usesBackdropPaint = false;
     mutable std::optional<Cached> m_cached;
     mutable History m_historyScratch;
     mutable std::vector<Step> m_steps;

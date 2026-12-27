@@ -100,6 +100,7 @@ public:
     }
 
     Content content() const override { return Content::Translucent; }
+    bool usesBackdropPaint() const override { return true; }
 
     // The outline is at most one physical pixel wide, so one logical pixel covers it.
     base::Rect absolutePaintBounds() const override
