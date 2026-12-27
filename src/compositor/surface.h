@@ -265,6 +265,9 @@ public:
     enum class ContentType { None, Photo, Video, Game };
     ContentType contentType() const { return m_state.basicState.contentType; }
     void setContentType(ContentType type) { m_pending.basicState.contentType = type; }
+    bool hasFifoObject() const { return m_hasFifoObject; }
+    void setHasFifoObject(bool present) { m_hasFifoObject = present; }
+
     bool hasContentTypeObject() const { return m_hasContentTypeObject; }
     void setHasContentTypeObject(bool hasObject) { m_hasContentTypeObject = hasObject; }
 
@@ -468,6 +471,7 @@ private:
     bool m_hasRole = false;
     bool m_hasFractionalScale = false;
     bool m_hasContentTypeObject = false;
+    bool m_hasFifoObject = false;
     bool m_hasViewport = false;
     std::unique_ptr<scene::Node> m_detachedNode;
     bool m_needsCommitSurface = false;

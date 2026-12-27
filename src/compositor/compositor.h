@@ -111,6 +111,10 @@ public:
     // While a logical layout is being installed neither old geometry nor a
     // transient absence is authoritative. setFifoPacingOutputs ends the pause.
     void pauseFifoPacing() { m_fifoPacingPaused = true; }
+    // Capability is sticky once a published native route proves a non-tearing
+    // refresh. It is not evidence of current pacing or of presentation.
+    bool hasProvenFifoPacing() const { return m_fifoPacingProven; }
+    base::Signal<> fifoPacingProven;
     bool fifoPacingPaused() const { return m_fifoPacingPaused; }
     void setFifoPacingOutputs(std::vector<FifoPacingOutput> outputs);
     std::optional<std::string> fifoPacerFor(const Surface *surface) const;
@@ -222,6 +226,7 @@ private:
     std::vector<OutputView> m_outputViews;
     std::vector<FifoPacingOutput> m_fifoPacingOutputs;
     bool m_fifoPacingPaused = false;
+    bool m_fifoPacingProven = false;
     // Do not add an unconditional surface walk or allocation to every frame
     // for a protocol that most clients never use.
     std::unordered_set<Surface *> m_fifoSurfaces;

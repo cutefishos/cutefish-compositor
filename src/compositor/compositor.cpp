@@ -226,6 +226,15 @@ void Compositor::setFifoPacingOutputs(std::vector<FifoPacingOutput> outputs)
 {
     m_fifoPacingOutputs = std::move(outputs);
     m_fifoPacingPaused = false;
+    // The production bridge publishes only destinations with a confirmed
+    // fixed native clock. Never infer support from global geometry or a timer.
+    if (!m_fifoPacingProven
+        && std::any_of(m_fifoPacingOutputs.begin(), m_fifoPacingOutputs.end(), [](const auto &out) {
+               return out.active && !out.id.empty() && !out.bounds.isEmpty();
+           })) {
+        m_fifoPacingProven = true;
+        fifoPacingProven();
+    }
     for (const auto &token : snapshotFifoSurfaces())
         if (*token)
             (*token)->reconcileFifoPacer();

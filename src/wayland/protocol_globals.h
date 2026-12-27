@@ -40,6 +40,7 @@ class WindowManager;
 namespace wayland {
 
 class DataControlManager;
+class FifoRegistry;
 class ForeignToplevelList;
 class IdleInhibition;
 class ImageCaptureManager;
@@ -131,6 +132,7 @@ private:
     // Declaration order is destruction order reversed, and it matters.
     std::unique_ptr<PrivilegedClients> m_privileged;
     std::unique_ptr<WaylandSeat> m_seat;
+    std::unique_ptr<FifoRegistry> m_fifo;
     std::unique_ptr<IdleInhibition> m_idleInhibition;
     std::unique_ptr<WaylandXdgActivation> m_xdgActivation;
     std::unique_ptr<WaylandXdgShell> m_xdgShell;

@@ -95,6 +95,8 @@ cutefish_wayland_protocol(viewporter
     ${WAYLAND_PROTOCOLS_DATADIR}/stable/viewporter/viewporter.xml)
 cutefish_wayland_protocol(single-pixel-buffer-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/single-pixel-buffer/single-pixel-buffer-v1.xml)
+cutefish_wayland_protocol(fifo-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/fifo/fifo-v1.xml)
 cutefish_wayland_protocol(content-type-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/content-type/content-type-v1.xml)
 cutefish_wayland_protocol(xdg-activation-v1
@@ -198,7 +200,7 @@ add_library(cutefish-protocols STATIC
     ${linux-drm-syncobj-v1_SOURCES} ${cutefish-shell-v1_SOURCES}
     ${cutefish-computer-control-v1_SOURCES}
     ${single-pixel-buffer-v1_SOURCES}
-    ${content-type-v1_SOURCES})
+    ${content-type-v1_SOURCES} ${fifo-v1_SOURCES})
 target_include_directories(cutefish-protocols PUBLIC ${CUTEFISH_PROTOCOL_DIR})
 target_link_libraries(cutefish-protocols PUBLIC PkgConfig::WaylandServer)
 set_target_properties(cutefish-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -374,6 +376,8 @@ add_library(cutefish-compositor-core STATIC
     src/wayland/protocols/wp_viewporter.h
     src/wayland/protocols/wp_single_pixel_buffer.cpp
     src/wayland/protocols/wp_single_pixel_buffer.h
+    src/wayland/protocols/wp_fifo.cpp
+    src/wayland/protocols/wp_fifo.h
     src/wayland/protocols/wp_content_type.cpp
     src/wayland/protocols/wp_content_type.h
     src/compositor/surface.cpp

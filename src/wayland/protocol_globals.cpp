@@ -38,6 +38,7 @@
 #include "wayland/protocols/wl_shm.h"
 #include "wayland/protocols/wl_subcompositor.h"
 #include "wayland/protocols/wp_content_type.h"
+#include "wayland/protocols/wp_fifo.h"
 #include "wayland/protocols/wp_fractional_scale.h"
 #include "wayland/protocols/wp_single_pixel_buffer.h"
 #include "wayland/protocols/wp_viewporter.h"
@@ -85,6 +86,7 @@ bool ProtocolGlobals::initialize()
 bool ProtocolGlobals::registerCoreGlobals()
 {
     wl_display *display = m_deps.server->display();
+    m_fifo = std::make_unique<FifoRegistry>(display, *m_deps.compositor);
     m_idleInhibition = std::make_unique<IdleInhibition>();
     m_idleInhibition->input = m_deps.inputManager;
 
@@ -325,6 +327,7 @@ void ProtocolGlobals::sceneChanged()
 
 void ProtocolGlobals::shutdown()
 {
+    m_fifo.reset();
     if (m_privileged && m_dataControl) {
         m_privileged->removeRestrictedGlobal(m_dataControl->extGlobal());
         m_privileged->removeRestrictedGlobal(m_dataControl->wlrGlobal());
