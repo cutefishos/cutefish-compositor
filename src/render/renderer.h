@@ -12,6 +12,7 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -282,7 +283,8 @@ public:
         drawTextureF(texture, base::RectF(left, top, right - left, bottom - top), alpha);
     }
 
-    virtual void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+    // Synchronous: the caller's rect storage is only valid during this call.
+    virtual void drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                         float alpha)
     {
         for (const MappedRect &rect : rects)

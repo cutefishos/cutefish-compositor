@@ -338,7 +338,7 @@ void EglRenderer::drawTextureMapped(Texture *texture, const base::Rect &target, 
     drawTextureMappedF(texture, aligned, alpha, texelMapping);
 }
 
-void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+void EglRenderer::drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                          float alpha)
 {
     auto *glTexture = dynamic_cast<GlTexture *>(texture);

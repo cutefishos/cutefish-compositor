@@ -10,8 +10,10 @@
 #include "decoration/shadow.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -301,6 +303,37 @@ base::AffineTransform sliceMapping(const base::RectF &source, const base::SizeF 
                       source.x() / size.width(), source.y() / size.height());
 }
 
+// The nine-grid center does not paint. A stretched slice can be split at
+// most twice along each axis (the body edges 0 and extent).
+constexpr size_t kPaintedSlices = 8;
+constexpr size_t kAxisPieces = 3;
+constexpr size_t kStretchedSlices = kPaintedSlices * kAxisPieces * kAxisPieces;
+
+struct Pieces {
+    std::array<std::pair<int, int>, kAxisPieces> ranges;
+    size_t count = 0;
+
+    std::span<const std::pair<int, int>> span() const
+    {
+        return std::span(ranges).first(count);
+    }
+};
+
+// [begin, end) cut where the window's edges cross it.
+Pieces pieces(int begin, int end, int extent)
+{
+    Pieces result;
+    int start = begin;
+    for (int cut : {0, extent}) {
+        if (cut > start && cut < end) {
+            result.ranges[result.count++] = {start, cut};
+            start = cut;
+        }
+    }
+    result.ranges[result.count++] = {start, end};
+    return result;
+}
+
 } // namespace
 
 void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
@@ -319,7 +352,8 @@ void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
     const auto place = [](int value, int extent, double begin, double end) {
         return value * 2 <= extent ? begin + value : end + (value - extent);
     };
-    std::vector<render::Renderer::MappedRect> slices;
+    std::array<render::Renderer::MappedRect, kPaintedSlices> slices;
+    size_t count = 0;
     for (size_t i = 0; i < 9; ++i) {
         const base::Rect source = geometry.sources()[i];
         const base::Rect target = geometry.targets()[i];
@@ -334,9 +368,9 @@ void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
         if (placed.isEmpty() || !renderer.drawsInto(placed.toEnclosingRect()))
             continue;
         // Filtering across a cut reads what one image would.
-        slices.push_back({placed, sliceMapping(base::RectF(source), base::SizeF(image->size()))});
+        slices[count++] = {placed, sliceMapping(base::RectF(source), base::SizeF(image->size()))};
     }
-    renderer.drawTextureMappedRects(image, slices, opacity);
+    renderer.drawTextureMappedRects(image, std::span(slices).first(count), opacity);
 }
 
 void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geometry,
@@ -355,20 +389,8 @@ void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geom
             return value - from + to;
         return int(std::lround(double(value) * to / from));
     };
-    // [begin, end) cut where the window's edges cross it.
-    const auto pieces = [](int begin, int end, int extent) {
-        std::vector<std::pair<int, int>> result;
-        int start = begin;
-        for (int cut : {0, extent}) {
-            if (cut > start && cut < end) {
-                result.push_back({start, cut});
-                start = cut;
-            }
-        }
-        result.push_back({start, end});
-        return result;
-    };
-    std::vector<render::Renderer::MappedRect> slices;
+    std::array<render::Renderer::MappedRect, kStretchedSlices> slices;
+    size_t count = 0;
     for (size_t i = 0; i < 9; ++i) {
         const base::Rect source = geometry.sources()[i];
         const base::Rect target = geometry.targets()[i];
@@ -376,10 +398,10 @@ void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geom
             continue;
         const double sx = double(source.width()) / target.width();
         const double sy = double(source.height()) / target.height();
-        for (const auto &[top, bottom] :
-             pieces(target.top(), target.y() + target.height(), from.height())) {
-            for (const auto &[left, right] :
-                 pieces(target.left(), target.x() + target.width(), from.width())) {
+        const auto rows = pieces(target.top(), target.y() + target.height(), from.height());
+        const auto columns = pieces(target.left(), target.x() + target.width(), from.width());
+        for (const auto &[top, bottom] : rows.span()) {
+            for (const auto &[left, right] : columns.span()) {
                 const base::Point start(map(left, from.width(), window.width()),
                                         map(top, from.height(), window.height()));
                 const base::Point end(map(right, from.width(), window.width()),
@@ -392,11 +414,11 @@ void paintStretchedShadow(render::Renderer &renderer, const ShadowGeometry &geom
                 const base::RectF piece(source.x() + (left - target.x()) * sx,
                                         source.y() + (top - target.y()) * sy, (right - left) * sx,
                                         (bottom - top) * sy);
-                slices.push_back({placed, sliceMapping(piece, base::SizeF(image->size()))});
+                slices[count++] = {placed, sliceMapping(piece, base::SizeF(image->size()))};
             }
         }
     }
-    renderer.drawTextureMappedRects(image, slices, opacity);
+    renderer.drawTextureMappedRects(image, std::span(slices).first(count), opacity);
 }
 
 } // namespace cutefish::decoration

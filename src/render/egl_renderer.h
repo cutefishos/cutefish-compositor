@@ -99,7 +99,7 @@ public:
                            const base::AffineTransform &mapping) override;
     void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points, int columns,
                          int rows, float alpha) override;
-    void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+    void drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                 float alpha) override;
 
     std::unique_ptr<Texture> createTexture(const base::Size &size, const uint8_t *pixels, int stride,

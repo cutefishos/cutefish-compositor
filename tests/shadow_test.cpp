@@ -8,7 +8,9 @@
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <span>
 
 #include <gtest/gtest.h>
 
@@ -120,6 +122,155 @@ TEST(ShadowTest, LobesReachTheRendererInImagePixels)
     EXPECT_EQ(renderer.lastShadowLobes[1].offset, base::Point(-4, 0));
     const ShadowStyle invisible {{{2, {}, 0}}};
     EXPECT_FALSE(ShadowGeometry({300, 200}, 11, invisible).render(renderer));
+}
+
+class SliceRenderer : public testsupport::FakeRenderer
+{
+public:
+    void drawTextureMappedRects(render::Texture *texture, std::span<const MappedRect> rects,
+                                float alpha) override
+    {
+        ++batches;
+        mapped.assign(rects.begin(), rects.end());
+        render::Renderer::drawTextureMappedRects(texture, rects, alpha);
+    }
+
+    int batches = 0;
+    std::vector<MappedRect> mapped;
+};
+
+base::RectF alignedSlice(const render::Renderer &renderer, const base::PointF &start,
+                         const base::PointF &end)
+{
+    const auto a = renderer.pixelAligned(start), b = renderer.pixelAligned(end);
+    return base::RectF::fromEdges(a.x(), a.y(), b.x(), b.y());
+}
+
+base::AffineTransform expectedMapping(const base::RectF &source, const base::SizeF &image)
+{
+    return base::AffineTransform(source.width() / image.width(), 0, 0,
+                                 source.height() / image.height(), source.x() / image.width(),
+                                 source.y() / image.height());
+}
+
+// Reference the unbatched per-cell placement, including empty/clip rejection
+// and all source subrects, independently of the temporary storage.
+std::vector<render::Renderer::MappedRect> ordinarySlices(const render::Renderer &renderer,
+                                                        const ShadowGeometry &geometry,
+                                                        const base::Point &position,
+                                                        const base::PointF &snap)
+{
+    const base::Size window = geometry.paintBounds().marginsRemoved(geometry.margins()).size();
+    const base::RectF body = renderer.pixelsInside(
+            base::RectF(base::PointF(position), base::SizeF(window)).translated(snap));
+    const auto place = [](int value, int extent, double begin, double end) {
+        return value * 2 <= extent ? begin + value : end + (value - extent);
+    };
+    std::vector<render::Renderer::MappedRect> result;
+    for (size_t i = 0; i < 9; ++i) {
+        const auto source = geometry.sources()[i], target = geometry.targets()[i];
+        if (i == 4 || source.isEmpty() || target.isEmpty())
+            continue;
+        const base::PointF start(place(target.left(), window.width(), body.left(), body.right()),
+                                 place(target.top(), window.height(), body.top(), body.bottom()));
+        const base::PointF end(place(target.x() + target.width(), window.width(), body.left(), body.right()),
+                               place(target.y() + target.height(), window.height(), body.top(), body.bottom()));
+        const auto placed = alignedSlice(renderer, start, end);
+        if (!placed.isEmpty() && renderer.drawsInto(placed.toEnclosingRect()))
+            result.push_back({placed, expectedMapping(base::RectF(source), base::SizeF(geometry.rasterSize()))});
+    }
+    return result;
+}
+
+std::vector<render::Renderer::MappedRect> stretchedSlices(const render::Renderer &renderer,
+                                                         const ShadowGeometry &geometry,
+                                                         const base::Rect &window)
+{
+    const base::Rect from = geometry.paintBounds().marginsRemoved(geometry.margins());
+    const auto map = [](int value, int original, int target) {
+        if (value <= 0)
+            return value;
+        if (value >= original)
+            return value - original + target;
+        return int(std::lround(double(value) * target / original));
+    };
+    const auto split = [](int begin, int end, int extent) {
+        std::vector<std::pair<int, int>> result;
+        int start = begin;
+        for (int cut : {0, extent}) {
+            if (cut > start && cut < end) {
+                result.push_back({start, cut});
+                start = cut;
+            }
+        }
+        result.push_back({start, end});
+        return result;
+    };
+    std::vector<render::Renderer::MappedRect> result;
+    for (size_t i = 0; i < 9; ++i) {
+        const auto source = geometry.sources()[i], target = geometry.targets()[i];
+        if (i == 4 || source.isEmpty() || target.isEmpty())
+            continue;
+        const double sx = double(source.width()) / target.width();
+        const double sy = double(source.height()) / target.height();
+        for (const auto &[top, bottom] : split(target.top(), target.y() + target.height(), from.height())) {
+            for (const auto &[left, right] : split(target.left(), target.x() + target.width(), from.width())) {
+                const base::Point first(map(left, from.width(), window.width()),
+                                        map(top, from.height(), window.height()));
+                const base::Point last(map(right, from.width(), window.width()),
+                                       map(bottom, from.height(), window.height()));
+                const auto placed = alignedSlice(renderer, base::PointF(first + window.origin()),
+                                                 base::PointF(last + window.origin()));
+                if (placed.isEmpty() || !renderer.drawsInto(placed.toEnclosingRect()))
+                    continue;
+                const auto piece = base::RectF(source.x() + (left - target.x()) * sx,
+                                               source.y() + (top - target.y()) * sy,
+                                               (right - left) * sx, (bottom - top) * sy);
+                result.push_back({placed, expectedMapping(piece, base::SizeF(geometry.rasterSize()))});
+            }
+        }
+    }
+    return result;
+}
+
+TEST(ShadowTest, SingleSliceBatchRetainsFractionalPlacementMappingAndAlpha)
+{
+    const Metrics metrics;
+    const ShadowGeometry geometry({700, 500}, 11, metrics.shadow(true), 2);
+    ASSERT_FALSE(geometry.paintBounds().isEmpty());
+    SliceRenderer renderer;
+    renderer.setRasterScale(1.25);
+    const base::Point position(43, 57);
+    const base::PointF snap(0.3, -0.2);
+    const base::Rect window(position, base::Size(500, 350));
+    constexpr float alpha = 0.37f;
+    for (bool stretched : {false, true}) {
+        for (bool clipped : {false, true}) {
+            renderer.paintClip = clipped ? std::optional(base::Rect(-100, -100, 200, 900))
+                                         : std::nullopt;
+            const auto expected = stretched ? stretchedSlices(renderer, geometry, window)
+                                             : ordinarySlices(renderer, geometry, position, snap);
+            if (stretched && !clipped)
+                ASSERT_GT(expected.size(), 16u);
+            renderer.calls.clear();
+            const int before = renderer.batches;
+            if (stretched)
+                paintStretchedShadow(renderer, geometry, window, alpha);
+            else
+                paintShadow(renderer, geometry, position, alpha, snap);
+            EXPECT_EQ(renderer.batches, before + 1);
+            ASSERT_EQ(renderer.mapped.size(), expected.size());
+            ASSERT_EQ(renderer.calls.size(), expected.size());
+            for (size_t i = 0; i < expected.size(); ++i) {
+                EXPECT_EQ(renderer.mapped[i].target, expected[i].target) << i;
+                EXPECT_EQ(renderer.mapped[i].mapping, expected[i].mapping) << i;
+                EXPECT_EQ(renderer.calls[i].rect, expected[i].target.toEnclosingRect()) << i;
+                EXPECT_EQ(renderer.calls[i].mapping, expected[i].mapping) << i;
+                EXPECT_EQ(renderer.calls[i].alpha, alpha);
+            }
+        }
+    }
+    EXPECT_EQ(renderer.textureCacheMisses(), 1u);
 }
 
 TEST(ShadowTest, MovesAndOrdinaryResizesReuseAndSmallVariantsRetire)
