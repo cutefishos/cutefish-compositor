@@ -503,7 +503,7 @@ TEST_F(BackdropRelease, AdaptiveGlassKeepsItsTierAcrossClipMoveAndFreshTrackedCa
             if (nested) {
                 std::unique_ptr<Texture> layer;
                 EXPECT_TRUE(renderer->renderToTexture(layer, layout, lensDraw));
-                renderer->drawTexture(layer.get(), layout);
+                renderer->drawTexture(layer.get(), layout, 1);
             } else {
                 lensDraw();
             }
