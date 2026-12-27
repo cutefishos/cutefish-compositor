@@ -1366,6 +1366,7 @@ TEST_F(DrmVrrTimingWireTest, RetiringTheFixedPublicRouteReleasesFifoButNotCommit
     ASSERT_TRUE(drm->retireForReprobe(true, false));
     EXPECT_EQ(device.realCommitCount(), writes + 1);
     EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(timingRegistry->available()); // clock global is not a FIFO route lease
     ASSERT_TRUE(test::runUntil([&] { return !compositor.hasFifoBarriers(); },
                                std::chrono::seconds(2)));
     ASSERT_LT(Timestamp::now().value(), target);
