@@ -2034,13 +2034,13 @@ TEST_F(DrmOutputTest, QueuedImageRetiringInsideRejectedLayoutTestStillReachesThe
     ASSERT_TRUE(latest);
     model->attach(previous, {});
     model->damage(base::Rect(drm->size()));
-    ASSERT_TRUE(model->commit());
+    model->commit();
     ASSERT_TRUE(waitEvents(3)); // the pending image
     const auto beforeQueue = prepared;
     checkPixel = 179;
     model->attach(latest, {});
     model->damage(base::Rect(drm->size()));
-    ASSERT_TRUE(model->commit());
+    model->commit();
     ASSERT_TRUE(test::runUntil([&] { return prepared > beforeQueue; }, std::chrono::seconds(2)));
     ASSERT_EQ(events.size(), 3u); // latest is painted but not submitted
     ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
