@@ -22,8 +22,7 @@ make
 sudo make install
 ```
 
-Pass `-DBUILD_TESTING=ON` to build the tests. For optional compiler settings,
-PGO and reproducible A/B measurements, see [Comparing builds](docs/performance.md).
+Pass `-DBUILD_TESTING=ON` to build the tests.
 
 ## Open-source references
 
