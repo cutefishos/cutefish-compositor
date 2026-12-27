@@ -234,6 +234,7 @@ add_library(cutefish-display STATIC
     src/display/display_topology_coordinator.h
     src/display/display_manager.cpp
     src/display/display_manager.h
+    src/display/idle_power_policy.h
     src/display/display_preferences.cpp
     src/display/display_preferences.h
     src/display/display_layout.cpp
@@ -981,6 +982,8 @@ add_executable(cutefish-compositor
     src/core/compositor_options.h
     src/core/power_quality.cpp
     src/core/power_quality.h
+    src/core/idle_display_controller.cpp
+    src/core/idle_display_controller.h
     src/core/computer_control_environment.cpp
     src/core/computer_control_environment.h
     src/core/compositor_shell.cpp

@@ -36,7 +36,7 @@ DisplayTopologyCoordinator::DisplayTopologyCoordinator(DisplayManager *manager,
                     if (m_running && token == m_operationToken) {
                         m_running = false;
                         if (!m_pending)
-                            m_controller->setTopologyPending(false);
+                            m_controller->finishTopologyReconciliation(succeeded);
                         reconciled(succeeded);
                     }
                     if (m_pending)
@@ -173,7 +173,7 @@ void DisplayTopologyCoordinator::run()
             m_retry.start(std::chrono::milliseconds(250));
         else {
             m_pending = false;
-            m_controller->setTopologyPending(false);
+            m_controller->finishTopologyReconciliation(false);
             reconciled(false);
         }
         return;
@@ -198,7 +198,7 @@ void DisplayTopologyCoordinator::run()
     }
     m_pending = false;
     if (hardware->displays.empty()) {
-        m_controller->setTopologyPending(false);
+        m_controller->finishTopologyReconciliation(true);
         reconciled(true);
         return;
     }

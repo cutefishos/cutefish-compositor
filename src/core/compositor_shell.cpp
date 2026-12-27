@@ -29,6 +29,7 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
@@ -37,6 +38,7 @@
 #include "core/client_work.h"
 #include "core/computer_control_environment.h"
 #include "core/logging.h"
+#include "core/idle_display_controller.h"
 #include "core/main_loop.h"
 #include "core/preferences.h"
 #include "core/process_environment.h"
@@ -1430,6 +1432,11 @@ bool CompositorShell::initDisplay()
             &m_displayManager, m_displayDelegate.get());
 
     if (m_backend) {
+        // A new layout published during reconciliation or a preview does
+        // not authorize pruning or waking until it is confirmed/restored.
+        m_backendSubscriptions.push_back(m_displayController->powerAuthorityChanged.connect([this] {
+            m_displayRuntime->setPowerLayoutStable(m_displayController->powerLayoutStable());
+        }));
         m_topologyCoordinator = std::make_unique<display::DisplayTopologyCoordinator>(
                 &m_displayManager, m_displayDelegate.get(), m_displayController.get(), [this] {
                     return m_displayRuntime->reprobe();
@@ -1451,6 +1458,19 @@ bool CompositorShell::initDisplay()
                                             m_displayManager.applied()->revision);
         if (restored)
             m_displayController->apply(*restored, "internal", 0);
+    }
+
+    if (m_backend && m_session && !m_options.login && m_globals && m_globals->idleInhibition()) {
+        const base::Settings settings(preferencesFile("compositor"));
+        const auto timeout = display::IdlePowerPolicy::parseTimeout(
+                settings.stringValue("Power/IdleDisplayTimeoutSec", "0"));
+        if (!timeout) {
+            CF_WARNING(cfWayland) << "Invalid [Power] IdleDisplayTimeoutSec; expected 0 through 86400";
+        } else if (timeout->count() > 0) {
+            m_idleDisplayController = std::make_unique<IdleDisplayController>(
+                    *m_displayRuntime, *m_displayController, m_displayManager, *m_session,
+                    m_sessionController, *m_globals->idleInhibition(), *timeout);
+        }
     }
 
     m_nightLight = std::make_unique<display::NightLight>(
@@ -1504,6 +1524,7 @@ CompositorShell::~CompositorShell()
     // Input stops before the clients do: a pointer or keyboard must not be
     // dispatched to while its client is being torn down.
     m_inputBackend.reset();
+    m_idleDisplayController.reset();
     m_topologyCoordinator.reset();
     m_displayService.reset();
     m_nightLight.reset();

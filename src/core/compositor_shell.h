@@ -127,6 +127,8 @@ class XwaylandServer;
 
 namespace core {
 
+class IdleDisplayController;
+
 // Members are constructed in declaration order and destroyed in reverse, so the
 // order is the lifetime contract.
 class CompositorShell : private decoration::ThemeObserver, private input::SeatObserver
@@ -359,6 +361,7 @@ private:
 
     std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
     std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;
+    std::unique_ptr<IdleDisplayController> m_idleDisplayController;
     // On the backends' and the topology coordinator's signals; they go first.
     std::vector<base::Subscription> m_backendSubscriptions;
 

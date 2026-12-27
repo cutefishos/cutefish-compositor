@@ -16,6 +16,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 struct wl_display;
@@ -80,8 +81,25 @@ public:
     void replaceOutputs(std::vector<compositor::Output *> models);
     ConfigurationResult configure(const DisplayConfiguration &configuration,
                                   NativeDisplayDelegate::ConfigureMode mode);
+    enum class PowerOrigin { Explicit, Idle };
     ConfigurationResult setPower(const std::vector<DisplayId> &displays,
-                                 NativeDisplayDelegate::PowerState state);
+                                 NativeDisplayDelegate::PowerState state,
+                                 PowerOrigin origin = PowerOrigin::Explicit);
+
+    // Active destinations only, with never-empty requests made by the idle
+    // adapter. Empty setPower targets mean all displays to external clients.
+    // Topology recovery publishes an absent state, then an empty placeholder
+    // before its real logical layout. Neither proves a destination disabled.
+    bool hasAuthoritativePowerLayout() const;
+    void setPowerLayoutStable(bool stable);
+    std::vector<DisplayId> poweredOnDestinations() const;
+    std::vector<DisplayId> autoWakeDestinations() const;
+    bool hasAutoWakeDestinations() const { return !wakeOnInput.empty(); }
+    void setIdleActivityHandler(std::function<void()> handler)
+    {
+        idleActivityHandler = std::move(handler);
+    }
+    base::Signal<> powerChanged;
 
     bool isPoweredOff(const DisplayId &id) const
     {
@@ -149,7 +167,10 @@ private:
                                      const std::vector<compositor::Output *> &models,
                                      const std::string &instance, uint64_t generation,
                                      DisplayIdentity &identity);
+    void pruneAutoWakeDestinations();
     base::Subscription activityConnection;
+    std::function<void()> idleActivityHandler;
+    bool powerLayoutStable = true;
     std::set<DisplayId> wakeOnInput;
     DisplayIdentity identity;
     std::vector<std::unique_ptr<compositor::Output>> ownedModels;

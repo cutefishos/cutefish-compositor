@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include "base/auto_reset.h"
 #include "base/uuid.h"
 #include "core/main_loop.h"
 
@@ -54,6 +55,22 @@ void DisplayConfigurationController::finish(const std::string &operationToken,
 {
     m_operationActive = false;
     operationFinished(operationToken, std::move(result));
+}
+
+void DisplayConfigurationController::setPowerLayoutConfirmed(bool confirmed)
+{
+    if (m_powerLayoutConfirmed == confirmed)
+        return;
+    m_powerLayoutConfirmed = confirmed;
+    powerAuthorityChanged();
+}
+
+bool DisplayConfigurationController::samePublishedLayout(const AppliedConfiguration &configuration) const
+{
+    const auto &current = m_manager->applied();
+    return current && current->compositorInstanceId == configuration.compositorInstanceId
+            && current->topologyGeneration == configuration.topologyGeneration
+            && current->revision == configuration.revision;
 }
 
 std::string DisplayConfigurationController::test(const DisplayConfiguration &request)
@@ -121,11 +138,25 @@ std::string DisplayConfigurationController::apply(const DisplayConfiguration &re
     }
 
     m_operationActive = true;
+    const bool previousConfirmed = m_powerLayoutConfirmed;
+    const auto epoch = m_hardwareEpoch;
+    setPowerLayoutConfirmed(false);
     m_configurator.apply(
             hardware, previous.revision, validated.normalized,
             [this, operationToken, owner, hardware, previous, validated, timeoutMs,
-             epoch = m_hardwareEpoch](ConfigurationResult result) mutable {
+             previousConfirmed, epoch](ConfigurationResult result) mutable {
                 if (!result.succeeded) {
+                    // Native test/preparation failure or a compensated commit
+                    // keeps the exact prior layout. Stale/unavailable/failed
+                    // compensation is not proof, even if it was once published.
+                    const auto code = result.error.code;
+                    const bool preserves = code == DisplayErrorCode::TestFailed
+                            || code == DisplayErrorCode::CommitFailed
+                            || code == DisplayErrorCode::ResourceExhausted
+                            || code == DisplayErrorCode::UnsupportedMode;
+                    if (preserves && previousConfirmed && epoch == m_hardwareEpoch
+                        && samePublishedLayout(previous))
+                        setPowerLayoutConfirmed(true);
                     finish(operationToken, std::move(result));
                     return;
                 }
@@ -149,12 +180,14 @@ std::string DisplayConfigurationController::apply(const DisplayConfiguration &re
                         finish(operationToken, {false, false, error, std::nullopt});
                     else {
                         result.applied = applied;
-                        if (epoch != m_hardwareEpoch) {
+                        if (epoch != m_hardwareEpoch || !samePublishedLayout(applied)) {
                             result.succeeded = false;
                             result.error = {
                                     DisplayErrorCode::StaleConfiguration,
                                     "Hardware changed during recovery publication",
                                     {}};
+                        } else {
+                            setPowerLayoutConfirmed(true);
                         }
                         finish(operationToken, std::move(result));
                     }
@@ -165,6 +198,8 @@ std::string DisplayConfigurationController::apply(const DisplayConfiguration &re
                 preview.owner = owner;
                 preview.requested = validated.normalized;
                 preview.rollbackApplied = previous;
+                preview.appliedRevision = applied.revision;
+                preview.rollbackLayoutConfirmed = previousConfirmed;
                 preview.rollbackRequest = makeRequest(hardware, previous);
                 const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::system_clock::now().time_since_epoch());
@@ -195,6 +230,8 @@ std::string DisplayConfigurationController::apply(const DisplayConfiguration &re
                     }
                     m_preview.reset();
                     result.applied = applied;
+                    if (epoch == m_hardwareEpoch && samePublishedLayout(applied))
+                        setPowerLayoutConfirmed(true);
                     finish(operationToken, std::move(result));
                     return;
                 }
@@ -228,14 +265,30 @@ void DisplayConfigurationController::confirm(const std::string &token, const std
                            std::nullopt});
         return;
     }
+    // Keep the same transaction guard until persistence and both authority
+    // and preview notifications complete. After reset, a synchronous observer
+    // must not begin another apply before finish() clears the guard.
+    m_operationActive = true;
+    const auto &published = m_manager->applied();
+    const bool exact = published && m_manager->hardware()
+            && published->compositorInstanceId == m_preview->rollbackApplied.compositorInstanceId
+            && published->topologyGeneration == m_preview->rollbackApplied.topologyGeneration
+            && published->revision == m_preview->appliedRevision
+            && published->topologyGeneration == m_manager->hardware()->topologyGeneration;
+    if (!exact) {
+        finish(operationToken,
+               {false, false, {DisplayErrorCode::StaleConfiguration,
+                               "Published layout does not match the preview", {}}, std::nullopt});
+        return;
+    }
     DisplayError error;
-    if (!m_manager->hardware()
-        || !m_preferences.save(*m_manager->hardware(), m_preview->requested, &error)) {
+    if (!m_preferences.save(*m_manager->hardware(), m_preview->requested, &error)) {
         finish(operationToken, {false, false, error, std::nullopt});
         return;
     }
     m_previewTimer.stop();
     m_preview.reset();
+    setPowerLayoutConfirmed(true);
     previewChanged({}, 0);
     finish(operationToken, {true, false, {}, m_manager->applied()});
 }
@@ -282,7 +335,7 @@ void DisplayConfigurationController::startRevert(DisplayErrorCode reason, std::s
     preview.rollbackRequest.base.appliedRevision = revision;
     m_configurator.apply(
             *hardware, revision, preview.rollbackRequest,
-            [this, operationToken, preview, reason, failedOperation,
+            [this, operationToken, preview, reason, failedOperation, epoch = m_hardwareEpoch,
              message = std::move(message)](ConfigurationResult result) mutable {
                 m_preview.reset();
                 previewChanged({}, 0);
@@ -299,6 +352,9 @@ void DisplayConfigurationController::startRevert(DisplayErrorCode reason, std::s
                     finish(operationToken, {false, false, publishError, std::nullopt});
                     return;
                 }
+                if (preview.rollbackLayoutConfirmed && epoch == m_hardwareEpoch
+                    && samePublishedLayout(restored))
+                    setPowerLayoutConfirmed(true);
                 finish(operationToken,
                        {failedOperation.empty(), false, {reason, message, {}}, restored});
             });
@@ -324,6 +380,16 @@ std::string DisplayConfigurationController::setPower(const std::vector<DisplayId
     return token;
 }
 
+std::optional<ConfigurationResult> DisplayConfigurationController::tryInternalPower(
+        const std::function<ConfigurationResult()> &operation)
+{
+    if (!operation || m_operationActive || m_preview || m_manager->isPublishing() || !powerLayoutStable()
+        || !m_manager->applied() || m_manager->applied()->logicalDisplays.empty())
+        return std::nullopt;
+    base::AutoReset<bool> active(m_operationActive, true);
+    return operation();
+}
+
 void DisplayConfigurationController::ownerDisconnected(const std::string &owner)
 {
     if (m_preview && m_preview->owner == owner)
@@ -333,6 +399,7 @@ void DisplayConfigurationController::ownerDisconnected(const std::string &owner)
 void DisplayConfigurationController::hardwareInvalidated(uint64_t)
 {
     ++m_hardwareEpoch;
+    setPowerLayoutConfirmed(false);
     m_previewTimer.stop();
     if (m_preview) {
         m_preview.reset();

@@ -80,10 +80,16 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
     , updatingOutput(updating)
 {
     activityConnection = inputManager.userActivity.connect([this] {
+        if (idleActivityHandler) {
+            idleActivityHandler();
+            return;
+        }
         if (wakeOnInput.empty())
             return;
-        const auto result = setPower({wakeOnInput.begin(), wakeOnInput.end()},
-                                     NativeDisplayDelegate::PowerState::On);
+        const auto targets = autoWakeDestinations();
+        if (targets.empty())
+            return;
+        const auto result = setPower(targets, NativeDisplayDelegate::PowerState::On);
         if (!result.succeeded)
             CF_WARNING(base::LogCategory::defaultCategory())
                     << "Unable to wake displays:" << result.error.message;
@@ -992,14 +998,84 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
     return cutefish::display::ConfigurationResult {true, false, {}, std::nullopt};
 }
 
+bool DisplayRuntime::hasAuthoritativePowerLayout() const
+{
+    return powerLayoutStable && displayManager.applied()
+            && !displayManager.applied()->logicalDisplays.empty();
+}
+
+void DisplayRuntime::setPowerLayoutStable(bool stable)
+{
+    if (powerLayoutStable == stable)
+        return;
+    powerLayoutStable = stable;
+    if (stable)
+        pruneAutoWakeDestinations();
+    powerChanged();
+}
+
+std::vector<DisplayId> DisplayRuntime::poweredOnDestinations() const
+{
+    std::vector<DisplayId> result;
+    if (hasAuthoritativePowerLayout())
+        for (const auto &logical : displayManager.applied()->logicalDisplays)
+            for (const auto &id : logical.destinations)
+                if (!isPoweredOff(id))
+                    result.push_back(id);
+    return result;
+}
+
+std::vector<DisplayId> DisplayRuntime::autoWakeDestinations() const
+{
+    std::vector<DisplayId> result;
+    if (hasAuthoritativePowerLayout())
+        for (const auto &logical : displayManager.applied()->logicalDisplays)
+            for (const auto &id : logical.destinations)
+                if (wakeOnInput.contains(id) && isPoweredOff(id))
+                    result.push_back(id);
+    return result;
+}
+
+void DisplayRuntime::pruneAutoWakeDestinations()
+{
+    // A recovery placeholder or an unconfirmed preview is not a committed
+    // logical disable. Keep existing power state and wake ownership until
+    // the actual configuration is authoritative.
+    // Physical disappearance is separately proved and pruned by reprobe().
+    if (!hasAuthoritativePowerLayout())
+        return;
+    // A disabled logical destination must not retain an idle-owned Off
+    // state forever. Manual Off states are intentionally not touched here.
+    const auto active = autoWakeDestinations();
+    for (auto it = wakeOnInput.begin(); it != wakeOnInput.end();) {
+        if (std::find(active.begin(), active.end(), *it) != active.end()) {
+            ++it;
+            continue;
+        }
+        powerStates.erase(*it);
+        it = wakeOnInput.erase(it);
+    }
+}
+
 ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displays,
-                                             NativeDisplayDelegate::PowerState state)
+                                             NativeDisplayDelegate::PowerState state,
+                                             PowerOrigin origin)
 {
     if (!displayManager.applied())
         return {false,
                 false,
                 {DisplayErrorCode::Unavailable, "No applied display state", {}},
                 std::nullopt};
+    if (origin == PowerOrigin::Idle) {
+        const auto eligible = poweredOnDestinations();
+        if (displays.empty() || state != NativeDisplayDelegate::PowerState::Off
+            || std::any_of(displays.begin(), displays.end(), [&](const auto &id) {
+                   return std::find(eligible.begin(), eligible.end(), id) == eligible.end();
+               }))
+            return {false, false,
+                    {DisplayErrorCode::InvalidLayout, "Invalid idle power destinations", {}},
+                    std::nullopt};
+    }
     auto next = powerStates;
     const auto nextState = [&next](const DisplayId &id) {
         const auto found = next.find(id);
@@ -1088,11 +1164,19 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
             continue;
         if (state == NativeDisplayDelegate::PowerState::On)
             wakeOnInput.erase(physical.sessionId);
-        // Explicit per-display power-off also serves the closed-lid policy.
-        else if (displays.empty() && !isPoweredOff(physical.sessionId))
-            wakeOnInput.insert(physical.sessionId);
+        else if (origin == PowerOrigin::Idle || displays.empty()) {
+            // External all-off and the internal idle policy own only the
+            // displays they actually turned off.
+            if (!isPoweredOff(physical.sessionId))
+                wakeOnInput.insert(physical.sessionId);
+        } else {
+            // Explicit targeted Off/Standby/Suspend takes precedence even
+            // if this destination was already idle-off (e.g. the closed lid).
+            wakeOnInput.erase(physical.sessionId);
+        }
     }
     powerStates = std::move(next);
+    pruneAutoWakeDestinations();
     // With every display off nothing draws, so closing windows finish now.
     if (std::all_of(displayManager.applied()->physicalDisplays.begin(),
                     displayManager.applied()->physicalDisplays.end(),
@@ -1107,6 +1191,7 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
 
     if (cursorRouter)
         cursorRouter->refresh();
+    powerChanged();
     return {true, false, {}, displayManager.applied()};
 }
 
@@ -1136,6 +1221,7 @@ void DisplayRuntime::publish()
             cursorRouter->setTargets({});
         return;
     }
+    pruneAutoWakeDestinations();
     captureOutgoingFrames();
     startStartupCover();
     updatingOutput = true;

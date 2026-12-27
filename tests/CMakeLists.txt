@@ -244,6 +244,7 @@ cutefish_add_test(display_layout_test cutefish-display)
 cutefish_add_test(chromeos_display_layout_test cutefish-display)
 cutefish_add_test(display_configuration_validator_test cutefish-display)
 cutefish_add_test(display_manager_test cutefish-display)
+cutefish_add_test(idle_power_policy_test)
 cutefish_add_test(native_display_delegate_test cutefish-display)
 target_sources(native_display_delegate_test PRIVATE
     fake_native_display_delegate.cpp fake_native_display_delegate.h)
@@ -295,7 +296,9 @@ if(CUTEFISH_ENABLE_XWAYLAND)
     set_tests_properties(xwayland_test PROPERTIES TIMEOUT 90 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 endif()
 
-cutefish_add_test(display_runtime_test cutefish-display-runtime cutefish-session)
+cutefish_add_test(display_runtime_test cutefish-display-runtime cutefish-session
+                  cutefish-wayland-input)
+target_sources(display_runtime_test PRIVATE ${PROJECT_SOURCE_DIR}/src/core/idle_display_controller.cpp)
 
 cutefish_add_test(capture_pixel_test cutefish-render)
 cutefish_add_test(render_internals_test cutefish-render PkgConfig::Gbm PkgConfig::Libdrm)

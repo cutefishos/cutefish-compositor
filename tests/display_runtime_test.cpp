@@ -19,6 +19,9 @@
 #include "display/callback_native_display_delegate.h"
 #include "display/display_configuration_controller.h"
 #include "display/display_runtime.h"
+#include "backend/session/session.h"
+#include "core/idle_display_controller.h"
+#include "wayland/idle_inhibition.h"
 #include "display/display_topology_coordinator.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
@@ -106,6 +109,17 @@ public:
     void onPointerFrame() override { }
 };
 
+class IdleTestSeat final : public backend::Session
+{
+public:
+    std::string seatName() const override { return "seat0"; }
+    bool isActive() const override { return active; }
+    int openDevice(const std::string &, int *) override { return -1; }
+    void closeDevice(int) override { }
+    void switchSession(int) override { }
+    bool active = true;
+};
+
 class DisplayRuntimeTest : public testing::Test
 {
 protected:
@@ -173,6 +187,13 @@ protected:
     {
         controller = std::make_unique<display::DisplayConfigurationController>(
                 &manager, delegate.get(), display::DisplayPreferences(path));
+    }
+
+    base::Subscription bindPowerLayoutAuthority()
+    {
+        return controller->powerAuthorityChanged.connect([this] {
+            runtime->setPowerLayoutStable(controller->powerLayoutStable());
+        });
     }
 
     bool replaceTestHardware(display::HardwareSnapshot hardware)
@@ -577,6 +598,627 @@ TEST_F(DisplayRuntimeTest, WakeDoesNotUndoAnExplicitlyPoweredOffLidDisplay)
     input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
     EXPECT_TRUE(runtime->isPoweredOff(firstId));
     EXPECT_FALSE(runtime->isPoweredOff(secondId));
+}
+
+TEST_F(DisplayRuntimeTest, InternalIdlePowerOwnsOnlyPreviouslyOnActiveDestinations)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    EXPECT_EQ(runtime->poweredOnDestinations(), std::vector<display::DisplayId> {secondId});
+    EXPECT_FALSE(runtime->setPower({}, State::Off, Origin::Idle).succeeded);
+    EXPECT_FALSE(runtime->setPower({firstId}, State::Off, Origin::Idle).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    EXPECT_EQ(runtime->autoWakeDestinations(), std::vector<display::DisplayId> {secondId});
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+}
+
+TEST_F(DisplayRuntimeTest, ExplicitSuspendOfAnAlreadyIdleOffDisplayRemovesItsWakeOwnership)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower(runtime->poweredOnDestinations(), State::Off, Origin::Idle).succeeded);
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Suspend).succeeded);
+    EXPECT_EQ(runtime->autoWakeDestinations(), std::vector<display::DisplayId> {secondId});
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+}
+
+TEST_F(DisplayRuntimeTest, DisabledDestinationLosesAutoWakeButNotExplicitPowerOff)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    auto disabled = request();
+    disabled.displays.back().enabled = false;
+    disabled.placements.clear();
+    ASSERT_TRUE(apply(disabled).succeeded);
+    EXPECT_TRUE(runtime->autoWakeDestinations().empty());
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    ASSERT_TRUE(apply(request()).succeeded);
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+}
+
+TEST_F(DisplayRuntimeTest, UnpublishedAndEmptyRecoveryBaselinePreserveIdleOwnership)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    auto republished = *manager.applied();
+    auto hardware = *manager.hardware();
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+
+    const auto authority = bindPowerLayoutAuthority();
+    controller->setTopologyPending(true);
+    manager.clearApplied(hardware.topologyGeneration);
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->autoWakeDestinations().empty());
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+
+    ++hardware.topologyGeneration;
+    ASSERT_TRUE(manager.installHardware(hardware));
+    display::AppliedConfiguration empty;
+    empty.compositorInstanceId = hardware.compositorInstanceId;
+    empty.topologyGeneration = hardware.topologyGeneration;
+    empty.revision = ++republished.revision;
+    empty.physicalDisplays = hardware.displays;
+    for (auto &physical : empty.physicalDisplays)
+        physical.currentMode.reset();
+    ASSERT_TRUE(manager.installApplied(empty));
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+
+    republished.topologyGeneration = hardware.topologyGeneration;
+    ++republished.revision;
+    ASSERT_TRUE(manager.installApplied(republished));
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    controller->finishTopologyReconciliation(true);
+    EXPECT_TRUE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_EQ(runtime->autoWakeDestinations(), std::vector<display::DisplayId> {secondId});
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+}
+
+TEST_F(DisplayRuntimeTest, ConfirmedOutputRemovalPrunesAutoButPreservesManualPower)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    auto hardware = *manager.hardware();
+    auto republished = *manager.applied();
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    ++hardware.topologyGeneration;
+    std::erase_if(hardware.displays, [&](const auto &physical) { return physical.sessionId == secondId; });
+    ASSERT_TRUE(manager.installHardware(hardware));
+    // Publication absence alone did not prove a logical disable.
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    republished.topologyGeneration = hardware.topologyGeneration;
+    ++republished.revision;
+    republished.physicalDisplays = hardware.displays;
+    std::erase_if(republished.logicalDisplays, [&](const auto &logical) {
+        return logical.hasDestination(secondId);
+    });
+    republished.placements.clear();
+    ASSERT_TRUE(manager.installApplied(republished));
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+}
+
+TEST_F(DisplayRuntimeTest, ProvisionalLogicalDisablePrunesIdleOwnershipOnlyOnReconcileSuccess)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    auto provisional = *manager.applied();
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    controller->setTopologyPending(true);
+    ++provisional.revision;
+    for (auto &physical : provisional.physicalDisplays)
+        if (physical.sessionId == secondId)
+            physical.currentMode.reset();
+    std::erase_if(provisional.logicalDisplays, [&](const auto &logical) {
+        return logical.hasDestination(secondId);
+    });
+    provisional.placements.clear();
+    ASSERT_TRUE(manager.installApplied(provisional));
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    controller->finishTopologyReconciliation(false);
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+
+    controller->setTopologyPending(true);
+    ++provisional.revision;
+    ASSERT_TRUE(manager.installApplied(provisional));
+    controller->finishTopologyReconciliation(true);
+    EXPECT_TRUE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+}
+
+TEST_F(DisplayRuntimeTest, GuardedInternalPowerDoesNotReenterWhenLastOutputLocks)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    int locks = 0, nested = 0;
+    runtime->lockRequested = [&] {
+        ++locks;
+        EXPECT_FALSE(controller->tryInternalPower([&] {
+            ++nested;
+            return display::ConfigurationResult {true, false, {}, manager.applied()};
+        }));
+    };
+    const auto result = controller->tryInternalPower([&] {
+        return runtime->setPower(runtime->poweredOnDestinations(), State::Off, Origin::Idle);
+    });
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->succeeded);
+    EXPECT_EQ(locks, 1);
+    EXPECT_EQ(nested, 0);
+}
+
+TEST_F(DisplayRuntimeTest, BusyAutoWakeRetriesAfterAvailabilityWithoutAnotherInput)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    Spy previewOperation(controller->operationFinished);
+    controller->apply(request(), "idle-preview", 5000);
+    ASSERT_TRUE(previewOperation.wait(2000));
+    ASSERT_TRUE(previewOperation.first<1>().succeeded);
+    const auto token = controller->previewToken();
+    ASSERT_FALSE(token.empty());
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    // No more input: the controller availability signal is enough.
+    controller->confirm(token, "idle-preview");
+    ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->autoWakeDestinations().empty());
+}
+
+TEST_F(DisplayRuntimeTest, InputDuringUnpublishedRecoveryWakesOnlyOwnedOutputAfterRealPublication)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    auto republished = *manager.applied();
+    auto hardware = *manager.hardware();
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    controller->setTopologyPending(true);
+    manager.clearApplied(hardware.topologyGeneration);
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+
+    ++hardware.topologyGeneration;
+    ASSERT_TRUE(manager.installHardware(hardware));
+    display::AppliedConfiguration empty;
+    empty.compositorInstanceId = hardware.compositorInstanceId;
+    empty.topologyGeneration = hardware.topologyGeneration;
+    empty.revision = ++republished.revision;
+    empty.physicalDisplays = hardware.displays;
+    for (auto &physical : empty.physicalDisplays)
+        physical.currentMode.reset();
+    ASSERT_TRUE(manager.installApplied(empty));
+    // Failed reconciliation leaves a placeholder with no authority. A guard
+    // availability signal does not consume the pending wake or run native ops.
+    controller->finishTopologyReconciliation(false);
+    int probed = 0;
+    EXPECT_FALSE(controller->tryInternalPower([&] {
+        ++probed;
+        return display::ConfigurationResult {true, false, {}, manager.applied()};
+    }));
+    EXPECT_EQ(probed, 0);
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+
+    controller->setTopologyPending(true);
+    republished.topologyGeneration = hardware.topologyGeneration;
+    ++republished.revision;
+    ASSERT_TRUE(manager.installApplied(republished));
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId)); // Still guarded.
+    controller->finishTopologyReconciliation(false); // Candidate publication then failure.
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_FALSE(controller->tryInternalPower([&] {
+        ++probed;
+        return display::ConfigurationResult {true, false, {}, manager.applied()};
+    }));
+    EXPECT_EQ(probed, 0);
+    controller->setTopologyPending(true);
+    ++republished.revision;
+    ASSERT_TRUE(manager.installApplied(republished));
+    controller->finishTopologyReconciliation(true);
+    // One input received during the gap suffices, with no second input.
+    ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+}
+
+TEST_F(DisplayRuntimeTest, FailedRealTopologyAttemptKeepsWakeIntentUntilNextSuccessfulAttempt)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    display::DisplayTopologyCoordinator topology(
+            &manager, delegate.get(), controller.get(),
+            [&] {
+                auto hardware = *manager.hardware();
+                ++hardware.topologyGeneration;
+                return std::optional(hardware);
+            }, display::DisplayPreferences(filePath("display.json")));
+    Spy reconciled(topology.reconciled);
+    failCommit = true;
+    topology.invalidate();
+    EXPECT_FALSE(controller->powerTopologyStable());
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    ASSERT_TRUE(reconciled.wait(2000));
+    EXPECT_FALSE(reconciled.first<0>());
+    EXPECT_FALSE(controller->powerTopologyStable());
+    EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+
+    failCommit = false;
+    topology.invalidate();
+    ASSERT_TRUE(test::runUntil([&] { return reconciled.size() == 2; },
+                              std::chrono::milliseconds(2000)));
+    EXPECT_TRUE(reconciled.last<0>());
+    EXPECT_TRUE(controller->powerTopologyStable());
+    ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                              std::chrono::milliseconds(1000)));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+}
+
+TEST_F(DisplayRuntimeTest, PreviewDisableRevertAndTimeoutKeepOneInputWakeForOwnedHead)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    for (bool timeout : {false, true}) {
+        SCOPED_TRACE(timeout);
+        ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+        auto candidate = request();
+        candidate.displays.back().enabled = false;
+        candidate.placements.clear();
+        Spy completed(controller->operationFinished);
+        controller->apply(candidate, "idle-preview", timeout ? 250 : 5000);
+        ASSERT_TRUE(completed.wait(2000));
+        ASSERT_TRUE(completed.first<1>().succeeded);
+        ASSERT_FALSE(controller->previewToken().empty());
+        EXPECT_FALSE(controller->powerLayoutStable());
+        EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+        EXPECT_EQ(manager.display(secondId), nullptr);
+        EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+        EXPECT_TRUE(runtime->isPoweredOff(secondId));
+        input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+        if (!timeout) {
+            test::runFor(std::chrono::milliseconds(30));
+            EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+            EXPECT_TRUE(runtime->isPoweredOff(secondId));
+            controller->revert(controller->previewToken(), "idle-preview");
+        }
+        ASSERT_TRUE(test::runUntil([&] { return completed.size() == 2; },
+                                   std::chrono::milliseconds(2000)));
+        ASSERT_TRUE(completed.last<1>().succeeded);
+        EXPECT_TRUE(controller->previewToken().empty());
+        EXPECT_TRUE(controller->powerLayoutStable());
+        ASSERT_NE(manager.display(secondId), nullptr);
+        ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                                   std::chrono::milliseconds(1000)));
+        EXPECT_TRUE(runtime->isPoweredOff(firstId));
+        EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    }
+}
+
+TEST_F(DisplayRuntimeTest, PreviewConfirmDisablePrunesIdleOwnerOnlyAfterPersistence)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    auto candidate = request();
+    candidate.displays.back().enabled = false;
+    candidate.placements.clear();
+    Spy completed(controller->operationFinished);
+    controller->apply(candidate, "idle-preview", 5000);
+    ASSERT_TRUE(completed.wait(2000));
+    ASSERT_TRUE(completed.first<1>().succeeded);
+    EXPECT_FALSE(controller->powerLayoutStable());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    controller->confirm(controller->previewToken(), "idle-preview");
+    ASSERT_EQ(completed.size(), 2);
+    ASSERT_TRUE(completed.last<1>().succeeded);
+    EXPECT_TRUE(controller->powerLayoutStable());
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+    EXPECT_EQ(manager.display(secondId), nullptr);
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId)); // No all-display wake.
+    EXPECT_EQ(manager.display(secondId), nullptr);
+}
+
+TEST_F(DisplayRuntimeTest, FailedPreviewRollbackRetainsOwnershipAndPendingWakeUntilConfirmedLayout)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    auto candidate = request();
+    candidate.displays.back().enabled = false;
+    candidate.placements.clear();
+    Spy completed(controller->operationFinished);
+    controller->apply(candidate, "idle-preview", 5000);
+    ASSERT_TRUE(completed.wait(2000));
+    ASSERT_TRUE(completed.first<1>().succeeded);
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    failCommit = true;
+    controller->revert(controller->previewToken(), "idle-preview");
+    ASSERT_TRUE(test::runUntil([&] { return completed.size() == 2; },
+                               std::chrono::milliseconds(2000)));
+    EXPECT_FALSE(completed.last<1>().succeeded);
+    EXPECT_EQ(completed.last<1>().error.code, display::DisplayErrorCode::RevertFailed);
+    EXPECT_TRUE(controller->previewToken().empty());
+    EXPECT_FALSE(controller->powerLayoutStable());
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    test::runFor(std::chrono::milliseconds(30));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+
+    failCommit = false;
+    ASSERT_TRUE(apply(request()).succeeded);
+    EXPECT_TRUE(controller->powerLayoutStable());
+    ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+}
+
+TEST_F(DisplayRuntimeTest, RevertToUnconfirmedEarlierPreviewDoesNotCreatePowerAuthority)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    for (bool timeout : {false, true}) {
+        SCOPED_TRACE(timeout);
+        ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+        auto a = request();
+        a.displays.back().enabled = false;
+        a.placements.clear();
+        Spy firstPreview(controller->operationFinished);
+        controller->apply(a, "preview-a", 5000);
+        ASSERT_TRUE(firstPreview.wait(2000));
+        ASSERT_TRUE(firstPreview.first<1>().succeeded);
+        input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+        failCommit = true;
+        controller->revert(controller->previewToken(), "preview-a");
+        ASSERT_TRUE(test::runUntil([&] { return firstPreview.size() == 2; },
+                                   std::chrono::milliseconds(2000)));
+        EXPECT_FALSE(firstPreview.last<1>().succeeded);
+        EXPECT_FALSE(controller->powerLayoutStable());
+        EXPECT_EQ(manager.display(secondId), nullptr);
+        EXPECT_TRUE(runtime->isPoweredOff(secondId));
+        EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+
+        // B is based on a published but never confirmed A. Its successful
+        // revert can restore A natively but cannot confirm A for idle power.
+        failCommit = false;
+        Spy secondPreview(controller->operationFinished);
+        controller->apply(request(), "preview-b", timeout ? 250 : 5000);
+        ASSERT_TRUE(secondPreview.wait(2000));
+        ASSERT_TRUE(secondPreview.first<1>().succeeded);
+        EXPECT_FALSE(controller->powerLayoutStable());
+        EXPECT_NE(manager.display(secondId), nullptr);
+        EXPECT_TRUE(runtime->isPoweredOff(secondId));
+        if (!timeout)
+            controller->revert(controller->previewToken(), "preview-b");
+        ASSERT_TRUE(test::runUntil([&] { return secondPreview.size() == 2; },
+                                   std::chrono::milliseconds(2000)));
+        EXPECT_TRUE(secondPreview.last<1>().succeeded);
+        EXPECT_FALSE(controller->powerLayoutStable());
+        EXPECT_EQ(manager.display(secondId), nullptr);
+        EXPECT_TRUE(runtime->isPoweredOff(secondId));
+        EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+        test::runFor(std::chrono::milliseconds(30));
+        EXPECT_TRUE(runtime->isPoweredOff(secondId));
+
+        // C is explicitly persisted. The one earlier input now wakes the
+        // owned head, without granting the manually powered-off head wake.
+        ASSERT_TRUE(apply(request()).succeeded);
+        EXPECT_TRUE(controller->powerLayoutStable());
+        ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                                   std::chrono::milliseconds(1000)));
+        EXPECT_TRUE(runtime->isPoweredOff(firstId));
+        EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    }
+}
+
+TEST_F(DisplayRuntimeTest, ConfirmAuthorityAndPreviewNotificationsCannotReenterApply)
+{
+    const auto authority = bindPowerLayoutAuthority();
+    Spy preview(controller->operationFinished);
+    controller->apply(request(), "confirm-owner", 5000);
+    ASSERT_TRUE(preview.wait(2000));
+    ASSERT_TRUE(preview.first<1>().succeeded);
+    ASSERT_FALSE(controller->powerLayoutStable());
+    const auto token = controller->previewToken();
+    int rejected = 0;
+    const auto tryApply = [&] {
+        Spy nested(controller->operationFinished);
+        const auto operation = controller->apply(request(), "reentrant", 0);
+        ASSERT_EQ(nested.size(), 1);
+        EXPECT_EQ(nested.first<0>(), operation);
+        EXPECT_EQ(nested.first<1>().error.code, display::DisplayErrorCode::Busy);
+        ++rejected;
+    };
+    const auto power = controller->powerAuthorityChanged.connect([&] {
+        if (controller->powerLayoutStable())
+            tryApply();
+    });
+    const auto changed = controller->previewChanged.connect([&](const std::string &previewToken, int64_t) {
+        if (previewToken.empty())
+            tryApply();
+    });
+    controller->confirm(token, "confirm-owner");
+    EXPECT_EQ(rejected, 2);
+    ASSERT_EQ(preview.size(), 4); // Preview apply, two rejected nested, confirmation.
+    EXPECT_TRUE(preview.last<1>().succeeded);
+    EXPECT_TRUE(controller->powerLayoutStable());
+    EXPECT_FALSE(controller->busy());
+}
+
+TEST_F(DisplayRuntimeTest, PersistenceFailureAndActualRollbackPreserveIdleOwnershipThroughPublication)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using Origin = display::DisplayRuntime::PowerOrigin;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    const auto blockerPath = filePath("idle-blocker");
+    ASSERT_TRUE(base::file::writeAtomically(blockerPath, ""));
+    makeController(blockerPath + "/display.json");
+    ASSERT_TRUE(runtime->setPower({firstId}, State::Off).succeeded);
+    ASSERT_TRUE(runtime->setPower({secondId}, State::Off, Origin::Idle).succeeded);
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController idle(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    std::chrono::hours(1));
+    int tentative = 0;
+    const auto publication = manager.displaysChanged.connect([&](uint64_t, uint64_t) {
+        if (manager.display(secondId))
+            return;
+        ++tentative;
+        EXPECT_FALSE(controller->powerLayoutStable());
+        EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+        EXPECT_TRUE(runtime->isPoweredOff(secondId));
+        // The user's one input occurs inside the tentative publication.
+        input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    });
+    auto candidate = request();
+    candidate.displays.back().enabled = false;
+    candidate.placements.clear();
+    const auto failed = apply(candidate);
+    EXPECT_FALSE(failed.succeeded);
+    EXPECT_EQ(tentative, 1);
+    EXPECT_TRUE(controller->powerLayoutStable());
+    ASSERT_NE(manager.display(secondId), nullptr);
+    ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); },
+                               std::chrono::milliseconds(1000)));
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
 }
 
 TEST_F(DisplayRuntimeTest, PublicationRejectsReentrantConfigurationWithoutReplacingState)
@@ -1007,8 +1649,10 @@ TEST_F(DisplayRuntimeTest, RecoveryFallbackPublishesSelectedModesAndPreservesSav
     Spy operations(controller->operationFinished);
     Spy reconciled(topology.reconciled);
     topology.invalidate();
+    EXPECT_FALSE(controller->powerTopologyStable());
     ASSERT_TRUE(reconciled.wait(2000));
     ASSERT_TRUE(reconciled.first<0>());
+    EXPECT_TRUE(controller->powerTopologyStable());
     ASSERT_EQ(tested.size(), 2);
     ASSERT_EQ(committed.size(), 1);
     EXPECT_EQ(committed.front().displays[0].mode.pixelSize, base::Size(1920, 1080));
