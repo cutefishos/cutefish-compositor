@@ -2290,6 +2290,25 @@ protected:
     {
         return {output.name, base::Rect(drm->size()), drm->size(), 1, 0, 0};
     }
+
+    void cursorOnlyDemand(bool callbackDebt = false)
+    {
+        drm->setBeginFrameCallback([this, callbackDebt](double) {
+            auto outputContext = context();
+            bool only = false;
+            if (!drm->cursorFrameDemand(outputContext, &only))
+                return callbackDebt ? render::FrameDemand::CallbacksOnly : render::FrameDemand::None;
+            if (!only)
+                return render::FrameDemand::Draw;
+            return callbackDebt ? render::FrameDemand::CursorOnlyWithCallbacks
+                                : render::FrameDemand::CursorOnly;
+        });
+    }
+
+    uint64_t primaryFb() const
+    {
+        return device.currentPlanes.at(initialConfig.planeId).value("FB_ID");
+    }
 };
 
 TEST_F(AtomicCursorVrrOutputTest, CompositedImagesAndCursorShareExactAtomicVrrTransaction)
@@ -2548,6 +2567,229 @@ TEST_F(AtomicCursorVrrOutputTest, RejectedSecureCursorDetachForcesProvenBlocking
     EXPECT_EQ(pacing, oldPacing);
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // Verified dark, not synthetic secure frame.
     EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, CursorOnlyReusesAcceptedPrimaryAndDoesNotEmitContentEvents)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    for (int i = 0; i < 4; ++i) {
+        drawNext();
+        actual(events.size() - 1);
+    }
+    ASSERT_NE(nativeCursorFb(), 0u);
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    const auto retainedPrimary = primaryFb();
+    const auto retainedCursor = nativeCursorFb();
+    const auto buffers = acquired;
+    const auto releaseCount = released;
+    const auto prepares = prepared;
+    const auto renders = paintedCursorNodes.size();
+    const auto completions = pacing;
+    int submittedContent = 0, drawnContent = 0, presentedContent = 0, discardedContent = 0;
+    drm->presentationSubmitted = [&](const auto &) { ++submittedContent; };
+    const auto drawn = drm->frameDrawn.connect([&](uint64_t, uint64_t) { ++drawnContent; });
+    const auto presented = drm->imagePresented.connect([&](uint64_t, uint64_t) { ++presentedContent; });
+    const auto discarded = drm->frameDiscarded.connect([&](uint64_t) { ++discardedContent; });
+
+    cursorOnlyDemand();
+    cursorPosition = {10, 9};
+    drawNext();
+    ASSERT_TRUE(events.back().cursorOnly);
+    EXPECT_EQ(events.back().cursorFramebuffer, retainedCursor);
+    EXPECT_EQ(primaryFb(), retainedPrimary);
+    EXPECT_EQ(nativeCursorFb(), retainedCursor);
+    EXPECT_EQ(acquired, buffers);
+    EXPECT_EQ(prepared, prepares);
+    EXPECT_EQ(released, releaseCount);
+    EXPECT_EQ(paintedCursorNodes.size(), renders);
+    EXPECT_EQ(submittedContent, 0);
+    EXPECT_EQ(drawnContent, 0);
+    bool hintSpecified = false;
+    propertyValue(device.commits.back().request, initialConfig.crtcId, kVrrHint, &hintSpecified);
+    EXPECT_FALSE(hintSpecified);
+    actual(events.size() - 1);
+
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(pacing, completions);
+    EXPECT_EQ(presentedContent, 0);
+    EXPECT_EQ(discardedContent, 0);
+    EXPECT_EQ(released, releaseCount);
+    EXPECT_EQ(device.setCursorCalls, 0);
+    EXPECT_EQ(device.moveCursorCalls, 0);
+    EXPECT_FALSE(*lifetimeFault);
+    auto outputContext = context();
+    EXPECT_FALSE(drm->cursorFrameDemand(outputContext));
+}
+
+TEST_F(AtomicCursorVrrOutputTest, CursorOnlyCoalescesLatestPositionWhileNativeFlipPending)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    actual(events.size() - 1);
+    const auto cursorFb = nativeCursorFb();
+    ASSERT_NE(cursorFb, 0u);
+    const auto retainedPrimary = primaryFb();
+    const auto renders = paintedCursorNodes.size();
+    cursorOnlyDemand();
+    cursorPosition = {9, 9};
+    drawNext();
+    ASSERT_TRUE(events.back().cursorOnly);
+    const auto pending = events.size();
+    for (int x = 10; x <= 14; ++x) {
+        cursorPosition = {double(x), 10};
+        drm->scheduleFrame(Output::Reason::Scene);
+    }
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_EQ(events.size(), pending); // no second outstanding native owner
+    actual(pending - 1);
+    ASSERT_TRUE(waitEvents(pending + 1));
+    ASSERT_TRUE(events.back().cursorOnly);
+    EXPECT_EQ(primaryFb(), retainedPrimary);
+    EXPECT_EQ(nativeCursorFb(), cursorFb);
+    EXPECT_EQ(propertyValue(device.commits.back().request, kCursorPlane,
+                            device.currentPlanes.at(kCursorPlane).id("CRTC_X")), 13u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, kCursorPlane,
+                            device.currentPlanes.at(kCursorPlane).id("CRTC_Y")), 9u);
+    EXPECT_EQ(paintedCursorNodes.size(), renders);
+    actual(events.size() - 1);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false)); // motion never qualifies VRR
+}
+
+TEST_F(AtomicCursorVrrOutputTest, CursorOnlyCallbackDebtDoesNotInventAContentToken)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    actual(events.size() - 1);
+    const auto renders = paintedCursorNodes.size();
+    const auto paces = pacing;
+    int callbacks = 0, drawnContent = 0, presentedContent = 0, submittedContent = 0;
+    const auto callback = drm->frameCallbacksDue.connect([&] { ++callbacks; });
+    const auto drawn = drm->frameDrawn.connect([&](uint64_t, uint64_t) { ++drawnContent; });
+    const auto presented = drm->imagePresented.connect([&](uint64_t, uint64_t) { ++presentedContent; });
+    drm->presentationSubmitted = [&](const auto &) { ++submittedContent; };
+    cursorOnlyDemand(true);
+    cursorPosition = {7, 7};
+    drawNext();
+    ASSERT_TRUE(events.back().cursorOnly);
+    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(drawnContent, 0);
+    EXPECT_EQ(submittedContent, 0);
+    actual(events.size() - 1);
+    EXPECT_EQ(presentedContent, 0);
+    EXPECT_EQ(pacing, paces);
+    EXPECT_EQ(paintedCursorNodes.size(), renders);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, UnchangedNativeCursorDoesNotInventAnIdenticalKmsFlip)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    actual(events.size() - 1);
+    const auto cursorFb = nativeCursorFb();
+    ASSERT_NE(cursorFb, 0u);
+    const auto images = acquired;
+    const auto prepares = prepared;
+    const auto realBefore = device.realCommitCount();
+    const auto allBefore = device.commits.size();
+    const auto eventsBefore = events.size();
+    int callbacks = 0;
+    const auto callback = drm->frameCallbacksDue.connect([&] { ++callbacks; });
+    cursorOnlyDemand(true);
+    // A new CPU snapshot with identical pixels and placement is not
+    // new native work. It must not issue even a redundant TEST_ONLY.
+    cursorPixels = std::make_shared<render::CursorImageStorage>(*cursorPixels);
+    drm->scheduleFrame(Output::Reason::Scene);
+    ASSERT_TRUE(test::runUntil([&] { return callbacks == 1; }, std::chrono::seconds(2)));
+    EXPECT_EQ(device.realCommitCount(), realBefore);
+    EXPECT_EQ(device.commits.size(), allBefore);
+    EXPECT_EQ(events.size(), eventsBefore);
+    EXPECT_EQ(nativeCursorFb(), cursorFb);
+    EXPECT_EQ(acquired, images);
+    EXPECT_EQ(prepared, prepares);
+    auto outputContext = context();
+    EXPECT_FALSE(drm->cursorFrameDemand(outputContext));
+}
+
+TEST_F(AtomicCursorVrrOutputTest, CursorOnlyShapeKeepsBothCursorFramebuffersUntilReceipt)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    actual(events.size() - 1);
+    const auto old = nativeCursorFb();
+    const auto retainedPrimary = primaryFb();
+    const auto renders = paintedCursorNodes.size();
+    ASSERT_NE(old, 0u);
+    cursorOnlyDemand();
+    cursorPixels = std::make_shared<render::CursorImageStorage>(*cursorPixels);
+    cursorPixels->pixels[0] = 1;
+    drawNext();
+    ASSERT_TRUE(events.back().cursorOnly);
+    const auto replacement = nativeCursorFb();
+    ASSERT_NE(replacement, old);
+    EXPECT_EQ(primaryFb(), retainedPrimary);
+    EXPECT_EQ(device.liveFramebuffers.size(), 2u);
+    actual(events.size() - 1);
+    EXPECT_EQ(device.liveFramebuffers, std::vector<uint32_t>{uint32_t(replacement)});
+    EXPECT_EQ(paintedCursorNodes.size(), renders);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, RejectedCursorOnlyTestRepaintsSoftwareAndRetainsOldLease)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    actual(events.size() - 1);
+    const auto old = nativeCursorFb();
+    ASSERT_NE(old, 0u);
+    const auto retainedPrimary = primaryFb();
+    const auto renders = paintedCursorNodes.size();
+    const auto buffers = acquired;
+    const auto prepares = prepared;
+    cursorOnlyDemand();
+    cursorPosition = {12, 12};
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        if (cursorFbIn(commit)) {
+            EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+            EXPECT_EQ(propertyValue(commit.request, initialConfig.planeId,
+                         initialConfig.planes.front().properties.id("FB_ID")), retainedPrimary);
+            EXPECT_EQ(nativeCursorFb(), old);
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    drawNext();
+    EXPECT_EQ(rejected, 1);
+    ASSERT_FALSE(events.back().cursorOnly);
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    EXPECT_NE(primaryFb(), retainedPrimary);
+    EXPECT_EQ(paintedCursorNodes.size(), renders + 1);
+    EXPECT_EQ(paintedCursorNodes.back(), 0u);
+    EXPECT_EQ(acquired, buffers + 1);
+    EXPECT_EQ(prepared, prepares + 1);
+    EXPECT_EQ(device.liveFramebuffers, std::vector<uint32_t>{uint32_t(old)});
+    actual(events.size() - 1);
+    EXPECT_TRUE(device.liveFramebuffers.empty());
+    EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, CursorOnlyTimeoutDoesNotDiscardNonexistentClientImage)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    actual(events.size() - 1);
+    ASSERT_NE(nativeCursorFb(), 0u);
+    cursorOnlyDemand();
+    cursorPosition = {6, 6};
+    int discardedContent = 0;
+    const auto discarded = drm->frameDiscarded.connect([&](uint64_t) { ++discardedContent; });
+    drm->setFlipTimeout(std::chrono::milliseconds(30));
+    drawNext();
+    ASSERT_TRUE(events.back().cursorOnly);
+    ASSERT_TRUE(test::runUntil([&] { return !drm->isEnabled(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(discardedContent, 0);
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // proven Off, no fake client image
 }
 
 TEST_F(ExperimentalVrrOutputTest, PrivateFixedAdaptiveAndReanchorNeverEstablishOrCaptureFifoPacing)

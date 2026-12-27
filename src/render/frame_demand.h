@@ -9,6 +9,8 @@ enum class FrameDemand {
     None,
     CallbacksOnly, // Complete committed frame callbacks without drawing or presenting.
     Draw,          // Content, presentation feedback, or a forced display update.
+    CursorOnly,    // Output-only: update an already-owned native cursor plane.
+    CursorOnlyWithCallbacks, // Cursor update, plus independent client callback debt.
 };
 
 } // namespace cutefish::render

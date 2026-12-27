@@ -75,7 +75,9 @@ public:
     std::optional<Time> deadline() const;
     // Called only by the on-demand wakeup; early/spurious wakeups are harmless.
     uint64_t begin();
-    bool submitted(uint64_t frame);
+    // Native plane-only updates still occupy a real timing slot but do not
+    // measure or retune the GPU draw-point budget.
+    bool submitted(uint64_t frame, bool budgetSample = true);
     // Frames land in submission order; `presented` is the display's stamp on
     // this clock, if any. An invalid/missing stamp on an adaptive or reanchor
     // submission retires its scheduler token but returns false and requires
@@ -176,6 +178,7 @@ private:
         Duration budget {};
         std::optional<Duration> took;
         TimingMode timing = TimingMode::Fixed;
+        bool budgetSample = true;
     };
 
     void schedule();

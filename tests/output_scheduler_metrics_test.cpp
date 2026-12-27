@@ -98,6 +98,26 @@ TEST_F(DrawCompletionStatsTest, UnmeasuredCompletionsSkipsAndResetAreNotSamples)
     EXPECT_EQ(scheduler.drawCompletionStats().samples, 0u);
     EXPECT_FALSE(scheduler.deadline());
 }
+TEST_F(DrawCompletionStatsTest, NativePlaneOnlyReceiptAnchorsTimingWithoutTuningGpuBudget)
+{
+    draw(1ms);
+    const auto budget = scheduler.drawBudget();
+    const auto samples = scheduler.drawCompletionStats().samples;
+    scheduler.request(Scheduler::Reason::Scene);
+    ASSERT_TRUE(scheduler.deadline());
+    now = *scheduler.deadline();
+    const auto frame = scheduler.begin();
+    ASSERT_NE(frame, 0u);
+    ASSERT_TRUE(scheduler.submitted(frame, false));
+    scheduler.drawn(frame, now + 70ms); // Plane-only cannot become a GPU sample.
+    now += 300ms; // A late, real KMS slot still updates the native clock.
+    ASSERT_TRUE(scheduler.complete(frame, now));
+    EXPECT_EQ(scheduler.pendingFrames(), 0u);
+    EXPECT_EQ(scheduler.drawCompletionStats().samples, samples);
+    EXPECT_EQ(scheduler.drawBudget(), budget);
+    EXPECT_FALSE(scheduler.deadline()); // Completion never manufactures demand.
+}
+
 TEST_F(DrawCompletionStatsTest, UnmeasuredRealCompletionRetiresWithoutInventingTiming)
 {
     const auto frame = scheduler.begin();

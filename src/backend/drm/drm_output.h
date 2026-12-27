@@ -210,6 +210,9 @@ public:
     struct CursorSelection {
         cursor::OutputCursorPlan plan;
         uint64_t nodeId = 0;
+        // Immutable output mapping sampled with this selection. Cursor-only
+        // never needs to make a shared EGL renderer current.
+        render::OutputRenderContext context;
     };
     using CursorPlanQuery = std::function<CursorSelection(const render::OutputRenderContext &)>;
     void setCursorPlanQuery(CursorPlanQuery query) { m_cursorPlanQuery = std::move(query); }
@@ -217,7 +220,7 @@ public:
     // Scope begin-frame damage to the accepted cursor representation. A
     // changed or withdrawn hardware cursor is separate image demand even
     // when the rest of the scene has no damage.
-    bool cursorFrameDemand(render::OutputRenderContext &context) const;
+    bool cursorFrameDemand(render::OutputRenderContext &context, bool *cursorOnly = nullptr);
 
     using SceneAcceptanceFactory = std::function<std::function<void()>(
             const render::OutputRenderContext &, bool direct)>;
@@ -405,6 +408,8 @@ public:
         std::optional<NativeReceipt> receipt;
         bool modeset = false;
         bool qualifying = false;
+        bool cursorOnly = false;
+        uint32_t cursorFramebuffer = 0;
         // Delivered marks actual receipt, even if native ownership still
         // needs to settle. Recovery can account for it before its deferred
         // continuation; retirement must not count that receipt a second time.
@@ -468,8 +473,10 @@ private:
     struct SubmittedFrame {
         render::PresentationSubmission presentation;
         std::vector<PlaneContent> planes;
-        // Null when the frame scanned a client buffer out directly.
-        std::unique_ptr<CompositedBuffer> composited;
+        // Null when the frame scanned a client buffer out directly. A
+        // cursor-only transaction may retain exactly the same compositor
+        // primary as its predecessor without acquiring another GBM lock.
+        std::shared_ptr<CompositedBuffer> composited;
         // Signals when this commit reaches the screen, so it is the previous
         // frame's release fence.
         render::SyncFence releaseFence;
@@ -576,7 +583,20 @@ private:
         PlaneContent plane;
         CursorSelection selection;
     };
-    std::optional<PreparedAtomicCursor> prepareAtomicCursor();
+    std::optional<PreparedAtomicCursor> prepareAtomicCursor(const render::OutputRenderContext &context);
+    struct CursorOnlyRequest {
+        CursorSelection selection;
+        uint64_t nativeEpoch;
+        uint64_t authorityEpoch;
+        uint64_t secureGeneration;
+        uint64_t topologyEpoch;
+        uint64_t predecessorFrame;
+        uint32_t primaryFramebuffer;
+        uint64_t sceneMutation;
+    };
+    bool cursorOnlyOwnerCurrent(const CursorOnlyRequest &request) const;
+    enum class CursorSubmitResult { Repaint, Unchanged, Accepted };
+    CursorSubmitResult submitCursorOnly(uint64_t frame, const CursorOnlyRequest &request);
     bool vrrTimingActive() const;
     bool vrrPrivateImage(const std::vector<PlaneContent> &planes) const;
     bool vrrNativeFramesPrivate() const;
@@ -620,8 +640,9 @@ private:
     bool notifyVrrSubmission(uint64_t frame, bool modeset);
     // Returns their tokens for frameDiscarded once the caller's state is
     // consistent.
+    std::vector<uint64_t> takeOutstandingContentFrames();
     std::vector<uint64_t> dropOutstandingFrames();
-    bool renderFrame(uint64_t frame, bool modeset);
+    bool renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCursor = false);
     bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
                        uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr,
                        bool *retryDirect = nullptr, bool allowAtomicCursor = true);
@@ -645,7 +666,8 @@ private:
                                          uint64_t frame, bool qualifying, uint64_t secureGeneration,
                                          uint64_t topologyEpoch, const CursorSelection *cursorSelection = nullptr,
                                          std::optional<uint64_t> cursorReadyMutation = std::nullopt,
-                                         bool *retryCursor = nullptr, bool *retryDirect = nullptr);
+                                         bool *retryCursor = nullptr, bool *retryDirect = nullptr,
+                                         bool cursorOnly = false);
     static void acquireLeases(SubmittedFrame &frame);
     void installAccepted(SubmittedFrame &frame, AcceptedCommit accepted);
     void recordAcceptedImage(const std::vector<PlaneContent> &planes, bool cursorOnly = false);
@@ -690,6 +712,9 @@ private:
     bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t, uint64_t)> m_scanoutPlanner;
     CursorPlanQuery m_cursorPlanQuery;
+    std::optional<CursorOnlyRequest> m_cursorOnlyRequest;
+    // Internal scheduler/native frame, never registered as a client image.
+    std::optional<uint64_t> m_cursorOnlyFrame;
     std::function<bool()> m_modeReuseVeto;
     SceneAcceptanceFactory m_acceptedSceneFactory;
 

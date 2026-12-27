@@ -1024,11 +1024,21 @@ void DisplayRuntime::bindFrames()
         output->setBeginFrameCallback([this, model, output](double frameTime) {
             compositor.beginOutputFrame(frameTime);
             auto context = renderContext(*model, 0);
-            const bool cursorChanged = output->cursorFrameDemand(context);
-            if ((capturePending && capturePending(model->name))
-                || cursorChanged || scene.hasDamage(context))
+            bool cursorOnly = false;
+            const bool cursorChanged = output->cursorFrameDemand(context, &cursorOnly);
+            if ((capturePending && capturePending(model->name)) || scene.hasDamage(context))
                 return render::FrameDemand::Draw;
-            return compositor.frameDemand(base::Rect(model->position, model->logicalSize()));
+            const auto contentDemand = compositor.frameDemand(base::Rect(model->position, model->logicalSize()));
+            if (contentDemand == render::FrameDemand::Draw)
+                return contentDemand;
+            if (cursorChanged) {
+                if (!cursorOnly)
+                    return render::FrameDemand::Draw;
+                return contentDemand == render::FrameDemand::CallbacksOnly
+                        ? render::FrameDemand::CursorOnlyWithCallbacks
+                        : render::FrameDemand::CursorOnly;
+            }
+            return contentDemand;
         });
         binding.subscriptions.push_back(output->frameCallbacksDue.connect([this, model] {
             compositor.finishIdleFrameCallbacks(base::Rect(model->position, model->logicalSize()),

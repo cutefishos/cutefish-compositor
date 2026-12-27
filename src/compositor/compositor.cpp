@@ -386,6 +386,9 @@ render::FrameDemand Compositor::frameDemand(const base::Rect &viewport) const
             continue;
         switch (surface->frameDemand()) {
         case render::FrameDemand::Draw:
+        case render::FrameDemand::CursorOnly:
+        case render::FrameDemand::CursorOnlyWithCallbacks:
+            // Cursor-only is an output plan, never a Surface's demand.
             return render::FrameDemand::Draw;
         case render::FrameDemand::CallbacksOnly:
             demand = render::FrameDemand::CallbacksOnly;

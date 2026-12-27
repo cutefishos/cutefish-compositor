@@ -327,13 +327,13 @@ uint64_t OutputScheduler::begin()
     return m_frame;
 }
 
-bool OutputScheduler::submitted(uint64_t frame)
+bool OutputScheduler::submitted(uint64_t frame, bool budgetSample)
 {
     if (!frame || frame != m_frame || m_state != State::Rendering)
         return false;
     m_consumed = m_snapshot; // Re-entrant requests after begin remain outstanding.
     m_pending.push_back({frame, m_frameTime + m_period, !m_pending.empty(), m_began, m_punctual,
-                         m_fullFrame, m_frameBudget, std::nullopt, m_timingMode});
+                         m_fullFrame, m_frameBudget, std::nullopt, m_timingMode, budgetSample});
     m_frame = 0;
     m_hintAcceptedForFrame = false;
     m_failures = 0;
@@ -373,10 +373,12 @@ bool OutputScheduler::complete(uint64_t frame, std::optional<Time> presented)
         // budget do not count.
         const Pending &front = m_pending.front();
         const bool overran = front.took && *front.took + kLatchMargin > front.budget;
-        if (missed && front.punctual && !overran)
-            m_lateBudget = std::min(m_period, drawBudget() * 2);
-        else if (m_lateBudget > m_period / 3)
-            m_lateBudget = std::max(m_period / 3, m_lateBudget - m_period / 30);
+        if (front.budgetSample) {
+            if (missed && front.punctual && !overran)
+                m_lateBudget = std::min(m_period, drawBudget() * 2);
+            else if (m_lateBudget > m_period / 3)
+                m_lateBudget = std::max(m_period / 3, m_lateBudget - m_period / 30);
+        }
         m_vblank = *presented;
         m_next = slotAt(m_next + m_period / 2);
         // A frame that waited for a late one is drawn for the slot it landed in.
@@ -477,7 +479,7 @@ void OutputScheduler::drawn(uint64_t frame, Time done)
     const auto it = std::find_if(m_pending.begin(), m_pending.end(), [frame](const auto &p) {
         return p.frame == frame;
     });
-    if (it == m_pending.end() || done < it->began)
+    if (it == m_pending.end() || !it->budgetSample || done < it->began)
         return;
     it->took = done - it->began;
     // The draw point moves early enough for the slowest recent frame.
