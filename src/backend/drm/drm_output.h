@@ -24,6 +24,7 @@
 #include "base/weak_ptr.h"
 #include "compositor/output.h"
 #include "core/main_loop.h"
+#include "core/scoped_fd.h"
 #include "backend/drm/drm_plane.h"
 #include "backend/drm/drm_properties.h"
 #include "backend/drm/presentation_tracker.h"
@@ -276,7 +277,8 @@ public:
     // participant ticket for this exact image selection.
     bool noteFifoSelection(uint64_t generation);
     void requestFifoOpportunity();
-    void setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetimeFault = {});
+    void setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetimeFault = {},
+                            std::shared_ptr<bool> timingFault = {});
     // The startup-only fixed-mode policy never shares a requested or admitted
     // private adaptive domain. Ordinary native configuration needs no such grant.
     bool permitsStartupLowRefresh() const { return !m_vrrRequested && !m_vrrPrivatePath; }
@@ -319,6 +321,9 @@ public:
     struct FlipEvent {
         base::WeakPtr<DrmOutput> output;
         uint64_t frame;
+        // Retained even after output teardown: only the expected CRTC may
+        // consume this kernel cookie and allow its eventual destruction.
+        uint32_t expectedCrtcId = 0;
         uint64_t fifoClockEpoch = 0;
         render::OutputScheduler::Time fifoSubmitStarted {};
         bool delivered = false;
@@ -330,6 +335,11 @@ public:
         // Immutable monotonic upper bound from the first actual receipt.
         // A deferred continuation must not age a future kernel stamp valid.
         std::optional<render::OutputScheduler::Time> receivedAt;
+        struct NativeReceipt {
+            uint32_t seconds, microseconds, sequence;
+            render::OutputScheduler::Time receivedAt;
+        };
+        std::optional<NativeReceipt> receipt;
         bool modeset = false;
         bool qualifying = false;
         // Delivered marks actual receipt, even if native ownership still
@@ -345,6 +355,10 @@ public:
 
     void setFlipTimeout(std::chrono::milliseconds timeout) { m_flipTimeout.setInterval(timeout); }
 
+    // Production dispatch verifies the actual kernel cookie and CRTC.
+    // The value overload is only the injected fake-device test adapter.
+    static void dispatchPageFlip(FlipEvent *event, uint32_t crtcId, uint32_t seconds,
+                                 uint32_t microseconds, uint32_t sequence);
     static void dispatchPageFlip(FlipEvent event, uint32_t seconds, uint32_t microseconds,
                                  uint32_t sequence);
     void onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microseconds, uint32_t sequence);
@@ -445,6 +459,7 @@ private:
     bool vrrNativeFramesPrivate() const;
     void resetVrrEpoch(bool clearInhibition);
     void latchVrrFault();
+    void recoverVrrTimingFault();
     bool verifiedPrivateDark() const;
     enum class CursorPlaneCheck { CanDetach, CursorDetached, AllDetached };
     bool checkAssignedCursorPlanes(CursorPlaneCheck check, bool requireCursor = true) const;
@@ -455,8 +470,21 @@ private:
     void recoverVrr(bool fault = true);
     void retireVrrEvents();
     void countAbandonedVrrFlip(FlipEvent &event);
-    void continueVrrFlip(uint64_t frame, uint32_t seconds, uint32_t microseconds, uint32_t sequence);
-    void finishVrrFlip(FlipEvent event, uint32_t seconds, uint32_t microseconds, uint32_t sequence);
+    void continueVrrFlip(uint64_t frame);
+    void finishVrrFlip(FlipEvent event);
+    void finishVrrPresentation(uint64_t frame);
+    void postVrrContinuation();
+    void cancelVrrPresentation();
+    // A shared one-shot absolute monotonic timer; no periodic polling. Each
+    // frame owns its immutable validated phase and one terminal continuation.
+    bool deferPresentation(uint64_t frame, render::OutputScheduler::Time stamp,
+                           std::function<void()> due, std::function<void()> failed);
+    void cancelPresentationDeadline(uint64_t frame);
+    void cancelPresentationDeadlines();
+    bool armPresentationTimer();
+    void stopPresentationTimer();
+    void failPresentationDeadlines();
+    void onPresentationTimer(uint32_t events);
     bool notifyVrrSubmission(uint64_t frame, bool modeset);
     // Returns their tokens for frameDiscarded once the caller's state is
     // consistent.
@@ -555,6 +583,13 @@ private:
     base::Timer m_wakeup {core::mainLoop()};
     render::OutputScheduler::Time m_armedDeadline {};
     base::Timer m_flipTimeout {core::mainLoop()};
+    struct PresentationDeadline {
+        render::OutputScheduler::Time stamp;
+        std::function<void()> due, failed;
+    };
+    std::map<uint64_t, PresentationDeadline> m_presentationDeadlines;
+    ScopedFd m_presentationTimer;
+    int m_presentationWatch = 0;
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;
     uint64_t m_bufferFrame = 0;
@@ -606,10 +641,25 @@ private:
     uint64_t m_secureGeneration = 0;
     VrrRecoverySchedule m_vrrRecoverySchedule;
     std::shared_ptr<bool> m_vrrLifetimeFault = std::make_shared<bool>(false);
+    // Separately inhibit the clock experiment for this backend lifetime
+    // after untrustworthy timing or an unavailable phase timer. Reprobe may
+    // use normal fixed rendering, but cannot silently readmit the bad clock.
+    std::shared_ptr<bool> m_vrrTimingFault = std::make_shared<bool>(false);
     unsigned m_vrrQualifyingFlips = 0;
     uint64_t m_vrrEpoch = 0;
     std::optional<uint32_t> m_vrrLastSequence;
     std::optional<render::OutputScheduler::Time> m_vrrLastPresentation;
+    // Native ownership was transferred at actual receipt. No scheduler,
+    // presentation feedback or security acknowledgement until phase reached.
+    struct PendingVrrPresentation {
+        FlipEvent event;
+        render::OutputScheduler::Time stamp;
+        render::OutputScheduler::TimingMode timing;
+        CompositedBuffer *owner;
+        uint32_t framebuffer;
+    };
+    std::optional<PendingVrrPresentation> m_vrrPresentation;
+    bool m_vrrContinuationPosted = false;
     std::function<bool()> m_vrrRouteQuery;
     std::chrono::steady_clock::time_point m_statsStart = std::chrono::steady_clock::now();
     // Last, so flip events lose this output before anything else of it goes.

@@ -159,6 +159,7 @@ protected:
     std::function<bool(const cutefish::testing::FakeDrmDevice::Commit &)> accept;
     bool active = true;
     ScopedFd outFence;
+    std::function<bool()> activeQuery;
     std::chrono::steady_clock::duration clockOffset {};
     std::optional<std::chrono::steady_clock::time_point> frozenClock;
     bool acquireFails = false;
@@ -242,7 +243,7 @@ protected:
         drm = std::make_unique<Output>(
                 &device, config,
                 [&] {
-                    return active;
+                    return activeQuery ? activeQuery() : active;
                 },
                 true,
                 [&] {
@@ -1546,10 +1547,11 @@ protected:
         device.maxCursor = {64, 64};
     }
     std::shared_ptr<bool> lifetimeFault = std::make_shared<bool>(false);
+    std::shared_ptr<bool> timingFault = std::make_shared<bool>(false);
 
     void configureExperiment(bool singlePhysical = true)
     {
-        drm->setExperimentalVrr(true, lifetimeFault);
+        drm->setExperimentalVrr(true, lifetimeFault, timingFault);
         drm->setVrrRouteQuery([this] { return route; }, singlePhysical);
         storage = std::make_shared<ScanoutStorage>();
         drm->setScanoutPlanner([this](const base::Size &size, size_t) {
@@ -2211,9 +2213,215 @@ TEST_F(ExperimentalVrrOutputTest, InvalidActualTimestampIsNotALatchOrPresentatio
     const int beforeReleased = released;
     actual(events.size() - 1, -std::chrono::seconds(1));
     EXPECT_EQ(pacing, beforePacing);
-    EXPECT_EQ(released, beforeReleased + 2); // Verified blocking off, not the invalid event.
+    EXPECT_EQ(released, beforeReleased + 2); // Receipt retires old owner; verified Off retires new.
     EXPECT_FALSE(drm->isEnabled());
     EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+}
+
+uint64_t statCounter(const Output &output, const std::string &label);
+
+TEST_F(ExperimentalVrrOutputTest, LegalFuturePhaseRetiresNativeOwnerBeforePresentationAndDoesNotFault)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drawNext();
+    frozenClock = std::chrono::steady_clock::now() + clockOffset;
+    const auto before = *frozenClock;
+    const auto stamp = std::chrono::floor<std::chrono::microseconds>(before)
+            + std::chrono::microseconds(159);
+    ASSERT_GT(stamp, before);
+    const auto micros = stamp.time_since_epoch().count();
+    const auto cookie = events.back(); // safe copy for duplicate fixture
+    auto *raw = static_cast<Output::FlipEvent *>(device.commits.back().userData);
+    ASSERT_NE(raw, nullptr);
+    const int oldPacing = pacing, oldReleased = released;
+    const auto writes = device.realCommitCount();
+    const auto completions = statCounter(*drm, "unique-completions");
+    uint64_t presentedNs = 0;
+    int images = 0, discarded = 0;
+    auto presented = drm->imagePresented.connect([&](uint64_t frame, uint64_t nanos) {
+        EXPECT_EQ(frame, cookie.frame);
+        presentedNs = nanos;
+        ++images;
+    });
+    auto discard = drm->frameDiscarded.connect([&](uint64_t frame) {
+        if (frame == cookie.frame)
+            ++discarded;
+    });
+
+    // Actual kernel cookie/CRTC, exact +159 us phase. No event-loop turn
+    // or time advance yet: old native ownership ends here, not feedback.
+    Output::dispatchPageFlip(raw, 7, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    const auto releasedAtReceipt = released;
+    const auto completionsAtReceipt = statCounter(*drm, "unique-completions");
+    const auto imagesAtReceipt = images, pacingAtReceipt = pacing;
+    const bool secureAtReceipt = drm->lastPresentedFrameWasSecure();
+    const bool enabledAtReceipt = drm->isEnabled(), faultAtReceipt = *lifetimeFault;
+    const auto writesAtReceipt = device.realCommitCount();
+
+    // Duplicate fixture dispatch cannot replace the stored native stamp.
+    // Neither dispatch spins the event loop. Snapshot synchronously and
+    // advance the fake clock before processing the actual timerfd wake;
+    // a deliberately frozen test clock must not trigger an early wake.
+    Output::dispatchPageFlip(cookie, uint32_t(micros / 1000000) + 5,
+                             uint32_t(micros % 1000000), sequence + 1);
+    const auto duplicateCompletions = statCounter(*drm, "unique-completions");
+    const auto duplicateReleased = released;
+    *frozenClock = stamp + std::chrono::microseconds(1);
+    EXPECT_EQ(releasedAtReceipt, oldReleased + 1);
+    EXPECT_EQ(completionsAtReceipt, completions + 1);
+    EXPECT_EQ(imagesAtReceipt, 0);
+    EXPECT_EQ(pacingAtReceipt, oldPacing);
+    EXPECT_FALSE(secureAtReceipt);
+    EXPECT_TRUE(enabledAtReceipt);
+    EXPECT_FALSE(faultAtReceipt);
+    EXPECT_EQ(writesAtReceipt, writes);
+    EXPECT_EQ(duplicateCompletions, completions + 1);
+    EXPECT_EQ(duplicateReleased, oldReleased + 1);
+    ASSERT_TRUE(test::runUntil([&] { return images == 1; }));
+    EXPECT_EQ(presentedNs, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           stamp.time_since_epoch()).count()));
+    EXPECT_EQ(discarded, 0);
+    EXPECT_EQ(pacing, oldPacing + 1);
+    EXPECT_EQ(released, oldReleased + 1);
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+}
+
+TEST_F(ExperimentalVrrOutputTest, FixedReanchorAcceptsFuturePhaseWithinOldVariableInterval)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    route = false;
+    const auto next = events.size();
+    drm->revalidateVrrRoute();
+    ASSERT_TRUE(waitEvents(next + 1));
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    // Fake mode's nominal blank is 2.667 ms, but a first fixed-reanchor
+    // image may complete across the previous variable blank. Four ms is
+    // inside the conservative former nominal refresh interval, not blank.
+    frozenClock = std::chrono::steady_clock::now() + clockOffset;
+    const auto stamp = std::chrono::floor<std::chrono::microseconds>(*frozenClock)
+            + std::chrono::milliseconds(4);
+    const auto micros = stamp.time_since_epoch().count();
+    const int oldPacing = pacing, oldReleased = released;
+    auto *raw = static_cast<Output::FlipEvent *>(device.commits.back().userData);
+    ASSERT_NE(raw, nullptr);
+    Output::dispatchPageFlip(raw, 7, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    const auto pacingAtReceipt = pacing, releasedAtReceipt = released;
+    *frozenClock = stamp + std::chrono::microseconds(1);
+    EXPECT_EQ(pacingAtReceipt, oldPacing);
+    EXPECT_EQ(releasedAtReceipt, oldReleased + 1);
+    ASSERT_TRUE(test::runUntil([&] { return pacing == oldPacing + 1; }));
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_FALSE(*timingFault);
+}
+
+TEST_F(ExperimentalVrrOutputTest, LockCancelsFuturePresentationAfterNativeOwnerRelease)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drawNext();
+    frozenClock = std::chrono::steady_clock::now() + clockOffset;
+    const auto stamp = std::chrono::floor<std::chrono::microseconds>(*frozenClock)
+            + std::chrono::microseconds(159);
+    const auto micros = stamp.time_since_epoch().count();
+    const auto cookie = events.back();
+    const int oldPacing = pacing, oldReleased = released;
+    int discarded = 0, images = 0;
+    auto discard = drm->frameDiscarded.connect([&](uint64_t frame) {
+        if (frame == cookie.frame)
+            ++discarded;
+    });
+    auto presented = drm->imagePresented.connect([&](uint64_t, uint64_t) { ++images; });
+    auto *raw = static_cast<Output::FlipEvent *>(device.commits.back().userData);
+    ASSERT_NE(raw, nullptr);
+    Output::dispatchPageFlip(raw, 7, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    ASSERT_EQ(released, oldReleased + 1);
+    EXPECT_EQ(images, 0);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+
+    drm->setSecureScanout(true);
+    EXPECT_EQ(discarded, 1);
+    EXPECT_EQ(released, oldReleased + 2); // exactly old then new
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // verified native Off
+    EXPECT_FALSE(*lifetimeFault); // intentional recovery
+    *frozenClock = stamp + std::chrono::seconds(1);
+    test::runFor(std::chrono::milliseconds(10));
+    EXPECT_EQ(discarded, 1);
+    EXPECT_EQ(images, 0);
+    EXPECT_EQ(pacing, oldPacing);
+}
+
+TEST_F(ExperimentalVrrOutputTest, WrongKernelCrtcDoesNotConsumeExpectedCookieOrReleaseOwner)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drawNext();
+    std::vector<std::unique_ptr<Output::FlipEvent>> retired;
+    drm->setEventRetirementHandler([&](auto event) { retired.push_back(std::move(event)); });
+    const auto oldPacing = pacing, oldReleased = released;
+    auto *raw = static_cast<Output::FlipEvent *>(device.commits.back().userData);
+    ASSERT_NE(raw, nullptr);
+    const auto stamp = std::chrono::floor<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() + clockOffset);
+    const auto micros = stamp.time_since_epoch().count();
+    Output::dispatchPageFlip(raw, 8, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_EQ(released, oldReleased + 2); // verified Off, not wrong CRTC
+    EXPECT_TRUE(*lifetimeFault);
+    ASSERT_EQ(retired.size(), 1u);
+    EXPECT_EQ(retired.front().get(), raw);
+    EXPECT_FALSE(retired.front()->delivered);
+    EXPECT_FALSE(retired.front()->output);
+    EXPECT_EQ(retired.front()->expectedCrtcId, 7u);
+    // Use the actual retired production dispatcher. A second wrong-CRTC
+    // callback in a later batch must not make this cookie collectible.
+    Output::dispatchPageFlip(raw, 8, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    EXPECT_FALSE(retired.front()->delivered);
+    Output::dispatchPageFlip(raw, 7, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    EXPECT_TRUE(retired.front()->delivered);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_EQ(released, oldReleased + 2);
+    drm->setEventRetirementHandler({});
+}
+
+TEST_F(ExperimentalVrrOutputTest, ReceiptSessionQueryCannotReplaceOwnerOrAcknowledgeStaleSecurity)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drawNext();
+    auto *raw = static_cast<Output::FlipEvent *>(device.commits.back().userData);
+    ASSERT_NE(raw, nullptr);
+    const auto stamp = std::chrono::floor<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() + clockOffset);
+    const auto micros = stamp.time_since_epoch().count();
+    const int oldPacing = pacing, oldReleased = released;
+    const auto oldWrites = device.realCommitCount();
+    bool entered = false;
+    activeQuery = [&] {
+        if (!entered) {
+            entered = true;
+            drm->setSecureScanout(true);
+            // The native query is adversarially reentrant but the receipt
+            // owns its transaction. No old owner or nested Off yet.
+            EXPECT_EQ(released, oldReleased);
+            EXPECT_EQ(device.realCommitCount(), oldWrites);
+        }
+        return active;
+    };
+    Output::dispatchPageFlip(raw, 7, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    activeQuery = {};
+    EXPECT_TRUE(entered);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_EQ(released, oldReleased + 2); // only verified Off releases both
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+    EXPECT_FALSE(*lifetimeFault); // intentional lock, intact authority
 }
 
 TEST_F(ExperimentalVrrOutputTest, DuplicateSequenceIsNotQualificationOrPresentation)
@@ -5182,7 +5390,17 @@ TEST_F(ExperimentalVrrOutputTest, PrivateTelemetryClassifiesActualImagesBeforeOb
     EXPECT_EQ(statCounter(*drm, "kernel-unclassified-events"), 2u);
     EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), 0u);
     EXPECT_EQ(statCounter(*drm, "flip-timeouts"), 0u);
-    EXPECT_TRUE(*lifetimeFault);
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_TRUE(*timingFault);
+    ASSERT_TRUE(drm->retireForReprobe(true, true));
+    cutefish::testing::FakeDrmDevice other;
+    auto replacement = secondOutput(false, &other);
+    ASSERT_TRUE(replacement);
+    replacement->setExperimentalVrr(true, lifetimeFault, timingFault);
+    replacement->setVrrRouteQuery([] { return true; }, true);
+    EXPECT_NE(replacement->statsLine().find("experimental-vrr-private false"), std::string::npos);
+    ASSERT_TRUE(replacement->enable());
+    EXPECT_EQ(replacement->acceptedVrrHint(), std::optional<bool>(false));
 }
 
 TEST_F(ExperimentalVrrOutputTest, AcceptedModesetObserverCannotReplaceInstalledPrivateOwnerOrAcknowledgeItAfterLock)
@@ -5383,7 +5601,8 @@ TEST_F(ExperimentalVrrOutputTest, DeferredOriginalFutureStampNeverBecomesValidAs
         EXPECT_EQ(device.realCommitCount(), writes + 1);
     };
     drawNext();
-    ASSERT_TRUE(test::runUntil([&] { return *lifetimeFault; }));
+    ASSERT_TRUE(test::runUntil([&] { return *timingFault; }));
+    EXPECT_FALSE(*lifetimeFault);
     EXPECT_EQ(notified, 1);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), completions + 1);
     EXPECT_EQ(statCounter(*drm, "kernel-unclassified-events"), unclassified + 1);

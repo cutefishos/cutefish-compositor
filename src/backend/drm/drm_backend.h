@@ -128,6 +128,7 @@ private:
     // One compositor/seat lifetime. Faults must survive output recreation,
     // connector reprobe and secondary-device discovery, never auto-retry.
     std::shared_ptr<bool> m_vrrFaulted = std::make_shared<bool>(false);
+    std::shared_ptr<bool> m_vrrTimingFaulted = std::make_shared<bool>(false);
     bool m_autoDevices = false;
     int m_routeAlternative = 0;
     bool m_linearAttempt = false;

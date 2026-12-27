@@ -572,7 +572,7 @@ bool DrmBackend::createOutputs()
                                           connector.mode.vdisplay, refreshRate(connector.mode));
                     auto output = std::make_unique<DrmOutput>(this, std::move(config));
                     output->setFrameRateCap(m_frameRateCap);
-                    output->setExperimentalVrr(m_experimentalVrr, m_vrrFaulted);
+                    output->setExperimentalVrr(m_experimentalVrr, m_vrrFaulted, m_vrrTimingFaulted);
                     const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
                     if (AmdgpuBoost *boost = rendering->m_boost.get())
                         output->compositorFrameDrawn = [boost] { boost->compositorFrame(); };
@@ -797,6 +797,7 @@ bool DrmBackend::refreshDevices()
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
         device->m_vrrFaulted = m_vrrFaulted;
+        device->m_vrrTimingFaulted = m_vrrTimingFaulted;
         device->setFrameRateCap(m_frameRateCap);
         device->setExperimentalVrr(m_experimentalVrr);
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
@@ -811,14 +812,10 @@ bool DrmBackend::refreshDevices()
 }
 
 void DrmBackend::pageFlipHandler(int, unsigned int sequence, unsigned int tvSec,
-                                 unsigned int tvUsec, unsigned int, void *userData)
+                                 unsigned int tvUsec, unsigned int crtcId, void *userData)
 {
-    if (auto *event = static_cast<DrmOutput::FlipEvent *>(userData)) {
-        if (event->output)
-            DrmOutput::dispatchPageFlip(*event, tvSec, tvUsec, sequence);
-        else
-            event->delivered = true;
-    }
+    if (auto *event = static_cast<DrmOutput::FlipEvent *>(userData))
+        DrmOutput::dispatchPageFlip(event, crtcId, tvSec, tvUsec, sequence);
 }
 
 void DrmBackend::onDrmEvent()
@@ -865,7 +862,7 @@ void DrmBackend::setExperimentalVrr(bool enabled)
 {
     m_experimentalVrr = enabled;
     for (const auto &output : m_outputs)
-        output->setExperimentalVrr(enabled, m_vrrFaulted);
+        output->setExperimentalVrr(enabled, m_vrrFaulted, m_vrrTimingFaulted);
     for (const auto &device : m_devices)
         device->setExperimentalVrr(enabled);
 }
