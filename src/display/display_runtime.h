@@ -219,6 +219,10 @@ private:
     uint64_t nextResumeGeneration = 0;
     unsigned nativeTransactionDepth = 0;
     struct OutputBinding {
+        std::string scanoutOutputId;
+        // Queued native images can outlive the binding or the runtime. Old
+        // acceptance hooks must not publish into a replacement destination.
+        std::shared_ptr<bool> sceneAcceptance;
         uint64_t resumeGeneration = 0;
         std::optional<VrrRouteAuthority> trustedVrrRoute;
         std::optional<DesiredVrrDestination> confirmedVrrDestination;

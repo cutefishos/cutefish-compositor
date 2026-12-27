@@ -117,7 +117,13 @@ private:
     void onDrmEvent();
     void onSessionActiveChanged(bool active);
     void closeDevice();
-    void retireDevice();
+    // Revoke the session-owned DRM fd before destroying uncertain native owners.
+    // No ordinary frame commit uses this device/topology mutation guard.
+    void revokeNativeDevice();
+    bool retireDevice();
+    bool topologyBusy() const;
+    bool createOutputsImpl();
+    bool refreshDevicesImpl();
     void bindVrrFaultRoute(DrmOutput &output);
 
     static void pageFlipHandler(int fd, unsigned int sequence, unsigned int tvSec,
@@ -160,6 +166,8 @@ private:
     std::vector<std::unique_ptr<DrmOutput>> m_retiringOutputs;
     std::unique_ptr<DrmHotplugMonitor> m_hotplugMonitor;
     uint64_t m_topologyEpoch = 0;
+    bool m_topologyChanging = false;
+    unsigned m_drmEventDispatchDepth = 0;
     std::vector<std::unique_ptr<DrmOutput::FlipEvent>> m_retiredEvents;
 };
 

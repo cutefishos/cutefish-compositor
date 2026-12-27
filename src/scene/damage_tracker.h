@@ -46,13 +46,15 @@ public:
     // Returns what changed behind a blur's sampled region outside the tracked tree.
     using BackdropChanged = std::function<base::Rect(uint64_t, const base::Rect &)>;
     base::Region update(const Node &root, const base::Rect &viewport, double scale = 1,
-                   uint32_t transform = 0, const BackdropChanged &backdropChanged = {})
+                   uint32_t transform = 0, const BackdropChanged &backdropChanged = {},
+                   uint64_t nativeCursorNode = 0)
     {
         Frame frame;
-        if (m_cached && !backdropChanged && m_cached->matches(root, viewport, scale, transform))
+        if (m_cached && !backdropChanged
+            && m_cached->matches(root, viewport, scale, transform, nativeCursorNode))
             frame = std::move(m_cached->frame);
         else
-            frame = collect(root, viewport, scale, transform, backdropChanged);
+            frame = collect(root, viewport, scale, transform, backdropChanged, nativeCursorNode);
         discardCached();
         m_backdropRevision = render::backdropPolicyRevision();
         m_history.swap(frame.history);
@@ -66,14 +68,14 @@ public:
 
     // Leaves the history be; the collection is kept for the next update() unless a node changes.
     bool hasDamage(const Node &root, const base::Rect &viewport, double scale = 1,
-                   uint32_t transform = 0) const
+                   uint32_t transform = 0, uint64_t nativeCursorNode = 0) const
     {
         // The key precedes traversal just as for update's one-shot probe.
         // Virtual draw decisions can change without a node mutation; a new
         // probe must still traverse the whole scene before replacing the old.
-        Cached fresh {Node::mutations(), &root, viewport, scale, transform,
+        Cached fresh {Node::mutations(), &root, viewport, scale, transform, nativeCursorNode,
                       render::backdropPolicyRevision(),
-                      collect(root, viewport, scale, transform, {})};
+                      collect(root, viewport, scale, transform, {}, nativeCursorNode)};
         discardCached();
         m_cached.emplace(std::move(fresh));
         return !m_cached->frame.damage.isEmpty();
@@ -141,13 +143,15 @@ private:
         base::Rect viewport;
         double scale;
         uint32_t transform;
+        uint64_t nativeCursorNode;
         uint64_t backdropRevision;
         Frame frame;
 
-        bool matches(const Node &node, const base::Rect &rect, double s, uint32_t t) const
+        bool matches(const Node &node, const base::Rect &rect, double s, uint32_t t,
+                     uint64_t cursor) const
         {
             return mutations == Node::mutations() && root == &node && viewport == rect
-                    && scale == s && transform == t
+                    && scale == s && transform == t && nativeCursorNode == cursor
                     && backdropRevision == render::backdropPolicyRevision();
         }
     };
@@ -174,7 +178,7 @@ private:
 
     // Bounds are kept relative to the viewport's origin.
     Frame collect(const Node &root, const base::Rect &viewport, double scale, uint32_t transform,
-                  const BackdropChanged &backdropChanged) const
+                  const BackdropChanged &backdropChanged, uint64_t nativeCursorNode) const
     {
         Frame frame;
         // Only the empty scratch; neither the active nor a still-unconsumed
@@ -203,6 +207,11 @@ private:
         // nothing: its history is kept, its damage and blurs are not.
         const auto visit = [&](const auto &self, const Node &node, bool ancestorChanged,
                                bool redrawn, bool hidden) -> void {
+            // A native cursor is not drawn into this target. Treat its
+            // software footprint as removed/included when policy switches,
+            // preserving old/new bounds through the usual history walk.
+            if (node.isNativeCursorExcluded(nativeCursorNode))
+                return;
             if (!node.isVisible() && !node.paintsWhenHidden())
                 return;
             const auto &children = node.children();
@@ -249,7 +258,8 @@ private:
             const size_t split = std::min(node.childrenBelowParent(), children.size());
             size_t first = 0;
             for (size_t i = children.size(); i-- > 0;) {
-                if (children[i]->isVisible() && children[i]->occludesViewport(viewport)) {
+                if (!children[i]->isNativeCursorExcluded(nativeCursorNode)
+                    && children[i]->isVisible() && children[i]->occludesViewport(viewport)) {
                     first = i;
                     break;
                 }

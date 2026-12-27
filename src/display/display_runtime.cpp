@@ -276,6 +276,11 @@ DisplayRuntime::~DisplayRuntime()
     cancelStartupLowRefresh();
     activityConnection.reset();
     fifoPacing.publish({});
+    for (auto &[output, binding] : boundOutputs) {
+        if (binding.sceneAcceptance)
+            scene.clearScanout(binding.scanoutOutputId);
+        binding.sceneAcceptance.reset();
+    }
     if (backend) {
         const auto detach = [](const auto &outputs) {
             for (const auto &output : outputs) {
@@ -285,6 +290,7 @@ DisplayRuntime::~DisplayRuntime()
                 output->setPrepareCallback({});
                 output->setRenderCallback({});
                 output->setScanoutPlanner({});
+                output->setAcceptedSceneFactory({});
                 output->setModeReuseVeto({});
                 output->setVrrRouteQuery({}, false);
                 output->setVrrLocalResumeQuery({});
@@ -898,13 +904,49 @@ void DisplayRuntime::bindFrames()
         if (boundOutputs.contains(output))
             continue;
         auto &binding = boundOutputs[output];
+        auto *model = outputModels.at(index);
+        binding.scanoutOutputId = model->name;
+        // A retired output with the same name can be destroyed after this
+        // replacement has already accepted an image. Invalidate its hooks
+        // and stop treating its history as this native destination's image.
+        for (auto &[other, old] : boundOutputs) {
+            if (other != output && old.scanoutOutputId == binding.scanoutOutputId)
+                old.sceneAcceptance.reset();
+        }
+        scene.clearScanout(binding.scanoutOutputId);
+        binding.sceneAcceptance = std::make_shared<bool>(true);
         binding.resumeGeneration = ++nextResumeGeneration;
         fifoPacing.bind(*output);
         binding.subscriptions.push_back(output->destroyed.connect([this, output] {
-            boundOutputs.at(output).repaint.reset();
+            auto &binding = boundOutputs.at(output);
+            if (binding.sceneAcceptance)
+                scene.clearScanout(binding.scanoutOutputId);
+            binding.sceneAcceptance.reset();
+            binding.repaint.reset();
             boundOutputs.erase(output);
         }));
-        auto *model = outputModels.at(index);
+        output->setAcceptedSceneFactory(
+                [scene = &scene, outputId = binding.scanoutOutputId,
+                 alive = std::weak_ptr<bool>(binding.sceneAcceptance)](
+                        const render::OutputRenderContext &context, bool direct)
+                        -> std::function<void()> {
+            if (alive.expired())
+                return {};
+            if (!direct || context.outputId != outputId)
+                return [scene, outputId, alive] {
+                    if (!alive.expired())
+                        scene->clearScanout(outputId);
+                };
+            // Use the actual prepared output context, not the mutable model
+            // at a later callback. The closure may be queued but acceptance
+            // always acknowledges exactly this selected image.
+            auto snapshot = std::make_shared<scene::Scene::ScanoutSnapshot>(
+                    scene->snapshotScanout(context));
+            return [scene, snapshot = std::move(snapshot), alive] {
+                if (!alive.expired())
+                    scene->acceptScanout(std::move(*snapshot));
+            };
+        });
         auto tokens = std::make_shared<std::unordered_map<uint64_t, uint64_t>>();
         output->presentationOutput = model->presentation;
         // publish() enables eligible native destinations after installing their mapping.

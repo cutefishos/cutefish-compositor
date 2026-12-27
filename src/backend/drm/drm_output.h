@@ -200,6 +200,12 @@ public:
 
     // Absent, or returning an empty plan, means everything is composited.
     void setScanoutPlanner(std::function<scene::OverlayPlan(const base::Size &, size_t)> planner);
+    using SceneAcceptanceFactory = std::function<std::function<void()>(
+            const render::OutputRenderContext &, bool direct)>;
+    void setAcceptedSceneFactory(SceneAcceptanceFactory factory)
+    {
+        m_acceptedSceneFactory = std::move(factory);
+    }
 
     // The display runtime vetoes retained-mode reuse during capture; absent
     // on a native route is not permission to assume there is no capture.
@@ -299,8 +305,15 @@ public:
     bool privateFrameTransactionActive() const
     {
         return (m_vrrPrivatePath || m_vrrAdmissionPending || m_peerCursorPending)
-                && (m_vrrFrameBusy || m_configuring || drawingFrame());
+                && (m_nativeFrameBusy || m_vrrFrameBusy || m_configuring || drawingFrame());
     }
+    // Native ownership is guarded even when the timing policy is Fixed.
+    bool nativeFrameTransactionActive() const
+    {
+        return m_nativeFrameBusy || m_vrrFrameBusy || m_configuring || drawingFrame();
+    }
+    bool hasUnconfirmedNativeScanout() const;
+    void invalidateNativeAuthority();
     void invalidateVrrNativeAuthority();
     // Test adapter can observe the exact predicate consumed on the native
     // invalidation turn. The real backend owns this callback.
@@ -424,6 +437,14 @@ public:
     base::Signal<> destroyed;
 
 private:
+    // Hold native mutation through callbacks without writing through a
+    // reference into an output destroyed by a reentrant observer.
+    struct NativeBusyGuard {
+        explicit NativeBusyGuard(DrmOutput &output);
+        ~NativeBusyGuard();
+        base::WeakPtr<DrmOutput> output;
+        bool previous;
+    };
     struct SubmittedFrame {
         render::PresentationSubmission presentation;
         std::vector<PlaneContent> planes;
@@ -439,6 +460,13 @@ private:
         // retained image. The synthetic lost-event path never proves it.
         bool nativeConfirmed = false;
         std::optional<render::OutputScheduler::Time> nativeSubmitStart;
+        uint64_t acceptedFrame = 0;
+        uint64_t acceptedNativeEpoch = 0;
+        uint64_t authorityEpoch = 0;
+        uint64_t secureGeneration = 0;
+        uint64_t topologyEpoch = 0;
+        bool leasesAcquired = false;
+        std::function<void()> acceptedScene;
         uint64_t fifoSelectionEpoch = 0;
         uint64_t fifoRouteSerial = 0;
         bool fifoCaptured = false;
@@ -452,6 +480,14 @@ private:
         uint64_t nativeEpoch = 0;
     };
 
+    struct AcceptedCommit {
+        render::SyncFence releaseFence;
+        render::OutputScheduler::Time submitStart;
+        uint64_t nativeEpoch;
+        uint64_t authorityEpoch;
+        uint64_t secureGeneration;
+        uint64_t frame;
+    };
     static bool configureImpl(const std::vector<Configuration> &configuration, bool testOnly,
                               DrmCommitStatus *status, std::string *diagnostic,
                               DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh,
@@ -542,13 +578,24 @@ private:
     void finishFlip(uint64_t frame, uint32_t timeMs,
                     std::optional<render::OutputScheduler::Time> presented,
                     std::optional<FifoFlip> fifoFlip = std::nullopt,
-                    bool unmeasured = false);
+                    bool unmeasured = false, const FlipEvent *nativeReceipt = nullptr);
     void onFlipTimeout();
+    void requestOrdinaryRecovery(bool resume);
+    void settleOrdinaryRecovery();
+    void recoverOrdinary();
+    bool verifyOrdinaryOff(bool connectorExists = true);
     // The kernel keeps the event's address as its cookie, so it must outlive
     // this output.
     void retireEvent(std::unique_ptr<FlipEvent> event);
-    bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0,
-                bool qualifying = false, uint64_t secureGeneration = 0);
+    std::optional<AcceptedCommit> commit(const std::vector<PlaneContent> &planes, bool modeset,
+                                         uint64_t frame, bool qualifying, uint64_t secureGeneration,
+                                         uint64_t topologyEpoch);
+    static void acquireLeases(SubmittedFrame &frame);
+    void installAccepted(SubmittedFrame &frame, AcceptedCommit accepted);
+    void notifyAcceptedScene(SubmittedFrame &frame);
+    void postDeferredColorTransform();
+    void clearAcceptedScene();
+    bool notifyOrdinarySubmission(uint64_t frame, bool modeset);
     // Copies the CRTC's current framebuffer when the sizes match and clears it
     // black otherwise.
     bool fillModesetBuffer(render::EglRenderTarget *target, const base::Size &size, bool copyScanout);
@@ -586,6 +633,7 @@ private:
     bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
     std::function<bool()> m_modeReuseVeto;
+    SceneAcceptanceFactory m_acceptedSceneFactory;
 
     std::unique_ptr<ScanoutController> m_scanout;
     std::unique_ptr<DrmCursor> m_cursor;
@@ -596,9 +644,10 @@ private:
     SubmittedFrame m_pendingFrame;
     SubmittedFrame m_scanoutFrame;
     std::optional<QueuedFrame> m_queuedFrame;
-    render::SyncFence m_lastReleaseFence;
     bool m_directScanoutEnabled = true;
     render::ColorTransform m_colorTransform;
+    std::optional<render::ColorTransform> m_deferredColorTransform;
+    bool m_deferredColorPosted = false;
     // Full repaints still owed after a blended tint ends, one per buffer the
     // GBM surface may still hold tinted.
     int m_untintedRepaints = 0;
@@ -621,6 +670,16 @@ private:
     int m_transferRoute = -1;
     bool m_retiring = false;
     bool m_configuring = false;
+    bool m_nativeFrameBusy = false;
+    // A logical disable is not proof of native darkness. Fresh unowned
+    // routes have no buffer references; accepted image submission revokes
+    // this witness until an actual blocking Off.
+    bool m_ordinaryNativeDark = false;
+    bool m_ordinaryNativeOwned = false;
+    uint64_t m_ordinaryDarkAuthority = 0;
+    bool m_ordinaryRecoveryRequested = false;
+    bool m_ordinaryRecoveryResume = false;
+    bool m_ordinaryRecoveryPosted = false;
     std::optional<uint64_t> m_configurationRetryEpoch;
     std::function<render::OutputScheduler::Time()> m_now;
     render::OutputScheduler m_scheduler;

@@ -73,6 +73,11 @@ public:
         backend.m_boostSleepChanged = std::move(subscription);
         backend.m_deviceId = deviceId;
     }
+
+    static void attachDeviceIdentity(DrmBackend &backend, int deviceId)
+    {
+        backend.m_deviceId = deviceId;
+    }
 };
 } // namespace cutefish::backend
 
@@ -1533,6 +1538,77 @@ TEST_F(DrmOutputTest, RuntimeLogicalOnlyPublicationCannotAcceptAQueuedOldMapping
     ASSERT_TRUE(test::runUntil([&] { return !newcomer->heldCommitCount(); }, std::chrono::seconds(2)));
     EXPECT_EQ(newcomer->buffer(), d);
     EXPECT_EQ(accepted, 0u);
+    seat.shutdown();
+    for (auto *global : globals)
+        wayland::removeOutputGlobal(global);
+}
+
+TEST_F(DrmOutputTest, RuntimeDirectAcceptanceKeepsAnUnchangedCallbackSlotIdle)
+{
+    struct IsolatedSeat final : backend::Session {
+        std::string seatName() const override { return "seat0"; }
+        bool isActive() const override { return true; }
+        int openDevice(const std::string &, int *) override { return -1; }
+        void closeDevice(int) override {}
+        void switchSession(int) override {}
+    } injectedSeat;
+    backend::DrmBackend native(&injectedSeat);
+    Output *bound = drm.get();
+    cutefish::testing::NativeOutputFixture::adopt(native, std::move(drm));
+    repaintNeeded.reset();
+    outputSubscriptions.clear();
+    input::Seat seat {&compositor};
+    input::InputManager input {&seat};
+    wm::WindowManager wm {&compositor, &seat};
+    cursor::Cursor cursor {seat, *scene.root()};
+    cursor.setHeld(true); // A painted cursor would veto fullscreen direct scanout.
+    display::DisplayManager manager;
+    wm.setDisplayManager(&manager);
+    output.name = output.model = bound->name();
+    output.physicalSizeMm = {0, 0};
+    output.refreshMilliHz = int(std::lround(bound->refreshRate() * 1000));
+    display::DisplayRuntime::initialize(manager, nullptr, {&output}, "direct-runtime",
+                                        compositor, input);
+    std::vector<wl_global *> globals {nullptr};
+    wl_global *primary = nullptr;
+    bool updating = false;
+    const auto callbacks = std::make_shared<std::vector<std::optional<uint32_t>>>();
+    auto runtime = std::make_unique<display::DisplayRuntime>(
+            manager, &native, std::vector<compositor::Output *> {&output}, globals, primary,
+            server, compositor, input, wm, scene, cursor, nullptr, updating);
+    update();
+    ASSERT_TRUE(bound->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0, 0);
+    auto *model = compositor.surfaces().front();
+    const base::Rect viewport(output.position, output.logicalSize());
+    const render::OutputRenderContext context {output.name, viewport, output.pixelSize,
+                                                output.renderScale, 0, 0, output.nativeContentRect};
+    promote();
+    model->damage(viewport);
+    ASSERT_TRUE(model->commit());
+    bound->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_EQ(bound->directScanoutFrames(), 1u);
+    EXPECT_FALSE(scene.hasDamage(context)); // real accepted image, without Scene::render
+    flip(1, 0);
+    const auto commits = device.realCommitCount();
+    const auto buffers = acquired;
+
+    model->requestFrameCallback([callbacks](auto timestamp) { callbacks->push_back(timestamp); });
+    ASSERT_TRUE(model->commit());
+    ASSERT_TRUE(test::runUntil([&] { return !callbacks->empty(); }, std::chrono::seconds(2)));
+    ASSERT_EQ(callbacks->size(), 1u);
+    ASSERT_TRUE(callbacks->front());
+    EXPECT_EQ(device.realCommitCount(), commits);
+    EXPECT_EQ(acquired, buffers);
+
+    bound->setDirectScanoutEnabled(false);
+    ASSERT_TRUE(waitEvents(3));
+    flip(2, 0);
+    EXPECT_GT(acquired, buffers);
+    EXPECT_FALSE(scene.hasDamage(context));
+    runtime.reset();
     seat.shutdown();
     for (auto *global : globals)
         wayland::removeOutputGlobal(global);
@@ -4810,6 +4886,64 @@ TEST_F(ExperimentalVrrOutputTest, UncertainPrivateRetirementJoinsWorkerBeforeRev
     EXPECT_EQ(device.moveCursorCalls, 0);
 }
 
+TEST_F(DrmOutputTest, UncertainFixedRetirementRetainsClientAndCompositorUntilDeviceRevoked)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    drm->setFlipTimeout(std::chrono::seconds(10));
+    nativeFlip(0);
+    update();
+    promote();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_EQ(drm->directScanoutFrames(), 1u);
+    ASSERT_EQ(storage->references, 1); // accepted client image, no completion yet
+    ASSERT_EQ(acquired - released, 1); // previous compositor image still read by KMS
+    const int oldReleased = released;
+    const auto client = storage;
+    auto *route = drm.get();
+    const auto liveRoute = route->weakPtr();
+    accept = [route](const auto &commit) {
+        bool found = false;
+        const auto state = propertyValue(commit.request, route->crtcId(), 21, &found);
+        return !(found && state == 0); // detach rejected by the native device
+    };
+
+    class Session final : public backend::Session {
+    public:
+        std::string seatName() const override { return "test"; }
+        bool isActive() const override { return true; }
+        int openDevice(const std::string &, int *) override { return -1; }
+        void closeDevice(int id) override { if (onClose) onClose(id); }
+        void switchSession(int) override {}
+        std::function<void(int)> onClose;
+    } session;
+    auto backend = std::make_unique<backend::DrmBackend>(&session);
+    backend::DrmBackendTestAccess::adopt(*backend, std::move(drm));
+    backend::DrmBackendTestAccess::attachDeviceIdentity(*backend, 88);
+    bool revoked = false;
+    session.onClose = [&](int id) {
+        EXPECT_EQ(id, 88);
+        EXPECT_TRUE(liveRoute);
+        EXPECT_EQ(client->references, 1);
+        EXPECT_EQ(released, oldReleased);
+        active = false;
+        revoked = true;
+    };
+    route->disable(); // a logical disable alone cannot release either buffer
+    EXPECT_TRUE(route->hasUnconfirmedNativeScanout());
+    EXPECT_EQ(client->references, 1);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_FALSE(backend->tryNextConfigurationResources()); // cannot replace held owners
+    backend.reset();
+    EXPECT_TRUE(revoked);
+    EXPECT_FALSE(liveRoute);
+    EXPECT_EQ(client->references, 0);
+    EXPECT_EQ(client->releases, 1);
+    EXPECT_EQ(released, oldReleased + 1);
+    accept = {};
+}
+
 TEST(ExperimentalVrrRecovery, NativeInvalidationEvaluatesGuardOnItsOwnEventLoopTurn)
 {
     class Session final : public backend::Session {
@@ -6159,7 +6293,7 @@ TEST_F(DrmOutputTest, FrameCallbacksCompleteWhenTheFrameIsDrawnNotWhenItLands)
     EXPECT_EQ(second, 1);
 }
 
-TEST_F(DrmOutputTest, ALostFlipEventStopsHoldingLaterFrames)
+TEST_F(DrmOutputTest, ALostFlipEventRecoversThroughVerifiedOffBeforeAnotherImage)
 {
     drm->setFlipTimeout(std::chrono::milliseconds(50));
     auto &a = update();
@@ -6177,17 +6311,105 @@ TEST_F(DrmOutputTest, ALostFlipEventStopsHoldingLaterFrames)
     ASSERT_GE(roundtrip(), 0);
     EXPECT_EQ(b.events, std::vector<char> {'d'});
     EXPECT_TRUE(c.events.empty());
-    EXPECT_EQ(pacing, 2);
+    // The next native image is a fresh blocking modeset, preceded by
+    // a verified blocking Off. The timeout itself never asserts a frame.
+    EXPECT_EQ(pacing, 1);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), initial);
     EXPECT_EQ(statCounter(*drm, "flip-timeouts"), initialTimeouts + 1);
+    ASSERT_TRUE(std::any_of(device.commits.begin(), device.commits.end(), [](const auto &commit) {
+        bool found = false;
+        return !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+                && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
+                && !commit.userData
+                && propertyValue(commit.request, 7, 21, &found) == 0 && found;
+    }));
+    flip(1, 43); // old arriving cookie cannot affect the replacement
+    EXPECT_EQ(b.events, std::vector<char> {'d'});
+    EXPECT_EQ(pacing, 1);
     flip(2, 44);
     EXPECT_EQ(c.events, std::vector<char> {'p'});
     EXPECT_EQ(c.seqLo, 44u);
-    flip(1, 43);
-    EXPECT_EQ(b.events, std::vector<char> {'d'});
-    EXPECT_EQ(pacing, 3);
+    EXPECT_EQ(pacing, 2);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), initial + 1);
     EXPECT_EQ(statCounter(*drm, "flip-timeouts"), initialTimeouts + 1);
+}
+
+TEST_F(DrmOutputTest, LostOrdinaryFlipWithRejectedOffKeepsClientAndPendingOwners)
+{
+    drm->setFlipTimeout(std::chrono::milliseconds(40));
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    update();
+    promote();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    flip(1, 43);
+    ASSERT_EQ(storage->references, 1);
+
+    // Submit a replacement and lose its event. Refuse blocking Off so
+    // neither the old client buffer nor the new GBM owner can retire.
+    scale = 1.25;
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    const int releasedBefore = released;
+    const auto writes = events.size();
+    accept = [&](const auto &commit) {
+        bool found = false;
+        return !((commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
+                 && propertyValue(commit.request, 7, 21, &found) == 0 && found);
+    };
+    ASSERT_TRUE(test::runUntil([&] { return !drm->isEnabled(); }));
+    EXPECT_EQ(storage->references, 1);
+    EXPECT_EQ(released, releasedBefore);
+    EXPECT_TRUE(drm->hasUnconfirmedNativeScanout());
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    EXPECT_EQ(events.size(), writes);
+
+    flip(2, 44); // a late retired cookie cannot prove the new route
+    EXPECT_EQ(storage->references, 1);
+    EXPECT_EQ(released, releasedBefore);
+    drm->setSecureScanout(true);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    accept = {};
+    drm->disable(); // explicit retry now proves actual darkness
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_GT(released, releasedBefore);
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DrmOutputTest, ClientLeaseIsHeldBeforeTheIoctlAndSubmissionObserver)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    update();
+    promote();
+    bool submittedDirect = false, notified = false;
+    accept = [&](const auto &commit) {
+        if (commit.userData && !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            submittedDirect = true;
+            EXPECT_EQ(storage->references, 1);
+        }
+        return true;
+    };
+    const auto original = drm->presentationSubmitted;
+    drm->presentationSubmitted = [&](const auto &submission) {
+        notified = true;
+        EXPECT_TRUE(submittedDirect);
+        EXPECT_EQ(storage->references, 1);
+        original(submission);
+    };
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    EXPECT_TRUE(submittedDirect);
+    EXPECT_TRUE(notified);
+    EXPECT_EQ(storage->references, 1);
+    flip(1, 43);
+    EXPECT_EQ(storage->references, 1);
+    drm->presentationSubmitted = original;
+    accept = {};
 }
 
 TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
@@ -6414,7 +6636,7 @@ TEST_F(DrmOutputTest, QueuedImageRetiringInsideRejectedLayoutTestStillReachesThe
     checkPixel = 179;
     ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
     ASSERT_TRUE(waitEvents(4)); // no further damage, frame callback or client request
-    EXPECT_EQ(prepared, beforeTest + 1);
+    EXPECT_EQ(prepared, beforeTest);
     EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {179, 179, 179}));
     flip(3, 0);
     checkPixel.reset();
@@ -6989,7 +7211,7 @@ TEST_F(DrmOutputTest, InactiveSeatDiscardsPreparedQueueWithoutAnotherNativeCommi
     accept = {};
 }
 
-TEST_F(DrmOutputTest, BeginFrameObserverCanReplaceRouteWithoutSubmittingOldSelection)
+TEST_F(DrmOutputTest, BeginFrameObserverDefersReplacementWithoutSubmittingOldSelection)
 {
     const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
     ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
@@ -7003,15 +7225,15 @@ TEST_F(DrmOutputTest, BeginFrameObserverCanReplaceRouteWithoutSubmittingOldSelec
         if (!replaced) {
             replaced = true;
             active = false;
-            drm->disable(); // retains old scanout, resets scheduler/epoch
+            drm->disable(); // invalidate native authority without tearing the active selection
             active = true;
-            EXPECT_TRUE(drm->enable()); // new synchronous modeset, new token
+            EXPECT_FALSE(drm->enable()); // cannot replace an owner inside the selection stack
         }
         return render::FrameDemand::Draw;
     });
     drm->scheduleFrame();
-    ASSERT_TRUE(test::runUntil([&] { return replaced; }, std::chrono::seconds(2)));
-    ASSERT_TRUE(drm->isEnabled());
+    ASSERT_TRUE(test::runUntil([&] { return replaced && !drm->isEnabled(); }, std::chrono::seconds(2)));
+    ASSERT_TRUE(drm->enable());
     ASSERT_GE(events.size(), 3u);
     EXPECT_NE(events[2].frame, oldSelection);
     EXPECT_EQ(std::count(drawn.begin(), drawn.end(), oldSelection), 0);
@@ -7789,9 +8011,9 @@ TEST_F(DrmOutputTest, RetainedResumeAndOldTokensAreIndependent)
     ASSERT_TRUE(drm->enable());
     ASSERT_EQ(events.size(), 2u);
     EXPECT_NE(events[0].frame, events[1].frame);
-    EXPECT_TRUE(a.events.empty());
+    EXPECT_EQ(a.events, std::vector<char> {'d'});
     flip(1);
-    EXPECT_EQ(a.events, std::vector<char> {'p'});
+    EXPECT_EQ(a.events, std::vector<char> {'d'});
     flip(0);
     EXPECT_EQ(a.events.size(), 1u);
     ASSERT_TRUE(waitEvents(3));
@@ -8193,13 +8415,16 @@ TEST_F(DrmOutputTest, FailedRetirementRetainsScanoutAndRetryOmitsVanishedConnect
     accept = {};
 }
 
-TEST_F(DrmOutputTest, RetirementThatKeepsItsRouteLeavesTheFrameOnScreen)
+TEST_F(DrmOutputTest, RetirementThatKeepsItsRouteDetachesOwnedCompositorFrame)
 {
     ASSERT_TRUE(drm->enable());
     const auto commits = device.commits.size();
     const int before = released;
     EXPECT_TRUE(drm->retireForReprobe(true, true));
-    EXPECT_EQ(device.commits.size(), commits);
+    ASSERT_EQ(device.commits.size(), commits + 1);
+    bool found = false;
+    EXPECT_EQ(propertyValue(device.commits.back().request, 7, 21, &found), 0u);
+    EXPECT_TRUE(found);
     EXPECT_GT(released, before);
     EXPECT_FALSE(drm->isEnabled());
 }

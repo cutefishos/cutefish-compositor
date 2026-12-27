@@ -662,6 +662,101 @@ TEST(Damage, AcceptedScanoutAllowsCallbackOnlyButNotNewAttachment)
     EXPECT_EQ(demand(), render::FrameDemand::Draw);
 }
 
+namespace {
+class DamageCursor final : public scene::Node
+{
+public:
+    using scene::Node::Node;
+    bool isSystemCursorNode() const override { return true; }
+    Content content() const override { return Content::Translucent; }
+    void paint(render::Renderer &renderer, const base::Rect &geometry) const override
+    {
+        renderer.fillRect(geometry, render::Color {});
+    }
+};
+}
+
+TEST(Damage, NativeCursorMotionDoesNotDamageGpuButPolicyTransitionsDo)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 100, 100);
+    auto *cursor = root.addChild(std::make_unique<DamageCursor>());
+    auto *client = root.addChild(std::make_unique<scene::Node>());
+    const base::Rect software(10, 10, 5, 5), moved(40, 40, 5, 5);
+    cursor->setGeometry(software);
+    client->setGeometry({80, 80, 5, 5});
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    const auto id = cursor->damageId();
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    // The old software pixels need erasure; the new hardware location is
+    // supplied by the native plane, not the GPU.
+    cursor->setGeometry(moved);
+    EXPECT_TRUE(tracker.hasDamage(root, viewport, 1, 0, id));
+    EXPECT_EQ(tracker.update(root, viewport, 1, 0, {}, id), base::Region(software));
+    cursor->setPosition({42, 42});
+    EXPECT_FALSE(tracker.hasDamage(root, viewport, 1, 0, id));
+    EXPECT_TRUE(tracker.update(root, viewport, 1, 0, {}, id).isEmpty());
+
+    // Do not accidentally drop an ordinary client by passing its identity.
+    client->notifyDamage(base::Rect(0, 0, 1, 1));
+    EXPECT_TRUE(tracker.hasDamage(root, viewport, 1, 0, id));
+    EXPECT_EQ(tracker.update(root, viewport, 1, 0, {}, id),
+              base::Region(base::Rect(80, 80, 1, 1)));
+    EXPECT_FALSE(tracker.hasDamage(root, viewport, 1, 0, id));
+
+    // A cached hardware probe must not be reused for the software fallback.
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(cursor->geometry()));
+    client->setPosition({82, 80});
+    EXPECT_TRUE(tracker.hasDamage(root, viewport, 1, 0, client->damageId()));
+    EXPECT_EQ(tracker.update(root, viewport, 1, 0, {}, client->damageId()),
+              base::Region(base::Rect(80, 80, 7, 5)));
+}
+
+TEST(Damage, NativeCursorExclusionIsPerOutputAndDoesNotAdvanceDuringCapture)
+{
+    scene::Scene scene;
+    scene.setSize({200, 100});
+    auto *cursor = scene.root()->addChild(std::make_unique<DamageCursor>());
+    cursor->setGeometry({98, 20, 5, 5});
+    render::OutputRenderContext hardware {"hardware", {0, 0, 100, 100}, {100, 100}, 1};
+    hardware.nativeCursorNode = cursor->damageId();
+    const render::OutputRenderContext software {"software", {100, 0, 100, 100}, {100, 100}, 1};
+    testsupport::FakeRenderer renderer;
+    renderer.setOutputContext(hardware);
+    scene.render(renderer);
+    renderer.setOutputContext(software);
+    scene.render(renderer);
+    scene.acceptScanout(scene.snapshotScanout(hardware));
+
+    cursor->setPosition({99, 21});
+    EXPECT_FALSE(scene.hasDamage(hardware));
+    EXPECT_TRUE(scene.hasDamage(software));
+    renderer.setOutputContext(hardware);
+    renderer.capturing = true;
+    renderer.calls.clear();
+    scene.render(renderer);
+    // Capture includes the cursor, not merely its native-excluded scene.
+    EXPECT_TRUE(std::ranges::any_of(renderer.calls, [&](const auto &call) {
+        return call.kind == "fill" && call.rect == cursor->geometry();
+    }));
+    EXPECT_FALSE(scene.hasDamage(hardware));
+    EXPECT_TRUE(scene.hasDamage(software));
+
+    // Returning this destination to software must include the cursor even
+    // though its hardware-only movements never entered GPU damage history.
+    renderer.capturing = false;
+    auto fallback = hardware;
+    fallback.nativeCursorNode = 0;
+    EXPECT_TRUE(scene.hasDamage(fallback));
+    scene.clearScanout(hardware.outputId);
+    EXPECT_TRUE(scene.hasDamage(fallback));
+    renderer.calls.clear();
+    renderer.setOutputContext(fallback);
+    scene.render(renderer);
+    EXPECT_FALSE(scene.hasDamage(fallback));
+}
+
 TEST(Damage, FractionalTranslatedAndRotatedPhysicalCoverage)
 {
     render::OutputRenderContext context {"test", base::Rect(-100, 50, 80, 60), base::Size(100, 75), 1.25};

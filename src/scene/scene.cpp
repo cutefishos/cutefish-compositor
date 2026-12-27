@@ -54,19 +54,21 @@ bool Scene::hasDamage(const render::OutputRenderContext &context) const
                 || previous.nativeTargetSize != context.nativeTargetSize
                 || previous.nativeContentRect != context.nativeContentRect
                 || previous.scale != context.scale || previous.transform != context.transform
+                || previous.nativeCursorNode != context.nativeCursorNode
                 || accepted.tracker->hasDamage(*m_root, viewportFor(context), context.scale,
-                                               context.transform);
+                                               context.transform, context.nativeCursorNode);
     }
     const auto tracker = m_damageTrackers.find(context.outputId);
     return tracker == m_damageTrackers.end()
             || tracker->second.hasDamage(*m_root, viewportFor(context), context.scale,
-                                         context.transform);
+                                         context.transform, context.nativeCursorNode);
 }
 
 Scene::ScanoutSnapshot Scene::snapshotScanout(const render::OutputRenderContext &context) const
 {
     ScanoutSnapshot snapshot(this, context);
-    snapshot.tracker->update(*m_root, viewportFor(context), context.scale, context.transform);
+    snapshot.tracker->update(*m_root, viewportFor(context), context.scale, context.transform,
+                             {}, context.nativeCursorNode);
     return snapshot;
 }
 
@@ -96,7 +98,8 @@ void Scene::render(render::Renderer &renderer) const
         const auto &context = renderer.outputContext();
         auto &tracker = m_damageTrackers[context.outputId];
         base::Region damage =
-                tracker.update(*m_root, viewportFor(context), context.scale, context.transform);
+                tracker.update(*m_root, viewportFor(context), context.scale, context.transform,
+                               {}, renderer.nativeCursorNode());
         // A KMS-only image does not update the target or its EGL buffer age.
         // Re-enter composition with a full repaint even when the displayed
         // scene is unchanged. Keep its separate accepted history until the
@@ -116,7 +119,7 @@ void Scene::render(render::Renderer &renderer) const
     m_root->render(renderer);
     if (renderer.presentationSubmission)
         removeOccludedPresentation(*m_root, viewportFor(renderer.outputContext()),
-                                   *renderer.presentationSubmission);
+                                   *renderer.presentationSubmission, renderer.nativeCursorNode());
     if (!renderer.capturing)
         m_root->collectRetired();
 }

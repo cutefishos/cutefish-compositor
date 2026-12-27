@@ -21,6 +21,7 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include "base/auto_reset.h"
 #include "base/event_loop.h"
 #include "base/file.h"
 #include "base/strings.h"
@@ -92,6 +93,13 @@ bool drivesDisplays(int fd)
     return crtcs;
 }
 
+void destroyOutputs(std::vector<std::unique_ptr<DrmOutput>> &outputs)
+{
+    // An output's release/destroy observer may inspect the backend. Publish
+    // the empty list before invoking any of those observers.
+    std::exchange(outputs, {}).clear();
+}
+
 } // namespace
 
 DrmBackend::DrmBackend(Session *session)
@@ -124,42 +132,35 @@ void DrmBackend::stopWatching()
 
 DrmBackend::~DrmBackend()
 {
-    m_devices.clear();
-    m_retiredDevices.clear();
+    // No new topology entry points or asynchronous invalidations may run
+    // while native ownership is being retired here.
+    m_topologyChanging = true;
+    m_alive.reset();
+    m_sessionActive.reset();
+    m_forwardInvalidation.reset();
+    m_hotplugSubscriptions.clear();
+    m_hotplugMonitor.reset();
     stopWatching();
-    bool privateRecoveryFailed = false;
-    for (const auto &output : m_outputs)
-        privateRecoveryFailed |= !output->retireForReprobe(true)
-                && output->hasUnconfirmedPrivateScanout();
-    for (const auto &output : m_retiringOutputs)
-        privateRecoveryFailed |= !output->retireForReprobe(false)
-                && output->hasUnconfirmedPrivateScanout();
-    if (privateRecoveryFailed) {
-        // As in retireDevice(), revoke/close this native device before any
-        // uncertain private GBM locks or framebuffer handles are destroyed.
-        // The boost worker and captured output callbacks must not outlive
-        // revocation of the FD it could still access.
-        for (const auto &output : m_outputs) {
-            output->compositorFrameDrawn = {};
-            output->invalidateVrrNativeAuthority();
+    for (const auto &device : m_devices)
+        device->stopWatching();
+    // Publish empty device lists too: a secondary's owner-release callback
+    // must not observe a vector whose elements are being destroyed.
+    std::exchange(m_devices, {}).clear();
+    std::exchange(m_retiredDevices, {}).clear();
+    bool unconfirmed = false;
+    const auto retire = [&](const auto &outputs, bool connectorExists) {
+        for (const auto &output : outputs) {
+            output->retireForReprobe(connectorExists);
+            unconfirmed |= output->hasUnconfirmedNativeScanout();
         }
-        for (const auto &output : m_retiringOutputs) {
-            output->compositorFrameDrawn = {};
-            output->invalidateVrrNativeAuthority();
-        }
-        m_boostSleepChanged.reset();
-        m_boost.reset();
-        if (m_deviceId >= 0) {
-            m_session->closeDevice(m_deviceId);
-            m_deviceId = -1;
-        }
-        m_fd = -1;
-        if (m_device)
-            m_device->invalidate();
-    }
-    // Normally every owned route has been retired before its buffers go.
-    m_outputs.clear();
-    m_retiringOutputs.clear();
+    };
+    retire(m_outputs, true);
+    retire(m_retiringOutputs, false);
+    if (unconfirmed)
+        revokeNativeDevice();
+
+    destroyOutputs(m_outputs);
+    destroyOutputs(m_retiringOutputs);
     m_renderer.reset();
     closeDevice();
 }
@@ -174,11 +175,12 @@ void DrmBackend::closeDevice()
         gbm_device_destroy(m_gbm);
         m_gbm = nullptr;
     }
-    if (m_deviceId >= 0) {
-        m_session->closeDevice(m_deviceId);
-        m_deviceId = -1;
-    }
+    if (m_device)
+        m_device->invalidate();
     m_fd = -1;
+    const int id = std::exchange(m_deviceId, -1);
+    if (id >= 0)
+        m_session->closeDevice(id);
 }
 
 bool DrmBackend::open(const std::string &devicePath)
@@ -407,10 +409,35 @@ std::vector<DrmPlane> enumeratePlanes(int fd)
 
 } // namespace
 
+bool DrmBackend::topologyBusy() const
+{
+    const auto busy = [](const auto &outputs) {
+        return std::any_of(outputs.begin(), outputs.end(), [](const auto &output) {
+            return output->nativeFrameTransactionActive();
+        });
+    };
+    return m_topologyChanging || m_drmEventDispatchDepth
+            || busy(m_outputs) || busy(m_retiringOutputs)
+            || std::any_of(m_devices.begin(), m_devices.end(), [](const auto &device) {
+                   return device->topologyBusy();
+               });
+}
+
 bool DrmBackend::createOutputs()
 {
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
+    return createOutputsImpl();
+}
+
+bool DrmBackend::createOutputsImpl()
+{
+    // A reprobe moves the old owners to m_retiringOutputs *before*
+    // proposing replacement objects. An allocation retry may replace only
+    // unowned outputs and must not clear a failed-Off native owner.
     if (std::any_of(m_outputs.begin(), m_outputs.end(), [](const auto &output) {
-            return output->privateFrameTransactionActive();
+            return output->nativeFrameTransactionActive() || output->hasUnconfirmedNativeScanout();
         }))
         return false;
     drmModeRes *resources = drmModeGetResources(m_fd);
@@ -557,7 +584,7 @@ bool DrmBackend::createOutputs()
         if (!assignments) {
             CF_CRITICAL(cfDrm) << "No device-wide CRTC and primary-plane assignment";
         } else {
-            m_outputs.clear();
+            destroyOutputs(m_outputs);
             std::set<uint32_t> claimedPlanes;
             for (size_t index = 0; index < connected.size(); ++index) {
                 const ConnectedConnector &connector = connected[index];
@@ -630,7 +657,7 @@ bool DrmBackend::createOutputs()
             }
             ok = m_outputs.size() == connected.size();
             if (!ok)
-                m_outputs.clear();
+                destroyOutputs(m_outputs);
         }
     }
 
@@ -647,20 +674,17 @@ void DrmBackend::retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event)
 
 bool DrmBackend::reprobe()
 {
-    // The compositor's topology coordinator retries a failed probe. Do not
-    // move outputs into retirement or create a replacement while a private
-    // accepted candidate is still in its rendering/owner-install stack.
-    for (const auto *output : allOutputs())
-        if (output->privateFrameTransactionActive())
-            return false;
-    for (const auto *output : allOutputs(true))
-        if (output->privateFrameTransactionActive())
-            return false;
+    // The topology coordinator retries a failed probe. Do not move output
+    // owners or revoke an fd in an accepted-image installation stack or
+    // while drmHandleEvent still has raw cookie pointers in its batch.
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
     if (!m_session->isActive())
         return false;
     m_routeAlternative = 0;
     m_linearAttempt = false;
-    if (!m_renderBackend && !refreshDevices())
+    if (!m_renderBackend && !refreshDevicesImpl())
         return false;
     for (const auto &device : m_devices)
         if (!device->reprobe())
@@ -677,21 +701,23 @@ bool DrmBackend::reprobe()
     for (auto &output : m_outputs)
         m_retiringOutputs.push_back(std::move(output));
     m_outputs.clear();
-    // Routes are planned while the old ones are still lit, so a route that
-    // survives is never turned off.
-    const bool planned = createOutputs();
+    // Plan the replacements before touching old native owners. A surviving
+    // unowned route may stay lit; an owned route must prove detachment before
+    // its GBM/client leases leave the retirement list.
+    const bool planned = createOutputsImpl();
     for (const auto &output : m_retiringOutputs) {
         const bool keepRoute =
                 planned && std::any_of(m_outputs.begin(), m_outputs.end(), [&](const auto &next) {
                     return next->connectorId() == output->connectorId()
                             && next->crtcId() == output->crtcId();
                 });
-        if (!output->retireForReprobe(connectors.contains(output->connectorId()), keepRoute)) {
-            m_outputs.clear();
+        if (!output->retireForReprobe(connectors.contains(output->connectorId()), keepRoute)
+            || output->hasUnconfirmedNativeScanout()) {
+            destroyOutputs(m_outputs);
             return false;
         }
     }
-    m_retiringOutputs.clear();
+    destroyOutputs(m_retiringOutputs);
     if (!planned)
         return false;
     for (const auto &output : m_outputs) {
@@ -717,10 +743,16 @@ bool DrmBackend::initRenderer()
 bool DrmBackend::tryNextConfigurationResources()
 {
     const auto outputs = allOutputs();
-    if (outputs.empty() || std::any_of(outputs.begin(), outputs.end(), [](auto *output) {
-            return output->isEnabled();
-        }))
+    const auto retiring = allOutputs(true);
+    if (topologyBusy() || outputs.empty()
+        || std::any_of(outputs.begin(), outputs.end(), [](auto *output) {
+               return output->isEnabled() || output->hasUnconfirmedNativeScanout();
+           })
+        || std::any_of(retiring.begin(), retiring.end(), [](auto *output) {
+               return output->hasUnconfirmedNativeScanout();
+           }))
         return false;
+    base::AutoReset guard(m_topologyChanging, true);
     if (!m_linearAttempt) {
         m_linearAttempt = true;
         for (auto *output : outputs)
@@ -740,7 +772,7 @@ bool DrmBackend::tryNextConfigurationResources()
             previousObjects.push_back(output.get());
         }
         ++device->m_routeAlternative;
-        if (!device->createOutputs()) {
+        if (!(device == this ? createOutputsImpl() : device->createOutputs())) {
             --device->m_routeAlternative;
             std::vector<DrmOutput *> remaining;
             for (const auto &output : device->m_outputs)
@@ -783,36 +815,67 @@ std::vector<DrmOutput *> DrmBackend::allOutputs(bool retiring) const
     return result;
 }
 
-void DrmBackend::retireDevice()
+void DrmBackend::revokeNativeDevice()
 {
     stopWatching();
+    ++m_topologyEpoch;
+    m_alive.reset();
+    m_sessionActive.reset();
+    m_forwardInvalidation.reset();
+    m_hotplugSubscriptions.clear();
+    m_hotplugMonitor.reset();
     for (const auto &output : m_outputs) {
         output->compositorFrameDrawn = {};
-        output->invalidateVrrNativeAuthority();
+        output->invalidateNativeAuthority();
     }
     for (const auto &output : m_retiringOutputs) {
         output->compositorFrameDrawn = {};
-        output->invalidateVrrNativeAuthority();
+        output->invalidateNativeAuthority();
     }
+    // Join the boost worker before revoking the descriptor it could use.
     m_boostSleepChanged.reset();
     m_boost.reset();
-    m_hotplugSubscriptions.clear();
-    m_hotplugMonitor.reset();
-    m_sessionActive.reset();
-    m_forwardInvalidation.reset();
-    if (m_deviceId >= 0) {
-        m_session->closeDevice(m_deviceId);
-        m_deviceId = -1;
-    }
-    m_fd = -1;
+
+    // The old device API must not address another incarnation if the fd
+    // number is reused. The session closes this exact descriptor once;
+    // only after that may failed-Off native owners be destroyed.
     if (m_device)
         m_device->invalidate();
-    m_outputs.clear();
-    m_retiringOutputs.clear();
+    m_fd = -1;
+    const int id = std::exchange(m_deviceId, -1);
+    if (id >= 0)
+        m_session->closeDevice(id);
+}
+
+bool DrmBackend::retireDevice()
+{
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
+    stopWatching();
+    // Stop each output's scheduler and native watchdog while its owner is
+    // still alive. An already vanished connector must not be part of Off;
+    // failure is fine, because this device is about to be revoked.
+    for (const auto &output : m_outputs)
+        output->retireForReprobe(false);
+    for (const auto &output : m_retiringOutputs)
+        output->retireForReprobe(false);
+    revokeNativeDevice();
+    destroyOutputs(m_outputs);
+    destroyOutputs(m_retiringOutputs);
     m_retiredEvents.clear();
+    return true;
 }
 
 bool DrmBackend::refreshDevices()
+{
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
+    return refreshDevicesImpl();
+}
+
+bool DrmBackend::refreshDevicesImpl()
 {
     if (!m_autoDevices || m_renderBackend)
         return true;
@@ -831,7 +894,8 @@ bool DrmBackend::refreshDevices()
             ++it;
             continue;
         }
-        (*it)->retireDevice();
+        if (!(*it)->retireDevice())
+            return false;
         m_retiredDevices.push_back(std::move(*it));
         it = m_devices.erase(it);
     }
@@ -868,6 +932,7 @@ void DrmBackend::pageFlipHandler(int, unsigned int sequence, unsigned int tvSec,
 
 void DrmBackend::onDrmEvent()
 {
+    base::AutoReset dispatch(m_drmEventDispatchDepth, m_drmEventDispatchDepth + 1);
     drmEventContext context = {};
     context.version = 3;
     context.page_flip_handler2 = &DrmBackend::pageFlipHandler;
@@ -878,9 +943,10 @@ void DrmBackend::onDrmEvent()
                                  strerror(errno));
         stopWatching();
     }
-    std::erase_if(m_retiredEvents, [](const auto &event) {
-        return event->delivered;
-    });
+    if (m_drmEventDispatchDepth == 1)
+        std::erase_if(m_retiredEvents, [](const auto &event) {
+            return event->delivered;
+        });
 }
 
 void DrmBackend::expectAnimation()
@@ -950,10 +1016,13 @@ void DrmBackend::onSessionActiveChanged(bool active)
         m_boost->setActive(active);
     if (!active) {
         // The seat is about to go away; stop touching KMS before acknowledging.
+        // A release observer may request a reprobe; keep the output lists
+        // stable until the transition has reached every owner.
+        base::AutoReset guard(m_topologyChanging, true);
         for (const auto &output : m_outputs)
             output->disable();
         for (const auto &output : m_retiringOutputs)
-            output->invalidateVrrNativeAuthority();
+            output->invalidateNativeAuthority();
         return;
     }
 

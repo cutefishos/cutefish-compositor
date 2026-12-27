@@ -89,6 +89,17 @@ public:
 
     void hide();
 
+    // A blocking atomic Off already detached every plane. Forget the
+    // legacy cursor cache without issuing another ioctl against that CRTC.
+    void resetAfterAtomicOff()
+    {
+        m_visible = false;
+        m_flipPending = false;
+        m_uploadDeferred = false;
+        m_moveDeferred = false;
+        invalidatePosition();
+    }
+
     // `position` is where the hotspot should land, in output pixels.
     void move(const base::Point& position);
 
