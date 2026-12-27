@@ -1118,8 +1118,9 @@ TEST(DmaBufBufferTest, StaleDamageDoesNotStandInForANewScanoutReplacement)
     // Sampling may enlarge pixel damage by the filter's footprint, but it
     // must remain partial before a genuinely new scanout attachment.
     const auto partial = tracker.update(*scene.root(), right.logicalViewport);
-    EXPECT_TRUE(partial.intersects(base::Rect(4, 5, 6, 7)));
-    EXPECT_NE(partial, base::Region(base::Rect(size)));
+    EXPECT_TRUE(partial.intersects(base::Rect(4, 5, 6, 7)
+                                           .translated(right.logicalViewport.topLeft())));
+    EXPECT_NE(partial, base::Region(right.logicalViewport));
     scene.render(renderer);
     ASSERT_FALSE(scene.hasDamage(right));
     ASSERT_EQ(surface->damageRegion(), oldDamage);
@@ -1138,7 +1139,7 @@ TEST(DmaBufBufferTest, StaleDamageDoesNotStandInForANewScanoutReplacement)
     ASSERT_EQ(surface->frameDemand(), render::FrameDemand::None);
     EXPECT_TRUE(scene.hasDamage(right));
     EXPECT_EQ(tracker.update(*scene.root(), right.logicalViewport),
-              base::Region(base::Rect(size)));
+              base::Region(right.logicalViewport));
     EXPECT_FALSE(previous->isReleased());
 
     renderer.setOutputContext(right);
