@@ -128,8 +128,17 @@ void flatten(Node &node, const base::Rect &outputRect, std::vector<SceneItem> &i
         flatten(*children[i], outputRect, items);
 }
 
-bool isUnscaled(const SurfaceNode &surface, const base::Size &pixels)
+bool canScanoutUnscaled(const SurfaceNode &surface, const base::Size &pixels)
 {
+    // A hardware plane presents only the client buffer, not effects the
+    // compositor must draw over or around it. In particular a fullscreen
+    // primary bypasses the blur-sample collection entirely. Use presence,
+    // not reads*Blur(): an opaque replacement (e.g. power saver) is still
+    // compositor work, and a configured visible content-glass lens may
+    // need to be rendered when the backdrop policy changes.
+    if (surface.hasBackgroundBlur() || surface.hasSubsurfaceBlur()
+        || !surface.contentGlassRect().isEmpty())
+        return false;
     const render::ScanoutBuffer *buffer = surface.scanoutBuffer().get();
     return buffer && !surface.hasContentShape() && surface.alpha() == 1.0f
             && surface.textureMapping().isIdentity() && !buffer->scanoutAttributes().yInvert
@@ -204,7 +213,7 @@ bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRe
     SceneItem &top = items.back();
     if (!top.surface || !top.opaque || top.bounds != outputRect)
         return false;
-    if (!isUnscaled(*top.surface, outputPixels))
+    if (!canScanoutUnscaled(*top.surface, outputPixels))
         return false;
 
     plan.primary = makeCandidate(*top.surface, base::Rect(base::Point(), outputPixels), true, 0);
@@ -232,7 +241,7 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
             if (!item.surface || !item.opaque || item.surface->prefersMediaOverlay() != media)
                 continue;
             const auto displayRect = overlayDisplayRect(item.bounds, outputPixels, outputScale, origin);
-            if (!displayRect || !isUnscaled(*item.surface, displayRect->size()))
+            if (!displayRect || !canScanoutUnscaled(*item.surface, displayRect->size()))
                 continue;
 
             bool occluded = false;

@@ -152,6 +152,96 @@ TEST_F(OverlayCandidateTest, OffOutputAnimationsStillRequireComposition)
     EXPECT_EQ(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).primary.node, other);
 }
 
+namespace {
+
+struct RestoreBackdropPolicy {
+    std::optional<render::Color> color = render::opaqueBackdrop();
+    bool mandatory = [] {
+        render::GlassParams exempt;
+        exempt.ignoresOpaqueBackdrop = true;
+        return render::effectiveOpaqueBackdrop(exempt).has_value();
+    }();
+
+    ~RestoreBackdropPolicy() { render::setOpaqueBackdrop(color, mandatory); }
+};
+
+void setOwnEffect(scene::SurfaceNode &surface, int effect)
+{
+    const base::Rect lens(20, 20, 100, 100);
+    render::GlassParams glass;
+    glass.enabled = true;
+    // Even a surface whose glass normally exempts itself must remain
+    // composited when the power saver imposes an opaque replacement.
+    glass.ignoresOpaqueBackdrop = true;
+    surface.setBackgroundBlur(effect == 0 ? lens : base::Rect(), effect == 0 ? 12 : 0, glass);
+    surface.setSubsurfaceBlur(effect == 1 ? lens : base::Rect(), effect == 1 ? 12 : 0, {}, glass);
+    std::vector<render::BackdropItem> items;
+    if (effect == 2) {
+        render::BackdropItem item;
+        item.rect = base::RectF(lens);
+        item.radius = 12;
+        items.push_back(item);
+    }
+    surface.setContentGlass(items, glass);
+}
+
+} // namespace
+
+TEST_F(OverlayCandidateTest, FullscreenOwnEffectsRequireCompositionEvenWithMandatoryOpaqueBackdrop)
+{
+    const RestoreBackdropPolicy restore;
+    auto *surface = addSurface(m_scene.root(), base::Rect(base::Point(), kOutputSize));
+    surface->setPrefersMediaOverlay(true);
+    for (const bool saver : {false, true}) {
+        SCOPED_TRACE(saver);
+        render::setOpaqueBackdrop(saver ? std::optional(render::Color {0.5f, 0.5f, 0.5f, 1})
+                                       : std::nullopt, saver);
+        ASSERT_EQ(propose().primary.node, surface);
+        for (int effect = 0; effect < 3; ++effect) {
+            SCOPED_TRACE(effect);
+            setOwnEffect(*surface, effect);
+            if (saver) {
+                EXPECT_FALSE(surface->readsBackgroundBlur());
+                EXPECT_FALSE(surface->readsSubsurfaceBlur());
+                EXPECT_FALSE(surface->readsContentGlass());
+            }
+            // Neither primary nor fallback overlay may lose the own effect.
+            EXPECT_TRUE(propose().isEmpty());
+            setOwnEffect(*surface, -1);
+            EXPECT_EQ(propose().primary.node, surface);
+        }
+    }
+}
+
+TEST_F(OverlayCandidateTest, OverlayOwnEffectsRemainCompositedWithoutBlockingDisjointPlainSurface)
+{
+    const RestoreBackdropPolicy restore;
+    auto *plain = addSurface(m_scene.root(), {100, 100, 240, 200});
+    auto *effectSurface = addSurface(m_scene.root(), {1400, 500, 240, 200});
+    effectSurface->setPrefersMediaOverlay(true);
+    for (const bool saver : {false, true}) {
+        SCOPED_TRACE(saver);
+        render::setOpaqueBackdrop(saver ? std::optional(render::Color {0.5f, 0.5f, 0.5f, 1})
+                                       : std::nullopt, saver);
+        ASSERT_EQ(propose().overlays.size(), 2u);
+        for (int effect = 0; effect < 3; ++effect) {
+            SCOPED_TRACE(effect);
+            setOwnEffect(*effectSurface, effect);
+            if (saver) {
+                EXPECT_FALSE(effectSurface->readsBackgroundBlur());
+                EXPECT_FALSE(effectSurface->readsSubsurfaceBlur());
+                EXPECT_FALSE(effectSurface->readsContentGlass());
+            }
+            const auto plan = propose();
+            EXPECT_FALSE(plan.hasDirectScanout());
+            ASSERT_EQ(plan.overlays.size(), 1u);
+            EXPECT_EQ(plan.overlays.front().node, plain);
+            setOwnEffect(*effectSurface, -1);
+            EXPECT_EQ(propose().overlays.size(), 2u);
+        }
+    }
+}
+
 TEST_F(OverlayCandidateTest, ATranslucentFullscreenSurfaceIsNotScannedOut)
 {
     addSurface(m_scene.root(), base::Rect(base::Point(0, 0), kOutputSize), /*opaque=*/false);
