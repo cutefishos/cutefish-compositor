@@ -1324,6 +1324,61 @@ TEST_F(DrmCommitTimingWireTest, BlankingAndFifoPacingLossCannotReleaseTheTimesta
     nativeFlip(blanked, 46);
 }
 
+class DrmVrrTimingWireTest : public DrmCommitTimingWireTest
+{
+protected:
+    void addVrrProperties(Output::Config &config) const override
+    {
+        config.crtcProperties.insert("VRR_ENABLED", 25, 1);
+        config.connectorProperties.insert("vrr_capable", 26, 1);
+    }
+
+    void addTestPlanes(Output::Config &config) const override
+    {
+        auto cursor = config.planes.front();
+        cursor.id = 13;
+        cursor.type = DRM_PLANE_TYPE_CURSOR;
+        config.planes.push_back(cursor);
+    }
+};
+
+TEST_F(DrmVrrTimingWireTest, RetiringTheFixedPublicRouteReleasesFifoButNotCommitTime)
+{
+    ASSERT_TRUE(drm->permitsFifoRoute());
+    ASSERT_TRUE(compositor.fifoPacerFor(model));
+    const auto previous = model->buffer();
+    model->requestFifoBarrier();
+    ASSERT_TRUE(model->commit());
+    ASSERT_NO_FATAL_FAILURE(attachGrey(173));
+    const auto target = future();
+    setTime(target);
+    model->requestFifoWait();
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    ASSERT_TRUE(compositor.hasFifoBarriers());
+
+    const auto oldEvents = events.size();
+    const size_t writes = device.realCommitCount();
+    // The adaptive policy's replacement path retires the old public native
+    // route. FIFO forward progress is legitimate, but a presentation-clock
+    // constraint is not a route lease and must survive the withdrawal.
+    ASSERT_TRUE(drm->retireForReprobe(true, false));
+    EXPECT_EQ(device.realCommitCount(), writes + 1);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    ASSERT_TRUE(test::runUntil([&] { return !compositor.hasFifoBarriers(); },
+                               std::chrono::seconds(2)));
+    ASSERT_LT(Timestamp::now().value(), target);
+    EXPECT_EQ(model->buffer(), previous);
+    EXPECT_EQ(model->heldCommitCount(), 1u);
+    ASSERT_TRUE(test::runUntil([&] { return model->heldCommitCount() == 0; },
+                               std::chrono::seconds(2)));
+    EXPECT_GE(Timestamp::now().value(), target);
+    EXPECT_NE(model->buffer(), previous);
+    EXPECT_EQ(events.size(), oldEvents); // no new native image on the retired route
+    EXPECT_EQ(device.realCommitCount(), writes + 1);
+}
+
 TEST_F(DrmOutputTest, RuntimeLogicalOnlyPublicationCannotAcceptAQueuedOldMappingTicket)
 {
     struct IsolatedSeat final : backend::Session {
