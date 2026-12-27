@@ -353,6 +353,111 @@ TEST_F(FifoProtocolTest, SynchronizedSubsurfaceIgnoresWaitButStillAppliesWithPar
     EXPECT_TRUE(compositor.hasFifoBarriers()); // no fake latch occurred
 }
 
+TEST_F(FifoProtocolTest, SameCommitWaitAndSetNeedsTheNextDistinctLatch)
+{
+    ASSERT_NO_FATAL_FAILURE(createFifo(surface));
+    auto first = model->buffer();
+    wp_fifo_v1_set_barrier(fifo);
+    commit(surface);
+    ASSERT_TRUE(compositor.needsFifoOpportunity("left"));
+    auto *b = makeShmBuffer();
+    auto *c = makeShmBuffer();
+    ASSERT_TRUE(b && c);
+    attach(surface, b);
+    wp_fifo_v1_wait_barrier(fifo);
+    wp_fifo_v1_set_barrier(fifo);
+    commit(surface);
+    attach(surface, c);
+    wp_fifo_v1_wait_barrier(fifo);
+    commit(surface);
+    const auto second = storage(b), third = storage(c);
+    ASSERT_TRUE(first && second && third);
+    ASSERT_NE(first, second);
+    ASSERT_NE(second, third);
+    ASSERT_EQ(model->heldCommitCount(), 2u);
+    EXPECT_EQ(model->buffer(), first);
+    // The first latch clears A's barrier, making B ready to set its own.
+    // It cannot simultaneously clear the newly applied barrier for C.
+    ASSERT_NO_FATAL_FAILURE(latch());
+    EXPECT_EQ(model->heldCommitCount(), 2u); // draining stays outside the latch callback
+    ASSERT_TRUE(test::runUntil([&] { return model->buffer() == second; }));
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    ASSERT_TRUE(compositor.needsFifoOpportunity("left"));
+    ASSERT_TRUE(model->updateTexture(renderer));
+    ASSERT_NO_FATAL_FAILURE(latch(compositor::Compositor::FifoOpportunityKind::Image));
+    ASSERT_TRUE(test::runUntil([&] { return model->heldCommitCount() == 0; }));
+    EXPECT_EQ(model->buffer(), third);
+    EXPECT_FALSE(compositor.hasFifoBarriers());
+}
+
+TEST_F(FifoProtocolTest, FifoHeldResourceLimitReportsNoMemoryWithoutReplacingAppliedHead)
+{
+    ASSERT_NO_FATAL_FAILURE(createFifo(surface));
+    const auto first = model->buffer();
+    wp_fifo_v1_set_barrier(fifo);
+    commit(surface);
+    auto *b = makeShmBuffer();
+    auto *overflow = makeShmBuffer();
+    ASSERT_TRUE(b && overflow);
+    attach(surface, b);
+    wp_fifo_v1_wait_barrier(fifo);
+    commit(surface);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    for (size_t i = 1; i < compositor::Surface::kMaxFifoHeldCommits; ++i) {
+        wp_fifo_v1_wait_barrier(fifo);
+        wl_surface_commit(surface);
+    }
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_EQ(model->heldCommitCount(), compositor::Surface::kMaxFifoHeldCommits);
+    ASSERT_EQ(model->buffer(), first);
+    ASSERT_TRUE(compositor.needsFifoOpportunity("left"));
+
+    // libwayland may immediately destroy a fatal-error client. Observe the
+    // actual selected head at the early client-destroy signal, before its
+    // resources are torn down; never dereference a dead surface afterwards.
+    const auto alive = model->lifetimeToken();
+    struct Observation {
+        wl_listener listener {};
+        const std::shared_ptr<compositor::Surface *> *alive = nullptr;
+        const compositor::Buffer *head = nullptr;
+        size_t held = 0;
+        bool observed = false;
+    } observation;
+    observation.alive = &alive;
+    observation.listener.notify = [](wl_listener *listener, void *) {
+        auto &o = *reinterpret_cast<Observation *>(listener);
+        if (auto *target = **o.alive) {
+            o.head = target->buffer().get();
+            o.held = target->heldCommitCount();
+            o.observed = true;
+        }
+        wl_list_remove(&listener->link);
+        wl_list_init(&listener->link);
+    };
+    wl_client_add_destroy_listener(serverClient, &observation.listener);
+    attach(surface, overflow);
+    wp_fifo_v1_wait_barrier(fifo);
+    wl_surface_commit(surface);
+    const int result = roundtrip();
+    // A fatal error can have been delivered before disconnection; capture the
+    // unchanged state while the surface still exists in that case.
+    if (auto *target = *alive; target && !observation.observed) {
+        observation.head = target->buffer().get();
+        observation.held = target->heldCommitCount();
+        observation.observed = true;
+    }
+    // Unlink even if the client is unexpectedly still alive; no stack
+    // listener may outlive its test. A fired listener already self-unlinked.
+    wl_list_remove(&observation.listener.link);
+    EXPECT_LT(result, 0);
+    // wl_display.error(no_memory) is exposed as ENOMEM, not a FIFO-specific
+    // protocol error or a silent successful commit.
+    EXPECT_EQ(wl_display_get_error(client), ENOMEM);
+    EXPECT_TRUE(observation.observed);
+    EXPECT_EQ(observation.head, first.get());
+    EXPECT_EQ(observation.held, compositor::Surface::kMaxFifoHeldCommits);
+}
+
 TEST_F(FifoProtocolTest, FifoLatchDoesNotManufacturePresentationFeedback)
 {
     ASSERT_NO_FATAL_FAILURE(createFifo(surface));
