@@ -9,8 +9,65 @@
 #include "cursor/output_cursor_router.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace cutefish::cursor {
+
+OutputCursorPlan planOutputCursor(const render::CursorSnapshot &cursor,
+                                  const render::OutputRenderContext &output,
+                                  bool allowHardware)
+{
+    OutputCursorPlan result;
+    if (cursor.logicalBounds.isEmpty())
+        return result;
+    const auto bounds = cursor.logicalBounds.toEnclosingRect();
+    result.logicalDamage = output.logicalViewport.isEmpty()
+            ? bounds : bounds.intersected(output.logicalViewport);
+    if (result.logicalDamage.isEmpty())
+        return result;
+    result.disposition = CursorDisposition::Software;
+    result.image = cursor.image;
+    result.logicalPosition = cursor.logicalPosition;
+
+    const base::Rect target(output.nativeTargetSize);
+    const auto content = output.nativeContentRect.isEmpty() ? target : output.nativeContentRect;
+    if (!allowHardware || !cursor.image || cursor.image->size.isEmpty()
+        || cursor.image->pixels.empty() || output.logicalViewport.isEmpty()
+        || target.isEmpty() || content != target || output.transform != 0
+        || !std::isfinite(output.scale) || output.scale <= 0 || cursor.scale != output.scale)
+        return result;
+
+    // Logical sizes are rounded to whole compositor coordinates. The
+    // physical mapping may differ by a pixel, but not be a different scale.
+    if (std::abs(output.logicalViewport.width() * output.scale - content.width()) > 1
+        || std::abs(output.logicalViewport.height() * output.scale - content.height()) > 1)
+        return result;
+    const auto local = (cursor.logicalPosition - base::PointF(output.logicalViewport.topLeft()))
+            * output.scale;
+    const auto representable = [](double value) {
+        return std::isfinite(value) && value >= std::numeric_limits<int>::min()
+                && value <= std::numeric_limits<int>::max();
+    };
+    if (!representable(local.x()) || !representable(local.y()))
+        return result;
+    result.disposition = CursorDisposition::PlaneCandidate;
+    result.nativeHotspot = local.toPoint();
+    return result;
+}
+
+base::Rect cursorTransitionDamage(const OutputCursorPlan &previous,
+                                  const OutputCursorPlan &next)
+{
+    const bool wasSoftware = previous.disposition == CursorDisposition::Software;
+    const bool software = next.disposition == CursorDisposition::Software;
+    if (wasSoftware && software && previous.logicalDamage == next.logicalDamage
+        && previous.logicalPosition == next.logicalPosition && previous.image
+        && previous.image == next.image)
+        return {};
+    const base::Rect oldBounds = wasSoftware ? previous.logicalDamage : base::Rect();
+    return software ? oldBounds.united(next.logicalDamage) : oldBounds;
+}
 
 static bool contains(const base::Rect &bounds, const base::PointF &position)
 {

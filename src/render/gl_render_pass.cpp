@@ -257,6 +257,7 @@ std::unique_ptr<GlTexture> GlRenderPass::captureTexture(Renderer &renderer,
                content.height());
     glDisable(GL_SCISSOR_TEST);
     renderer.capturing = true;
+    renderer.setNativeCursorNode(0); // Capture paints cursors according to its own request.
     renderer.clear({0, 0, 0, 0});
     paint();
     // Rows are bottom-up, as with every render into a texture here.

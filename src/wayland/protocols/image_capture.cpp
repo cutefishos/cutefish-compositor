@@ -716,8 +716,14 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
                 if (session->cursors && painters.cursors)
                     painters.cursors();
             } else if (painters.scene) {
-                const Composited composited =
-                        painters.composited ? painters.composited() : Composited::Unusable;
+                // A late capture can arrive after the output selected its native
+                // cursor plane. That primary omits the system cursor even if
+                // its shared scene node is visible, and may contain other
+                // software cursors. Repaint with this session's cursor policy
+                // instead of misclassifying the primary's contents. Use the
+                // frozen output context, not the nested capture's context.
+                const Composited composited = outputContext.nativeCursorNode || !painters.composited
+                        ? Composited::Unusable : painters.composited();
                 const bool reusable = composited == Composited::WithoutCursor
                         || (composited == Composited::WithCursor && session->cursors);
                 if (!reusable || !renderer.copyOutputFrame(size)) {

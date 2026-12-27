@@ -521,6 +521,42 @@ TEST(HardwareCursorFallback, AnAcceptingSinkTakesTheCursorOutOfTheScene)
     EXPECT_EQ(fixture.sink.lastSize, base::Size(24, 24));
 }
 
+TEST(HardwareCursorFallback, SnapshotRetainsTheImageWithoutChangingVisibilityOrSink)
+{
+    CursorFixture fixture;
+    ASSERT_TRUE(fixture.node->isVisible());
+    const auto first = fixture.cursor->snapshot();
+    ASSERT_TRUE(first.image);
+    EXPECT_EQ(fixture.cursor->systemNode(), fixture.node);
+    EXPECT_TRUE(fixture.node->isVisible());
+    fixture.input.warpPointer({100, 90});
+    const auto moved = fixture.cursor->snapshot();
+    ASSERT_TRUE(moved.image);
+    EXPECT_EQ(first.image, moved.image);
+    EXPECT_EQ(moved.logicalPosition, base::PointF(100, 90));
+    EXPECT_EQ(moved.logicalBounds, fixture.cursor->captureBounds());
+    EXPECT_EQ(fixture.sink.setImageCalls, 0);
+
+    fixture.cursor->setSink(&fixture.sink);
+    ASSERT_TRUE(fixture.cursor->isHardware());
+    EXPECT_FALSE(fixture.node->isVisible());
+    EXPECT_EQ(fixture.cursor->snapshot().image, moved.image);
+    EXPECT_EQ(fixture.sink.setImageCalls, 1);
+
+    fixture.seat.setCompositorCursorShape(input::CursorShape::EwResize);
+    const auto changed = fixture.cursor->snapshot();
+    ASSERT_TRUE(changed.image);
+    EXPECT_NE(changed.image, moved.image);
+    EXPECT_FALSE(moved.image->pixels.empty()); // Old shape retained by the sampled plan.
+    fixture.cursor->setHeld(true);
+    EXPECT_TRUE(fixture.cursor->snapshot().logicalBounds.isEmpty());
+    EXPECT_FALSE(fixture.cursor->snapshot().image);
+    fixture.seat.setCompositorCursorShape(input::CursorShape::Hidden);
+    fixture.cursor->setHeld(false);
+    EXPECT_TRUE(fixture.cursor->snapshot().logicalBounds.isEmpty());
+    fixture.cursor->setSink(nullptr);
+}
+
 TEST(HardwareCursorFallback, AnUnchangedThemeDoesNotReprogramThePlane)
 {
     CursorFixture fixture;

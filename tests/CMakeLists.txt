@@ -209,7 +209,9 @@ target_include_directories(cutefish-fake-drm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(cutefish-fake-drm PUBLIC cutefish-backend PkgConfig::Libdrm)
 
 cutefish_add_test(scanout_test cutefish-fake-drm cutefish-compositor-core)
+cutefish_add_test(atomic_plane_set_test cutefish-fake-drm)
 cutefish_add_test(hardware_cursor_test cutefish-fake-drm cutefish-cursor cutefish-session)
+cutefish_add_test(atomic_cursor_test cutefish-fake-drm cutefish-cursor)
 
 cutefish_add_test(window_hints_protocol_test cutefish-wayland-shell PkgConfig::WaylandClient)
 cutefish_add_test(surface_blur_protocol_test cutefish-wayland-shell PkgConfig::WaylandClient)

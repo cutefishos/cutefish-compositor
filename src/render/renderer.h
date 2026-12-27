@@ -120,6 +120,11 @@ public:
 
     const OutputRenderContext &outputContext() const { return m_outputContext; }
 
+    // Change only the cursor portion of this frame's draw selection, without
+    // resetting the render target (EGL's setOutputContext begins a frame).
+    void setNativeCursorNode(uint64_t id) { m_outputContext.nativeCursorNode = id; }
+    uint64_t nativeCursorNode() const { return capturing ? 0 : m_outputContext.nativeCursorNode; }
+
     base::PointF pixelAligned(const base::PointF &logical) const
     {
         const base::PointF outputOrigin = m_outputContext.logicalViewport.topLeft();

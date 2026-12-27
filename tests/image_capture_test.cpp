@@ -38,7 +38,11 @@ public:
 
     ui::Bitmap captureFrame(const std::function<void()> &paint) override
     {
+        // Like GlRenderPass, a nested capture has no native cursor exclusion.
+        const auto nativeCursorNode = outputContext().nativeCursorNode;
+        setNativeCursorNode(0);
         paint();
+        setNativeCursorNode(nativeCursorNode);
         ui::Bitmap image(viewportSize(), ui::Bitmap::Format::Argb32Premultiplied);
         image.fill(0xff0c2238);
         return image;
@@ -625,7 +629,11 @@ TEST_F(ImageCaptureTest, ACopiedOutputFrameStandsInOnlyWhenItHoldsWhatTheSession
     Composited composited = Composited::Unusable;
     wayland::ImageCaptureManager::Painters painters;
     painters.root = &root;
-    painters.scene = [&](bool) { ++scenes; };
+    painters.scene = [&](bool withCursors) {
+        ++scenes;
+        if (withCursors)
+            ++cursors;
+    };
     painters.cursors = [&] { ++cursors; };
     painters.composited = [&] { return composited; };
     renderer.copiesOutput = true;
@@ -660,6 +668,22 @@ TEST_F(ImageCaptureTest, ACopiedOutputFrameStandsInOnlyWhenItHoldsWhatTheSession
     composited = Composited::WithCursor;
     EXPECT_EQ(capture(0), std::pair(1, 0));
     EXPECT_EQ(capture(withCursors), std::pair(0, 0));
+
+    // The capture request arrived too late to veto native cursor admission.
+    // Shared scene visibility may claim that the primary has the cursor,
+    // but the exact output plan omitted it. A nested capture has already
+    // cleared that field, so only the frozen output context is authoritative.
+    renderer.setNativeCursorNode(42);
+    EXPECT_EQ(capture(withCursors), std::pair(1, 1));
+    EXPECT_EQ(capture(0), std::pair(1, 0));
+    composited = Composited::WithoutCursor;
+    EXPECT_EQ(capture(withCursors), std::pair(1, 1));
+    EXPECT_EQ(capture(0), std::pair(1, 0));
+
+    // Reset for the next output's normal composition: reuse remains fast.
+    renderer.setNativeCursorNode(0);
+    EXPECT_EQ(capture(withCursors), std::pair(0, 1));
+    EXPECT_EQ(capture(0), std::pair(0, 0));
 
     renderer.copiesOutput = false;
     composited = Composited::WithoutCursor;

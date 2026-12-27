@@ -1062,7 +1062,10 @@ bool CompositorShell::initWayland()
                                  if (child->isExcludedFromCapture() && drawsAnything(*child))
                                      return Composited::Unusable;
                              }
-                             // A software or client cursor; a hardware one is on its own plane.
+                             // Ordinary compositing: a software or client cursor;
+                             // a hardware one is on its own plane. ImageCaptureManager
+                             // rejects reuse itself when the actual output plan excludes
+                             // the system cursor, even if the node is globally visible.
                              const auto &cursors = m_cursorContainer->children();
                              const bool cursor = std::any_of(
                                      cursors.begin(), cursors.end(),

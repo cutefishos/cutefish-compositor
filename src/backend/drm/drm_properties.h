@@ -29,6 +29,8 @@ public:
     static DrmPropertyMap fromObject(int fd, uint32_t objectId, uint32_t objectType);
 
     void insert(const std::string& name, uint32_t id, uint64_t value);
+    void insertEnum(const std::string &property, const std::string &label, uint64_t value);
+    std::optional<uint64_t> enumValue(const std::string &property, const std::string &label) const;
 
     bool contains(const std::string& name) const { return m_properties.contains(name); }
     std::optional<Property> find(const std::string& name) const;
@@ -44,6 +46,7 @@ public:
 
 private:
     std::unordered_map<std::string, Property> m_properties;
+    std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> m_enums;
 };
 
 } // namespace cutefish::backend

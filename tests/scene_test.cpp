@@ -35,6 +35,14 @@ protected:
     }
 };
 
+class TestSystemCursorNode : public NamedNode
+{
+public:
+    using NamedNode::NamedNode;
+    bool isSystemCursorNode() const override { return true; }
+    bool occludesOutput(const render::Renderer&) const override { return true; }
+};
+
 NamedNode* addNamed(Node* parent, const std::string& name, std::vector<std::string>* log)
 {
     auto node = std::make_unique<NamedNode>(name);
@@ -196,6 +204,75 @@ TEST(SceneNode, InvisibleSubtreesAreSkipped)
     root.render(renderer);
 
     EXPECT_EQ(log, std::vector<std::string>({"shown"}));
+}
+
+TEST(SceneNode, NativeCursorExclusionIsScopedToOneOutputAndOneLeaf)
+{
+    std::vector<std::string> log;
+    Node root;
+    NamedNode* drag = addNamed(&root, "drag", &log);
+    auto cursor = std::make_unique<TestSystemCursorNode>("cursor");
+    cursor->log = &log;
+    auto* system = root.addChild(std::move(cursor));
+
+    RecordingRenderer renderer;
+    render::OutputRenderContext hardware, software;
+    hardware.outputId = "hardware";
+    software.outputId = "software";
+    hardware.nativeCursorNode = system->damageId();
+
+    const auto mutations = Node::mutations();
+    renderer.setOutputContext(hardware);
+    EXPECT_FALSE(root.subtreeOccludesOutput(renderer));
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"drag"}));
+    EXPECT_TRUE(system->isVisible());
+    EXPECT_EQ(Node::mutations(), mutations);
+
+    log.clear();
+    renderer.setOutputContext(software);
+    EXPECT_TRUE(root.subtreeOccludesOutput(renderer));
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor"}));
+
+    // A wrong ID cannot suppress a client/drag node, even when it is the top
+    // painted leaf. Only the explicit system-cursor type can be omitted.
+    log.clear();
+    root.raise(drag);
+    renderer.setNativeCursorNode(drag->damageId());
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor", "drag"}));
+}
+
+TEST(SceneNode, NativeCursorScopeDoesNotSuppressCaptureOrFallback)
+{
+    std::vector<std::string> log;
+    Node root;
+    auto cursor = std::make_unique<TestSystemCursorNode>("cursor");
+    cursor->log = &log;
+    auto* system = root.addChild(std::move(cursor));
+    RecordingRenderer renderer;
+    renderer.setNativeCursorNode(system->damageId());
+    root.render(renderer);
+    EXPECT_TRUE(log.empty());
+
+    renderer.capturing = true;
+    EXPECT_EQ(renderer.nativeCursorNode(), 0u);
+    root.renderForCapture(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor"}));
+    renderer.capturing = false;
+
+    log.clear();
+    renderer.setNativeCursorNode(0); // A rejected hardware plane retries with composition.
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor"}));
+
+    // The exclusion contract is leaf-only; descendants must never disappear.
+    log.clear();
+    addNamed(system, "child", &log);
+    renderer.setNativeCursorNode(system->damageId());
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor", "child"}));
 }
 
 TEST(SceneNode, ACaptureLeavesOutChildrenExcludedFromCapture)

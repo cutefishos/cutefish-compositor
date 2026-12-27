@@ -46,10 +46,41 @@ bool Scene::requiresFullRepaint(const base::Rect &viewport) const
 
 bool Scene::hasDamage(const render::OutputRenderContext &context) const
 {
+    const auto scanout = m_scanoutTrackers.find(context.outputId);
+    if (scanout != m_scanoutTrackers.end()) {
+        const auto &accepted = scanout->second;
+        const auto &previous = accepted.context;
+        return previous.logicalViewport != context.logicalViewport
+                || previous.nativeTargetSize != context.nativeTargetSize
+                || previous.nativeContentRect != context.nativeContentRect
+                || previous.scale != context.scale || previous.transform != context.transform
+                || accepted.tracker->hasDamage(*m_root, viewportFor(context), context.scale,
+                                               context.transform);
+    }
     const auto tracker = m_damageTrackers.find(context.outputId);
     return tracker == m_damageTrackers.end()
             || tracker->second.hasDamage(*m_root, viewportFor(context), context.scale,
                                          context.transform);
+}
+
+Scene::ScanoutSnapshot Scene::snapshotScanout(const render::OutputRenderContext &context) const
+{
+    ScanoutSnapshot snapshot(this, context);
+    snapshot.tracker->update(*m_root, viewportFor(context), context.scale, context.transform);
+    return snapshot;
+}
+
+void Scene::acceptScanout(ScanoutSnapshot snapshot)
+{
+    if (snapshot.owner == this && snapshot.tracker) {
+        const auto outputId = snapshot.context.outputId;
+        m_scanoutTrackers.insert_or_assign(outputId, std::move(snapshot));
+    }
+}
+
+void Scene::clearScanout(const std::string &outputId)
+{
+    m_scanoutTrackers.erase(outputId);
 }
 
 void Scene::retireClosing()
@@ -64,8 +95,14 @@ void Scene::render(render::Renderer &renderer) const
     if (!renderer.capturing) {
         const auto &context = renderer.outputContext();
         auto &tracker = m_damageTrackers[context.outputId];
-        const base::Region damage =
+        base::Region damage =
                 tracker.update(*m_root, viewportFor(context), context.scale, context.transform);
+        // A KMS-only image does not update the target or its EGL buffer age.
+        // Re-enter composition with a full repaint even when the displayed
+        // scene is unchanged. Keep its separate accepted history until the
+        // composited image is actually accepted.
+        if (m_scanoutTrackers.contains(context.outputId))
+            damage += viewportFor(context);
         const auto scope = uint64_t(reinterpret_cast<uintptr_t>(&tracker));
         const auto kept = [&](uint64_t owner) {
             return renderer.keepsBackdrop(scope, owner);

@@ -24,7 +24,8 @@ namespace cutefish::scene {
 
 class Node;
 void removeOccludedPresentation(Node& root, const base::Rect& viewport,
-                                render::PresentationSubmission& submission);
+                                render::PresentationSubmission& submission,
+                                uint64_t nativeCursorNode = 0);
 
 class SurfaceNode;
 
@@ -75,9 +76,12 @@ struct OverlayPlan {
 // Decides only what the scene permits; the display controller may still reject it.
 // `outputBounds` is the output's own logical rectangle in scene coordinates, so
 // that an output beside another one is planned for itself; empty means the
-// whole scene, as `outputSize` at `outputScale` describes it.
+// whole scene, as `outputSize` at `outputScale` describes it. A nonzero
+// `nativeCursorNode` is the exact system-cursor leaf included in the same
+// output's native plane plan; rejected cursor plans must replan with zero.
 OverlayPlan proposeOverlays(Node& root, const base::Size& outputSize, size_t maxOverlays,
-                            double outputScale = 1, const base::Rect& outputBounds = {});
+                            double outputScale = 1, const base::Rect& outputBounds = {},
+                            uint64_t nativeCursorNode = 0);
 
 } // namespace cutefish::scene
 

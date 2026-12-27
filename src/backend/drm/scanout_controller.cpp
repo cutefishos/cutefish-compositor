@@ -48,7 +48,54 @@ uint16_t lutValue(double value)
     return static_cast<uint16_t>(std::lround(std::clamp(value, 0.0, 1.0) * 65535.0));
 }
 
+PlaneRole nativeRole(const DrmPlane &plane)
+{
+    switch (plane.type) {
+    case DRM_PLANE_TYPE_PRIMARY: return PlaneRole::Primary;
+    case DRM_PLANE_TYPE_OVERLAY: return PlaneRole::Overlay;
+    case DRM_PLANE_TYPE_CURSOR: return PlaneRole::Cursor;
+    default: return PlaneRole::Unspecified;
+    }
+}
+
+bool knownPlaneProperties(const DrmPlane &plane)
+{
+    const auto &properties = plane.properties;
+    static const auto required = DrmPlane::requiredProperties();
+    return std::ranges::none_of(required, [&](const auto &name) {
+               return !properties.id(name);
+           }) && properties.value("type") == plane.type
+            && (!properties.contains("rotation") || properties.id("rotation"))
+            && (!properties.contains("alpha") || properties.id("alpha"));
+}
+
+bool knownCursorBlend(const DrmPlane &plane)
+{
+    // Drivers without a blend property expose their conventional cursor
+    // alpha behavior. If programmable, use the driver's named enum rather
+    // than assuming the numeric value or inheriting a former master's mode.
+    return !plane.properties.contains("pixel blend mode")
+            || (plane.properties.id("pixel blend mode")
+                && plane.properties.enumValue("pixel blend mode", "Pre-multiplied").has_value());
+}
+
 } // namespace
+
+std::vector<PlaneContent> PlaneSet::contents() const
+{
+    std::vector<PlaneContent> result;
+    result.reserve(1 + overlays.size() + cursor.has_value());
+    const auto append = [&](const PlaneContent &content, PlaneRole role) {
+        result.push_back(content);
+        result.back().role = role;
+    };
+    append(primary, PlaneRole::Primary);
+    for (const auto &overlay : overlays)
+        append(overlay, PlaneRole::Overlay);
+    if (cursor)
+        append(*cursor, PlaneRole::Cursor);
+    return result;
+}
 
 ScanoutController::ScanoutController(DrmDeviceApi *device, Config config)
     : m_device(device)
@@ -83,6 +130,15 @@ void ScanoutController::recordFixedRefresh()
 {
     m_acceptedVrrHint = m_config.crtcProperties.id("VRR_ENABLED")
             ? std::optional<bool>(false) : std::nullopt;
+    ++m_requestRevision;
+}
+
+void ScanoutController::setHardwareCursor(bool owned)
+{
+    if (m_hardwareCursor != owned) {
+        m_hardwareCursor = owned;
+        ++m_requestRevision;
+    }
 }
 
 bool ScanoutController::supportsColorTransform() const
@@ -95,6 +151,10 @@ bool ScanoutController::supportsColorTransform() const
 
 bool ScanoutController::setColorTransform(const render::ColorTransform &transform)
 {
+    if (m_requestedColor != transform) {
+        m_requestedColor = transform;
+        ++m_requestRevision;
+    }
     if (transform == m_color.transform || !supportsColorTransform())
         return false;
 
@@ -133,6 +193,7 @@ bool ScanoutController::setColorTransform(const render::ColorTransform &transfor
     destroyBlobs(m_color);
     m_color = color;
     m_colorPending = true;
+    ++m_requestRevision;
     return true;
 }
 
@@ -183,15 +244,17 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
                                                       uint32_t modeBlobId)
 {
     std::vector<PlaneContent> fallback;
-    if (composited.framebufferId)
+    if (composited.framebufferId) {
         fallback.push_back(composited);
+        fallback.back().role = PlaneRole::Primary;
+    }
 
     if (!m_primaryPlane || plan.isEmpty())
         return fallback;
 
     std::vector<PlaneContent> contents;
 
-    const auto resolve = [&](const scene::OverlayCandidate &candidate) {
+    const auto resolve = [&](const scene::OverlayCandidate &candidate, PlaneRole role) {
         if (!candidate.buffer || !candidate.opaque)
             return false;
         // YUV and higher-depth formats need an explicit color-conversion contract.
@@ -221,21 +284,22 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
         }
         content.buffer = candidate.buffer;
         content.node = candidate.node;
+        content.role = role;
         contents.push_back(std::move(content));
         return true;
     };
 
     if (plan.hasDirectScanout()) {
-        if (!resolve(plan.primary))
+        if (!resolve(plan.primary, PlaneRole::Primary))
             return fallback;
     } else {
         if (!composited.framebufferId)
             return fallback;
-        contents.push_back(composited);
+        contents.push_back(fallback.front());
     }
 
     for (const scene::OverlayCandidate &candidate : plan.overlays)
-        resolve(candidate);
+        resolve(candidate, PlaneRole::Overlay);
 
     while (contents.size() > 1 || (contents.size() == 1 && contents.front().isDirectScanout())) {
         std::vector<PlaneRequest> requests;
@@ -283,6 +347,117 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
     return fallback;
 }
 
+std::optional<PlaneSet> ScanoutController::planeSet(const std::vector<PlaneContent> &planes) const
+{
+    PlaneSet set;
+    std::vector<uint32_t> assigned;
+    assigned.reserve(planes.size());
+    for (auto content : planes) {
+        const auto *plane = planeById(content.planeId);
+        if (!plane || !plane->canUseForCrtc(m_config.crtcIndex)
+            || std::ranges::find(assigned, plane->id) != assigned.end())
+            return std::nullopt;
+        const auto role = nativeRole(*plane);
+        if (content.role != PlaneRole::Unspecified && content.role != role)
+            return std::nullopt;
+        assigned.push_back(plane->id);
+        content.role = role;
+        switch (role) {
+        case PlaneRole::Primary:
+            if (set.primary.planeId || plane != m_primaryPlane)
+                return std::nullopt;
+            set.primary = std::move(content);
+            break;
+        case PlaneRole::Overlay:
+            set.overlays.push_back(std::move(content));
+            break;
+        case PlaneRole::Cursor:
+            if (set.cursor)
+                return std::nullopt;
+            set.cursor = std::move(content);
+            break;
+        case PlaneRole::Unspecified:
+            return std::nullopt;
+        }
+    }
+    if (!set.primary.planeId)
+        return std::nullopt;
+    return set;
+}
+
+std::optional<uint32_t> ScanoutController::cursorPlane(uint32_t format, uint64_t modifier) const
+{
+    if (m_hardwareCursor || format != DRM_FORMAT_ARGB8888)
+        return std::nullopt;
+    for (const auto *plane : m_cursorPlanes)
+        if (plane->supportsFormat(format, modifier) && knownPlaneProperties(*plane)
+            && knownCursorBlend(*plane) && plane->properties.id("zpos"))
+            return plane->id;
+    return std::nullopt;
+}
+
+bool ScanoutController::validPlaneSet(const PlaneSet &set) const
+{
+    const auto count = 1 + set.overlays.size() + set.cursor.has_value();
+    std::vector<uint32_t> used;
+    used.reserve(count);
+    uint64_t previousZ = 0;
+    const auto valid = [&](const PlaneContent &content, PlaneRole role) {
+        const auto *plane = planeById(content.planeId);
+        if (!plane || !plane->canUseForCrtc(m_config.crtcIndex) || nativeRole(*plane) != role
+            || (content.role != PlaneRole::Unspecified && content.role != role)
+            || (role == PlaneRole::Primary && plane != m_primaryPlane)
+            || std::ranges::find(used, content.planeId) != used.end())
+            return false;
+        const auto &properties = plane->properties;
+        if (!content.framebufferId || content.sourceRect.isEmpty() || content.displayRect.isEmpty()
+            || content.sourceRect.x() < 0 || content.sourceRect.y() < 0
+            || content.sourceRect.size() != content.displayRect.size()
+            || !plane->supportsFormat(content.format, content.modifier)
+            || !knownPlaneProperties(*plane)
+            || (content.acquireFence && (!content.acquireFence->isValid() || !properties.id("IN_FENCE_FD"))))
+            return false;
+        if (count > 1) {
+            const auto z = properties.find("zpos");
+            if (!z || !z->id || (!used.empty() && z->value <= previousZ))
+                return false;
+            previousZ = z->value;
+        }
+        used.push_back(content.planeId);
+        if (role == PlaneRole::Cursor) {
+            const auto &fb = content.cursorFramebuffer;
+            if (m_hardwareCursor || !knownCursorBlend(*plane)
+                || content.buffer || content.node || !fb || !fb->belongsTo(m_device)
+                || fb->format() != DRM_FORMAT_ARGB8888 || fb->id() != content.framebufferId
+                || fb->format() != content.format || fb->modifier() != content.modifier
+                || !base::Rect(fb->size()).contains(content.sourceRect))
+                return false;
+        } else {
+            if (content.cursorFramebuffer || (role == PlaneRole::Overlay && !content.buffer))
+                return false;
+            if (content.buffer) {
+                const auto *fb = dynamic_cast<DrmFramebuffer *>(content.buffer->scanoutImport(m_device));
+                if (!fb || !fb->belongsTo(m_device) || fb->id() != content.framebufferId
+                    || fb->format() != content.format || fb->modifier() != content.modifier
+                    || !base::Rect(fb->size()).contains(content.sourceRect))
+                    return false;
+                switch (content.format) {
+                case DRM_FORMAT_XRGB8888: case DRM_FORMAT_ARGB8888:
+                case DRM_FORMAT_XBGR8888: case DRM_FORMAT_ABGR8888:
+                    break;
+                default:
+                    return false; // Still no client YUV/HDR plane colour contract.
+                }
+            }
+        }
+        return true;
+    };
+    return valid(set.primary, PlaneRole::Primary)
+            && std::ranges::all_of(set.overlays, [&](const auto &overlay) {
+                   return valid(overlay, PlaneRole::Overlay);
+               }) && (!set.cursor || valid(*set.cursor, PlaneRole::Cursor));
+}
+
 void ScanoutController::addPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
                                            const PlaneContent &content, bool off) const
 {
@@ -302,6 +477,15 @@ void ScanoutController::addPlaneProperties(AtomicRequest &request, const DrmPlan
     // A previous DRM master may have left the plane turned or mirrored.
     if (!off)
         request.add(id, properties.id("rotation"), DRM_MODE_ROTATE_0);
+
+    // A complete typed plane set owns the global alpha too. Explicitly
+    // establish full opacity; cursor translucency comes from its ARGB image.
+    if (!off && content.role != PlaneRole::Unspecified)
+        request.add(id, properties.id("alpha"), 0xffff);
+
+    if (!off && plane.type == DRM_PLANE_TYPE_CURSOR && content.cursorFramebuffer)
+        if (const auto blend = properties.enumValue("pixel blend mode", "Pre-multiplied"))
+            request.add(id, properties.id("pixel blend mode"), *blend);
 
     // Validation rejects explicit-sync promotion without IN_FENCE_FD.
     if (!off && content.acquireFenceFd() >= 0)
@@ -385,14 +569,56 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
                                const std::function<bool()> &stillValid,
                                const std::function<void()> &aboutToCommit)
 {
-    // Transitions are only ordinary single-image commits, never a guessed
-    // property's state or a standalone property write.
-    if (timingHint && (modeset || !userData || planes.size() != 1
-                      || planes.front().isDirectScanout()
-                      || !m_config.crtcProperties.id("VRR_ENABLED") || !m_acceptedVrrHint
-                      || *m_acceptedVrrHint == *timingHint || (*timingHint && !vrrKmsCapable())
-                      || !stillValid || !stillValid()))
+    if (m_inFrameCommit)
         return false;
+    // Preserve the experimental single-compositor-image gate for the legacy
+    // Stage 2 call site. Only an owner using the complete typed plan may
+    // submit additional native roles under adaptive timing.
+    if (timingHint) {
+        const auto set = planeSet(planes);
+        if (!set || set->primary.isDirectScanout() || !set->overlays.empty() || set->cursor)
+            return false;
+    }
+    return commitPlanes(planes, modeset, userData, modeBlobId, releaseFence, secure,
+                        timingHint, stillValid, aboutToCommit, false) == CommitResult::Accepted;
+}
+
+ScanoutController::CommitResult ScanoutController::commitFrame(
+        const PlaneSet &set, bool modeset, void *userData, uint32_t modeBlobId,
+        render::SyncFence *releaseFence, bool secure, std::optional<bool> timingHint,
+        const std::function<bool()> &stillValid, const std::function<void()> &aboutToCommit)
+{
+    if (m_inFrameCommit)
+        return CommitResult::Invalidated;
+    if (!validPlaneSet(set) || (!modeset && !userData)
+        || (secure && (set.primary.isDirectScanout() || !set.overlays.empty() || set.cursor)))
+        return CommitResult::InvalidPlaneSet;
+    if (!stillValid)
+        return CommitResult::Invalidated;
+    struct InFrameCommit {
+        bool &busy;
+        ~InFrameCommit() { busy = false; }
+    } guard {m_inFrameCommit};
+    m_inFrameCommit = true;
+    return commitPlanes(set.contents(), modeset, userData, modeBlobId, releaseFence, secure,
+                        timingHint, stillValid, aboutToCommit, true);
+}
+
+ScanoutController::CommitResult ScanoutController::commitPlanes(
+        const std::vector<PlaneContent> &planes, bool modeset, void *userData, uint32_t modeBlobId,
+        render::SyncFence *releaseFence, bool secure, std::optional<bool> timingHint,
+        const std::function<bool()> &stillValid, const std::function<void()> &aboutToCommit,
+        bool exact)
+{
+    const bool promoted = std::ranges::any_of(planes, [](const auto &content) {
+        return content.buffer || content.cursorFramebuffer;
+    });
+    if (promoted && !supportsColorTransform() && !m_requestedColor.isIdentity())
+        return CommitResult::ColorRepaintRequired;
+    if (timingHint && (modeset || !userData || !m_config.crtcProperties.id("VRR_ENABLED")
+                      || !m_acceptedVrrHint || *m_acceptedVrrHint == *timingHint
+                      || (*timingHint && !vrrKmsCapable()) || !stillValid))
+        return CommitResult::Invalidated;
     const uint32_t outFenceProperty =
             releaseFence ? m_config.crtcProperties.id("OUT_FENCE_PTR") : 0;
 
@@ -403,59 +629,117 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
         flags = DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK;
     }
 
-    const auto attempt = [&] {
-        AtomicRequest request = buildRequest(planes, modeset, modeBlobId, false, secure,
-                                             false, timingHint);
-        if (timingHint) {
-            // Same image and hint, without an output fence pointer/event.
-            if (!m_device->atomicCommit(request, DRM_MODE_ATOMIC_TEST_ONLY, nullptr)) {
-                ++m_testFailures;
-                return false;
-            }
-            if (!stillValid())
-                return false;
-        }
+    const uint32_t testFlags = DRM_MODE_ATOMIC_TEST_ONLY | (modeset ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0);
+    const AtomicRequest candidate = buildRequest(planes, modeset, modeBlobId, false, secure,
+                                                 false, timingHint);
+    const auto revision = m_requestRevision;
+    const auto activePlanes = m_activePlanes;
+    const auto acceptedHint = m_acceptedVrrHint;
+    const auto colorPending = m_colorPending;
+    const auto hardwareCursor = m_hardwareCursor;
+    const auto snapshotMatches = [&] {
+        // Catch changes to controller state during a reentrant request,
+        // including the fields updated directly by the modeset coordinator.
+        // Reuse the original request for the ioctl instead of rebuilding it.
+        return revision == m_requestRevision
+                && activePlanes == m_activePlanes && acceptedHint == m_acceptedVrrHint
+                && colorPending == m_colorPending && hardwareCursor == m_hardwareCursor;
+    };
+    const auto valid = [&] {
+        return snapshotMatches() && (!stillValid || stillValid()) && snapshotMatches();
+    };
+    const auto test = [&](const AtomicRequest &request) {
+        if (!valid())
+            return CommitResult::Invalidated;
+        const bool passed = m_device->atomicCommit(request, testFlags, nullptr);
+        if (!passed)
+            ++m_testFailures;
+        if (!valid())
+            return CommitResult::Invalidated;
+        return passed ? CommitResult::Accepted : CommitResult::TestRejected;
+    };
+    const auto submit = [&](AtomicRequest request) {
+        if (!valid())
+            return CommitResult::Invalidated;
         // OUT_FENCE_PTR writes the fd straight into this variable during the
         // commit, so it has to outlive the ioctl.
         int outFenceFd = -1;
-        if (outFenceProperty) {
+        if (outFenceProperty)
             request.add(m_config.crtcId, outFenceProperty,
                         reinterpret_cast<uint64_t>(&outFenceFd));
-        }
-        // Revalidate every private-image request, including fixed images and
-        // colour-fallback retries. Never reuse a stale policy snapshot.
-        if (stillValid && !stillValid())
-            return false;
         if (aboutToCommit)
             aboutToCommit();
+        if (!snapshotMatches())
+            return CommitResult::Invalidated;
         if (!m_device->atomicCommit(request, flags, userData)) {
             const ScopedFd failedFence(outFenceFd);
-            return false;
+            return valid() ? CommitResult::CommitRejected : CommitResult::Invalidated;
         }
         if (releaseFence && outFenceFd >= 0)
             *releaseFence = render::SyncFence(ScopedFd(outFenceFd));
-        return true;
+        // The owner must keep this actual accepted candidate, even if the
+        // ioctl ran a callback which invalidated the policy meanwhile.
+        return CommitResult::Accepted;
     };
+    CommitResult result = CommitResult::Accepted;
+    if (exact || timingHint)
+        result = test(candidate);
+    if (result == CommitResult::Accepted)
+        result = submit(candidate);
 
-    if (!attempt()) {
-        // A driver can still refuse a value for a colour property it lists;
-        // losing the tint beats losing every frame.
-        if (timingHint || !(modeset || m_colorPending) || m_color.transform.isIdentity())
-            return false;
-        const ColorPipeline color = std::exchange(m_color, ColorPipeline());
-        const bool pending = std::exchange(m_colorPending, true);
-        if (!attempt()) {
-            m_color = color;
-            m_colorPending = pending;
-            return false;
+    bool usedIdentity = false;
+    if (result == CommitResult::TestRejected || result == CommitResult::CommitRejected) {
+        if ((!exact && timingHint) || !(modeset || m_colorPending) || m_color.transform.isIdentity())
+            return result;
+        if (!valid())
+            return CommitResult::Invalidated;
+        AtomicRequest identity = candidate;
+        for (auto &property : identity.properties) {
+            if (property.objectId == m_config.crtcId
+                && (property.propertyId == m_config.crtcProperties.id("CTM")
+                    || property.propertyId == m_config.crtcProperties.id("GAMMA_LUT")))
+                property.value = 0;
         }
+        if (exact || promoted) {
+            // An untinted direct/hybrid image is *not* a fallback for the
+            // same image with a colour transform. Only use identity TEST_ONLY
+            // to prove the alternative, then request newly painted pixels.
+            const auto alternative = test(identity);
+            if (alternative == CommitResult::Invalidated)
+                return alternative;
+            if (alternative != CommitResult::Accepted)
+                return result;
+            const auto color = std::exchange(m_color, ColorPipeline());
+            m_colorPending = true;
+            m_colorRejected = true;
+            ++m_requestRevision;
+            destroyBlobs(color);
+            // Even the old caller will now compose with shader tint on its
+            // GPU fallback; it cannot silently submit these untinted planes.
+            return CommitResult::ColorRepaintRequired;
+        }
+        // Preserve the established legacy composited-only fallback. The
+        // typed path above never commits an alternate colour request here.
+        result = submit(identity);
+        if (result != CommitResult::Accepted)
+            return result;
+        usedIdentity = true;
         CF_WARNING(cfDrm).printf(
                 "The driver refused the colour transform for CRTC %u; blending it instead",
                 m_config.crtcId);
-        destroyBlobs(color);
-        m_colorRejected = true;
     }
-    m_colorPending = false;
+    if (result != CommitResult::Accepted)
+        return result;
+    // A setter invoked inside the accepted ioctl can owe another colour
+    // update. Do not erase that newer pending request.
+    if (revision == m_requestRevision) {
+        m_colorPending = false;
+        if (usedIdentity) {
+            const auto color = std::exchange(m_color, ColorPipeline());
+            m_colorRejected = true;
+            destroyBlobs(color);
+        }
+    }
     if (modeset)
         recordFixedRefresh();
     else if (timingHint)
@@ -466,11 +750,14 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
         if (content.planeId)
             m_activePlanes.push_back(content.planeId);
     }
-    return true;
+    ++m_requestRevision;
+    return CommitResult::Accepted;
 }
 
 bool ScanoutController::disable()
 {
+    if (m_inFrameCommit)
+        return false;
     std::vector<PlaneContent> planes;
     if (m_primaryPlane) {
         PlaneContent content;

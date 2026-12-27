@@ -217,7 +217,9 @@ bool Node::isEffectivelyVisible() const
 size_t Node::firstUnoccludedChild(const render::Renderer &renderer) const
 {
     for (size_t i = m_childOrder.size(); i-- > 0;) {
-        if (m_childOrder[i]->isVisible() && m_childOrder[i]->occludesOutput(renderer))
+        if (m_childOrder[i]->isVisible()
+            && !m_childOrder[i]->isNativeCursorExcluded(renderer.nativeCursorNode())
+            && m_childOrder[i]->occludesOutput(renderer))
             return i;
     }
     return 0;
@@ -225,7 +227,7 @@ size_t Node::firstUnoccludedChild(const render::Renderer &renderer) const
 
 bool Node::subtreeOccludesOutput(const render::Renderer &renderer) const
 {
-    if (!m_visible)
+    if (!m_visible || isNativeCursorExcluded(renderer.nativeCursorNode()))
         return false;
     if (occludesOutput(renderer))
         return true;
@@ -242,6 +244,8 @@ void Node::render(render::Renderer &renderer) const
 
 void Node::renderSubtree(render::Renderer &renderer) const
 {
+    if (isNativeCursorExcluded(renderer.nativeCursorNode()))
+        return;
     const size_t split = std::min(m_childrenBelowParent, m_childOrder.size());
     const size_t first = firstUnoccludedChild(renderer);
     if (first <= split)
@@ -254,7 +258,8 @@ void Node::renderSubtree(render::Renderer &renderer) const
     }
     size_t next = std::max(split, first);
     for (size_t i = m_childOrder.size(); i-- > next + 1;) {
-        if (m_childOrder[i]->renderSiblingsBelow(renderer, next, i)) {
+        if (!m_childOrder[i]->isNativeCursorExcluded(renderer.nativeCursorNode())
+            && m_childOrder[i]->renderSiblingsBelow(renderer, next, i)) {
             next = i;
             break;
         }

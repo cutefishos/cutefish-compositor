@@ -31,6 +31,10 @@
 
 namespace cutefish::backend {
 
+class DrmFramebuffer;
+
+enum class PlaneRole { Unspecified, Primary, Overlay, Cursor };
+
 struct PlaneContent {
     uint32_t planeId = 0;
     uint32_t framebufferId = 0;
@@ -45,15 +49,39 @@ struct PlaneContent {
     // framebuffer.
     std::shared_ptr<render::ScanoutBuffer> buffer;
     scene::SurfaceNode *node = nullptr;
+    // Unspecified is accepted by legacy callers; a typed set resolves the
+    // native assignment and never infers the role from the number of planes.
+    PlaneRole role = PlaneRole::Unspecified;
+    // Trusted compositor cursor image, held independently of client buffers.
+    std::shared_ptr<const DrmFramebuffer> cursorFramebuffer;
 
     bool isDirectScanout() const { return buffer != nullptr; }
 
     int acquireFenceFd() const { return acquireFence ? acquireFence->get() : -1; }
 };
 
+// Complete image state for one CRTC. Cursor-only updates copy the retained
+// set and change cursor; they must never accidentally detach its content.
+struct PlaneSet {
+    PlaneContent primary;
+    std::vector<PlaneContent> overlays;
+    std::optional<PlaneContent> cursor;
+
+    std::vector<PlaneContent> contents() const;
+};
+
 class ScanoutController
 {
 public:
+    enum class CommitResult {
+        Accepted, // Retain the submitted owner even if policy changed in the ioctl.
+        InvalidPlaneSet,
+        TestRejected,
+        Invalidated,
+        CommitRejected, // No native replacement took effect.
+        ColorRepaintRequired, // Identity was tested, NOT submitted. Repaint first.
+    };
+
     struct Config {
         uint32_t crtcId = 0;
         // Index into drmModeRes, which possible_crtcs bits refer to.
@@ -80,6 +108,23 @@ public:
     std::vector<PlaneContent> validate(const scene::OverlayPlan &plan,
                                        const PlaneContent &composited, uint32_t modeBlobId);
 
+    // Resolve an existing vector by its real, assigned DRM plane identities.
+    std::optional<PlaneSet> planeSet(const std::vector<PlaneContent> &planes) const;
+
+    // A trusted cursor lease can only use an assigned native cursor plane.
+    // The complete frame validation still checks its stacking and geometry.
+    std::optional<uint32_t> cursorPlane(uint32_t format, uint64_t modifier) const;
+
+    // Same complete request is TEST_ONLY validated and then committed, except
+    // for the event token and output-fence pointer. No alternative pixels or
+    // colour pipeline are committed on rejection. stillValid must identify
+    // the exact owner and route; aboutToCommit only samples the ioctl start.
+    CommitResult commitFrame(const PlaneSet &set, bool modeset, void *userData,
+                             uint32_t modeBlobId, render::SyncFence *releaseFence,
+                             bool secure = false, std::optional<bool> timingHint = std::nullopt,
+                             const std::function<bool()> &stillValid = {},
+                             const std::function<void()> &aboutToCommit = {});
+
     // A modeset commits blocking without an event, since drivers reject
     // ALLOW_MODESET with a non-blocking flip; `releaseFence` may be null;
     // `secure` turns off every plane not in `planes`; aboutToCommit
@@ -100,7 +145,7 @@ public:
 
     // Our hardware cursor uses the legacy cursor calls, so a modeset leaves
     // that plane alone.
-    void setHardwareCursor(bool owned) { m_hardwareCursor = owned; }
+    void setHardwareCursor(bool owned);
 
     // Through its CTM, or a gamma LUT where it has no CTM; cursor plane
     // included.
@@ -139,6 +184,12 @@ private:
     void addPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
                             const PlaneContent &content, bool off) const;
     const DrmPlane *planeById(uint32_t id) const;
+    bool validPlaneSet(const PlaneSet &set) const;
+    CommitResult commitPlanes(const std::vector<PlaneContent> &planes, bool modeset,
+                              void *userData, uint32_t modeBlobId, render::SyncFence *releaseFence,
+                              bool secure, std::optional<bool> timingHint,
+                              const std::function<bool()> &stillValid,
+                              const std::function<void()> &aboutToCommit, bool exact);
 
     DrmDeviceApi *m_device = nullptr;
     Config m_config;
@@ -149,9 +200,12 @@ private:
     // Planes left out of the next commit are disabled explicitly.
     std::vector<uint32_t> m_activePlanes;
     ColorPipeline m_color;
+    render::ColorTransform m_requestedColor;
     bool m_colorPending = false;
     bool m_colorRejected = false;
     std::optional<bool> m_acceptedVrrHint;
+    uint64_t m_requestRevision = 0; // Invalidates a reentrant TEST_ONLY snapshot.
+    bool m_inFrameCommit = false;
     uint64_t m_testFailures = 0;
     uint64_t m_importFailures = 0;
 };

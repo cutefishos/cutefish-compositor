@@ -56,6 +56,13 @@ private:
     base::Size m_size;
 };
 
+class TestSystemCursorNode : public scene::ColorNode
+{
+public:
+    TestSystemCursorNode() : ColorNode({1, 1, 1, .5f}) {}
+    bool isSystemCursorNode() const override { return true; }
+};
+
 scene::SurfaceNode *addSurface(scene::Node *parent, const base::Rect &geometry, bool opaque = true)
 {
     auto *node = static_cast<scene::SurfaceNode *>(
@@ -114,6 +121,50 @@ TEST_F(OverlayCandidateTest, IndependentOutputsUseTheirOwnLogicalOrigin)
     // A surface straddling the seam may not be scanned out uncropped on either head.
     first->setGeometry({-299, 20, 300, 200});
     EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+}
+
+TEST_F(OverlayCandidateTest, NativeCursorCanBeOmittedOnlyFromTheOutputWithItsPlane)
+{
+    const base::Rect left(0, 0, 300, 200), right(300, 0, 300, 200);
+    auto* first = addSurface(m_scene.root(), left);
+    auto* second = addSurface(m_scene.root(), right);
+    auto* cursor = m_scene.root()->addChild(std::make_unique<TestSystemCursorNode>());
+    cursor->setGeometry({290, 20, 20, 20}); // The pointer straddles the seam.
+
+    const auto select = [&](const base::Rect& output, uint64_t nativeCursor = 0) {
+        return scene::proposeOverlays(*m_scene.root(), output.size(), 1, 1, output, nativeCursor);
+    };
+    EXPECT_TRUE(select(left).isEmpty());
+    EXPECT_TRUE(select(right).isEmpty());
+    const auto mutations = scene::Node::mutations();
+    EXPECT_EQ(select(left, cursor->damageId()).primary.node, first);
+    EXPECT_EQ(select(right, cursor->damageId()).primary.node, second);
+    EXPECT_TRUE(select(right).isEmpty()); // Unsupported peer still composites its cursor.
+    EXPECT_TRUE(select(left).isEmpty()); // Rejected native cursor falls back without omission.
+    EXPECT_EQ(scene::Node::mutations(), mutations);
+    EXPECT_TRUE(cursor->isVisible());
+}
+
+TEST_F(OverlayCandidateTest, NativeCursorExclusionNeverDropsClientCursorOrDragIcon)
+{
+    const base::Rect viewport(kOutputSize);
+    auto* video = addSurface(m_scene.root(), viewport);
+    auto* drag = m_scene.root()->addChild(std::make_unique<scene::ColorNode>(
+            render::Color {1, 1, 1, .5f}));
+    drag->setGeometry({40, 30, 20, 20});
+    auto* client = addSurface(m_scene.root(), {50, 40, 20, 20}, false);
+    auto* cursor = m_scene.root()->addChild(std::make_unique<TestSystemCursorNode>());
+    cursor->setGeometry({70, 50, 20, 20});
+
+    const auto select = [&](uint64_t nativeCursor) {
+        return scene::proposeOverlays(*m_scene.root(), kOutputSize, 1, 1, viewport, nativeCursor);
+    };
+    EXPECT_FALSE(select(cursor->damageId()).hasDirectScanout());
+    client->setVisible(false);
+    EXPECT_FALSE(select(cursor->damageId()).hasDirectScanout());
+    EXPECT_FALSE(select(drag->damageId()).hasDirectScanout());
+    drag->setVisible(false);
+    EXPECT_EQ(select(cursor->damageId()).primary.node, video);
 }
 
 TEST_F(OverlayCandidateTest, OverlayRoundingUsesTheOutputsPixelPhase)

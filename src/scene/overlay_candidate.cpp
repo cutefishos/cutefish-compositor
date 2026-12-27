@@ -88,9 +88,11 @@ struct SceneItem {
     std::shared_ptr<render::PresentationContent> presentation;
 };
 
-void flatten(Node &node, const base::Rect &outputRect, std::vector<SceneItem> &items)
+void flatten(Node &node, const base::Rect &outputRect, std::vector<SceneItem> &items,
+             uint64_t nativeCursorNode)
 {
-    if (!node.isVisible() && !node.paintsWhenHidden())
+    if (node.isNativeCursorExcluded(nativeCursorNode)
+        || (!node.isVisible() && !node.paintsWhenHidden()))
         return;
 
     const base::Rect bounds = node.absolutePaintBounds().intersected(outputRect);
@@ -122,10 +124,10 @@ void flatten(Node &node, const base::Rect &outputRect, std::vector<SceneItem> &i
     const size_t split = std::min(node.childrenBelowParent(), children.size());
 
     for (size_t i = 0; i < split; ++i)
-        flatten(*children[i], outputRect, items);
+        flatten(*children[i], outputRect, items, nativeCursorNode);
     appendSelf();
     for (size_t i = split; i < children.size(); ++i)
-        flatten(*children[i], outputRect, items);
+        flatten(*children[i], outputRect, items, nativeCursorNode);
 }
 
 bool canScanoutUnscaled(const SurfaceNode &surface, const base::Size &pixels)
@@ -273,10 +275,11 @@ void proposeSingleOnTop(std::vector<SceneItem> &items, const std::vector<base::R
 } // namespace
 
 void removeOccludedPresentation(Node &root, const base::Rect &viewport,
-                                render::PresentationSubmission &submission)
+                                render::PresentationSubmission &submission,
+                                uint64_t nativeCursorNode)
 {
     std::vector<SceneItem> items;
-    flatten(root, viewport, items);
+    flatten(root, viewport, items, nativeCursorNode);
     base::Region covered;
     for (auto it = items.rbegin(); it != items.rend(); ++it) {
         if ((base::Region(it->bounds) - covered).isEmpty())
@@ -287,7 +290,8 @@ void removeOccludedPresentation(Node &root, const base::Rect &viewport,
 }
 
 OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t maxOverlays,
-                            double outputScale, const base::Rect &outputBounds)
+                            double outputScale, const base::Rect &outputBounds,
+                            uint64_t nativeCursorNode)
 {
     OverlayPlan plan;
     if (outputSize.isEmpty() || outputScale <= 0)
@@ -304,7 +308,7 @@ OverlayPlan proposeOverlays(Node &root, const base::Size &outputSize, size_t max
         return plan;
 
     std::vector<SceneItem> items;
-    flatten(root, outputRect, items);
+    flatten(root, outputRect, items, nativeCursorNode);
 
     if (proposeFullscreen(items, outputRect, outputSize, plan))
         return plan;

@@ -7,6 +7,8 @@
 
 
 #include <cstdint>
+#include <memory>
+#include <vector>
 #include "base/geometry.h"
 
 namespace cutefish::render {
@@ -19,6 +21,26 @@ struct CursorImage {
     base::Size size;
     int stride = 0;
     base::Point hotspot;
+};
+
+// Owned, tightly packed pixels for a system cursor image. Accepted plane
+// plans may retain this snapshot even after the theme or shape changes.
+struct CursorImageStorage {
+    std::vector<uint8_t> pixels;
+    base::Size size;
+    base::Point hotspot;
+
+    CursorImage view() const { return {pixels.data(), size, size.width() * 4, hotspot}; }
+};
+
+// Logical presentation of the compositor's system cursor, not a client
+// cursor surface. An empty logicalBounds means there is no system cursor.
+// Pixels may be absent even with nonempty bounds (software fallback).
+struct CursorSnapshot {
+    std::shared_ptr<const CursorImageStorage> image;
+    base::PointF logicalPosition;
+    base::RectF logicalBounds;
+    double scale = 1;
 };
 
 // Every method may fail; the cursor then goes back into the scene.

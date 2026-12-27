@@ -549,6 +549,119 @@ TEST(Damage, CheckingForDamageLeavesTheHistoryAlone)
     EXPECT_FALSE(scene.hasDamage(context));
 }
 
+TEST(Damage, AcceptedScanoutDoesNotConsumeAnotherOutputsHistory)
+{
+    scene::Scene scene;
+    scene.setSize({200, 100});
+    const render::OutputRenderContext left {"left", {0, 0, 100, 100}, {100, 100}, 1};
+    const render::OutputRenderContext right {"right", {100, 0, 100, 100}, {100, 100}, 1};
+    auto *node = scene.root()->addChild(std::make_unique<scene::Node>());
+    node->setGeometry({0, 0, 200, 100});
+    testsupport::FakeRenderer renderer;
+    renderer.setOutputContext(left);
+    scene.render(renderer);
+    renderer.setOutputContext(right);
+    scene.render(renderer);
+    auto snapshot = scene.snapshotScanout(left);
+    node->notifyDamage(base::Rect(90, 0, 20, 10));
+    // Accept precisely the selected (older) image, not later scene changes.
+    scene.acceptScanout(std::move(snapshot));
+    ASSERT_TRUE(scene.hasDamage(left));
+    ASSERT_TRUE(scene.hasDamage(right));
+
+    // A rejected proposal leaves the old image's history intact.
+    { auto rejected = scene.snapshotScanout(left); }
+    ASSERT_TRUE(scene.hasDamage(left));
+    scene.acceptScanout(scene.snapshotScanout(left));
+    EXPECT_FALSE(scene.hasDamage(left));
+    EXPECT_TRUE(scene.hasDamage(right));
+    node->notifyDamage(base::Rect(150, 30, 1, 1));
+    EXPECT_FALSE(scene.hasDamage(left));
+    EXPECT_TRUE(scene.hasDamage(right));
+
+    auto changed = left;
+    changed.frame = 99; // Only the image's native/logical mapping matters.
+    EXPECT_FALSE(scene.hasDamage(changed));
+    changed.nativeTargetSize = {110, 100};
+    EXPECT_TRUE(scene.hasDamage(changed));
+    changed = left;
+    changed.nativeContentRect = {5, 0, 95, 100};
+    EXPECT_TRUE(scene.hasDamage(changed));
+}
+
+TEST(Damage, ReturningFromScanoutRepaintsGpuTargetUntilAcceptance)
+{
+    class RecordingRenderer : public testsupport::FakeRenderer
+    {
+    public:
+        void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &) override
+        {
+            repaint = damage;
+        }
+        base::Region repaint;
+    } renderer;
+    scene::Scene scene;
+    const base::Rect viewport(0, 0, 100, 100);
+    scene.setSize(viewport.size());
+    const render::OutputRenderContext context {"output", viewport, viewport.size(), 1};
+    renderer.setOutputContext(context);
+    auto *node = scene.root()->addChild(std::make_unique<scene::Node>());
+    node->setGeometry({10, 10, 20, 20});
+    scene.render(renderer);
+    node->notifyDamage(base::Rect(2, 2, 1, 1));
+    scene.acceptScanout(scene.snapshotScanout(context));
+    ASSERT_FALSE(scene.hasDamage(context));
+
+    // Clearing native scanout without a GPU draw reveals unchanged GPU history.
+    scene.clearScanout(context.outputId);
+    ASSERT_TRUE(scene.hasDamage(context));
+    scene.acceptScanout(scene.snapshotScanout(context));
+    scene.render(renderer);
+    EXPECT_EQ(renderer.repaint, base::Region(viewport));
+    EXPECT_FALSE(scene.hasDamage(context));
+    // A speculative draw or failed swap does not remove the bypass's full
+    // repaint requirement; only acceptance of the replacement clears it.
+    scene.render(renderer);
+    EXPECT_EQ(renderer.repaint, base::Region(viewport));
+    scene.clearScanout(context.outputId);
+    scene.render(renderer);
+    EXPECT_TRUE(renderer.repaint.isEmpty());
+}
+
+TEST(Damage, AcceptedScanoutAllowsCallbackOnlyButNotNewAttachment)
+{
+    scene::Scene scene;
+    scene.setSize({100, 100});
+    compositor::Compositor compositor(scene.root());
+    auto surface = compositor.createSurface();
+    const base::Rect viewport(0, 0, 100, 100);
+    const render::OutputRenderContext context {"output", viewport, viewport.size(), 1};
+    testsupport::FakeRenderer renderer;
+    auto pool = testsupport::makePool(800);
+    auto first = pool->createBuffer({10, 10}, 0, 40, render::PixelFormat::Bgra8888, nullptr);
+    auto second = pool->createBuffer({10, 10}, 400, 40, render::PixelFormat::Bgra8888, nullptr);
+    surface->attach(first, {});
+    surface->commit();
+    compositor.updateTextures(renderer);
+    scene.acceptScanout(scene.snapshotScanout(context));
+    const auto demand = [&] {
+        return scene.hasDamage(context) ? render::FrameDemand::Draw : compositor.frameDemand(viewport);
+    };
+    EXPECT_EQ(demand(), render::FrameDemand::None);
+    std::vector<std::optional<uint32_t>> fired;
+    surface->requestFrameCallback([&](auto timestamp) { fired.push_back(timestamp); });
+    surface->commit();
+    EXPECT_EQ(demand(), render::FrameDemand::CallbacksOnly);
+    compositor.finishIdleFrameCallbacks(viewport, 12, 1);
+    EXPECT_EQ(fired, std::vector<std::optional<uint32_t>> {12});
+    EXPECT_EQ(demand(), render::FrameDemand::None);
+    // Even an attachment with no damage still needs preparing before it
+    // may be accepted. The scanout history must not turn it into an idle slot.
+    surface->attach(second, {});
+    surface->commit();
+    EXPECT_EQ(demand(), render::FrameDemand::Draw);
+}
+
 TEST(Damage, FractionalTranslatedAndRotatedPhysicalCoverage)
 {
     render::OutputRenderContext context {"test", base::Rect(-100, 50, 80, 60), base::Size(100, 75), 1.25};

@@ -42,6 +42,11 @@ public:
     // In global logical coordinates; empty while the cursor is hidden.
     base::RectF captureBounds() const;
 
+    // The frame planner samples the seat without programming a native plane
+    // or changing the scene. The same image is shared on position-only changes.
+    render::CursorSnapshot snapshot() const;
+    const scene::Node *systemNode() const;
+
     // Reprograms the sink even when nothing changed: the KMS cursor plane keeps its last image.
     void refresh();
 
@@ -56,9 +61,11 @@ public:
 private:
     // Pushes the current frame to the sink; returns false to composite instead.
     bool pushToSink();
+    std::shared_ptr<const render::CursorImageStorage> deviceImage() const;
     void updatePresentation();
 
     render::CursorSink *m_sink = nullptr;
+    mutable std::shared_ptr<const render::CursorImageStorage> m_deviceImage;
     bool m_hardware = false;
     bool m_held = false;
     double m_scale = 1;

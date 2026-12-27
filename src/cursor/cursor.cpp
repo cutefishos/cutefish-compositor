@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
 #include <utility>
@@ -105,6 +106,8 @@ public:
 
     bool wantsDisplay() const { return m_wantsDisplay && !m_frames.empty(); }
 
+    bool isSystemCursorNode() const override { return true; }
+
     Content content() const override
     {
         return m_frames.empty() ? Content::None : Content::Translucent;
@@ -164,6 +167,7 @@ Cursor::Cursor(input::Seat &seat, scene::Node &container, int size)
 {
     m_seat.addObserver(this);
     m_node->onFrameChanged = [this] {
+        m_deviceImage.reset();
         if (!m_hardware || !pushToSink())
             updatePresentation();
     };
@@ -255,31 +259,66 @@ void Cursor::setSink(render::CursorSink *sink)
     onCursorPositionChanged();
 }
 
-bool Cursor::pushToSink()
+std::shared_ptr<const render::CursorImageStorage> Cursor::deviceImage() const
 {
+    if (m_deviceImage)
+        return m_deviceImage;
     const Frame *frame = m_node->currentFrame();
-    if (!m_sink || !frame)
-        return false;
+    if (!frame)
+        return {};
 
-    // A fractional scale uses the plane too, with the next larger artwork scaled down.
+    // Fractional scale uses the next larger artwork scaled down, as in the
+    // legacy cursor sink. Keep the result immutable across shape/move plans.
     ui::Bitmap image = frame->image.converted(ui::Bitmap::Format::Argb32Premultiplied);
     const double ratio = m_scale / m_node->density();
     const base::Size deviceSize(int(std::floor(image.width() * ratio)),
                                 int(std::floor(image.height() * ratio)));
     if (deviceSize.isEmpty())
-        return false;
+        return {};
     if (deviceSize != image.size())
         image = image.scaled(deviceSize);
-    render::CursorImage cursorImage;
-    cursorImage.pixels = image.constBits();
-    cursorImage.size = image.size();
-    cursorImage.stride = static_cast<int>(image.stride());
-    cursorImage.hotspot = deviceHotspot();
+    if (image.isNull() || !image.constBits())
+        return {};
+    const size_t rowBytes = size_t(image.width()) * 4;
+    if (image.stride() < rowBytes)
+        return {};
+
+    auto owned = std::make_shared<render::CursorImageStorage>();
+    owned->size = image.size();
+    owned->hotspot = deviceHotspot();
+    owned->pixels.resize(rowBytes * size_t(image.height()));
+    for (int row = 0; row < image.height(); ++row)
+        std::memcpy(owned->pixels.data() + size_t(row) * rowBytes,
+                    image.constBits() + size_t(row) * image.stride(), rowBytes);
+    m_deviceImage = std::move(owned);
+    return m_deviceImage;
+}
+
+render::CursorSnapshot Cursor::snapshot() const
+{
+    const auto position = m_seat.cursorPosition();
+    if (m_held || !m_node->wantsDisplay())
+        return {{}, position, {}, m_scale};
+    return {deviceImage(), position, captureBounds(), m_scale};
+}
+
+const scene::Node *Cursor::systemNode() const
+{
+    return m_node;
+}
+
+bool Cursor::pushToSink()
+{
+    if (!m_sink)
+        return false;
+    const auto image = deviceImage();
+    if (!image)
+        return false;
     // The router has no pointer observer while the globally verified
     // software cursor is selected. Seed the actual seat position, not its
     // cached last hardware position, before programming a new image.
     m_sink->prepareCursorPosition(m_seat.cursorPosition());
-    return m_sink->setCursorImage(cursorImage);
+    return m_sink->setCursorImage(image->view());
 }
 
 void Cursor::updatePresentation()
@@ -313,6 +352,7 @@ void Cursor::refresh()
 
 void Cursor::onCursorChanged()
 {
+    m_deviceImage.reset();
     const auto override = m_seat.cursorOverride();
     const auto client = m_seat.clientCursorShape();
     const bool touched = m_seat.cursorHiddenByTouch();

@@ -11,10 +11,75 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
+
+#include "backend/drm/drm_framebuffer.h"
+#include "backend/drm/drm_multi_device_planner.h"
 
 #include "core/logging.h"
 
 namespace cutefish::backend {
+
+std::optional<AtomicCursorPlane> AtomicDrmCursor::prepare(const render::CursorImage &image,
+                                                        const base::Point &position,
+                                                        const base::Size &outputSize)
+{
+    if (!m_device || !image.pixels || image.size.isEmpty() || outputSize.isEmpty()
+        || image.stride <= 0 || int64_t(image.size.width()) * 4 > image.stride
+        || !base::Rect(image.size).contains(image.hotspot))
+        return std::nullopt;
+    const base::Size maximum = m_device->maxCursorSize();
+    if (maximum.isEmpty() || image.size.width() > maximum.width()
+        || image.size.height() > maximum.height()
+        || int64_t(maximum.width()) * maximum.height() > kMaximumCpuCopyPixels)
+        return std::nullopt;
+
+    // Use the visible image rather than transparent padding to decide if the
+    // plane intersects the output. The kernel clips the full padded plane at
+    // signed CRTC coordinates; TEST_ONLY can reject unsupported clipping.
+    const int64_t left = int64_t(position.x()) - image.hotspot.x();
+    const int64_t top = int64_t(position.y()) - image.hotspot.y();
+    if (left >= outputSize.width() || top >= outputSize.height()
+        || left + image.size.width() <= 0 || top + image.size.height() <= 0
+        || left < std::numeric_limits<int>::min() || top < std::numeric_limits<int>::min()
+        || left + maximum.width() > std::numeric_limits<int>::max()
+        || top + maximum.height() > std::numeric_limits<int>::max())
+        return std::nullopt;
+
+    const size_t bufferStride = size_t(maximum.width()) * 4;
+    const size_t rowBytes = size_t(image.size.width()) * 4;
+    bool sameImage = m_framebuffer && m_imageSize == image.size && m_bufferSize == maximum;
+    for (int y = 0; sameImage && y < image.size.height(); ++y)
+        sameImage = std::memcmp(m_pixels.data() + size_t(y) * bufferStride,
+                                image.pixels + size_t(y) * image.stride, rowBytes) == 0;
+    if (!sameImage) {
+        std::vector<uint8_t> padded(bufferStride * size_t(maximum.height()), 0);
+        for (int y = 0; y < image.size.height(); ++y)
+            std::memcpy(padded.data() + size_t(y) * bufferStride,
+                        image.pixels + size_t(y) * image.stride, rowBytes);
+        auto replacement = DrmFramebuffer::fromPixels(m_device, maximum, padded.data(),
+                                                       uint32_t(bufferStride), DRM_FORMAT_ARGB8888);
+        if (!replacement)
+            return std::nullopt;
+        // Do not mutate the old framebuffer even if a new shape arrives
+        // before its flip. Accepted requests still have their exact leases.
+        m_framebuffer = std::move(replacement);
+        m_pixels = std::move(padded);
+        m_imageSize = image.size;
+        m_bufferSize = maximum;
+    }
+
+    return AtomicCursorPlane {m_framebuffer, base::Rect(maximum),
+                              base::Rect(base::Point(int(left), int(top)), maximum)};
+}
+
+void AtomicDrmCursor::clearCache()
+{
+    m_framebuffer.reset();
+    m_pixels.clear();
+    m_imageSize = {};
+    m_bufferSize = {};
+}
 
 DrmCursor::DrmCursor(DrmDeviceApi* device, uint32_t crtcId, const base::Size& size,
                      std::array<Buffer, 2> buffers)

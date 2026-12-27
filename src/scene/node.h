@@ -92,6 +92,15 @@ public:
 
     virtual Content content() const { return Content::None; }
 
+    // Only the compositor's system-cursor leaf can be represented by a
+    // native cursor plane; never omit a client surface or drag icon.
+    virtual bool isSystemCursorNode() const { return false; }
+
+    bool isNativeCursorExcluded(uint64_t id) const
+    {
+        return id == m_damageId && m_childOrder.empty() && isSystemCursorNode();
+    }
+
     // Nothing inside can go on a hardware plane.
     virtual bool paintsSubtree() const { return false; }
 
