@@ -310,6 +310,27 @@ public:
         if (!m_backend)
             m_vrrRecoverySchedule = std::move(schedule);
     }
+    // Optional authoritative desired-route query. It is independent of
+    // isEnabled(): a verified dark local recovery is still logically On
+    // until an explicit layout/power/authority transaction says otherwise.
+    struct VrrLocalResumeAuthority {
+        uint64_t generation;
+        bool ready; // false: same desired route, transient transaction; do not poll.
+    };
+    using VrrLocalResumeQuery = std::function<std::optional<VrrLocalResumeAuthority>()>;
+    void setVrrLocalResumeQuery(VrrLocalResumeQuery query);
+    void reevaluateVrrLocalResume(); // Runtime calls after authority/transaction settles.
+    bool hasPendingVrrLocalResume() const
+    {
+        return m_vrrLocalResume.has_value() && !*m_vrrDeviceAuthorityFault;
+    }
+    // Verified dark but the one bounded local fixed-resume attempt failed.
+    // An unrelated peer transaction must not implicitly resurrect this route.
+    bool hasFailedVrrLocalResume() const
+    {
+        return m_vrrLocalResumeFailed && m_vrrNativeDark && m_vrrDarkEpoch == m_vrrAuthorityEpoch
+                && !*m_vrrDeviceAuthorityFault;
+    }
     // Bind the live route predicate separately from prospective native admission.
     // The direct single-output enable path may reserve a pristine allocation;
     // display-layout transactions instead set Configuration::reservePrivateVrr.
@@ -482,6 +503,10 @@ private:
     bool privateCursorClearKnown() const;
     bool verifyPrivateOff(bool connectorExists = true);
     void recoverVrr(bool fault = true);
+    void postVrrLocalResume();
+    void resumeVrrLocally();
+    void markVrrLocalResumeFailed();
+    void scheduleVrrRecoveryReprobe(const std::tuple<uint64_t, uint64_t, uint64_t> &epoch);
     void retireVrrEvents();
     void countAbandonedVrrFlip(FlipEvent &event);
     void continueVrrFlip(uint64_t frame);
@@ -654,6 +679,16 @@ private:
     using PrivateEpoch = std::tuple<uint64_t, uint64_t, uint64_t>;
     PrivateEpoch privateEpoch() const { return {m_nativeEpoch, m_vrrEpoch, m_vrrAuthorityEpoch}; }
     std::optional<PrivateEpoch> m_postedPrivateRecovery;
+    struct VrrLocalResume {
+        PrivateEpoch epoch;
+        uint64_t secureGeneration, queryGeneration, desiredGeneration;
+    };
+    std::optional<VrrLocalResume> m_vrrLocalResume;
+    VrrLocalResumeQuery m_vrrLocalResumeQuery;
+    uint64_t m_vrrLocalResumeQueryGeneration = 0;
+    bool m_vrrLocalResumePosted = false;
+    bool m_vrrLocalResumeTried = false;
+    bool m_vrrLocalResumeFailed = false;
     bool m_vrrNativeDark = false;
     bool m_vrrFrameBusy = false;
     uint64_t m_vrrAuthorityEpoch = 0;

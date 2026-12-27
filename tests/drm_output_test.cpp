@@ -1588,10 +1588,11 @@ protected:
     }
     std::shared_ptr<bool> lifetimeFault = std::make_shared<bool>(false);
     std::shared_ptr<bool> timingFault = std::make_shared<bool>(false);
+    std::shared_ptr<bool> deviceAuthorityFault = std::make_shared<bool>(false);
 
     void configureExperiment(bool singlePhysical = true)
     {
-        drm->setExperimentalVrr(true, lifetimeFault, timingFault);
+        drm->setExperimentalVrr(true, lifetimeFault, timingFault, deviceAuthorityFault);
         drm->setVrrRouteQuery([this] { return route; }, singlePhysical);
         storage = std::make_shared<ScanoutStorage>();
         drm->setScanoutPlanner([this](const base::Size &size, size_t) {
@@ -1642,6 +1643,79 @@ protected:
         peer->setVrrRouteQuery([] { return true; }, false);
         peer->setBeginFrameCallback([](double) { return render::FrameDemand::None; });
         return peer;
+    }
+
+    std::unique_ptr<Output> sameDevicePrivatePeer(std::shared_ptr<bool> peerLifetime,
+                                                  std::shared_ptr<bool> peerTiming)
+    {
+        auto config = initialConfig;
+        config.name = "injected-private-peer";
+        config.connectorId = 4;
+        config.crtcId = 8;
+        config.crtcIndex = 1;
+        config.planeId += 10;
+        for (auto &plane : config.planes) {
+            plane.id += 10;
+            plane.possibleCrtcs = 2;
+            // Separate assigned resources, no inherited attachment to A.
+            plane.properties.insert("CRTC_ID", plane.properties.id("CRTC_ID"), 0);
+            plane.properties.insert("FB_ID", plane.properties.id("FB_ID"), 0);
+            device.currentPlanes.emplace(plane.id, plane.properties);
+        }
+        auto peer = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+        auto target = createTarget({16, 16});
+        if (!target || !peer->init(egl.get(), std::move(target),
+                    [this] { return acquireBuffer(); },
+                    [this](base::Size size) { return createTarget(size); }))
+            return nullptr;
+        peer->setExperimentalVrr(true, std::move(peerLifetime), std::move(peerTiming),
+                                 deviceAuthorityFault);
+        peer->setVrrRouteQuery([] { return true; }, true);
+        auto scanout = std::make_shared<ScanoutStorage>();
+        peer->setScanoutPlanner([scanout](const base::Size &size, size_t) {
+            scene::OverlayPlan plan;
+            plan.primary.buffer = scanout;
+            plan.primary.sourceRect = base::Rect(size);
+            plan.primary.displayRect = base::Rect(size);
+            plan.primary.opaque = true;
+            return plan;
+        });
+        peer->setBeginFrameCallback([](double) { return render::FrameDemand::Draw; });
+        peer->setPrepareCallback([native = peer.get(), name = config.name](
+                                        render::Renderer &renderer, uint64_t frame) {
+            renderer.setOutputContext({name, base::Rect(native->size()), native->size(), 1, 0, frame});
+        });
+        peer->setRenderCallback([](render::Renderer &renderer, uint64_t) {
+            renderer.clear({0.3f, 0.2f, 0.1f, 1});
+        });
+        return peer;
+    }
+
+    void activatePeer(Output &peer)
+    {
+        ASSERT_TRUE(peer.usesPrivateCursorPolicy());
+        ASSERT_TRUE(peer.enable());
+        actual(events.size() - 1);
+        for (int i = 0; i < 4; ++i) {
+            const auto before = events.size();
+            peer.scheduleFrame(Output::Reason::Surface);
+            ASSERT_TRUE(waitEvents(before + 1));
+            ASSERT_EQ(events.size(), before + 1);
+            actual(events.size() - 1);
+        }
+        EXPECT_EQ(peer.acceptedVrrHint(), std::optional<bool>(true));
+    }
+
+    void injectBadPhase()
+    {
+        ASSERT_FALSE(events.empty());
+        const auto stamp = std::chrono::floor<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() + clockOffset + std::chrono::seconds(5));
+        const auto micros = stamp.time_since_epoch().count();
+        Output::dispatchPageFlip(events.back(), uint32_t(micros / 1000000),
+                                uint32_t(micros % 1000000), ++sequence);
+        // Deliberately no roundtrip: examine the receipt and local-resume
+        // token before the posted event-loop turn.
     }
 
     void actual(size_t index, std::chrono::milliseconds offset = {})
@@ -3112,6 +3186,189 @@ TEST_F(ExperimentalVrrOutputTest, FaultDarknessAllowsExplicitOffAndCancelsOldRep
     EXPECT_TRUE(*lifetimeFault);
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
     expectFixed(device.commits.back().request);
+}
+
+TEST_F(ExperimentalVrrOutputTest, TimingFaultResumesOnlyItsVerifiedRouteAndLeavesPeerAdaptive)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    auto peerLifetime = std::make_shared<bool>(false), peerTiming = std::make_shared<bool>(false);
+    auto peer = sameDevicePrivatePeer(peerLifetime, peerTiming);
+    ASSERT_TRUE(peer);
+    ASSERT_NO_FATAL_FAILURE(activatePeer(*peer));
+    const auto peerEpoch = peer->nativeEpoch();
+    const auto peerFb = device.currentPlanes.at(20).value("FB_ID");
+    ASSERT_NE(peerFb, 0u);
+
+    bool ready = false; // unrelated runtime transaction temporarily unstable
+    std::optional<uint64_t> desired = 1;
+    drm->setVrrLocalResumeQuery([&]() -> std::optional<Output::VrrLocalResumeAuthority> {
+        if (!desired)
+            return std::nullopt;
+        return Output::VrrLocalResumeAuthority {*desired, ready};
+    });
+    int globalRecovery = 0;
+    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drawNext();
+    const auto oldPacing = pacing, oldReleased = released;
+    const size_t before = device.commits.size();
+    injectBadPhase();
+    EXPECT_EQ(released, oldReleased + 2); // actual receipt + verified blocking Off
+    EXPECT_EQ(pacing, oldPacing); // no fabricated presentation
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(drm->hasPendingVrrLocalResume());
+    EXPECT_TRUE(*timingFault);
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_FALSE(*deviceAuthorityFault);
+    EXPECT_EQ(globalRecovery, 0);
+
+    test::runFor(std::chrono::milliseconds(15));
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(drm->hasPendingVrrLocalResume());
+    EXPECT_EQ(device.commits.size(), before + 1); // only A's blocking Off
+    ready = true;
+    drm->reevaluateVrrLocalResume();
+    ASSERT_TRUE(test::runUntil([&] { return drm->isEnabled(); }));
+    EXPECT_FALSE(drm->hasPendingVrrLocalResume());
+    EXPECT_FALSE(drm->hasFailedVrrLocalResume());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(pacing, oldPacing); // initial resume modeset still owes exact receipt
+    actual(events.size() - 1);
+    EXPECT_EQ(pacing, oldPacing + 1);
+    EXPECT_EQ(globalRecovery, 0);
+    EXPECT_TRUE(peer->isEnabled());
+    EXPECT_EQ(peer->nativeEpoch(), peerEpoch);
+    EXPECT_EQ(peer->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(device.currentPlanes.at(20).value("FB_ID"), peerFb);
+    EXPECT_FALSE(*peerLifetime);
+    EXPECT_FALSE(*peerTiming);
+    for (size_t j = before; j < device.commits.size(); ++j)
+        for (const auto &property : device.commits[j].request.properties)
+            EXPECT_NE(property.objectId, 8u); // no peer CRTC modeset
+
+    // A second unusable stamp in local fixed rendering must not form a
+    // dark/re-enable loop or reset healthy B. Leave only A verified dark.
+    drawNext();
+    injectBadPhase();
+    EXPECT_TRUE(drm->hasFailedVrrLocalResume());
+    EXPECT_FALSE(drm->hasPendingVrrLocalResume());
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(*deviceAuthorityFault);
+    EXPECT_EQ(globalRecovery, 0);
+    test::runFor(std::chrono::milliseconds(15));
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(peer->isEnabled());
+    EXPECT_EQ(peer->nativeEpoch(), peerEpoch);
+    EXPECT_EQ(peer->acceptedVrrHint(), std::optional<bool>(true));
+    drm->setVrrRecoverySchedule({});
+    drm->setVrrLocalResumeQuery({});
+}
+
+TEST_F(ExperimentalVrrOutputTest, ExplicitPowerOffCancelsDeferredLocalResume)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    bool desiredOn = true, ready = false;
+    drm->setVrrLocalResumeQuery([&]() -> std::optional<Output::VrrLocalResumeAuthority> {
+        if (!desiredOn)
+            return std::nullopt;
+        return Output::VrrLocalResumeAuthority {42, ready};
+    });
+    int globalRecovery = 0;
+    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drawNext();
+    injectBadPhase();
+    ASSERT_TRUE(drm->hasPendingVrrLocalResume());
+    ASSERT_FALSE(drm->isEnabled());
+    desiredOn = false;
+    drm->disable(); // explicit target Off invalidates the native token
+    const auto writes = device.realCommitCount();
+    ready = true;
+    drm->reevaluateVrrLocalResume();
+    test::runFor(std::chrono::milliseconds(20));
+    EXPECT_EQ(device.realCommitCount(), writes);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasPendingVrrLocalResume());
+    EXPECT_FALSE(drm->hasFailedVrrLocalResume());
+    EXPECT_EQ(globalRecovery, 0);
+    EXPECT_FALSE(*deviceAuthorityFault);
+    drm->setVrrRecoverySchedule({});
+    drm->setVrrLocalResumeQuery({});
+}
+
+TEST_F(ExperimentalVrrOutputTest, RejectedLocalFixedResumeStaysDarkWithoutGlobalReprobe)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drm->setVrrLocalResumeQuery([] {
+        return std::optional(Output::VrrLocalResumeAuthority {7, true});
+    });
+    int globalRecovery = 0;
+    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drawNext();
+    injectBadPhase();
+    ASSERT_TRUE(drm->hasPendingVrrLocalResume());
+    // The freshly acquired fixed mode cannot be submitted, but the old
+    // CRTC is still independently proved dark. Do not blame its peers.
+    acquireFails = true;
+    ASSERT_TRUE(test::runUntil([&] { return drm->hasFailedVrrLocalResume(); }));
+    EXPECT_FALSE(drm->hasPendingVrrLocalResume());
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // proved Off, not a fake frame
+    EXPECT_FALSE(*deviceAuthorityFault);
+    EXPECT_EQ(globalRecovery, 0);
+    const auto writes = device.realCommitCount();
+    test::runFor(std::chrono::milliseconds(20));
+    EXPECT_EQ(device.realCommitCount(), writes);
+
+    // An explicit later valid enable may restore this fixed route.
+    acquireFails = false;
+    ASSERT_TRUE(drm->enable());
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasFailedVrrLocalResume());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    actual(events.size() - 1);
+    drm->setVrrRecoverySchedule({});
+    drm->setVrrLocalResumeQuery({});
+}
+
+TEST_F(ExperimentalVrrOutputTest, UnprovedOffEscalatesDeviceAndStopsActivePrivatePeer)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    auto peerLifetime = std::make_shared<bool>(false), peerTiming = std::make_shared<bool>(false);
+    auto peer = sameDevicePrivatePeer(peerLifetime, peerTiming);
+    ASSERT_TRUE(peer);
+    ASSERT_NO_FATAL_FAILURE(activatePeer(*peer));
+    drm->setVrrLocalResumeQuery([] {
+        return std::optional(Output::VrrLocalResumeAuthority {1, true});
+    });
+    int globalRecovery = 0;
+    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drawNext();
+    const auto oldReleased = released;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        const auto activeValue = propertyValue(commit.request, 7, 21, &found);
+        return !(found && activeValue == 0); // A's actual blocking Off rejected
+    };
+    injectBadPhase();
+    EXPECT_EQ(released, oldReleased + 1); // real receipt only; new owner retained
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    EXPECT_FALSE(drm->hasPendingVrrLocalResume());
+    EXPECT_TRUE(*deviceAuthorityFault);
+    EXPECT_TRUE(*lifetimeFault);
+    EXPECT_EQ(globalRecovery, 1);
+    // Shared device flag immediately prevents more private KMS work on B.
+    const auto oldEvents = events.size();
+    peer->scheduleFrame(Output::Reason::Surface);
+    test::runFor(std::chrono::milliseconds(20));
+    EXPECT_EQ(events.size(), oldEvents);
+    peer->revalidateVrrRoute(); // native global reprobe would perform this retirement
+    EXPECT_FALSE(peer->isEnabled());
+    EXPECT_EQ(peer->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_FALSE(*peerTiming);
+    accept = {};
+    ASSERT_TRUE(drm->retireForReprobe(true));
+    drm->setVrrRecoverySchedule({});
+    drm->setVrrLocalResumeQuery({});
 }
 
 TEST_F(ExperimentalVrrOutputTest, FixedPrivateNativeModeChangeAlwaysAcquiresFreshImage)

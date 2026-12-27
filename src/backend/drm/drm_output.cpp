@@ -326,6 +326,7 @@ void DrmOutput::setSecureScanout(bool secure)
 
 void DrmOutput::withdrawSecurePresentation()
 {
+    m_vrrLocalResume.reset();
     ++m_secureGeneration;
     m_lastPresentedSecure = false;
     m_scanoutFrame.secure = false;
@@ -527,6 +528,8 @@ void DrmOutput::rebaseRetainedMode(bool resume)
 
 void DrmOutput::resetNativeSequenceEpoch()
 {
+    m_vrrLocalResume.reset(); // actual native mutation cancels a queued resume
+    m_vrrLocalResumeFailed = false;
     ++m_nativeEpoch;
     m_epochLastSequence.reset();
     m_lastOrdinaryStamp.reset();
@@ -1501,6 +1504,8 @@ void DrmOutput::destroyModeBlob()
 
 bool DrmOutput::enable()
 {
+    if (m_vrrPrivatePath && *m_vrrDeviceAuthorityFault)
+        return false;
     if (privateFrameTransactionActive())
         return false;
     std::unique_ptr<base::AutoReset<bool>> frameGuard;
@@ -1586,6 +1591,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
     if (privateFrameTransactionActive() || (m_vrrPrivatePath && m_configuring))
         return false; // The caller/reprobe retries after the native owner is installed.
     m_retiring = true;
+    m_vrrLocalResume.reset();
     invalidateFifoPacing();
     m_wakeup.stop();
     m_flipTimeout.stop();
@@ -1596,7 +1602,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
         if (m_vrrPrivatePath) {
             invalidateVrrNativeAuthority();
             m_vrrRecoveryBlocked = true;
-            latchVrrFault();
+            latchVrrDeviceAuthorityFault();
         }
         return false;
     }
@@ -1621,7 +1627,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
         if (!verifyPrivateOff(connectorExists)) {
             m_vrrRecoveryBlocked = true;
             m_lastPresentedSecure = false;
-            latchVrrFault();
+            latchVrrDeviceAuthorityFault();
             return false;
         }
     } else if (m_scanout && !(keepRoute && connectorExists && !showsClientBuffer() && knownFixed)) {
@@ -1656,6 +1662,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
     m_scanoutPlanner = {};
     m_modeReuseVeto = {};
     m_vrrRouteQuery = {};
+    setVrrLocalResumeQuery({});
     presentationSubmitted = {};
     for (const auto frame : privateDiscarded)
         frameDiscarded(frame);
@@ -1664,6 +1671,8 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
 
 void DrmOutput::disable()
 {
+    m_vrrLocalResume.reset();
+    m_vrrLocalResumeFailed = false;
     if ((m_vrrAdmissionPending || m_peerCursorPending) && !m_vrrPrivatePath) {
         // The blocking commit may be inside the backend. Invalidate
         // its admission witness, without touching a not-yet-installed owner.
@@ -1695,7 +1704,7 @@ void DrmOutput::disable()
         if (verifyPrivateOff()) {
             m_vrrRecoveryBlocked = !verifiedPrivateDark();
             if (m_vrrRecoveryBlocked)
-                latchVrrFault();
+                latchVrrDeviceAuthorityFault();
             m_enabled = false;
             releaseScanoutBuffers();
             m_bufferFrame = 0;
@@ -1706,7 +1715,7 @@ void DrmOutput::disable()
         } else {
             // Session loss is not proof that the CRTC is dark. Retain
             // native ownership and withhold secure acknowledgement.
-            latchVrrFault();
+            latchVrrDeviceAuthorityFault();
             if (m_scanout)
                 m_scanout->m_acceptedVrrHint.reset();
         }
@@ -1716,12 +1725,8 @@ void DrmOutput::disable()
             m_presentations.abandon(frame);
             frameDiscarded(frame);
         }
-        if (m_vrrRecoveryBlocked && m_vrrRecoverySchedule && !m_retiring)
-            m_vrrRecoverySchedule([weak = weakPtr(), recoveryEpoch] {
-                const auto *output = weak.get();
-                return output && output->privateEpoch() == recoveryEpoch && !output->m_retiring
-                        && output->m_sessionActive && output->m_sessionActive();
-            });
+        if (m_vrrRecoveryBlocked)
+            scheduleVrrRecoveryReprobe(recoveryEpoch);
         return;
     }
     resetNativeSequenceEpoch();
@@ -1781,8 +1786,12 @@ std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
 
 bool DrmOutput::canScheduleImages() const
 {
-    return m_enabled && !m_blanked && !m_retiring && m_sessionActive && m_sessionActive()
-            && (!m_peerSoftwareCursor || ordinarySoftwareCursorReady());
+    const auto privateAuthority = [this] {
+        return !m_vrrPrivatePath || !*m_vrrDeviceAuthorityFault;
+    };
+    return m_enabled && !m_blanked && !m_retiring && privateAuthority()
+            && m_sessionActive && m_sessionActive()
+            && (!m_peerSoftwareCursor || ordinarySoftwareCursorReady()) && privateAuthority();
 }
 
 bool DrmOutput::canRetryFailedImage(uint64_t nativeEpoch) const
@@ -2106,6 +2115,17 @@ bool DrmOutput::vrrQualifyingScene() const
 
 void DrmOutput::revalidateVrrRoute()
 {
+    if (m_vrrPrivatePath && *m_vrrDeviceAuthorityFault) {
+        m_vrrLocalResume.reset();
+        m_wakeup.stop();
+        if (!m_retiring && !m_vrrRecoveryBlocked && m_enabled) {
+            if (privateFrameTransactionActive())
+                m_vrrRecoveryRequested = true;
+            else
+                recoverVrr();
+        }
+        return;
+    }
     if (!m_vrrPrivatePath || vrrRouteEligible())
         return;
     m_vrrQualifyingFlips = 0;
@@ -2161,6 +2181,20 @@ void DrmOutput::latchVrrFault()
     m_vrrInhibited = true;
 }
 
+void DrmOutput::latchVrrDeviceAuthorityFault()
+{
+    // Unlike a local bad timestamp/sequence followed by a proved Off,
+    // failure to establish native ownership is not confined to this CRTC.
+    // Stop other private work on this stable device before the global
+    // reprobe; a fresh ordinary fixed allocation remains admissible.
+    const bool first = !std::exchange(*m_vrrDeviceAuthorityFault, true);
+    latchVrrFault();
+    m_vrrLocalResume.reset();
+    m_vrrLocalResumeFailed = false;
+    if (first && m_backend)
+        m_backend->invalidateOutputsLater([fault = m_vrrDeviceAuthorityFault] { return *fault; });
+}
+
 void DrmOutput::recoverVrrTimingFault()
 {
     // Differentiate clock quality from unknown scanout ownership. Persist
@@ -2176,6 +2210,8 @@ void DrmOutput::invalidateVrrNativeAuthority()
 {
     if (!m_vrrPrivatePath && !m_vrrAdmissionPending && !m_peerCursorPending && !m_peerSoftwareCursor)
         return;
+    m_vrrLocalResume.reset();
+    m_vrrLocalResumeFailed = false;
     if (m_vrrPresentation) {
         cancelVrrPresentation();
         m_vrrRecoveryRequested = true;
@@ -2338,7 +2374,15 @@ bool DrmOutput::privateCursorClearKnown() const
 
 bool DrmOutput::privateSoftwareCursorReady() const
 {
-    return privateCursorClearKnown() && !m_retiring
+    // A proved dark recovering CRTC has no cursor plane on screen. Do not
+    // suppress a healthy peer's software cursor while this one resumes.
+    if ((hasPendingVrrLocalResume() || hasFailedVrrLocalResume())
+        && !m_enabled && !m_retiring && !*m_vrrDeviceAuthorityFault
+        && verifiedPrivateDark() && !m_enabled && !*m_vrrDeviceAuthorityFault
+        && (hasPendingVrrLocalResume() || hasFailedVrrLocalResume()))
+        return true;
+    return !*m_vrrDeviceAuthorityFault && privateCursorClearKnown()
+            && !*m_vrrDeviceAuthorityFault && !m_retiring
             && !m_vrrRecoveryBlocked && !m_vrrRecoveryRequested;
 }
 
@@ -2347,7 +2391,7 @@ bool DrmOutput::ordinarySoftwareCursorReady() const
     // An accepted atomic detach, not the legacy cursor's visibility flag,
     // witnesses that a peer can draw a compositor cursor.
     const auto confirmed = [this] {
-        return m_peerSoftwareCursor && m_peerCursorCleared
+        return m_peerSoftwareCursor && m_peerCursorCleared && !*m_vrrDeviceAuthorityFault
                 && m_peerCursorNativeEpoch == m_nativeEpoch
                 && m_peerCursorAuthorityEpoch == m_vrrAuthorityEpoch
                 && (!m_backend || m_peerCursorTopologyEpoch == m_backend->topologyEpoch())
@@ -2368,26 +2412,55 @@ void DrmOutput::restoreOrdinaryHardwareCursor()
 
 bool DrmOutput::verifiedPrivateDark() const
 {
-    return m_vrrNativeDark && m_vrrDarkEpoch == m_vrrAuthorityEpoch && privateCursorClearKnown();
+    const auto dark = [this] {
+        return m_vrrNativeDark && m_vrrDarkEpoch == m_vrrAuthorityEpoch;
+    };
+    return dark() && privateCursorClearKnown() && dark();
 }
 
 bool DrmOutput::verifyPrivateOff(bool connectorExists)
 {
-    if (!m_sessionActive || !m_sessionActive()) {
-        invalidateVrrNativeAuthority();
+    // Queries and blocking KMS commits can dispatch callbacks. Keep the
+    // owner transaction guarded throughout, including the early dark check.
+    const auto weak = weakPtr();
+    struct Busy {
+        base::WeakPtr<DrmOutput> output;
+        bool old;
+        ~Busy() { if (output) output->m_vrrFrameBusy = old; }
+    } offGuard {weak, std::exchange(m_vrrFrameBusy, true)};
+    const auto fail = [&] {
+        if (weak)
+            latchVrrDeviceAuthorityFault();
         return false;
+    };
+    if (!m_sessionActive || !m_sessionActive()) {
+        if (weak)
+            invalidateVrrNativeAuthority();
+        return fail();
     }
+    if (!weak)
+        return false;
     if (verifiedPrivateDark())
         return true;
+    if (!weak)
+        return false;
     const auto epoch = m_vrrAuthorityEpoch;
-    base::AutoReset<bool> offGuard(m_vrrFrameBusy, true);
-    if (!m_scanout || !m_scanout->hasPrimaryPlane() || !checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach))
+    const auto nativeEpoch = m_nativeEpoch;
+    if (!m_scanout || !m_scanout->hasPrimaryPlane()
+        || !checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach))
+        return fail();
+    if (!weak)
         return false;
-    if (epoch != m_vrrAuthorityEpoch || !m_sessionActive())
+    const bool active = m_sessionActive && m_sessionActive();
+    if (!weak)
         return false;
+    if (!active || epoch != m_vrrAuthorityEpoch || nativeEpoch != m_nativeEpoch)
+        return fail();
+
     std::vector<PlaneContent> planes;
     // This output exclusively owns its assigned planes. Clear every one,
-    // including cursor, and the CRTC and connected connector in one request.
+    // including cursor, and this CRTC/connector in one blocking request;
+    // no unrelated CRTC participates in local recovery.
     for (const DrmPlane &plane : m_config.planes) {
         PlaneContent disabled;
         disabled.planeId = plane.id;
@@ -2399,73 +2472,310 @@ bool DrmOutput::verifyPrivateOff(bool connectorExists)
             return property.objectId == m_config.connectorId;
         });
     if (!m_device->atomicCommit(request, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr))
+        return fail();
+    if (!weak)
         return false;
     m_scanout->m_activePlanes.clear();
-    m_vrrNativeDark = recordPrivateCursorClear(epoch, true);
+    const bool clear = recordPrivateCursorClear(epoch, true);
+    if (!weak)
+        return false;
+    m_vrrNativeDark = clear && epoch == m_vrrAuthorityEpoch && nativeEpoch == m_nativeEpoch;
     m_vrrDarkEpoch = epoch;
     if (m_vrrNativeDark) {
         m_scanout->recordFixedRefresh();
     } else {
         m_scanout->m_acceptedVrrHint.reset();
-        latchVrrFault();
+        latchVrrDeviceAuthorityFault();
     }
-    // Blocking off accepted: former owned FBs may retire, even if subsequent
-    // authority loss means we cannot claim the new master's CRTC is dark.
+    // Blocking Off accepted: former owned FBs may retire, even if subsequent
+    // authority loss means the new master's darkness cannot be trusted.
     return true;
+}
+
+void DrmOutput::setVrrLocalResumeQuery(VrrLocalResumeQuery query)
+{
+    ++m_vrrLocalResumeQueryGeneration;
+    m_vrrLocalResume.reset();
+    m_vrrLocalResumeFailed = false;
+    m_vrrLocalResumeQuery = std::move(query);
+}
+
+void DrmOutput::reevaluateVrrLocalResume()
+{
+    postVrrLocalResume();
+}
+
+void DrmOutput::scheduleVrrRecoveryReprobe(const PrivateEpoch &epoch)
+{
+    // A real device-authority fault already posted the shared reprobe once;
+    // retain the injectable schedule fallback for fake-device tests.
+    if (!m_vrrRecoverySchedule || m_retiring || (m_backend && *m_vrrDeviceAuthorityFault))
+        return;
+    auto schedule = m_vrrRecoverySchedule;
+    schedule([weak = weakPtr(), epoch] {
+        const auto *output = weak.get();
+        if (!output || output->privateEpoch() != epoch || output->m_retiring
+            || !output->m_sessionActive || !output->m_sessionActive())
+            return false;
+        output = weak.get();
+        return output && output->privateEpoch() == epoch && !output->m_retiring;
+    });
+}
+
+void DrmOutput::postVrrLocalResume()
+{
+    if (!m_vrrLocalResume || m_vrrLocalResumePosted || privateFrameTransactionActive())
+        return;
+    m_vrrLocalResumePosted = true;
+    const auto epoch = m_vrrLocalResume->epoch;
+    const auto queryGeneration = m_vrrLocalResume->queryGeneration;
+    core::mainLoop()->post([weak = weakPtr(), epoch, queryGeneration] {
+        auto *output = weak.get();
+        if (!output)
+            return;
+        output->m_vrrLocalResumePosted = false;
+        if (!output->m_vrrLocalResume)
+            return;
+        if (output->m_vrrLocalResume->epoch != epoch
+            || output->m_vrrLocalResume->queryGeneration != queryGeneration) {
+            output->postVrrLocalResume(); // New token, not the stale request.
+            return;
+        }
+        if (output->privateFrameTransactionActive())
+            return; // Its settlement hook posts the remaining request.
+        output->resumeVrrLocally();
+    });
+}
+
+void DrmOutput::markVrrLocalResumeFailed()
+{
+    // One bounded local attempt. With independently proved darkness there
+    // is no reason to reset another CRTC or poison the device's authority.
+    // Leave the affected route explicit and dark until a valid targeted
+    // layout/power transaction restores fixed rendering.
+    m_vrrLocalResume.reset();
+    m_vrrLocalResumeFailed = true;
+    CF_WARNING(cfDrm) << "Local fixed recovery failed for" << name()
+                      << "; keeping verified dark until explicit reconfiguration";
+}
+
+void DrmOutput::resumeVrrLocally()
+{
+    if (!m_vrrLocalResume || privateFrameTransactionActive())
+        return;
+    const auto request = *m_vrrLocalResume;
+    const auto weak = weakPtr();
+    const auto same = [&] {
+        return m_vrrLocalResume && m_vrrLocalResume->epoch == request.epoch
+                && m_vrrLocalResume->queryGeneration == request.queryGeneration
+                && privateEpoch() == request.epoch
+                && m_secureGeneration == request.secureGeneration
+                && m_vrrLocalResumeQueryGeneration == request.queryGeneration;
+    };
+    const auto canResume = [&] {
+        return same() && m_vrrPrivatePath && !m_enabled && !m_blanked && !m_secureScanout
+                && !m_retiring && !m_vrrRecoveryBlocked && !m_vrrRecoveryRequested
+                && !*m_vrrDeviceAuthorityFault && !m_vrrLocalResumeTried
+                && m_vrrLocalResumeQuery && !m_bufferFrame && m_events.empty()
+                && !m_vrrPresentation && m_outstanding.empty()
+                && m_pendingFrame.planes.empty() && m_scanoutFrame.planes.empty()
+                && !m_pendingFrame.composited && !m_scanoutFrame.composited && !m_queuedFrame
+                && m_scheduler.pendingFrames() == 0
+                && m_scheduler.timingMode() != render::OutputScheduler::TimingMode::RecoveryRequired;
+    };
+    if (!canResume()) {
+        m_vrrLocalResume.reset();
+        return;
+    }
+    bool lostDark = false;
+    bool desiredCurrent = false;
+    bool deferred = false;
+    {
+        struct Busy {
+            base::WeakPtr<DrmOutput> output;
+            bool old;
+            ~Busy() { if (output) output->m_vrrFrameBusy = old; }
+        } guard {weak, std::exchange(m_vrrFrameBusy, true)};
+        auto query = m_vrrLocalResumeQuery;
+        const auto desired = query();
+        if (!weak)
+            return;
+        const bool dark = verifiedPrivateDark();
+        if (!weak)
+            return;
+        lostDark = same() && !dark;
+        desiredCurrent = dark && canResume() && desired && desired->generation == request.desiredGeneration
+                && m_vrrNativeDark && m_vrrDarkEpoch == m_vrrAuthorityEpoch;
+        deferred = desiredCurrent && !desired->ready;
+    }
+    if (!weak)
+        return;
+    if (lostDark) {
+        m_vrrLocalResume.reset();
+        latchVrrDeviceAuthorityFault();
+        scheduleVrrRecoveryReprobe(request.epoch);
+        return;
+    }
+    // A transient runtime transaction preserves this exact ticket, but
+    // cannot observe it as ready. Runtime explicitly re-evaluates at settle.
+    if (deferred)
+        return;
+    // A desired power/layout/secure change is normal cancellation.
+    if (!desiredCurrent) {
+        m_vrrLocalResume.reset();
+        return;
+    }
+    m_vrrLocalResume.reset();
+    m_vrrLocalResumeTried = true; // At most one local attempt per allocation.
+    const bool resumed = enable(); // Fresh fixed native modeset on this output only.
+    if (!weak)
+        return;
+    if (!resumed && privateEpoch() == request.epoch && !m_enabled) {
+        const bool dark = verifiedPrivateDark();
+        if (!weak || privateEpoch() != request.epoch)
+            return;
+        if (dark && !*m_vrrDeviceAuthorityFault) {
+            markVrrLocalResumeFailed();
+        } else {
+            latchVrrDeviceAuthorityFault();
+            scheduleVrrRecoveryReprobe(request.epoch);
+        }
+    }
+    // If enable() itself recovered a newly accepted/failed image, its new
+    // epoch owns the result. Never duplicate that recovery with this token.
 }
 
 void DrmOutput::recoverVrr(bool fault)
 {
     if (!m_vrrPrivatePath || m_vrrRecoveryBlocked)
         return;
+    const auto weak = weakPtr();
+    struct Busy {
+        base::WeakPtr<DrmOutput> output;
+        bool old;
+        void release()
+        {
+            if (output)
+                output->m_vrrFrameBusy = old;
+            output = nullptr;
+        }
+        ~Busy() { release(); }
+    } guard {weak, std::exchange(m_vrrFrameBusy, true)};
+
+    const auto oldEpoch = privateEpoch();
+    const auto secureGeneration = m_secureGeneration;
+    const auto queryGeneration = m_vrrLocalResumeQueryGeneration;
+    auto query = m_vrrLocalResumeQuery;
+    const bool intendedOn = m_enabled && !m_blanked && !m_secureScanout && !m_retiring;
     m_vrrRecoveryBlocked = true;
     m_vrrRecoveryRequested = false;
     m_vrrInhibited = true;
     if (fault)
         latchVrrFault();
     m_lastPresentedSecure = false;
+    std::optional<VrrLocalResumeAuthority> desired;
+    if (query && intendedOn && !*m_vrrDeviceAuthorityFault)
+        desired = query();
+    if (!weak)
+        return;
+    if (oldEpoch != privateEpoch() || secureGeneration != m_secureGeneration
+        || queryGeneration != m_vrrLocalResumeQueryGeneration || m_vrrRecoveryRequested)
+        desired.reset();
+
     m_wakeup.stop();
     m_scheduler.suspend();
     resetNativeSequenceEpoch();
     resetVrrEpoch(false);
     retireVrrEvents();
     const auto discarded = dropOutstandingFrames();
+    if (!weak)
+        return;
     const bool disabled = verifyPrivateOff();
+    if (!weak)
+        return;
+    bool dark = false;
+    bool fixed = false;
     if (disabled) {
-        releaseScanoutBuffers();
+        // Accepted blocking Off proves these former owners can retire.
+        // Publish the disabled state before invoking their release observers.
+        auto pending = std::move(m_pendingFrame);
+        auto scanout = std::move(m_scanoutFrame);
+        m_pendingFrame = SubmittedFrame();
+        m_scanoutFrame = SubmittedFrame();
         m_bufferFrame = 0;
         m_enabled = false;
-        if (verifiedPrivateDark())
-            m_scheduler.establishFixedTiming();
+        retire(pending, render::SyncFence());
+        if (!weak)
+            return;
+        retire(scanout, render::SyncFence());
+        if (!weak)
+            return;
         destroyModeBlob();
-        // A secure transition performed by an explicit all-off power change
-        // may now commit its intended disabled layout on this verified route.
-        if (!fault && verifiedPrivateDark())
+        // Recovery abandoned scene/EGL history. A retained render target
+        // must not reuse partial damage from the discarded failed image.
+        m_forceFrame = true;
+        if (m_target)
+            m_target->invalidate();
+        dark = verifiedPrivateDark();
+        if (!weak)
+            return;
+        if (dark)
+            fixed = m_scheduler.establishFixedTiming();
+        if (!weak)
+            return;
+        dark = dark && verifiedPrivateDark();
+        if (!weak)
+            return;
+        if (!dark)
+            latchVrrDeviceAuthorityFault();
+        // A real local recovery may now resume the exact desired route; an
+        // explicit Off/secure/layout transition remains admissible too.
+        // Preserve legacy test/backend fallback semantics when no query.
+        if (dark && !*m_vrrDeviceAuthorityFault && (query || !fault))
             m_vrrRecoveryBlocked = false;
-        else if (!verifiedPrivateDark())
-            latchVrrFault();
     } else {
-        latchVrrFault();
+        // Unknown actual scanout ownership: retain BOTH native images and
+        // escalate device authority, never attempt a local modeset.
+        latchVrrDeviceAuthorityFault();
         if (m_scanout)
             m_scanout->m_acceptedVrrHint.reset();
     }
+
     const auto recoveryEpoch = privateEpoch();
+    const bool localCandidate = query && desired && dark && !*m_vrrDeviceAuthorityFault
+            && !m_vrrRecoveryRequested && !m_retiring && !m_secureScanout && !m_blanked
+            && m_secureGeneration == secureGeneration
+            && m_vrrLocalResumeQueryGeneration == queryGeneration
+            && std::get<2>(oldEpoch) == m_vrrAuthorityEpoch;
+    if (localCandidate) {
+        if (!fixed || m_vrrLocalResumeTried)
+            markVrrLocalResumeFailed();
+        else
+            m_vrrLocalResume = VrrLocalResume {recoveryEpoch, secureGeneration, queryGeneration,
+                    desired->generation};
+    }
+    if (dark)
+        m_vrrRecoveryRequested = false; // No pending owner remains to recover.
+    guard.release();
     m_presentations.discontinuity();
     for (auto frame : discarded) {
         m_presentations.abandon(frame);
+        if (!weak)
+            return;
         frameDiscarded(frame);
+        if (!weak)
+            return;
     }
-    if (m_vrrRecoverySchedule && !m_retiring) {
-        // The synchronous callbacks above can also commit an explicit Off
-        // layout; capture the recovery's own epoch before notifying them.
-        m_vrrRecoverySchedule([weak = weakPtr(), recoveryEpoch] {
-            const auto *output = weak.get();
-            return output && output->privateEpoch() == recoveryEpoch && !output->m_retiring
-                    && output->m_sessionActive && output->m_sessionActive();
-        });
+    // Observer callbacks can explicitly power Off, remap or replace the native
+    // route. Keep the recovery's original epoch; never reopen such a route.
+    if (m_vrrLocalResume) {
+        postVrrLocalResume();
+    } else if (!query || !dark || *m_vrrDeviceAuthorityFault) {
+        scheduleVrrRecoveryReprobe(recoveryEpoch);
     }
-    CF_WARNING(cfDrm) << "Experimental VRR timing recovery for" << name()
-                      << (verifiedPrivateDark() ? "established a fixed disabled route" : "requires native reprobe");
+    if (weak)
+        CF_WARNING(cfDrm) << "Experimental VRR timing recovery for" << name()
+                          << (dark ? "established a verified fixed disabled route" : "requires native reprobe");
 }
 
 void DrmOutput::warmUp()
@@ -2522,10 +2832,13 @@ void DrmOutput::wakeup()
     // during a failed native ioctl's callbacks. Do not retry that route.
     if (!canScheduleImages() || ordinaryPhasePending()) {
         frameGuard.reset();
-        if (m_vrrPrivatePath && m_vrrPresentation && !m_retiring)
+        if (m_vrrPrivatePath && !m_retiring && m_enabled
+            && (m_vrrPresentation || *m_vrrDeviceAuthorityFault))
             recoverVrr();
-        else
+        else {
+            postVrrLocalResume();
             postVrrContinuation();
+        }
         return;
     }
     const uint64_t nativeEpoch = m_nativeEpoch;
@@ -2755,7 +3068,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         m_prepareCallback(*m_renderer, frame);
     prepared = true;
     if (m_vrrPrivatePath && (secureGeneration != m_secureGeneration
-                             || m_vrrRecoveryRequested || m_vrrRecoveryBlocked
+                             || *m_vrrDeviceAuthorityFault || m_vrrRecoveryRequested || m_vrrRecoveryBlocked
                              || !m_sessionActive || !m_sessionActive())) {
         // Preparation can lose the seat or invalidate the secure generation
         // before cursor tint or any native image submission. Cancel GL and
@@ -2765,7 +3078,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         if (!m_sessionActive || !m_sessionActive()) {
             invalidateVrrNativeAuthority();
             m_vrrRecoveryRequested = true;
-        } else if (vrrTimingActive()) {
+        } else if (vrrTimingActive() || *m_vrrDeviceAuthorityFault) {
             m_vrrRecoveryRequested = true;
         }
         return false;
@@ -3564,7 +3877,8 @@ void DrmOutput::finishVrrFlip(FlipEvent event)
                 && event.authorityEpoch == m_vrrAuthorityEpoch
                 && event.expectedCrtcId == m_config.crtcId
                 && m_vrrCursorCleared && m_vrrCursorClearEpoch == m_vrrAuthorityEpoch
-                && m_enabled && !m_blanked && !m_retiring && !m_vrrRecoveryBlocked;
+                && m_enabled && !m_blanked && !m_retiring && !m_vrrRecoveryBlocked
+                && !*m_vrrDeviceAuthorityFault;
     };
     const auto eventMatches = [&] {
         // The unique delivered cookie was extracted before this guarded
@@ -3748,7 +4062,8 @@ void DrmOutput::finishVrrPresentation(uint64_t frame)
     const auto authorityMatches = [&] {
         return epochMatches() && m_vrrCursorCleared
                 && m_vrrCursorClearEpoch == m_vrrAuthorityEpoch
-                && m_enabled && !m_blanked && !m_retiring && !m_vrrRecoveryBlocked;
+                && m_enabled && !m_blanked && !m_retiring && !m_vrrRecoveryBlocked
+                && !*m_vrrDeviceAuthorityFault;
     };
     const auto landedOwnerMatches = [&] {
         return !m_bufferFrame && m_scanoutFrame.nativeConfirmed
@@ -3971,6 +4286,7 @@ void DrmOutput::settlePrivateConfiguration()
     if (m_retiring || m_vrrRecoveryBlocked)
         return;
     if (!m_vrrRecoveryRequested) {
+        postVrrLocalResume();
         postVrrContinuation();
         // A nested dispatch may also have consumed the ordinary one-shot
         // wakeup while m_configuring prevented it from beginning the frame.
@@ -4152,6 +4468,10 @@ std::string DrmOutput::statsLine() const
     add(*m_vrrTimingFault);
     add("experimental-vrr-device-authority-fault");
     add(*m_vrrDeviceAuthorityFault);
+    add("experimental-vrr-local-resume-pending");
+    add(hasPendingVrrLocalResume());
+    add("experimental-vrr-local-resume-failed");
+    add(hasFailedVrrLocalResume());
     add("experimental-vrr-recovery");
     add(m_vrrRecoveryBlocked);
     add("period-ns");
@@ -4216,6 +4536,10 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
 {
     if (!m_scanout)
         return false;
+    if (m_vrrPrivatePath && *m_vrrDeviceAuthorityFault) {
+        m_vrrRecoveryRequested = true;
+        return false;
+    }
 
     std::optional<bool> timingHint;
     const bool secureAtCommit = m_secureScanout;
@@ -4237,7 +4561,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         // Classifier/query code may run callbacks. Finish by checking exact
         // security generation and authority immediately before the ioctl.
         const bool sceneAllowed = !qualifying || vrrQualifyingScene();
-        return sceneAllowed && m_enabled && !m_blanked && !m_retiring
+        return sceneAllowed && !*m_vrrDeviceAuthorityFault && m_enabled && !m_blanked && !m_retiring
                 && !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked
                 && m_sessionActive && m_sessionActive()
                 && vrrNativeFramesPrivate() && vrrPrivateImage(planes)
@@ -4245,7 +4569,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
                 && (!timingHint || m_scheduler.canChangeTimingHint(frame, *timingHint))
                 && secureGeneration == m_secureGeneration && m_secureScanout == secureAtCommit
                 && authorityAtCommit == m_vrrAuthorityEpoch && nativeAtCommit == m_nativeEpoch
-                && m_scheduler.isRendering(frame);
+                && !*m_vrrDeviceAuthorityFault && m_scheduler.isRendering(frame);
     };
 
     FlipEvent *token = nullptr;
@@ -4318,7 +4642,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         // the outer frame path will establish verified darkness, never report it.
         const bool stillQualifying = qualifying && vrrQualifyingScene();
         if ((acceptedVrrHint() == true && !stillQualifying)
-            || !m_sessionActive || !m_sessionActive()
+            || !m_sessionActive || !m_sessionActive() || *m_vrrDeviceAuthorityFault
             || secureGeneration != m_secureGeneration || secureAtCommit != m_secureScanout
             || nativeAtCommit != m_nativeEpoch || authorityAtCommit != m_vrrAuthorityEpoch)
             m_vrrRecoveryRequested = true;
