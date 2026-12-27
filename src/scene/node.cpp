@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <unordered_map>
+#include <typeinfo>
 #include "base/region.h"
 
 namespace cutefish::scene {
@@ -36,7 +37,7 @@ Node *Node::addChild(std::unique_ptr<Node> child)
     raw->m_parent = this;
     m_children.push_back(std::move(child));
     m_childOrder.push_back(raw);
-    raw->notifyChanged();
+    raw->notifyChanged(footprint(base::Rect(), raw->wakeBounds()));
     return raw;
 }
 
@@ -49,12 +50,13 @@ std::unique_ptr<Node> Node::removeChild(Node *child)
     if (owned == m_children.end())
         return nullptr;
 
+    const auto before = child->wakeBounds();
     m_childOrder.erase(std::remove(m_childOrder.begin(), m_childOrder.end(), child),
                        m_childOrder.end());
 
     std::unique_ptr<Node> result = std::move(*owned);
     m_children.erase(owned);
-    result->notifyChanged();
+    result->notifyChanged(footprint(before, base::Rect()));
     result->m_parent = nullptr;
     return result;
 }
@@ -118,25 +120,64 @@ void Node::reorderChildren(const std::vector<Node *> &order)
     }
 }
 
-void Node::notifyChanged() const
+std::optional<base::Rect> Node::wakeBounds() const
+{
+    if (!m_childOrder.empty())
+        return std::nullopt;
+    const auto bounds = localWakeBounds();
+    if (!bounds)
+        return std::nullopt;
+    // A node with an effect above it may affect pixels outside its geometry.
+    // Only the topmost leaf in a path of plain containers has proven
+    // independent painting. Custom parents/sibling effects remain global.
+    for (auto *node = this; node->m_parent; node = node->m_parent) {
+        const auto *parent = node->m_parent;
+        if (typeid(*parent) != typeid(Node) || parent->m_childOrder.empty()
+            || parent->m_childOrder.back() != node)
+            return std::nullopt;
+    }
+    return isEffectivelyVisible() ? *bounds : base::Rect();
+}
+
+WakeHint Node::footprint(const std::optional<base::Rect> &before,
+                         const std::optional<base::Rect> &after)
+{
+    if (!before || !after)
+        return {};
+    return {true, *before, *after};
+}
+
+void Node::dispatchChange(const WakeHint &hint) const
+{
+    // Callbacks only queue work; they must not mutate or render the scene.
+    for (const Node *node = this; node; node = node->m_parent)
+        if (node->m_changed)
+            node->m_changed(hint);
+}
+
+void Node::notifyChanged(const WakeHint &hint) const
 {
     ++m_revision;
     ++s_mutations;
-    if (!isEffectivelyVisible())
-        return;
-    // Callback only queues work; it must not mutate or render the scene here.
-    for (const Node *node = this; node; node = node->m_parent)
-        if (node->m_changed)
-            node->m_changed();
+    if (isEffectivelyVisible())
+        dispatchChange(hint);
+}
+
+void Node::notifyChanged() const
+{
+    notifyChanged({});
+}
+
+void Node::notifyBoundedChanged() const
+{
+    const auto bounds = wakeBounds();
+    notifyChanged(footprint(bounds, bounds));
 }
 
 void Node::requestFrame() const
 {
-    if (!isEffectivelyVisible())
-        return;
-    for (const Node *node = this; node; node = node->m_parent)
-        if (node->m_changed)
-            node->m_changed();
+    if (isEffectivelyVisible())
+        dispatchChange({});
 }
 
 void Node::notifyDamage(const base::Region &damage)
@@ -148,9 +189,7 @@ void Node::notifyDamage(const base::Region &damage)
     if (m_damageHistory.size() > 32)
         m_damageHistory.pop_front();
     if (isEffectivelyVisible())
-        for (const Node *node = this; node; node = node->m_parent)
-            if (node->m_changed)
-                node->m_changed();
+        dispatchChange({});
 }
 
 base::Region Node::damageSince(uint64_t revision) const
@@ -170,18 +209,22 @@ void Node::setGeometry(const base::Rect &geometry)
 {
     if (m_geometry == geometry)
         return;
+    const auto before = wakeBounds();
     m_geometry = geometry;
-    notifyChanged();
+    notifyChanged(footprint(before, wakeBounds()));
 }
 
 void Node::setVisible(bool visible)
 {
     if (m_visible == visible)
         return;
-    notifyChanged();
+    const auto before = wakeBounds();
+    // Keep the hide notification while still effectively visible. The
+    // callback never inspects the mutated scene, only this old footprint.
+    notifyChanged(visible ? WakeHint{} : footprint(before, base::Rect()));
     m_visible = visible;
     if (visible)
-        notifyChanged();
+        notifyChanged(footprint(before, wakeBounds()));
 }
 
 void Node::setChildrenBelowParent(size_t count)
@@ -336,7 +379,16 @@ void ColorNode::setColor(const render::Color &color)
         && m_color.a == color.a)
         return;
     m_color = color;
-    notifyChanged();
+    notifyBoundedChanged();
+}
+
+std::optional<base::Rect> ColorNode::localWakeBounds() const
+{
+    if (typeid(*this) != typeid(ColorNode))
+        return std::nullopt;
+    // Enclose fractional output-scale rasterization at a display edge.
+    const auto bounds = absolutePaintBounds();
+    return bounds.isEmpty() ? bounds : bounds.adjusted(-1, -1, 1, 1);
 }
 
 void ColorNode::paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const
@@ -358,6 +410,14 @@ TextureNode::TextureNode(render::Texture *texture, std::string name)
     : Node(std::move(name))
     , m_texture(texture)
 {
+}
+
+std::optional<base::Rect> TextureNode::localWakeBounds() const
+{
+    if (typeid(*this) != typeid(TextureNode))
+        return std::nullopt;
+    const auto bounds = absolutePaintBounds();
+    return bounds.isEmpty() ? bounds : bounds.adjusted(-1, -1, 1, 1);
 }
 
 void TextureNode::paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const

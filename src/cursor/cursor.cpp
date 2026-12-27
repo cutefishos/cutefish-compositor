@@ -31,7 +31,7 @@ public:
             if (onFrameChanged)
                 onFrameChanged();
             else
-                notifyChanged();
+                notifyBoundedChanged();
             startTimer();
         };
     }
@@ -65,7 +65,10 @@ public:
         const base::PointF remainder = position - base::PointF(integral);
         if (!input::fuzzyEqual(remainder, m_fractionalOffset)) {
             m_fractionalOffset = remainder;
-            notifyChanged();
+            // At either fractional position the entire visible artwork is
+            // enclosed by localWakeBounds; the integral move below will
+            // separately carry both old and new positions.
+            notifyBoundedChanged();
         }
         setPosition(integral - hotspot());
     }
@@ -76,6 +79,10 @@ public:
             m_timer.stop();
             m_shape = shape;
             m_frames = frames(shape);
+            m_boundedArtwork = !m_frames.empty() && std::ranges::all_of(m_frames, [this](const Frame &frame) {
+                return frame.image.size() == m_frames.front().image.size()
+                        && frame.hotspot == m_frames.front().hotspot;
+            });
             m_frame = 0;
             if (!m_frames.empty())
                 setGeometry(base::Rect(
@@ -103,6 +110,7 @@ public:
     }
 
     std::function<void()> onFrameChanged;
+    void notifyFramePixelsChanged() const { notifyBoundedChanged(); }
 
     bool wantsDisplay() const { return m_wantsDisplay && !m_frames.empty(); }
 
@@ -114,6 +122,21 @@ public:
     }
 
 protected:
+    std::optional<base::Rect> localWakeBounds() const override
+    {
+        // The software geometry uses the first frame; capture and a native
+        // cursor use the current frame's hotspot. Variable-sized artwork
+        // must retain the conservative unscoped wake.
+        if (!m_boundedArtwork || m_frames.empty())
+            return std::nullopt;
+        const auto bounds = absolutePaintBounds();
+        if (bounds.isEmpty())
+            return bounds;
+        // Enclose the fractional pointer offset, rounded artwork geometry
+        // and native hotspot. Private cursor admission uses matching scale.
+        return bounds.adjusted(-2, -2, 2, 2);
+    }
+
     void paint(render::Renderer &renderer, const base::Rect &geometry) const override
     {
         if (m_frames.empty())
@@ -157,6 +180,7 @@ private:
     std::vector<Frame> m_frames;
     size_t m_frame = 0;
     bool m_wantsDisplay = false;
+    bool m_boundedArtwork = false;
     base::Timer m_timer;
 };
 
@@ -174,7 +198,7 @@ Cursor::Cursor(input::Seat &seat, scene::Node &container, int size)
             // visibility stay the same. Wake composition (or its atomic
             // cursor plan) just as a software cursor movement would.
             if (!m_hardware && m_node->isVisible())
-                m_node->notifyChanged();
+                m_node->notifyFramePixelsChanged();
         }
     };
     onCursorChanged();

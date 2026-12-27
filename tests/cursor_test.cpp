@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -267,6 +268,45 @@ TEST_F(CursorSearchTest, SwitchingThemeRefreshesHardwareImageWithoutPointerMotio
     EXPECT_EQ(sink.image.pixel(0, 0), 0xff123456u);
     cursor.setTheme("Missing", 48);
     EXPECT_EQ(sink.image.size(), base::Size(48, 48));
+}
+
+TEST_F(CursorSearchTest, SoftwareCursorWakesOnlyItsOldAndNewViewports)
+{
+    ASSERT_TRUE(input_test::writeFile(directory.filePath("Scoped/cursors/left_ptr"), cursorFile()));
+    scene::Scene scene;
+    compositor::Compositor compositor(nullptr);
+    input::Seat seat(&compositor);
+    std::vector<scene::WakeHint> hints;
+    cursor::Cursor cursor(seat, *scene.root(), 24);
+    cursor.setTheme("Scoped", 24);
+    ASSERT_FALSE(cursor.isHardware());
+    ASSERT_TRUE(cursor.systemNode()->isVisible());
+    seat.updateCursorPosition({25.25, 30.25});
+    const base::Rect left(0, 0, 100, 100), right(200, 0, 100, 100);
+    const base::Rect gap(100, 0, 100, 100);
+    unsigned unscopedClientRepaints = 0;
+    auto repaint = compositor.repaintNeeded.connect([&](bool) { ++unscopedClientRepaints; });
+    scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) { hints.push_back(hint); });
+    const auto affected = [&hints](const base::Rect &viewport) {
+        return std::ranges::any_of(hints, [&](const auto &hint) { return hint.intersects(viewport); });
+    };
+
+    seat.updateCursorPosition({26.5, 30.5});
+    ASSERT_FALSE(hints.empty());
+    EXPECT_TRUE(std::ranges::all_of(hints, [](const auto &hint) { return hint.bounded; }));
+    EXPECT_TRUE(affected(left));
+    EXPECT_FALSE(affected(right));
+    EXPECT_FALSE(affected(gap));
+
+    hints.clear();
+    seat.updateCursorPosition({225.5, 30.5});
+    ASSERT_FALSE(hints.empty());
+    EXPECT_TRUE(std::ranges::all_of(hints, [](const auto &hint) { return hint.bounded; }));
+    EXPECT_TRUE(affected(left));
+    EXPECT_TRUE(affected(right));
+    EXPECT_FALSE(affected(gap));
+    EXPECT_EQ(unscopedClientRepaints, 0u);
+    scene.root()->setChangeCallback({});
 }
 
 TEST_F(CursorSearchTest, StationaryAnimatedSoftwareCursorRequestsSceneFrames)

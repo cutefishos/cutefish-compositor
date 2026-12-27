@@ -896,6 +896,54 @@ void DisplayRuntime::reevaluateVrrLocalResumes()
             output->reevaluateVrrLocalResume();
 }
 
+void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool critical,
+                                         bool compositorChange)
+{
+    if (!backend)
+        return;
+    const auto outputs = backend->allOutputs();
+    const auto &applied = displayManager.applied();
+    const auto &hardware = displayManager.hardware();
+    // Never scope an unknown request or an unproven output publication.
+    // During lock, capture, layout/transition, or retirement the older
+    // global scheduling path remains authoritative.
+    bool bounded = hint.bounded && !updatingOutput && !nativeTransactionDepth
+            && !secureScanout && !carryOverWhileSecure && !isStartupCoverShowing()
+            && (!screenTransition || !screenTransition->isActive())
+            && hasAuthoritativePowerLayout() && applied && hardware
+            && hasCurrentAppliedLayout(*applied, *hardware)
+            && backend->allOutputs(true).empty()
+            && outputs.size() == outputModels.size();
+    if (bounded) {
+        for (size_t index = 0; index < outputs.size(); ++index) {
+            const auto *model = outputModels[index];
+            const auto binding = boundOutputs.find(outputs[index]);
+            const auto mapping = model ? displayManager.mappingFor(DisplayId(model->displayId))
+                                       : std::nullopt;
+            if (!model || binding == boundOutputs.end() || !binding->second.sceneAcceptance
+                || binding->second.scanoutOutputId != model->name || !mapping
+                || mapping->logicalBounds != logicalBounds(*model)
+                || mapping->logicalBounds.isEmpty() || model->pixelSize != outputs[index]->size()
+                || !std::isfinite(model->renderScale) || model->renderScale < 1
+                || (capturePending && capturePending(model->name))) {
+                bounded = false;
+                break;
+            }
+        }
+    }
+    for (size_t index = 0; index < outputs.size(); ++index) {
+        // A mirrored destination has its own entry with the shared logical
+        // viewport. Both are selected; the move between disjoint outputs
+        // likewise queues both old and new footprints without touching a
+        // third output in between.
+        if (bounded && !hint.intersects(logicalBounds(*outputModels[index])))
+            continue;
+        if (compositorChange)
+            outputs[index]->noteCompositorChange();
+        outputs[index]->scheduleFrame(backend::DrmOutput::Reason::Scene, critical);
+    }
+}
+
 void DisplayRuntime::bindFrames()
 {
     if (!backend)

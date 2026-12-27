@@ -1355,7 +1355,7 @@ bool CompositorShell::initDrm()
     m_cursorRouter = std::make_unique<cursor::OutputCursorRouter>();
     if (m_backend->hasMonotonicPresentationClock())
         m_globals->enableCommitTiming(wayland::createPresentationGlobal(m_server->display()) != nullptr);
-    m_scene.root()->setChangeCallback([this] {
+    m_scene.root()->setScopedChangeCallback([this](const scene::WakeHint &hint) {
         scheduleSceneSync();
         // A client's commits are its own frames, except while the user drags
         // its window: a resize is drawn by the client.
@@ -1369,10 +1369,19 @@ bool CompositorShell::initDrm()
                 || std::none_of(outputs.begin(), outputs.end(), [](const auto *output) {
                        return output->drawingFrame();
                    });
-        for (const auto &output : outputs) {
-            if (!client || drag)
-                output->noteCompositorChange();
-            output->scheduleFrame(backend::DrmOutput::Reason::Scene, critical);
+        if (m_displayRuntime) {
+            // Client work and interactive window movement have callbacks,
+            // presentation or WM debt outside a local paint footprint.
+            m_displayRuntime->scheduleSceneChange(client || drag ? scene::WakeHint{} : hint,
+                                                  critical, !client || drag);
+        } else {
+            // Native startup can notify before the runtime publishes a
+            // mapping. Preserve the original conservative broadcast.
+            for (const auto &output : outputs) {
+                if (!client || drag)
+                    output->noteCompositorChange();
+                output->scheduleFrame(backend::DrmOutput::Reason::Scene, critical);
+            }
         }
     });
 

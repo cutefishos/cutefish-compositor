@@ -52,6 +52,77 @@ NamedNode* addNamed(Node* parent, const std::string& name, std::vector<std::stri
 
 } // namespace
 
+TEST(SceneNode, BoundedLeafWakeCoversBothExtentsWithoutTheGap)
+{
+    Node root;
+    auto *container = root.addChild(std::make_unique<Node>());
+    container->setPosition({100, 20});
+    auto *leaf = static_cast<ColorNode *>(container->addChild(
+            std::make_unique<ColorNode>(render::Color{1, 1, 1, 1})));
+    leaf->setGeometry({10, 10, 20, 20});
+    std::vector<WakeHint> hints;
+    root.setScopedChangeCallback([&](const WakeHint &hint) { hints.push_back(hint); });
+
+    leaf->setPosition({210, 10});
+    ASSERT_EQ(hints.size(), 1u);
+    ASSERT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().intersects({100, 0, 80, 100}));
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+    EXPECT_FALSE(hints.back().intersects({180, 0, 100, 100}));
+
+    hints.clear();
+    leaf->setVisible(false);
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().after.isEmpty());
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+    EXPECT_FALSE(hints.back().intersects({100, 0, 80, 100}));
+
+    hints.clear();
+    leaf->setVisible(true);
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().before.isEmpty());
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+
+    hints.clear();
+    container->removeChild(leaf);
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+    EXPECT_TRUE(hints.back().after.isEmpty());
+}
+
+TEST(SceneNode, UnknownSubtreeAndExplicitDemandNeverBecomeScopedWake)
+{
+    Node root;
+    auto *leaf = static_cast<ColorNode *>(root.addChild(
+            std::make_unique<ColorNode>(render::Color{1, 1, 1, 1})));
+    leaf->setGeometry({10, 10, 20, 20});
+    std::vector<WakeHint> hints;
+    root.setScopedChangeCallback([&](const WakeHint &hint) { hints.push_back(hint); });
+
+    leaf->requestFrame();
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+    hints.clear();
+    leaf->notifyDamage(base::Region(base::Rect(0, 0, 1, 1)));
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+    // An upper custom node can read the lower result or paint beyond
+    // geometry. Its presence invalidates the narrow proof.
+    root.addChild(std::make_unique<NamedNode>());
+    hints.clear();
+    leaf->setColor({1, 0, 0, 1});
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+
+    hints.clear();
+    root.setPosition({100, 0});
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+}
+
 TEST(SceneNode, TracksParentAndChildren)
 {
     Node root;

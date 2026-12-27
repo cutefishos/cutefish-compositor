@@ -50,6 +50,7 @@ namespace scene {
 class Node;
 class Scene;
 class ScreenTransitionNode;
+struct WakeHint;
 } // namespace scene
 
 namespace cursor {
@@ -82,6 +83,10 @@ public:
     std::optional<HardwareSnapshot> reprobe();
     bool secureScanout = false;
     void replaceOutputs(std::vector<compositor::Output *> models);
+    // Called for scene-root notifications, with independent client/capture
+    // repaint requests still using their existing unscoped route.
+    void scheduleSceneChange(const scene::WakeHint &hint, bool critical, bool compositorChange);
+
     ConfigurationResult configure(const DisplayConfiguration &configuration,
                                   NativeDisplayDelegate::ConfigureMode mode);
     // Called exactly once by the opt-in startup coordinator, not by IPC.

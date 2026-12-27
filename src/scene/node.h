@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <string>
@@ -16,6 +17,22 @@
 #include "base/region.h"
 
 namespace cutefish::scene {
+
+// A scoped wake is only a scheduling hint, not render damage. Unknown
+// notifications (including callback-only and animation demand) still reach
+// every output. Keep disjoint old/new footprints rather than their bounding
+// rectangle so a move over a gap does not wake unrelated displays.
+struct WakeHint
+{
+    bool bounded = false;
+    base::Rect before;
+    base::Rect after;
+
+    bool intersects(const base::Rect &viewport) const
+    {
+        return !bounded || viewport.isEmpty() || before.intersects(viewport) || after.intersects(viewport);
+    }
+};
 
 // Geometry is relative to the parent; the first child is furthest back.
 class Node
@@ -63,7 +80,15 @@ public:
 
     void setVisible(bool visible);
 
-    void setChangeCallback(std::function<void()> callback) { m_changed = std::move(callback); }
+    void setChangeCallback(std::function<void()> callback)
+    {
+        m_changed = callback ? [callback = std::move(callback)](const WakeHint &) { callback(); }
+                             : std::function<void(const WakeHint &)>();
+    }
+    void setScopedChangeCallback(std::function<void(const WakeHint &)> callback)
+    {
+        m_changed = std::move(callback);
+    }
 
     void notifyChanged() const;
     void notifyDamage(const base::Region &damage);
@@ -155,6 +180,11 @@ protected:
     virtual void paintBackdrop(render::Renderer &renderer, const base::Rect &absoluteGeometry) const;
     virtual void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const;
 
+    // Opt-in only for a plain bounded leaf. Node verifies that the entire
+    // ancestry is ordinary and above every sibling before using this hint.
+    virtual std::optional<base::Rect> localWakeBounds() const { return std::nullopt; }
+    void notifyBoundedChanged() const;
+
     static uint64_t nextDamageId();
 
     void renderSubtree(render::Renderer &renderer) const;
@@ -163,12 +193,18 @@ private:
     // 0 when none does.
     size_t firstUnoccludedChild(const render::Renderer &renderer) const;
 
+    std::optional<base::Rect> wakeBounds() const;
+    void notifyChanged(const WakeHint &hint) const;
+    void dispatchChange(const WakeHint &hint) const;
+    static WakeHint footprint(const std::optional<base::Rect> &before,
+                              const std::optional<base::Rect> &after);
+
     static uint64_t s_mutations;
     const uint64_t m_damageId;
     mutable uint64_t m_revision = 0;
     uint64_t m_contentRevision = 0;
     std::deque<std::pair<uint64_t, base::Region>> m_damageHistory;
-    std::function<void()> m_changed;
+    std::function<void(const WakeHint &)> m_changed;
     std::string m_name;
     Node *m_parent = nullptr;
     std::vector<std::unique_ptr<Node>> m_children;
@@ -197,6 +233,7 @@ public:
 
 protected:
     void paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
+    std::optional<base::Rect> localWakeBounds() const override;
 
 private:
     render::Color m_color;
@@ -213,7 +250,7 @@ public:
     void setTexture(render::Texture *texture)
     {
         m_texture = texture;
-        notifyChanged();
+        notifyBoundedChanged();
     }
 
     float alpha() const { return m_alpha; }
@@ -222,7 +259,7 @@ public:
     {
         if (m_alpha != alpha) {
             m_alpha = alpha;
-            notifyChanged();
+            notifyBoundedChanged();
         }
     }
 
@@ -230,6 +267,7 @@ public:
 
 protected:
     void paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
+    std::optional<base::Rect> localWakeBounds() const override;
 
 private:
     render::Texture *m_texture = nullptr;

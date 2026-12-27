@@ -5168,6 +5168,64 @@ protected:
     }
 };
 
+TEST_F(RuntimeVrrRoutesTest, ScopedSceneWakeQueuesOnlyNativeDestinationsWithOldOrNewPixels)
+{
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    panel->setExperimentalVrr(false);
+    ASSERT_TRUE(runtime->configure(request(true, true), Mode::Commit).succeeded);
+    ASSERT_NO_FATAL_FAILURE(publishConfirmedLayout());
+    ASSERT_TRUE(panel->isEnabled());
+    ASSERT_TRUE(external->isEnabled());
+    auto *leaf = static_cast<scene::ColorNode *>(scene.root()->addChild(
+            std::make_unique<scene::ColorNode>(render::Color{1, 1, 1, 1})));
+    const base::Rect left(panelModel.position, panelModel.logicalSize());
+    const base::Rect right(externalModel.position, externalModel.logicalSize());
+    ASSERT_FALSE(left.intersects(right));
+    leaf->setGeometry({left.x() + 4, left.y() + 4, 4, 4});
+    struct ResetCallback {
+        scene::Node *root;
+        ~ResetCallback() { root->setChangeCallback({}); }
+    } reset {scene.root()};
+    scene.root()->setScopedChangeCallback([this](const scene::WakeHint &hint) {
+        runtime->scheduleSceneChange(hint, true, true);
+    });
+    const auto counts = [&] {
+        return std::pair(statCounter(*panel, "requests"), statCounter(*external, "requests"));
+    };
+
+    auto before = counts();
+    leaf->setColor({0, 1, 0, 1});
+    EXPECT_EQ(counts(), std::pair(before.first + 1, before.second));
+
+    before = counts();
+    leaf->setPosition({right.x() + 4, right.y() + 4});
+    EXPECT_EQ(counts(), std::pair(before.first + 1, before.second + 1));
+
+    before = counts();
+    leaf->setColor({0, 0, 1, 1});
+    EXPECT_EQ(counts(), std::pair(before.first, before.second + 1));
+
+    before = counts();
+    leaf->requestFrame(); // Not a geometric mutation; preserve all debt.
+    EXPECT_EQ(counts(), std::pair(before.first + 1, before.second + 1));
+
+    runtime->capturePending = [](const std::string &) { return true; };
+    before = counts();
+    leaf->setColor({1, 0, 0, 1});
+    EXPECT_EQ(counts(), std::pair(before.first + 1, before.second + 1));
+    runtime->capturePending = {};
+
+    runtime->setPowerLayoutStable(false);
+    before = counts();
+    leaf->setColor({1, 1, 0, 1});
+    EXPECT_EQ(counts(), std::pair(before.first + 1, before.second + 1));
+    runtime->setPowerLayoutStable(true);
+
+    before = counts();
+    scene.root()->removeChild(leaf);
+    EXPECT_EQ(counts(), std::pair(before.first, before.second + 1));
+}
+
 TEST_F(RuntimeVrrRoutesTest, DisabledConnectedPanelDoesNotPreventFreshExternalPrivateCommit)
 {
     using Mode = display::NativeDisplayDelegate::ConfigureMode;
