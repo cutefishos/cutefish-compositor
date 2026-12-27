@@ -2024,6 +2024,52 @@ TEST_F(DrmOutputTest, RejectedQueuedImageRetriesEvenAfterItsDemandAndDamageWereC
     accept = {};
 }
 
+TEST_F(DrmOutputTest, QueuedImageRetiringInsideRejectedLayoutTestStillReachesTheScreen)
+{
+    const auto demands = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(demands));
+    auto *model = compositor.surfaces().front();
+    auto previous = colorBuffer(61), latest = colorBuffer(179);
+    ASSERT_TRUE(previous);
+    ASSERT_TRUE(latest);
+    model->attach(previous, {});
+    model->damage(base::Rect(drm->size()));
+    ASSERT_TRUE(model->commit());
+    ASSERT_TRUE(waitEvents(3)); // the pending image
+    const auto beforeQueue = prepared;
+    checkPixel = 179;
+    model->attach(latest, {});
+    model->damage(base::Rect(drm->size()));
+    ASSERT_TRUE(model->commit());
+    ASSERT_TRUE(test::runUntil([&] { return prepared > beforeQueue; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 3u); // latest is painted but not submitted
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    const auto beforeTest = prepared;
+    bool nested = false;
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            return true;
+        if (!std::exchange(nested, true)) {
+            flip(2, 0); // older real ioctl retires while configure() owns this output
+            EXPECT_EQ(events.size(), 3u); // no nested KMS submission
+            EXPECT_EQ(prepared, beforeTest);
+        }
+        return false; // same live native epoch remains authoritative
+    };
+    auto mode = drm->mode();
+    mode.hdisplay = 12;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, true));
+    ASSERT_TRUE(nested);
+    ASSERT_EQ(drm->size(), base::Size(16, 16));
+    accept = {};
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    ASSERT_TRUE(waitEvents(4)); // no further damage, frame callback or client request
+    EXPECT_EQ(prepared, beforeTest + 1);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {179, 179, 179}));
+    flip(3, 0);
+    checkPixel.reset();
+}
+
 TEST_F(DrmOutputTest, InactiveSeatDiscardsPreparedQueueWithoutAnotherNativeCommit)
 {
     const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
