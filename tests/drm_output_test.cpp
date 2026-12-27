@@ -724,6 +724,63 @@ TEST_F(DrmOutputTest, ARefreshOnlyModesetKeepsTheOwnedImageAndRenderTarget)
     EXPECT_EQ(released, oldReleased + 1);
 }
 
+TEST_F(DrmVrrOutputTest, RetainedRefreshModesetKeepsConfirmedFixedHint)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const auto framebuffer = propertyValue(device.commits.back().request, 10, 1);
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    device.commits.clear();
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, true));
+    expectFixed(device.commits.back().request);
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    for (const auto &commit : device.commits) {
+        expectFixed(commit.request);
+        EXPECT_EQ(propertyValue(commit.request, 10, 1), framebuffer);
+    }
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(targetsCreated, oldTargets);
+}
+
+TEST_F(DrmVrrOutputTest, FailedRetainedCompensationBlocksFurtherConfigurations)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const auto framebuffer = propertyValue(device.commits.back().request, 10, 1);
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    device.commits.clear();
+    int writes = 0;
+    accept = [&](const auto &commit) {
+        return (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) || ++writes == 1;
+    };
+    other.commitFilter = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}}, false, &status));
+    ASSERT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    ASSERT_EQ(device.realCommitCount(), 2u);
+    for (const auto &commit : device.commits) {
+        expectFixed(commit.request);
+        EXPECT_EQ(propertyValue(commit.request, 10, 1), framebuffer);
+    }
+    EXPECT_FALSE(drm->acceptedVrrHint().has_value());
+    device.commits.clear();
+    other.commits.clear();
+    accept = {};
+    other.commitFilter = {};
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_TRUE(device.commits.empty());
+    EXPECT_TRUE(other.commits.empty());
+    ASSERT_TRUE(drm->retireForReprobe(true));
+}
+
 TEST_F(DrmOutputTest, RejectedRetainedImageTestRetriesOnceWithFreshAllocation)
 {
     ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
