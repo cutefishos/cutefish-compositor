@@ -1345,7 +1345,7 @@ bool DrmOutput::validFifoFlip(const FifoFlip &flip,
         || *presented <= render::OutputScheduler::Time()
         || flip.submitStarted <= render::OutputScheduler::Time()
         || *presented < std::chrono::floor<std::chrono::microseconds>(flip.submitStarted)
-        || *presented > m_now()
+        || *presented > flip.receivedAt
         || (m_fifoLastPresented && *presented <= *m_fifoLastPresented))
         return false;
     // Require a real counter within this incarnation. Zero can be an actual
@@ -1805,8 +1805,10 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         finishFlip(frame, timeMs, std::nullopt);
         return;
     }
+    // Capture this actual receipt before any callback can advance the clock.
+    // Both FIFO validity checks below use the same immutable upper bound.
     const FifoFlip fifoFlip {event.mapped()->fifoClockEpoch,
-                             event.mapped()->fifoSubmitStarted, sequence};
+                             event.mapped()->fifoSubmitStarted, m_now(), sequence};
     const bool currentNativeEvent =
             std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end();
     // virtio-gpu stamps every flip with sequence 0 under a made-up refresh.

@@ -626,6 +626,47 @@ TEST_F(DrmFifoBridgeTest, ActualAcceptedQueuedShmImageReleasesOnlyItsWaitingComm
     EXPECT_EQ(model->buffer(), b); // A need not have flipped yet; its slot is truly accepted.
 }
 
+TEST_F(DrmFifoBridgeTest, FuturePendingStampCannotAcquireQueuedFifoLatchAfterObserverAdvancesClock)
+{
+    bool attached = false, callbackRan = false;
+    auto participant = std::make_shared<render::PresentationContent>();
+    participant->add([&](const auto &result) {
+        if (!result.valid())
+            return;
+        callbackRan = true;
+        // The original kernel stamp was in the future at receipt. Advancing
+        // the test clock in ordinary presentation feedback cannot repair it.
+        *frozenClock += nativePeriod() * 4;
+    });
+    drm->setRenderCallback([&](render::Renderer &renderer, uint64_t) {
+        scene.render(renderer);
+        if (events.size() == 1 && !std::exchange(attached, true))
+            renderer.presentationSubmission->add(participant, false);
+    });
+    ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
+    ASSERT_TRUE(attached); // feedback belongs to actual earlier pending image, not queued A
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    const auto oldPacing = pacing;
+    unsigned accepted = 0, idle = 0;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    auto slot = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    *frozenClock = aimed + std::chrono::milliseconds(1);
+    const auto future = *frozenClock + nativePeriod();
+    flipAt(1, future, 43);
+    ASSERT_TRUE(callbackRan);
+    ASSERT_GT(*frozenClock, future);
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_EQ(pacing, oldPacing + 1); // ordinary presentation/ownership is unchanged
+    EXPECT_EQ(events.size(), 3u); // queued A really entered the native slot
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_FALSE(compositor.fifoPacerFor(model));
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), b); // progress by actual public clock withdrawal, not a latch
+    EXPECT_EQ(accepted, 0u);
+    EXPECT_EQ(idle, 0u);
+    drm->setRenderCallback({});
+}
+
 TEST_F(DrmFifoBridgeTest, RejectedQueuedImageRetriesAndNeverUsesIdleAsAnImageLatch)
 {
     ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
@@ -840,6 +881,51 @@ protected:
         DrmFifoBridgeTest::TearDown();
     }
 };
+
+TEST_F(DrmFifoWireTest, FutureFirstStampCannotAdvertiseFifoAfterPresentationObserverAdvancesClock)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    auto *surfaceModel = compositor.surfaces().front();
+    bool callbackRan = false;
+    surfaceModel->requestPresentationCallback([&](const auto &result) {
+        if (!result.valid())
+            return;
+        callbackRan = true;
+        *frozenClock += nativePeriod() * 4;
+    });
+    ASSERT_TRUE(surfaceModel->commit());
+    ASSERT_TRUE(drm->enable());
+    ASSERT_EQ(events.size(), 1u);
+    unsigned accepted = 0, idle = 0;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    auto slot = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    const auto future = *frozenClock + nativePeriod();
+    flipAt(0, future, 42);
+    ASSERT_TRUE(callbackRan);
+    ASSERT_GT(*frozenClock, future);
+    EXPECT_EQ(pacing, 1); // existing ordinary presentation delivery is unchanged
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_FALSE(compositor.hasProvenFifoPacing());
+    EXPECT_EQ(announcements, 0u); // neither stale clock proof nor registry announcement
+    EXPECT_EQ(accepted, 0u);
+    EXPECT_EQ(idle, 0u);
+
+    // A later real in-range event can still establish the ordinary route.
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(compositor.hasProvenFifoPacing());
+    EXPECT_EQ(announcements, 1u);
+    EXPECT_EQ(removals, 0u);
+    EXPECT_EQ(accepted, 0u);
+    EXPECT_EQ(idle, 0u);
+}
 
 TEST_F(DrmFifoWireTest, WireShmWaitsForRealAcceptanceNotQueuedPainting)
 {

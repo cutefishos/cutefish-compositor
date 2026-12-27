@@ -355,6 +355,9 @@ private:
     struct FifoFlip {
         uint64_t epoch;
         render::OutputScheduler::Time submitStarted;
+        // The first actual kernel callback's monotonic receipt, before any
+        // presentation observer, owner retirement or queued submission.
+        render::OutputScheduler::Time receivedAt;
         uint32_t sequence;
     };
     bool validFifoFlip(const FifoFlip &flip,

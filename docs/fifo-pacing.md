@@ -5,7 +5,9 @@ associate one FIFO object with each surface it wants to pace. This is opt-in;
 nothing rate-limits clients that do not request FIFO. The compositor first
 announces the global when a published active native route has confirmed a
 usable fixed-refresh clock. Creating a logical output, queueing a buffer, or
-receiving a timeout is not clock proof. Clients already connected may receive
+receiving a timeout is not clock proof. A native timestamp must be no later
+than its actual callback receipt, even if feedback or retirement observers
+delay validation. Clients already connected may receive
 this registry announcement later. A headless server that has never observed a
 qualified output does not advertise the extension.
 
