@@ -50,6 +50,7 @@ using Panel = MenuBarPanels::Panel;
 
 static constexpr double kMenuGap = 6;
 static constexpr double kBackgroundAlpha = 0.6;
+static constexpr std::chrono::milliseconds kKeyboardLayoutHighlight {600};
 
 class MenuBarWindow::Root final : public ui::RowLayout
 {
@@ -106,6 +107,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar,
     , m_menuBar(std::move(menuBar))
     , m_keyboardSettings(keyboardSettings)
     , m_backdrop(std::make_unique<MenuBarBackdrop>())
+    , m_keyboardLayoutHighlight(core::mainLoop())
 {
     base::dbus::Connection *bus = m_shell->bus();
     m_vpnNotifier = std::make_unique<VpnNotifier>(bus);
@@ -218,10 +220,24 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar,
         updateBattery();
         updateIndicators();
     }));
+    m_keyboardLayoutHighlight.setSingleShot(true);
+    m_keyboardLayoutHighlight.onTimeout = [this] {
+        m_keyboardLayoutHighlight.stop();
+        updateChecked();
+    };
     if (m_keyboardSettings) {
-        const auto update = [this] { updateKeyboardLayout(); };
-        m_subscriptions.push_back(m_keyboardSettings->layoutChanged.connect(update));
-        m_subscriptions.push_back(m_keyboardSettings->layoutsChanged.connect(update));
+        m_subscriptions.push_back(m_keyboardSettings->layoutChanged.connect(
+                [this, last = m_keyboardSettings->layout()]() mutable {
+            const auto active = m_keyboardSettings->layout();
+            const bool changed = active != last;
+            last = active;
+            updateKeyboardLayout();
+            if (changed && m_keyboardLayout->isVisible()) {
+                m_keyboardLayoutHighlight.start(kKeyboardLayoutHighlight);
+                updateChecked();
+            }
+        }));
+        m_subscriptions.push_back(m_keyboardSettings->layoutsChanged.connect([this] { updateKeyboardLayout(); }));
     }
 
     m_subscriptions.push_back(m_menuBar->backgroundChanged.connect([this] {
@@ -251,6 +267,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar,
 
 MenuBarWindow::~MenuBarWindow()
 {
+    m_keyboardLayoutHighlight.stop();
     setLevelPopup(nullptr);
     if (m_controlMenu) {
         m_controlMenu->onClosed = nullptr;
@@ -458,8 +475,12 @@ void MenuBarWindow::updateKeyboardLayout()
         closeControlMenu();
     const bool visible = m_keyboardSettings && m_keyboardSettings->layouts().size() > 1;
     m_keyboardLayout->setVisible(visible);
-    if (visible)
+    if (visible) {
         m_keyboardLayout->setLabel(base::strings::toUpper(m_keyboardSettings->layout()));
+    } else {
+        m_keyboardLayoutHighlight.stop();
+        updateChecked();
+    }
     layoutRow();
 }
 
@@ -592,7 +613,8 @@ void MenuBarWindow::updateChecked()
                 || (panel == Panel::ControlCenter && m_levelItem == Item::ControlCenter);
         itemFor(panel)->setChecked(level || (panels && panels->isOpen(panel)));
     }
-    m_keyboardLayout->setChecked(m_levelItem == Item::KeyboardLayout);
+    m_keyboardLayout->setChecked(m_keyboardLayout->isVisible()
+            && (m_levelItem == Item::KeyboardLayout || m_keyboardLayoutHighlight.isActive()));
 }
 
 void MenuBarWindow::setLevelPopup(MenuBarLevelPopup *popup)

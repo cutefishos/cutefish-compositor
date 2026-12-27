@@ -14,6 +14,7 @@
 
 #include "base/geometry.h"
 #include "base/signal.h"
+#include "base/timer.h"
 #include "shell/shell.h"
 #include "shell/menubar/bar_item.h"
 #include "shell/menubar/menu_bar.h"
@@ -148,6 +149,7 @@ private:
     MenuBarIndicators *m_indicators = nullptr;
     MenuBarLevelPopup *m_levelPopup = nullptr;
     std::optional<Item> m_levelItem;
+    base::Timer m_keyboardLayoutHighlight;
     base::Subscription m_indicatorsChanged;
     // A wall-clock timerfd: it fires on the minute (or second) the clock
     // shows next, after a suspend, and whenever the system time is set.

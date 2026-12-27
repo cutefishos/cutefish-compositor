@@ -385,6 +385,45 @@ TEST_F(MenuBarViewTest, KeyboardLayoutMenuSelectsVariantsAndHidesForOneLayout)
     EXPECT_FALSE(bar->levelAnchor(Item::KeyboardLayout));
 }
 
+TEST_F(MenuBarViewTest, AppliedKeyboardLayoutChangesHighlightTheIndicatorBriefly)
+{
+    using namespace std::chrono_literals;
+    using Item = shell::MenuBarLevelItems::Item;
+    keyboard.setLayoutsApplier([](const std::vector<std::string> &, const std::string &) { return true; });
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    ASSERT_TRUE(keyboard.setLayouts({"us", "ru"}));
+    frame();
+    auto *icon = bar->keyboardLayoutIcon();
+    ASSERT_TRUE(icon->isVisible());
+    EXPECT_FALSE(icon->isPlateShown());
+    keyboard.layoutChanged();
+    EXPECT_FALSE(icon->isPlateShown());
+
+    ASSERT_TRUE(keyboard.setLayout("ru"));
+    EXPECT_TRUE(icon->isPlateShown());
+    test::runFor(400ms);
+    EXPECT_TRUE(icon->isPlateShown());
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    test::runFor(250ms);
+    EXPECT_TRUE(icon->isPlateShown()); // The second change renewed the timeout.
+    test::runFor(400ms);
+    EXPECT_FALSE(icon->isPlateShown());
+
+    ASSERT_TRUE(keyboard.setLayout("ru"));
+    bar->showLevel(Item::KeyboardLayout);
+    test::runFor(700ms);
+    EXPECT_TRUE(icon->isPlateShown()); // An open OSD may keep the item lit.
+    bar->showLevel(std::nullopt);
+    EXPECT_FALSE(icon->isPlateShown());
+
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    ASSERT_TRUE(keyboard.setLayouts({"us"}));
+    EXPECT_FALSE(icon->isVisible());
+    EXPECT_FALSE(icon->isPlateShown());
+    ASSERT_TRUE(keyboard.setLayouts({"us", "ru"}));
+    EXPECT_FALSE(icon->isPlateShown());
+}
+
 TEST_F(MenuBarViewTest, KeyboardLayoutLabelIsHorizontallyCentred)
 {
     keyboard.setLayoutsApplier([](const std::vector<std::string> &, const std::string &) { return true; });
