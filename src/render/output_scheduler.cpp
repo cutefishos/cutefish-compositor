@@ -352,6 +352,9 @@ void OutputScheduler::failed(uint64_t frame)
     ++m_stats.failures;
     const auto backoff = std::chrono::milliseconds(50 * (1u << std::min(m_failures++, 5u)));
     m_next = std::max(m_next, m_now() + backoff);
+    // A pending frame can fail with another request already scheduled.
+    // Its previously computed deadline must not bypass the new backoff.
+    reschedule();
     settle();
 }
 } // namespace cutefish::render

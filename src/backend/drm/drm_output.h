@@ -327,6 +327,13 @@ private:
     void resetNativeSequenceEpoch();
     std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface);
     void commitQueued();
+    bool canScheduleImages() const;
+    bool canRetryFailedImage(uint64_t nativeEpoch) const;
+    // Scene damage may already have been consumed before an image failed.
+    // Mark the actual target invalid before retirement/discard callbacks,
+    // then schedule a full retry only if that native route still exists.
+    bool markFailedImage(uint64_t nativeEpoch);
+    void requestFailedImageRetry(uint64_t nativeEpoch);
     // Returns their tokens for frameDiscarded once the caller's state is
     // consistent.
     std::vector<uint64_t> dropOutstandingFrames();

@@ -417,6 +417,44 @@ protected:
         ASSERT_EQ(events.size(), 2u);
     }
 
+    render::FrameDemand sceneDemand() const
+    {
+        const auto viewport = base::Rect(drm->size());
+        if (scene.hasDamage({output.name, viewport, drm->size(), 1, 0, 0}))
+            return render::FrameDemand::Draw;
+        return compositor.frameDemand(viewport);
+    }
+
+    void settleRecoveryScene(const std::shared_ptr<std::vector<render::FrameDemand>> &observed)
+    {
+        drm->setDirectScanoutEnabled(false);
+        drm->setBeginFrameCallback([this, observed](double timeMs) {
+            compositor.frameStarted(timeMs);
+            const auto demand = sceneDemand();
+            observed->push_back(demand);
+            return demand;
+        });
+        // No wp_presentation feedback can mask a callbacks-only/empty demand.
+        wl_surface_commit(surface);
+        ASSERT_GE(roundtrip(), 0);
+        ASSERT_TRUE(drm->enable());
+        flip(0, 0);
+        drm->scheduleFrame();
+        ASSERT_TRUE(waitEvents(2));
+        flip(1, 0); // fake unsynchronized output permits actual userspace queuing
+        ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    }
+
+    std::shared_ptr<compositor::Buffer> colorBuffer(uint8_t gray)
+    {
+        const auto pixels = solidRgba(base::Size(16, 16),
+                                      std::array<uint8_t, 4> {gray, gray, gray, 255});
+        const auto pool = testsupport::makePool(pixels.size());
+        if (!pool || !pool->write(0, pixels.data(), pixels.size()))
+            return nullptr;
+        return pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
+    }
+
     void promote()
     {
         storage = std::make_shared<ScanoutStorage>();
@@ -1890,6 +1928,130 @@ TEST_F(DrmOutputTest, AFrameOwedOnlyForFrameCallbacksIsNeitherDrawnNorFlipped)
     EXPECT_EQ(statCounter(*drm, "unique-completions"), beforeEvents + 1);
     EXPECT_EQ(statCounter(*drm, "callbacks-only-skips"), beforeCallbackSkips + 1);
     connection.reset();
+}
+
+TEST_F(DrmOutputTest, RejectedImageRetriesEvenWhenOnlyItsFrameCallbackRemains)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    auto *model = compositor.surfaces().front();
+    const auto image = colorBuffer(117);
+    ASSERT_TRUE(image);
+    const auto done = std::make_shared<unsigned>(0);
+    model->attach(image, {});
+    model->damage(base::Rect(drm->size()));
+    model->requestFrameCallback([done](std::optional<uint32_t> time) {
+        if (time)
+            ++*done;
+    });
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        if (commit.userData && !rejected) {
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    unsigned callbacksOnly = 0;
+    auto only = drm->frameCallbacksDue.connect([&] { ++callbacksOnly; });
+    const int before = prepared;
+    checkPixel = 117;
+    model->commit();
+    ASSERT_TRUE(test::runUntil([&] { return rejected == 1; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(prepared, before + 1);
+    EXPECT_EQ(*done, 0u);
+    // The failed composited render really consumed damage and restored the
+    // callback. This was the condition in which the retry became idle.
+    EXPECT_EQ(sceneDemand(), render::FrameDemand::CallbacksOnly);
+    ASSERT_TRUE(waitEvents(3)); // no second commit, callback or damage request
+    EXPECT_EQ(observed->back(), render::FrameDemand::CallbacksOnly);
+    EXPECT_EQ(prepared, before + 2);
+    EXPECT_EQ(callbacksOnly, 0u);
+    EXPECT_EQ(*done, 1u);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {117, 117, 117}));
+    flip(2, 0);
+    EXPECT_EQ(sceneDemand(), render::FrameDemand::None);
+    checkPixel.reset();
+    accept = {};
+}
+
+TEST_F(DrmOutputTest, RejectedQueuedImageRetriesEvenAfterItsDemandAndDamageWereConsumed)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    auto *model = compositor.surfaces().front();
+    auto first = colorBuffer(62), next = colorBuffer(173);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(next);
+    model->attach(first, {});
+    model->damage(base::Rect(drm->size()));
+    checkPixel = 62;
+    model->commit();
+    ASSERT_TRUE(waitEvents(3)); // older actual nonblocking image remains pending
+
+    model->attach(next, {});
+    model->damage(base::Rect(drm->size()));
+    checkPixel = 173;
+    const int before = prepared;
+    model->commit();
+    ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 3u); // drawn into a queued userspace snapshot
+    ASSERT_EQ(prepared, before + 1);
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        if (commit.userData && !rejected) {
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    unsigned callbacksOnly = 0;
+    auto only = drm->frameCallbacksDue.connect([&] { ++callbacksOnly; });
+    flip(2, 0); // attempts the queued image's real ioctl and rejects it
+    ASSERT_EQ(rejected, 1);
+    ASSERT_EQ(events.size(), 3u);
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    ASSERT_TRUE(waitEvents(4)); // no new request from the client or scene
+    EXPECT_EQ(observed->back(), render::FrameDemand::None);
+    EXPECT_EQ(prepared, before + 2);
+    EXPECT_EQ(callbacksOnly, 0u);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {173, 173, 173}));
+    flip(3, 0);
+    EXPECT_EQ(sceneDemand(), render::FrameDemand::None);
+    checkPixel.reset();
+    accept = {};
+}
+
+TEST_F(DrmOutputTest, FailedImageDoesNotRetryAfterDiscardObserverDisablesRoute)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    auto *model = compositor.surfaces().front();
+    auto image = colorBuffer(134);
+    ASSERT_TRUE(image);
+    int attempts = 0;
+    accept = [&](const auto &commit) {
+        if (commit.userData) {
+            ++attempts;
+            return false;
+        }
+        return true;
+    };
+    auto discard = drm->frameDiscarded.connect([&](uint64_t) {
+        active = false;
+        drm->disable();
+    });
+    model->attach(image, {});
+    model->damage(base::Rect(drm->size()));
+    model->commit();
+    ASSERT_TRUE(test::runUntil([&] { return !drm->isEnabled(); }, std::chrono::seconds(2)));
+    ASSERT_EQ(attempts, 1);
+    test::runFor(std::chrono::milliseconds(150));
+    EXPECT_EQ(attempts, 1);
+    EXPECT_EQ(events.size(), 2u);
+    accept = {};
 }
 
 TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)

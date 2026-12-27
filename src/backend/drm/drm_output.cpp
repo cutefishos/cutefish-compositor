@@ -1191,6 +1191,42 @@ std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
     return std::exchange(m_outstanding, {});
 }
 
+bool DrmOutput::canScheduleImages() const
+{
+    return m_enabled && !m_blanked && !m_retiring && m_sessionActive && m_sessionActive();
+}
+
+bool DrmOutput::canRetryFailedImage(uint64_t nativeEpoch) const
+{
+    return nativeEpoch == m_nativeEpoch && canScheduleImages() && !m_configuring
+            && m_target && m_renderer && m_scanout
+            && m_scheduler.state() != render::OutputScheduler::State::Suspended;
+}
+
+bool DrmOutput::markFailedImage(uint64_t nativeEpoch)
+{
+    if (!canRetryFailedImage(nativeEpoch))
+        return false;
+    // Scene::render and EGL swap can both have advanced their histories
+    // before the real ioctl failed. The next selection cannot be callbacks
+    // only, and its composited buffer needs repair independently of damage.
+    m_forceFrame = true;
+    m_target->invalidate();
+    return true;
+}
+
+void DrmOutput::requestFailedImageRetry(uint64_t nativeEpoch)
+{
+    if (!m_forceFrame || !canRetryFailedImage(nativeEpoch))
+        return;
+    // In particular a userspace-queued image already consumed its demand.
+    // Re-request a real full/critical selection after failed() set the
+    // backoff; don't rely on a client callback, feedback or new scene damage.
+    m_scheduler.request(Reason::Scene, true, true);
+    m_wakeup.stop(); // The failure can have moved a previously armed deadline.
+    armWakeup();
+}
+
 void DrmOutput::commitQueued()
 {
     if (!m_queuedFrame)
@@ -1198,11 +1234,16 @@ void DrmOutput::commitQueued()
     QueuedFrame queued = std::move(*m_queuedFrame);
     m_queuedFrame.reset();
     const auto submitStart = m_now();
-    if (!m_enabled || m_blanked || !commit(queued.submitted.planes, false, queued.frame)) {
+    const uint64_t nativeEpoch = m_nativeEpoch;
+    const bool attempted = m_enabled && !m_blanked;
+    if (!attempted || !commit(queued.submitted.planes, false, queued.frame)) {
+        const bool retry = attempted && markFailedImage(nativeEpoch);
         retire(queued.submitted, render::SyncFence());
         std::erase(m_outstanding, queued.frame);
         frameDiscarded(queued.frame);
         m_scheduler.failed(queued.frame);
+        if (retry)
+            requestFailedImageRetry(nativeEpoch);
         return;
     }
     queued.submitted.nativeSubmitStart = submitStart;
@@ -1255,7 +1296,7 @@ void DrmOutput::warmUp()
 void DrmOutput::armWakeup()
 {
     const auto deadline = m_scheduler.deadline();
-    if (!deadline) {
+    if (!deadline || !canScheduleImages()) {
         m_wakeup.stop();
         return;
     }
@@ -1280,6 +1321,10 @@ uint64_t DrmOutput::aimedNs() const
 
 void DrmOutput::wakeup()
 {
+    // The seat can become inactive after a deadline was armed, including
+    // during a failed native ioctl's callbacks. Do not retry that route.
+    if (!canScheduleImages())
+        return;
     const auto frame = m_scheduler.begin();
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
     auto demand = render::FrameDemand::Draw;
@@ -1298,6 +1343,7 @@ void DrmOutput::wakeup()
         }
     } else if (frame) {
         const auto started = m_now();
+        const uint64_t nativeEpoch = m_nativeEpoch;
         if (renderFrame(frame, false)) {
             m_forceFrame = false;
             m_scheduler.submitted(frame);
@@ -1311,9 +1357,14 @@ void DrmOutput::wakeup()
                                 << "ms, longer than its refresh period";
             }
         } else {
+            // Only a final failed image, not an intermediate plane rejection
+            // whose compositor fallback works, owes another real frame.
+            const bool retry = markFailedImage(nativeEpoch);
             std::erase(m_outstanding, frame);
             frameDiscarded(frame);
             m_scheduler.failed(frame);
+            if (retry)
+                requestFailedImageRetry(nativeEpoch);
         }
     }
     armWakeup();
