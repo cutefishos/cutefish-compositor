@@ -529,6 +529,7 @@ void DrmOutput::resetNativeSequenceEpoch()
 {
     ++m_nativeEpoch;
     m_epochLastSequence.reset();
+    m_lastOrdinaryStamp.reset();
 }
 
 bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool testOnly,
@@ -1467,6 +1468,7 @@ bool DrmOutput::enable()
         const auto frame = m_scheduler.begin();
         if (!frame || !commit(retained.planes, true, frame)) {
             m_scheduler.suspend();
+            drainOrdinaryFlips();
             return false;
         }
         m_presentations.submitted(frame, retained.presentation);
@@ -1482,6 +1484,7 @@ bool DrmOutput::enable()
         m_scheduler.submitted(frame);
         scheduleFrame(Reason::Resume);
         CF_INFO(cfDrm) << "Output resumed with retained scanout:" << m_config.name;
+        drainOrdinaryFlips();
         return true;
     }
     m_enabled = true;
@@ -1502,6 +1505,8 @@ bool DrmOutput::enable()
         std::erase(m_outstanding, frame);
         m_enabled = false;
         m_scheduler.suspend();
+        if (!m_vrrPrivatePath)
+            drainOrdinaryFlips();
         return false;
     }
     const bool submitted = m_scheduler.submitted(frame);
@@ -1515,6 +1520,8 @@ bool DrmOutput::enable()
         || std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end())
         frameDrawn(frame, aimedNs());
     CF_INFO(cfDrm) << "Output enabled:" << m_config.name;
+    if (!m_vrrPrivatePath)
+        drainOrdinaryFlips();
     return true;
 }
 
@@ -1835,20 +1842,15 @@ bool DrmOutput::fifoSelectionAvailable(uint64_t generation) const
 bool DrmOutput::validFifoFlip(const FifoFlip &flip,
                                 std::optional<render::OutputScheduler::Time> presented) const
 {
-    if (flip.epoch != m_fifoClockEpoch || !fixedFifoRoute() || !presented
-        || *presented <= render::OutputScheduler::Time()
-        || flip.submitStarted <= render::OutputScheduler::Time()
-        || *presented < std::chrono::floor<std::chrono::microseconds>(flip.submitStarted)
-        || *presented > flip.receivedAt
-        || (m_fifoLastPresented && *presented <= *m_fifoLastPresented))
+    if (flip.epoch != m_fifoClockEpoch || !fixedFifoRoute() || !presented)
         return false;
-    // Require a real counter within this incarnation. Zero can be an actual
-    // wrap only once an advancing counter was proved. A driver name or two
-    // zero-sequence host timestamps cannot establish a fixed display clock.
-    if (!m_fifoLastSequence)
-        return flip.sequence != 0;
-    const uint32_t step = flip.sequence - *m_fifoLastSequence;
-    return step != 0 && step < 0x80000000u;
+    const auto phase = classifyNativeFlipTimestamp(
+            m_monotonicClock, presented, flip.submitStarted, flip.receivedAt,
+            m_fifoLastPresented, m_config.mode, false);
+    // A plausible first-active-scanline phase is still not reached at the
+    // kernel receipt. The ordinary continuation waits for that exact stamp.
+    return phase.status != FlipTimestampStatus::Invalid && *presented <= m_now()
+            && nativeFlipSequenceAdvances(flip.sequence, m_fifoLastSequence);
 }
 
 void DrmOutput::clearFifoCaptures()
@@ -2366,7 +2368,7 @@ void DrmOutput::warmUp()
 void DrmOutput::armWakeup()
 {
     const auto deadline = m_scheduler.deadline();
-    if (!deadline || !canScheduleImages()) {
+    if (!deadline || !canScheduleImages() || ordinaryPhasePending()) {
         m_wakeup.stop();
         return;
     }
@@ -2407,7 +2409,7 @@ void DrmOutput::wakeup()
     }
     // The seat can become inactive after a deadline was armed, including
     // during a failed native ioctl's callbacks. Do not retry that route.
-    if (!canScheduleImages()) {
+    if (!canScheduleImages() || ordinaryPhasePending()) {
         frameGuard.reset();
         if (m_vrrPrivatePath && m_vrrPresentation && !m_retiring)
             recoverVrr();
@@ -2436,8 +2438,11 @@ void DrmOutput::wakeup()
         armWakeup();
         return true;
     };
-    if (deferConfiguration())
+    if (deferConfiguration()) {
+        if (!m_vrrPrivatePath)
+            drainOrdinaryFlips();
         return;
+    }
     auto demand = render::FrameDemand::Draw;
     if (frame && m_beginFrameCallback) {
         const double timeMs = std::chrono::duration<double, std::milli>(
@@ -2447,8 +2452,24 @@ void DrmOutput::wakeup()
                              && !vrrRouteEligible()))
             demand = render::FrameDemand::Draw;
     }
-    if (deferConfiguration())
+    if (deferConfiguration()) {
+        if (!m_vrrPrivatePath)
+            drainOrdinaryFlips();
         return;
+    }
+    if (frame && ordinaryPhasePending() && nativeEpoch == m_nativeEpoch
+        && m_scheduler.isRendering(frame)) {
+        // A nested event arrived during beginFrame. Keep its older
+        // accepted image and do not turn this selection into callbacks or
+        // an ioctl before that phase has completed.
+        m_compositorChange |= compositorChange;
+        if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch && fifoRequestRoute == m_fifoRouteSerial)
+            m_fifoOpportunityPending = true;
+        m_scheduler.failed(frame);
+        armWakeup();
+        drainOrdinaryFlips();
+        return;
+    }
     if (m_vrrPrivatePath && m_vrrRecoveryRequested) {
         frameGuard.reset();
         recoverVrr();
@@ -2461,6 +2482,8 @@ void DrmOutput::wakeup()
         if (nativeEpoch == m_nativeEpoch && m_scheduler.isRendering(frame))
             m_scheduler.skipped(frame); // no callback/presentation: it never drew
         armWakeup();
+        if (!m_vrrPrivatePath)
+            drainOrdinaryFlips();
         return;
     }
     if (frame && demand != render::FrameDemand::Draw) {
@@ -2550,6 +2573,12 @@ void DrmOutput::wakeup()
         return;
     }
     postVrrContinuation();
+    if (!m_vrrPrivatePath) {
+        const auto weak = weakPtr();
+        drainOrdinaryFlips();
+        if (!weak)
+            return;
+    }
     armWakeup();
 }
 
@@ -2716,7 +2745,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     // A prepare/paint observer may have changed the native route. A
     // non-modeset render selected for the old token must not submit now.
     if (!modeset && (nativeEpoch != m_nativeEpoch || !canScheduleImages()
-                    || !m_scheduler.isRendering(frame))) {
+                    || !m_scheduler.isRendering(frame) || ordinaryPhasePending())) {
         clearPromotions();
         return false;
     }
@@ -2952,21 +2981,162 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         continueVrrFlip(frame);
         return;
     }
-    const auto event = m_events.extract(frame);
-    if (!event)
-        return; // One unique kernel event per token.
-    ++m_completions; // Lifetime count, not a native timing-epoch sample.
-    const uint32_t timeMs = seconds * 1000u + microseconds / 1000u;
-    if (event.mapped()->nativeEpoch != m_nativeEpoch) {
+    const auto pending = m_events.find(frame);
+    if (pending == m_events.end() || pending->second->delivered)
+        return;
+    // A real receipt ends the kernel wait, not necessarily the physical
+    // phase wait. Preserve it once, with its original monotonic bound, and
+    // keep both the native image owner and scheduler token until completion.
+    auto &event = *pending->second;
+    event.delivered = true;
+    event.receivedAt = m_now();
+    event.receipt = FlipEvent::NativeReceipt {seconds, microseconds, sequence,
+                                             *event.receivedAt};
+    ++m_completions;
+    if (m_monotonicClock && microseconds < 1000000) {
+        const auto stamp = render::OutputScheduler::Time(std::chrono::seconds(seconds)
+                                                         + std::chrono::microseconds(microseconds));
+        if (stamp > *event.receivedAt) {
+            const auto phase = classifyNativeFlipTimestamp(
+                    m_monotonicClock, stamp, event.fifoSubmitStarted, event.receivedAt,
+                    m_lastOrdinaryStamp, m_config.mode, false);
+            if ((event.nativeEpoch == m_nativeEpoch || m_scheduler.isRendering(frame))
+                && phase.status == FlipTimestampStatus::Future)
+                event.ordinaryPhase = phase.stamp;
+            else
+                event.ordinaryFutureRejected = true;
+        }
+    }
+    if (event.ordinaryPhase)
+        m_wakeup.stop(); // Phase completion, not another scheduler draw, wakes this route.
+    updateOrdinaryFlipTimeout();
+    drainOrdinaryFlips();
+}
+
+bool DrmOutput::ordinaryPhasePending() const
+{
+    return !m_vrrPrivatePath && std::any_of(m_events.begin(), m_events.end(), [&](const auto &entry) {
+        return entry.second->nativeEpoch == m_nativeEpoch && entry.second->ordinaryPhase.has_value();
+    });
+}
+
+void DrmOutput::updateOrdinaryFlipTimeout()
+{
+    // Delivered phase-waiting cookies are NOT lost events. The watchdog
+    // remains available for another outstanding native submission.
+    if (std::any_of(m_events.begin(), m_events.end(), [](const auto &entry) {
+            return !entry.second->delivered;
+        }))
+        m_flipTimeout.start();
+    else
+        m_flipTimeout.stop();
+}
+
+void DrmOutput::drainOrdinaryFlips()
+{
+    if (m_drainingOrdinaryFlips)
+        return;
+    const auto weak = weakPtr();
+    m_drainingOrdinaryFlips = true;
+    struct DrainGuard {
+        base::WeakPtr<DrmOutput> output;
+        ~DrainGuard()
+        {
+            if (output)
+                output->m_drainingOrdinaryFlips = false;
+        }
+    } guard {weak};
+    while (weak) {
+        const auto pending = std::find_if(m_events.begin(), m_events.end(), [](const auto &entry) {
+            return entry.second->delivered && entry.second->receipt.has_value();
+        });
+        if (pending == m_events.end())
+            return;
+        auto &event = *pending->second;
+        const uint64_t frame = pending->first;
+        // A synchronous native receipt can be dispatched from inside the
+        // commit/submission observer, before the outer render has installed
+        // the accepted image and submitted this scheduler token.
+        if (m_scheduler.state() == render::OutputScheduler::State::Rendering)
+            return;
+        const bool current = event.nativeEpoch == m_nativeEpoch;
+        // A blocking modeset can have a receipt outstanding concurrently
+        // with the first real image. Do not let a second actual callback
+        // advance its scheduler token, ownership or sequence before the
+        // prior current-epoch one. Stale epochs cannot block newer work.
+        if (current && std::any_of(m_events.begin(), pending, [&](const auto &entry) {
+                return entry.second->nativeEpoch == event.nativeEpoch;
+            }))
+            return;
+        if (current && event.ordinaryPhase && *event.ordinaryPhase > m_now()) {
+            if (m_ordinaryDeferredFrame == frame)
+                return;
+            m_ordinaryDeferredFrame = frame;
+            const auto due = [weak, frame] {
+                if (auto *output = weak.get(); output && output->m_ordinaryDeferredFrame == frame) {
+                    output->m_ordinaryDeferredFrame.reset();
+                    output->drainOrdinaryFlips();
+                }
+            };
+            const auto failed = [weak, frame] {
+                if (auto *output = weak.get(); output && output->m_ordinaryDeferredFrame == frame) {
+                    output->m_ordinaryDeferredFrame.reset();
+                    if (const auto receipt = output->m_events.find(frame);
+                        receipt != output->m_events.end() && receipt->second->delivered) {
+                        receipt->second->ordinaryPhase.reset();
+                        receipt->second->ordinaryFutureRejected = true;
+                    }
+                    output->drainOrdinaryFlips();
+                }
+            };
+            if (deferPresentation(frame, *event.ordinaryPhase, due, failed))
+                return;
+            // A failed phase timer is not evidence of actual presentation.
+            // The unique kernel receipt still retires the native owner.
+            m_ordinaryDeferredFrame.reset();
+            event.ordinaryPhase.reset();
+            event.ordinaryFutureRejected = true;
+        }
+        if (m_ordinaryDeferredFrame == frame) {
+            m_ordinaryDeferredFrame.reset();
+            cancelPresentationDeadline(frame);
+        }
+        auto ready = m_events.extract(pending);
+        finishOrdinaryFlip(std::move(ready.mapped()));
+    }
+}
+
+void DrmOutput::finishOrdinaryFlip(std::unique_ptr<FlipEvent> event)
+{
+    const auto weak = weakPtr();
+    const uint64_t frame = event->frame;
+    const auto &[seconds, microseconds, sequence, receivedAt] = *event->receipt;
+    const auto receiptMs = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    receivedAt.time_since_epoch()).count());
+    bool rejectedPhase = event->ordinaryFutureRejected
+            || (event->ordinaryPhase && *event->ordinaryPhase > m_now());
+    if (event->nativeEpoch != m_nativeEpoch) {
         ++m_kernelUnclassified;
         m_presentations.abandon(frame);
-        finishFlip(frame, timeMs, std::nullopt);
+        if (weak)
+            finishFlip(frame, receiptMs, std::nullopt, std::nullopt,
+                       event->ordinaryPhase.has_value() || event->ordinaryFutureRejected);
         return;
     }
-    // Capture this actual receipt before any callback can advance the clock.
-    // Both FIFO validity checks below use the same immutable upper bound.
-    const FifoFlip fifoFlip {event.mapped()->fifoClockEpoch,
-                             event.mapped()->fifoSubmitStarted, m_now(), sequence};
+    const FifoFlip fifoFlip {event->fifoClockEpoch, event->fifoSubmitStarted, receivedAt, sequence};
+    if (event->ordinaryPhase && !rejectedPhase) {
+        // The preceding token may itself have been waiting at the first
+        // receipt. Recheck the immutable bound against the phase and native
+        // sequence that actually precede this token in presentation order.
+        // This check is only for future phases; reached ordinary event
+        // behavior remains unchanged.
+        const auto phase = classifyNativeFlipTimestamp(
+                m_monotonicClock, event->ordinaryPhase, fifoFlip.submitStarted,
+                receivedAt, m_lastOrdinaryStamp, m_config.mode, false);
+        rejectedPhase = phase.status != FlipTimestampStatus::Future
+                || !nativeFlipSequenceAdvances(sequence, m_epochLastSequence);
+    }
+    const uint32_t timeMs = rejectedPhase ? receiptMs : seconds * 1000u + microseconds / 1000u;
     const bool currentNativeEvent =
             std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end();
     // virtio-gpu stamps every flip with sequence 0 under a made-up refresh.
@@ -2976,6 +3146,8 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         && (!m_fifoLastPresented || m_fifoLastSequence == 0)) {
         m_unsynced = true;
         invalidateFifoPacing();
+        if (!weak)
+            return;
         m_scheduler.setPeriod(framePeriod(pacingRate()));
         CF_INFO(cfDrm) << m_config.name << "has no vblank; pacing at" << pacingRate()
                        << "Hz instead of the mode's" << refreshRate();
@@ -2995,26 +3167,40 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
     }
     m_lastSequence = sequence;
     m_lastTimeMs = timeMs;
-    // std::steady_clock is CLOCK_MONOTONIC on Linux, the clock a monotonic
-    // DRM device stamps its events with.
+    // Preserve ordinary reached-event behavior, but never turn a gross
+    // future stamp (or an unsuccessful phase wait) into a VSync/HW-clock
+    // presentation. Its real receipt can still retire the exact image and
+    // release frame callbacks, using the local receipt only for progress.
     std::optional<render::OutputScheduler::Time> presented;
-    if (m_monotonicClock && microseconds < 1000000) {
+    if (!rejectedPhase && m_monotonicClock && microseconds < 1000000) {
         presented = render::OutputScheduler::Time(std::chrono::seconds(seconds)
                                                   + std::chrono::microseconds(microseconds));
+        if (event->nativeEpoch == m_nativeEpoch
+            && (!m_lastOrdinaryStamp || *presented > *m_lastOrdinaryStamp))
+            m_lastOrdinaryStamp = presented;
     }
-    m_presentations.complete(frame, seconds, microseconds, sequence, m_monotonicClock,
-                             pacingRate(), presentationOutput);
+    if (rejectedPhase)
+        m_presentations.abandon(frame);
+    else
+        m_presentations.complete(frame, seconds, microseconds, sequence, m_monotonicClock,
+                                 pacingRate(), presentationOutput);
+    if (!weak)
+        return;
     // Completion may run callbacks that replace the mode. Do not let the
     // old event establish ownership or timing in the new epoch.
-    if (event.mapped()->nativeEpoch != m_nativeEpoch)
+    if (event->nativeEpoch != m_nativeEpoch)
         presented.reset();
-    // Presentation callbacks may have synchronously changed the route. Use
-    // the exact epoch from the accepted ioctl, not an earlier boolean.
     if (fifoFlip.epoch == m_fifoClockEpoch
         && std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end()
         && !validFifoFlip(fifoFlip, presented))
         invalidateFifoPacing();
-    finishFlip(frame, timeMs, presented, fifoFlip);
+    if (weak) {
+        // FIFO availability observers can synchronously replace the route,
+        // just like the presentation observers above.
+        if (event->nativeEpoch != m_nativeEpoch)
+            presented.reset();
+        finishFlip(frame, timeMs, presented, fifoFlip, rejectedPhase);
+    }
 }
 
 void DrmOutput::countAbandonedVrrFlip(FlipEvent &event)
@@ -3561,18 +3747,19 @@ void DrmOutput::finishVrrPresentation(uint64_t frame)
 
 void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
                            std::optional<render::OutputScheduler::Time> presented,
-                           std::optional<FifoFlip> fifoFlip)
+                           std::optional<FifoFlip> fifoFlip, bool unmeasured)
 {
+    const auto weak = weakPtr();
+    const uint64_t nativeAtFinish = m_nativeEpoch;
     const bool outstanding = std::find(m_outstanding.begin(), m_outstanding.end(), frame)
             != m_outstanding.end();
     uint64_t queuedAccepted = 0;
-    if (m_events.empty())
-        m_flipTimeout.stop();
-    else
-        m_flipTimeout.start();
+    updateOrdinaryFlipTimeout();
     // Before commitQueued() puts the next flip in flight.
     if (m_cursor && m_events.empty())
         m_cursor->setFlipPending(false);
+    if (!weak)
+        return;
     if (frame == m_bufferFrame && !m_pendingFrame.planes.empty()) {
         if (const auto done = m_renderer ? m_renderer->drawnAt(m_pendingFrame.drawnMark)
                                          : std::nullopt) {
@@ -3585,7 +3772,11 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         m_pendingFrame.drawnFence.reset();
         // The commit that just landed is what stopped the previous frame's
         // buffers being read, so its out-fence is their release fence.
-        retire(m_scanoutFrame, m_pendingFrame.releaseFence);
+        // Install the landed owner before releasing its predecessor. The
+        // old buffers and exact fence are local because a release observer
+        // may reenter configuration or destroy this output.
+        auto previous = std::move(m_scanoutFrame);
+        auto releaseFence = std::move(m_pendingFrame.releaseFence);
         m_scanoutFrame = std::move(m_pendingFrame);
         // The timeout also calls finishFlip, but its synthetic completion is
         // not proof that this specific framebuffer reached the CRTC.
@@ -3593,7 +3784,8 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         // DRM's timestamp has microsecond precision. Require the correlated
         // real event to be no earlier than this actual ioctl's start at
         // that precision, and no later than the monotonic clock now.
-        m_scanoutFrame.nativeConfirmed = presented && submittedAt && !m_unsynced
+        m_scanoutFrame.nativeConfirmed = nativeAtFinish == m_nativeEpoch
+                && presented && submittedAt && !m_unsynced
                 && *presented >= std::chrono::floor<std::chrono::microseconds>(*submittedAt)
                 && *presented <= m_now();
         m_lastPresentedSecure = m_scanoutFrame.secure;
@@ -3601,11 +3793,20 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         m_bufferFrame = 0;
         // Before anyone hears of this completion: the next frame is already
         // drawn, and every microsecond it waits here is latency.
-        queuedAccepted = commitQueued();
+        retire(previous, releaseFence);
+        if (!weak)
+            return;
+        if (nativeAtFinish == m_nativeEpoch && !m_bufferFrame)
+            queuedAccepted = commitQueued();
+        if (!weak)
+            return;
     }
     // A device without vblank stamps when the host finished, which is no
     // refresh to lay the slots on.
-    if (m_scheduler.complete(frame, m_unsynced ? std::nullopt : presented)) {
+    const bool completed = unmeasured
+            ? m_scheduler.completeUnmeasured(frame)
+            : m_scheduler.complete(frame, m_unsynced ? std::nullopt : presented);
+    if (completed) {
         std::erase(m_outstanding, frame);
         // Buffer retirement, queued commit and presentation observers can
         // change the route, including secure true -> false. Revalidate both
@@ -3618,24 +3819,40 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
                 m_fifoLastSequence = fifoFlip->sequence;
                 if (newProof)
                     fifoPacingAvailabilityChanged();
+                if (!weak)
+                    return;
                 if (!newProof && queuedAccepted && fifoFlip->epoch == m_fifoClockEpoch)
                     acceptFifoSelection(queuedAccepted);
             } else {
                 invalidateFifoPacing();
             }
         }
-        imagePresented(frame,
-                              presented ? uint64_t(std::chrono::nanoseconds(
-                                                           presented->time_since_epoch())
-                                                           .count())
-                                        : 0);
-        framePresented(timeMs, frame);
+        if (!weak)
+            return;
+        if (nativeAtFinish == m_nativeEpoch) {
+            imagePresented(frame,
+                           presented ? uint64_t(std::chrono::nanoseconds(
+                                                       presented->time_since_epoch()).count())
+                                     : 0);
+            if (!weak)
+                return;
+        }
+        if (nativeAtFinish == m_nativeEpoch)
+            framePresented(timeMs, frame);
+        else
+            frameDiscarded(frame);
     } else if (outstanding && fifoFlip && fifoFlip->epoch == m_fifoClockEpoch) {
         // An out-of-order completion cannot certify this incarnation.
         invalidateFifoPacing();
     }
+    if (!weak)
+        return;
     recheckFifoIdleAfterRetirement();
-    armWakeup();
+    if (weak) {
+        if (!m_flipTimeout.isActive())
+            updateOrdinaryFlipTimeout();
+        armWakeup();
+    }
 }
 
 void DrmOutput::settlePrivateConfiguration()
@@ -3671,8 +3888,29 @@ void DrmOutput::settlePrivateConfiguration()
 
 void DrmOutput::onFlipTimeout()
 {
-    if (m_events.empty() || (m_vrrPrivatePath && m_events.begin()->second->delivered))
-        return; // The actual private receipt may still await its owner stack.
+    if (!m_vrrPrivatePath && m_drainingOrdinaryFlips)
+        return; // Its completion rearms any outstanding native watchdog.
+    if (!m_vrrPrivatePath && std::any_of(m_events.begin(), m_events.end(), [](const auto &entry) {
+            return entry.second->delivered;
+        })) {
+        const auto weak = weakPtr();
+        drainOrdinaryFlips();
+        if (!weak || m_flipTimeout.isActive())
+            return; // Phase retirement may have armed a new native wait.
+    }
+    const auto oldest = std::find_if(m_events.begin(), m_events.end(), [](const auto &entry) {
+        return !entry.second->delivered;
+    });
+    if (oldest == m_events.end())
+        return; // A delivered receipt may still await its real phase.
+    if (!m_vrrPrivatePath && std::any_of(m_events.begin(), oldest, [&](const auto &entry) {
+            return entry.second->nativeEpoch == oldest->second->nativeEpoch
+                    && entry.second->delivered;
+        })) {
+        // Do not synthesize timeout completion ahead of a received earlier
+        // token. Its bounded phase continuation rearms the native watchdog.
+        return;
+    }
     ++m_flipTimeouts;
     if (m_vrrPrivatePath) {
         if (privateFrameTransactionActive()) {
@@ -3686,7 +3924,16 @@ void DrmOutput::onFlipTimeout()
         recoverVrr(); // No fabricated finishFlip or ownership transfer.
         return;
     }
-    const auto oldest = m_events.begin();
+    const auto weak = weakPtr();
+    m_drainingOrdinaryFlips = true;
+    struct TimeoutGuard {
+        base::WeakPtr<DrmOutput> output;
+        ~TimeoutGuard()
+        {
+            if (output)
+                output->m_drainingOrdinaryFlips = false;
+        }
+    } guard {weak};
     const uint64_t frame = oldest->first;
     CF_WARNING(cfDrm) << "No page flip event on" << m_config.name << "for frame" << frame
                       << "within"
@@ -3699,10 +3946,18 @@ void DrmOutput::onFlipTimeout()
     if (oldEpoch == m_fifoClockEpoch
         && std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end())
         invalidateFifoPacing();
+    if (!weak)
+        return;
     m_presentations.abandon(frame);
+    if (!weak)
+        return;
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
             m_now().time_since_epoch());
     finishFlip(frame, uint32_t(now.count()), std::nullopt);
+    if (weak) {
+        m_drainingOrdinaryFlips = false;
+        drainOrdinaryFlips();
+    }
 }
 
 void DrmOutput::retireEvent(std::unique_ptr<FlipEvent> event)
@@ -3712,6 +3967,15 @@ void DrmOutput::retireEvent(std::unique_ptr<FlipEvent> event)
         // to a lock/Off/modeset, count only its actual unclassified receipt.
         // Neither the cookie nor its deferred task can transfer native owners.
         countAbandonedVrrFlip(*event);
+        return;
+    }
+    if (event->delivered && event->receipt) {
+        // The ordinary receipt was counted when it arrived. Its deferred
+        // phase never transfers native ownership after retirement.
+        cancelPresentationDeadline(event->frame);
+        if (m_ordinaryDeferredFrame == event->frame)
+            m_ordinaryDeferredFrame.reset();
+        ++m_kernelUnclassified;
         return;
     }
     event->output = nullptr;
@@ -3906,8 +4170,12 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
     });
     if (!ok) {
         if (frame) {
-            if (m_vrrPrivatePath && token->delivered)
-                countAbandonedVrrFlip(*token);
+            if (token->delivered) {
+                if (m_vrrPrivatePath)
+                    countAbandonedVrrFlip(*token);
+                else
+                    ++m_kernelUnclassified;
+            }
             m_events.erase(frame);
         }
         if (m_vrrPrivatePath) {
@@ -3950,8 +4218,11 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         m_cursor->invalidatePosition();
     if (frame && m_cursor)
         m_cursor->setFlipPending(true);
-    if (frame && !m_flipTimeout.isActive() && (!m_vrrPrivatePath || !token->delivered))
-        m_flipTimeout.start();
+    if (frame && !m_flipTimeout.isActive()) {
+        if (const auto event = m_events.find(frame);
+            event != m_events.end() && !event->second->delivered)
+            m_flipTimeout.start();
+    }
     if (modeset) {
         resetNativeSequenceEpoch();
         m_presentations.discontinuity();

@@ -529,13 +529,18 @@ protected:
         return pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
     }
 
-    void flipAt(size_t index, render::OutputScheduler::Time when, uint32_t sequence)
+    void dispatchFlipAt(size_t index, render::OutputScheduler::Time when, uint32_t sequence)
     {
         ASSERT_LT(index, events.size());
         const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
                 when.time_since_epoch()).count();
         Output::dispatchPageFlip(events[index], uint32_t(micros / 1000000),
                                  uint32_t(micros % 1000000), sequence);
+    }
+
+    void flipAt(size_t index, render::OutputScheduler::Time when, uint32_t sequence)
+    {
+        ASSERT_NO_FATAL_FAILURE(dispatchFlipAt(index, when, sequence));
         ASSERT_GE(roundtrip(), 0);
     }
 
@@ -661,16 +666,52 @@ TEST_F(DrmFifoBridgeTest, ActualAcceptedQueuedShmImageReleasesOnlyItsWaitingComm
     EXPECT_EQ(model->buffer(), b); // A need not have flipped yet; its slot is truly accepted.
 }
 
+TEST_F(DrmFifoBridgeTest, PlausibleFuturePhaseRetainsQueuedImageAndExistingFifoClock)
+{
+    ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    const auto oldPacing = pacing;
+    const auto oldReleased = released;
+    unsigned accepted = 0;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t generation) {
+        ++accepted;
+        EXPECT_EQ(generation, events.back().frame);
+    });
+
+    *frozenClock = aimed + std::chrono::milliseconds(1);
+    const auto phase = std::chrono::floor<std::chrono::microseconds>(
+            *frozenClock + std::chrono::milliseconds(1));
+    // This mode's complete vertical blank is about 2.67 ms.
+    // Dispatch synchronously with the injected clock frozen, without
+    // pumping a real timerfd before advancing it to the expected deadline.
+    dispatchFlipAt(1, phase, 43);
+    dispatchFlipAt(1, *frozenClock, 99); // duplicate cannot replace the original phase.
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_EQ(accepted, 0u);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    EXPECT_EQ(model->heldCommitCount(), 1u);
+
+    *frozenClock = phase;
+    ASSERT_TRUE(test::runUntil([&] { return accepted == 1 && pacing == oldPacing + 1; }));
+    EXPECT_EQ(events.size(), 3u);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }));
+    EXPECT_EQ(model->buffer(), b);
+    *frozenClock += nativePeriod();
+    flipAt(2, *frozenClock, 44);
+}
+
 TEST_F(DrmFifoBridgeTest, FuturePendingStampCannotAcquireQueuedFifoLatchAfterObserverAdvancesClock)
 {
     bool attached = false, callbackRan = false;
     auto participant = std::make_shared<render::PresentationContent>();
     participant->add([&](const auto &result) {
-        if (!result.valid())
-            return;
+        EXPECT_FALSE(result.valid()); // Never claim a gross future presentation.
         callbackRan = true;
-        // The original kernel stamp was in the future at receipt. Advancing
-        // the test clock in ordinary presentation feedback cannot repair it.
+        // Advancing the clock in the discard observer cannot repair the
+        // original untrusted receipt or establish a FIFO clock.
         *frozenClock += nativePeriod() * 4;
     });
     drm->setRenderCallback([&](render::Renderer &renderer, uint64_t) {
@@ -691,7 +732,7 @@ TEST_F(DrmFifoBridgeTest, FuturePendingStampCannotAcquireQueuedFifoLatchAfterObs
     ASSERT_TRUE(callbackRan);
     ASSERT_GT(*frozenClock, future);
     EXPECT_TRUE(drm->isEnabled());
-    EXPECT_EQ(pacing, oldPacing + 1); // ordinary presentation/ownership is unchanged
+    EXPECT_EQ(pacing, oldPacing + 1); // actual owner still retires; no untrusted hardware feedback
     EXPECT_EQ(events.size(), 3u); // queued A really entered the native slot
     EXPECT_FALSE(drm->fifoPacingAvailable());
     EXPECT_FALSE(compositor.fifoPacerFor(model));
@@ -923,8 +964,7 @@ TEST_F(DrmFifoWireTest, FutureFirstStampCannotAdvertiseFifoAfterPresentationObse
     auto *surfaceModel = compositor.surfaces().front();
     bool callbackRan = false;
     surfaceModel->requestPresentationCallback([&](const auto &result) {
-        if (!result.valid())
-            return;
+        EXPECT_FALSE(result.valid()); // No future hardware feedback.
         callbackRan = true;
         *frozenClock += nativePeriod() * 4;
     });
@@ -938,7 +978,7 @@ TEST_F(DrmFifoWireTest, FutureFirstStampCannotAdvertiseFifoAfterPresentationObse
     flipAt(0, future, 42);
     ASSERT_TRUE(callbackRan);
     ASSERT_GT(*frozenClock, future);
-    EXPECT_EQ(pacing, 1); // existing ordinary presentation delivery is unchanged
+    EXPECT_EQ(pacing, 1); // the real ordinary owner still retires
     ASSERT_GE(roundtrip(), 0);
     EXPECT_FALSE(drm->fifoPacingAvailable());
     EXPECT_FALSE(compositor.hasProvenFifoPacing());
@@ -6276,6 +6316,123 @@ TEST_F(DrmOutputTest, FifoLostClockAndOldNativeEventCannotCertifyNewIncarnation)
     flipAt(3, *frozenClock, 45);
     EXPECT_TRUE(drm->fifoPacingAvailable());
     EXPECT_EQ(availability, (std::vector<bool> {false, true, false, true}));
+}
+
+TEST_F(DrmOutputTest, FutureOrdinaryReceiptsPreserveRawPhaseAndSubmissionOrder)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    auto &first = update();
+    ASSERT_TRUE(drm->enable());
+    ASSERT_EQ(events.size(), 1u);
+    *frozenClock += nativePeriod();
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+
+    std::vector<uint64_t> frames, phases;
+    auto presented = drm->imagePresented.connect([&](uint64_t frame, uint64_t time) {
+        frames.push_back(frame);
+        phases.push_back(time);
+    });
+    const auto firstPhase = std::chrono::floor<std::chrono::microseconds>(
+            *frozenClock + std::chrono::milliseconds(1));
+    const auto nextPhase = std::chrono::floor<std::chrono::microseconds>(
+            *frozenClock + std::chrono::milliseconds(2));
+    // A second real native callback cannot overtake the mode's first token.
+    // Keep dispatch synchronous so a real timerfd does not expire against
+    // a deliberately frozen mock clock before the test advances it.
+    dispatchFlipAt(1, nextPhase, 43);
+    EXPECT_TRUE(frames.empty());
+    dispatchFlipAt(0, firstPhase, 42);
+    dispatchFlipAt(0, *frozenClock, 100);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(frames.empty());
+    EXPECT_TRUE(first.events.empty());
+    EXPECT_EQ(pacing, 0);
+    EXPECT_EQ(statCounter(*drm, "flip-timeouts"), 0u);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), 2u);
+
+    // Both phases have now reached the injected clock. Drain both in
+    // submission order regardless of which receipt arrived first.
+    *frozenClock = nextPhase;
+    ASSERT_TRUE(test::runUntil([&] { return frames.size() == 2; }));
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_FALSE(first.events.empty());
+    EXPECT_EQ(frames.front(), events[0].frame);
+    EXPECT_EQ(phases.front(), uint64_t(std::chrono::nanoseconds(firstPhase.time_since_epoch()).count()));
+    EXPECT_EQ(frames.back(), events[1].frame);
+    EXPECT_EQ(phases.back(), uint64_t(std::chrono::nanoseconds(nextPhase.time_since_epoch()).count()));
+    EXPECT_EQ(pacing, 2);
+    EXPECT_EQ(statCounter(*drm, "last-kernel-sequence"), 43u);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    flipAt(1, *frozenClock, 44);
+    EXPECT_EQ(frames.size(), 2u);
+}
+
+TEST_F(DrmOutputTest, EqualFuturePhaseCannotPublishSecondHardwarePresentation)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    ASSERT_EQ(events.size(), 1u);
+    *frozenClock += nativePeriod();
+    auto &second = update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    const auto phase = std::chrono::floor<std::chrono::microseconds>(
+            *frozenClock + std::chrono::milliseconds(1));
+
+    std::vector<uint64_t> frames, phases;
+    auto presented = drm->imagePresented.connect([&](uint64_t frame, uint64_t time) {
+        frames.push_back(frame);
+        phases.push_back(time);
+    });
+    // Both receipts independently look plausible against the old clock,
+    // but the ordered second token cannot repeat the first native phase.
+    dispatchFlipAt(1, phase, 43);
+    dispatchFlipAt(0, phase, 42);
+    EXPECT_TRUE(frames.empty());
+    EXPECT_EQ(pacing, 0);
+    *frozenClock = phase;
+    ASSERT_TRUE(test::runUntil([&] { return frames.size() == 2; }));
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_EQ(frames, (std::vector<uint64_t> {events[0].frame, events[1].frame}));
+    EXPECT_EQ(phases, (std::vector<uint64_t> {
+            uint64_t(std::chrono::nanoseconds(phase.time_since_epoch()).count()), 0}));
+    EXPECT_EQ(second.events, std::vector<char> {'d'});
+    EXPECT_EQ(pacing, 2); // Both actual native owners retire.
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_EQ(statCounter(*drm, "flip-timeouts"), 0u);
+}
+
+TEST_F(DrmOutputTest, SynchronousFutureReceiptWaitsForAcceptedOwnerAndSchedulerToken)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    const auto phase = std::chrono::floor<std::chrono::microseconds>(
+            *frozenClock + std::chrono::milliseconds(1));
+    int called = 0;
+    const auto original = drm->presentationSubmitted;
+    drm->presentationSubmitted = [&](const auto &submission) {
+        original(submission);
+        if (++called != 1)
+            return;
+        ASSERT_EQ(events.size(), 1u);
+        flipAt(0, phase, 42);
+        flipAt(0, *frozenClock, 100);
+        EXPECT_EQ(pacing, 0);
+        EXPECT_FALSE(drm->fifoPacingAvailable());
+    };
+    update();
+    ASSERT_TRUE(drm->enable());
+    EXPECT_EQ(called, 1);
+    EXPECT_EQ(pacing, 0);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    *frozenClock = phase;
+    ASSERT_TRUE(test::runUntil([&] { return pacing == 1; }));
+    EXPECT_EQ(statCounter(*drm, "last-kernel-sequence"), 42u);
+    EXPECT_EQ(statCounter(*drm, "unique-completions"), 1u);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    drm->presentationSubmitted = original;
 }
 
 TEST_F(DrmOutputTest, FifoProofNeedsActualSubmitTimestampAndAdvancingNativeCounter)

@@ -346,6 +346,10 @@ public:
         // needs to settle. Recovery can account for it before its deferred
         // continuation; retirement must not count that receipt a second time.
         bool recoveryCallbackCounted = false;
+        // Ordinary accepted flips may precede their first active scanline.
+        // Keep the first-receipt classification immutable until completion.
+        std::optional<render::OutputScheduler::Time> ordinaryPhase;
+        bool ordinaryFutureRejected = false;
     };
 
     void setEventRetirementHandler(std::function<void(std::unique_ptr<FlipEvent>)> handler)
@@ -438,6 +442,10 @@ private:
     };
     bool validFifoFlip(const FifoFlip &flip,
                        std::optional<render::OutputScheduler::Time> presented) const;
+    bool ordinaryPhasePending() const;
+    void drainOrdinaryFlips();
+    void finishOrdinaryFlip(std::unique_ptr<FlipEvent> event);
+    void updateOrdinaryFlipTimeout();
     void acceptFifoSelection(uint64_t frame);
     void clearFifoCaptures();
     bool invalidateFifoPacing(bool notify = true);
@@ -498,7 +506,8 @@ private:
     uint64_t aimedNs() const;
     void finishFlip(uint64_t frame, uint32_t timeMs,
                     std::optional<render::OutputScheduler::Time> presented,
-                    std::optional<FifoFlip> fifoFlip = std::nullopt);
+                    std::optional<FifoFlip> fifoFlip = std::nullopt,
+                    bool unmeasured = false);
     void onFlipTimeout();
     // The kernel keeps the event's address as its cookie, so it must outlive
     // this output.
@@ -591,6 +600,10 @@ private:
     ScopedFd m_presentationTimer;
     int m_presentationWatch = 0;
     std::map<uint64_t, std::unique_ptr<FlipEvent>> m_events;
+    // At most the oldest delivered ordinary token waits for its native
+    // phase. A second real receipt stays ordered behind it.
+    std::optional<uint64_t> m_ordinaryDeferredFrame;
+    bool m_drainingOrdinaryFlips = false;
     std::function<void(std::unique_ptr<FlipEvent>)> m_retireEvent;
     uint64_t m_bufferFrame = 0;
     // Frames whose wl_surface.frame callbacks are still owed, oldest first:
@@ -604,6 +617,9 @@ private:
     uint32_t m_lastSequence = 0, m_lastTimeMs = 0;
     uint64_t m_nativeEpoch = 0;
     std::optional<uint32_t> m_epochLastSequence;
+    // Ordinary future phases must advance past preceding feedback even
+    // when a secure or otherwise unsuitable route cannot establish FIFO.
+    std::optional<render::OutputScheduler::Time> m_lastOrdinaryStamp;
     bool m_unsynced = false;
     uint64_t m_fifoClockEpoch = 1;
     uint64_t m_fifoSelectingGeneration = 0, m_fifoSelectingEpoch = 0;

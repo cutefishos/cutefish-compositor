@@ -389,6 +389,26 @@ bool OutputScheduler::complete(uint64_t frame, std::optional<Time> presented)
     return true;
 }
 
+bool OutputScheduler::completeUnmeasured(uint64_t frame)
+{
+    if (!frame || m_pending.empty() || frame != m_pending.front().frame
+        || m_state == State::Suspended) {
+        ++m_stats.staleCompletions;
+        return false;
+    }
+    if (m_pending.front().timing != TimingMode::Fixed
+        || m_timingMode == TimingMode::RecoveryRequired)
+        return completeVariable(std::nullopt);
+
+    // The previous measured flip remains the last vblank anchor. Its
+    // landing time, however, is no longer evidence of when this frame
+    // reached the CRTC, so do not use it for subsequent queued-frame misses.
+    m_landed.reset();
+    m_pending.pop_front();
+    settle();
+    return true;
+}
+
 bool OutputScheduler::completeVariable(std::optional<Time> presented)
 {
     const auto now = m_now();

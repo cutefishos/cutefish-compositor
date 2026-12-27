@@ -98,4 +98,20 @@ TEST_F(DrawCompletionStatsTest, UnmeasuredCompletionsSkipsAndResetAreNotSamples)
     EXPECT_EQ(scheduler.drawCompletionStats().samples, 0u);
     EXPECT_FALSE(scheduler.deadline());
 }
+TEST_F(DrawCompletionStatsTest, UnmeasuredRealCompletionRetiresWithoutInventingTiming)
+{
+    const auto frame = scheduler.begin();
+    ASSERT_NE(frame, 0u);
+    ASSERT_TRUE(scheduler.submitted(frame));
+    scheduler.request(Scheduler::Reason::Scene);
+    now += 1s;
+    ASSERT_TRUE(scheduler.completeUnmeasured(frame));
+    EXPECT_EQ(scheduler.pendingFrames(), 0u);
+    EXPECT_EQ(scheduler.stats().missed, 0u);
+    EXPECT_EQ(scheduler.stats().lateDemand, 0u);
+    EXPECT_FALSE(scheduler.completeUnmeasured(frame));
+    EXPECT_EQ(scheduler.stats().staleCompletions, 1u);
+    ASSERT_TRUE(scheduler.deadline());
+    EXPECT_EQ(*scheduler.deadline(), now);
+}
 } // namespace

@@ -81,6 +81,11 @@ public:
     // submission retires its scheduler token but returns false and requires
     // recovery. No synthetic timestamp establishes an adaptive timing epoch.
     bool complete(uint64_t frame, std::optional<Time> presented = std::nullopt);
+    // A genuine ordinary native receipt without trustworthy timing metadata
+    // retires its token but provides no vblank, landing or missed-slot sample.
+    // Unlike the existing software-paced completion, it must not substitute
+    // the monotonic receipt for the rejected native phase.
+    bool completeUnmeasured(uint64_t frame);
     // Called before its complete().
     void drawn(uint64_t frame, Time done);
     void failed(uint64_t frame);
