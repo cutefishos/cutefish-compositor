@@ -1091,8 +1091,10 @@ TEST(DmaBufBufferTest, StaleDamageDoesNotStandInForANewScanoutReplacement)
     const render::OutputRenderContext left {"left", {0, 0, 80, 60}, size};
     const render::OutputRenderContext right {"right", {80, 0, 80, 60}, size};
     FakeDmaBufDevice device;
-    auto previous = compositor::DmaBufBuffer::create(&device, makeAttributes(size));
-    auto next = compositor::DmaBufBuffer::create(&device, makeAttributes(size));
+    std::shared_ptr<compositor::DmaBufBuffer> previous =
+            compositor::DmaBufBuffer::create(&device, makeAttributes(size));
+    std::shared_ptr<compositor::DmaBufBuffer> next =
+            compositor::DmaBufBuffer::create(&device, makeAttributes(size));
     ASSERT_TRUE(previous);
     ASSERT_TRUE(next);
     scene::Scene scene;
