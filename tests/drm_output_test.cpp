@@ -113,6 +113,7 @@ protected:
     bool recordPixel = false;
     std::array<uint8_t, 3> lastPixel {};
     int acquired = 0, released = 0, pacing = 0, prepared = 0;
+    int targetsCreated = 0;
     double scale = 1;
     std::shared_ptr<ScanoutStorage> storage;
     base::Subscription repaintNeeded;
@@ -244,6 +245,7 @@ protected:
 
     std::unique_ptr<render::EglRenderTarget> createTarget(base::Size size)
     {
+        ++targetsCreated;
         if (gbmDevice) {
             auto surface = std::shared_ptr<gbm_surface>(
                     gbm_surface_create(gbmDevice.get(), size.width(), size.height(),
@@ -386,6 +388,33 @@ protected:
         ASSERT_LT(index, events.size());
         Output::dispatchPageFlip(events[index], 123, 456789, sequence);
         ASSERT_GE(roundtrip(), 0);
+    }
+
+    void nativeFlip(size_t index, uint32_t sequence = 42,
+                    std::chrono::milliseconds stampOffset = {})
+    {
+        ASSERT_LT(index, events.size());
+        const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(
+                (std::chrono::steady_clock::now() + clockOffset + stampOffset).time_since_epoch());
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(stamp);
+        Output::dispatchPageFlip(events[index], uint32_t(seconds.count()),
+                                 uint32_t((stamp - seconds).count()), sequence);
+        ASSERT_GE(roundtrip(), 0);
+    }
+
+    void settleForModeReuse(uint32_t finalSequence = 42,
+                            std::chrono::milliseconds stampOffset = {})
+    {
+        // One actual composited flip after the initial blocking modeset.
+        // Later idle opportunities draw nothing once the forced frame settles.
+        drm->setBeginFrameCallback([](double) { return render::FrameDemand::None; });
+        ASSERT_TRUE(drm->enable());
+        nativeFlip(0);
+        drm->scheduleFrame();
+        ASSERT_TRUE(waitEvents(2));
+        nativeFlip(1, finalSequence, stampOffset);
+        test::runFor(std::chrono::milliseconds(60));
+        ASSERT_EQ(events.size(), 2u);
     }
 
     void promote()
@@ -658,6 +687,389 @@ TEST_F(DrmOutputTest, AModesetInvalidatesTheLastAcceptedCursorPosition)
     output->moveCursor({5, 6});
     EXPECT_EQ(other.moveCursorCalls, 2);
     EXPECT_EQ(other.cursorPosition, base::Point(5, 6));
+}
+
+TEST_F(DrmOutputTest, ARefreshOnlyModesetKeepsTheOwnedImageAndRenderTarget)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    const auto old = drm->mode();
+    auto mode = old;
+    mode.clock += 5;
+    const auto framebuffer = propertyValue(device.commits.back().request, 10, 1);
+    ASSERT_NE(framebuffer, 0u);
+    const int oldAcquired = acquired, oldReleased = released, oldTargets = targetsCreated;
+    const int oldPacing = pacing;
+    const size_t oldEvents = events.size();
+
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, true));
+    EXPECT_EQ(propertyValue(device.commits.back().request, 10, 1), framebuffer);
+    EXPECT_EQ(drm->mode().clock, old.clock);
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_EQ(targetsCreated, oldTargets);
+
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(propertyValue(device.commits.back().request, 10, 1), framebuffer);
+    EXPECT_EQ(drm->mode().clock, mode.clock);
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_EQ(targetsCreated, oldTargets);
+    // A blocking timing change of an existing image is not a new presentation.
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_EQ(events.size(), oldEvents);
+    // There is still one forced real frame in the new timing epoch.
+    ASSERT_TRUE(waitEvents(oldEvents + 1));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    nativeFlip(oldEvents);
+    EXPECT_EQ(released, oldReleased + 1);
+}
+
+TEST_F(DrmOutputTest, RejectedRetainedImageTestRetriesOnceWithFreshAllocation)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const auto oldFramebuffer = propertyValue(device.commits.back().request, 10, 1);
+    const int oldAcquired = acquired, oldReleased = released, oldTargets = targetsCreated;
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        return !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+                || propertyValue(commit.request, 10, 1) != oldFramebuffer;
+    };
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(device.testCommitCount(), 2u);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_NE(propertyValue(device.commits.back().request, 10, 1), oldFramebuffer);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(released, oldReleased + 1);
+}
+
+TEST_F(DrmOutputTest, ActualRefreshModesetFailureDoesNotAllocateOrRetry)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    const auto old = drm->mode();
+    auto mode = old;
+    mode.clock += 5;
+    const auto framebuffer = propertyValue(device.commits.back().request, 10, 1);
+    const int oldAcquired = acquired, oldReleased = released, oldTargets = targetsCreated;
+    device.commits.clear();
+    accept = [&](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 10, 1), framebuffer);
+    EXPECT_EQ(drm->mode().clock, old.clock);
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_EQ(targetsCreated, oldTargets);
+}
+
+TEST_F(DrmOutputTest, FailedReuseTestAfterSessionLossDoesNotRetry)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldReleased = released, oldTargets = targetsCreated;
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        active = false;
+        return false;
+    };
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_EQ(targetsCreated, oldTargets);
+}
+
+TEST_F(DrmOutputTest, CaptureVetoPreventsRetainedImageReuse)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    drm->setModeReuseVeto([] { return true; });
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, AChangedRetainedImagePolicyDuringTestPreventsAnyRealCommit)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        drm->setSecureScanout(true);
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(targetsCreated, oldTargets);
+}
+
+TEST_F(DrmOutputTest, ChangedAllocationPolicyDuringTestInvalidatesTheReuseTransaction)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        drm->setLinearBuffers(true);
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(targetsCreated, oldTargets);
+}
+
+TEST_F(DrmOutputTest, SecureTransitionDuringAcceptedCommitDoesNotRestoreOldAuthority)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldReleased = released;
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            drm->setSecureScanout(true);
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 1u); // No old-authority compensation.
+    EXPECT_EQ(acquired, oldAcquired);
+    EXPECT_EQ(released, oldReleased);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    accept = {};
+    ASSERT_TRUE(drm->retireForReprobe(true));
+    EXPECT_EQ(released, oldReleased + 1);
+}
+
+TEST_F(DrmOutputTest, OtherDeviceTestingCanInvalidateASelectedCaptureFreeRoute)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    bool capture = false;
+    drm->setModeReuseVeto([&] { return capture; });
+    auto mode = drm->mode();
+    mode.clock += 5;
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    device.commits.clear();
+    other.commitFilter = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        capture = true;
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}},
+                                   false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(other.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(other.realCommitCount(), 0u);
+    drm->setModeReuseVeto({});
+}
+
+TEST_F(DrmOutputTest, OtherDevicePreparationMustKeepTheOriginalReuseAuthority)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    bool capture = false;
+    drm->setModeReuseVeto([&] { return capture; });
+    auto mode = drm->mode();
+    mode.clock += 5;
+    cutefish::testing::FakeDrmDevice other;
+    // A later output's fresh target preparation can run callbacks. Change
+    // the first output's capture condition before either reaches TEST_ONLY.
+    auto config = initialConfig;
+    auto second = std::make_unique<Output>(&other, config, [&] { return active; }, true);
+    auto target = createTarget({16, 16});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(second->init(egl.get(), std::move(target), [&] { return acquireBuffer(); },
+                             [&](base::Size size) { capture = true; return createTarget(size); }));
+    device.commits.clear();
+    other.commits.clear();
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}},
+                                   false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_TRUE(device.commits.empty());
+    EXPECT_TRUE(other.commits.empty());
+    drm->setModeReuseVeto({});
+}
+
+TEST_F(DrmOutputTest, ARealEventBeforeNativeSubmissionCannotConfirmTheRetainedImage)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse(42, -std::chrono::seconds(1)));
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, ModeChangeStartsANewNativeSequenceEpoch)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse(0)); // One zero in the old epoch.
+    auto mode = drm->mode();
+    mode.clock += 5;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    ASSERT_TRUE(waitEvents(3));
+    nativeFlip(2, 0); // First zero in the new epoch is not a repeated zero.
+    EXPECT_DOUBLE_EQ(drm->pacingRate(), drm->refreshRate());
+    drm->warmUp();
+    ASSERT_TRUE(waitEvents(4));
+    nativeFlip(3, 0); // Two genuine zeros *in the same epoch* detect unsynced.
+    EXPECT_DOUBLE_EQ(drm->pacingRate(), 60);
+}
+
+TEST_F(DrmOutputTest, PendingFlipPreventsModeReuse)
+{
+    ASSERT_TRUE(drm->enable()); // The blocking modeset still has an outstanding event.
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, AllocationPolicyChangePreventsModeReuse)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    drm->setLinearBuffers(true);
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, AScanTypeChangeIsNotARefreshOnlyReuse)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    mode.flags |= DRM_MODE_FLAG_INTERLACE;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, ABlockedOutputCannotReuseTheOldImage)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    drm->setSecureScanout(true);
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    checkPixel = 0;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, SyntheticFlipTimeoutCannotProveTheRetainedImage)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    drm->setFlipTimeout(std::chrono::milliseconds(20));
+    drm->warmUp();
+    ASSERT_TRUE(waitEvents(3));
+    test::runFor(std::chrono::milliseconds(80)); // No actual kernel event for this frame.
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const int oldAcquired = acquired, oldTargets = targetsCreated;
+    ASSERT_TRUE(Output::configure({{drm.get(), mode, true}}, false));
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, CompensatedRefreshModesetKeepsOldImageAndBlob)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto old = drm->mode();
+    auto mode = old;
+    mode.clock += 5;
+    const auto framebuffer = propertyValue(device.commits.back().request, 10, 1);
+    // Obtain the currently owned mode blob from the initial modeset, not from
+    // an ordinary flip (which does not program MODE_ID).
+    uint64_t originalBlob = 0;
+    for (const auto &commit : device.commits)
+        if (const auto candidate = propertyValue(commit.request, 7, 20))
+            originalBlob = candidate;
+    ASSERT_NE(originalBlob, 0u);
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    device.commits.clear();
+    const int oldReleased = released, oldAcquired = acquired, oldTargets = targetsCreated;
+    other.commitFilter = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}},
+                                   false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    ASSERT_EQ(device.realCommitCount(), 2u);
+    for (const auto &commit : device.commits)
+        EXPECT_EQ(propertyValue(commit.request, 10, 1), framebuffer);
+    EXPECT_EQ(propertyValue(device.commits.back().request, 7, 20), originalBlob);
+    EXPECT_EQ(drm->mode().clock, old.clock);
+    // Only the second output prepared and released a fresh target on failure.
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(released, oldReleased + 1);
+    EXPECT_EQ(targetsCreated, oldTargets + 1);
+}
+
+TEST_F(DrmOutputTest, FailedCompensationRetainsReuseBufferUntilNativeRecovery)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    auto mode = drm->mode();
+    mode.clock += 5;
+    const auto framebuffer = propertyValue(device.commits.back().request, 10, 1);
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    device.commits.clear();
+    int writes = 0;
+    accept = [&](const auto &commit) {
+        return (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) || ++writes == 1;
+    };
+    other.commitFilter = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    const int oldReleased = released, oldAcquired = acquired;
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}},
+                                   false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(drm->mode().clock, mode.clock);
+    for (const auto &commit : device.commits)
+        EXPECT_EQ(propertyValue(commit.request, 10, 1), framebuffer);
+    EXPECT_EQ(acquired, oldAcquired + 1);
+    EXPECT_EQ(released, oldReleased + 1); // Only the other candidate retired.
+    accept = {};
+    ASSERT_TRUE(drm->retireForReprobe(true));
+    EXPECT_EQ(released, oldReleased + 2); // Native disable now retired our retained FB.
 }
 
 TEST_F(DrmOutputTest, ConfigurationFailurePreservesModeAndOldScanout)

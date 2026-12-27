@@ -39,6 +39,16 @@ namespace {
 // Mesa's GBM surfaces hold up to four colour buffers.
 constexpr int kSwapBuffers = 4;
 
+bool sameNativeMode(const drmModeModeInfo &a, const drmModeModeInfo &b)
+{
+    return a.clock == b.clock && a.hdisplay == b.hdisplay && a.hsync_start == b.hsync_start
+            && a.hsync_end == b.hsync_end && a.htotal == b.htotal && a.hskew == b.hskew
+            && a.vdisplay == b.vdisplay && a.vsync_start == b.vsync_start
+            && a.vsync_end == b.vsync_end && a.vtotal == b.vtotal && a.vscan == b.vscan
+            && a.vrefresh == b.vrefresh && a.flags == b.flags && a.type == b.type
+            && std::strncmp(a.name, b.name, sizeof(a.name)) == 0;
+}
+
 // A mode without timings has no rate and gets 60 Hz; llround(inf) is undefined.
 render::OutputScheduler::Duration framePeriod(double hz)
 {
@@ -401,6 +411,8 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
 
     m_cursor = DrmCursor::create(m_device, m_config.crtcId);
     m_scanout->setHardwareCursor(m_cursor != nullptr);
+    m_targetLinearBuffers = m_linearBuffers;
+    m_targetFormat = m_backend ? m_backend->format() : 0;
 
     CF_INFO(cfDrm).printf("Render target initialized for %s: %zu overlay planes, hardware cursor %s",
                           m_config.name.c_str(), m_scanout->maxOverlays(),
@@ -417,10 +429,132 @@ bool DrmOutput::requiresSoftwareBlanking() const
             || driver == "qxl";
 }
 
+bool DrmOutput::canReuseForMode(const Configuration &change) const
+{
+    // Only a refresh change of an idle, live fixed-timing native route.
+    // A protected, carried, blanked or client-owned image needs the
+    // established path. An adaptive timing policy must also prove fixed
+    // timing before allowing this path.
+    if (!change.enabled || change.blanked || !m_enabled || m_blanked || m_retiring
+        || m_forceFrame || m_secureScanout || m_lastPresentedSecure
+        || m_keepCarriedFrame || m_carryOverWhileSecure || m_carriedFrame
+        || !m_target || !m_modeBlobId || !m_scanout || !m_renderer
+        || m_target->size() != size() || m_scheduler.state() != render::OutputScheduler::State::Idle
+        || m_scheduler.pendingFrames() || m_bufferFrame || !m_events.empty()
+        || !m_outstanding.empty() || !m_pendingFrame.planes.empty() || m_pendingFrame.composited
+        || m_queuedFrame || !m_promoted.empty() || !m_scanoutFrame.nativeConfirmed
+        || m_scanoutFrame.secure || !m_scanoutFrame.composited
+        || m_scanoutFrame.planes.size() != 1 || m_scanout->m_colorPending
+        || blendsColorTransform() || m_untintedRepaints || !m_monotonicClock || m_unsynced
+        || (m_config.crtcProperties.id("VRR_ENABLED") && acceptedVrrHint() != false)
+        || m_targetLinearBuffers != m_linearBuffers
+        || (m_modeReuseVeto && m_modeReuseVeto()))
+        return false;
+    if (m_backend && (!m_modeReuseVeto || !m_gbmSurface || m_backend->usesForeignRenderer()
+                      || requiresSoftwareBlanking() || m_backend->driverName() == "vkms"
+                      || m_targetFormat != m_backend->format() || m_renderer != m_backend->renderer()))
+        return false;
+
+    const auto &mode = change.mode;
+    const auto &old = m_config.mode;
+    const double before = refreshRate();
+    const double after = cutefish::backend::refreshRate(mode);
+    if (size() != base::Size(mode.hdisplay, mode.vdisplay) || mode.flags != old.flags
+        || mode.vscan != old.vscan || mode.vscan > 1
+        || (mode.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN))
+        || !std::isfinite(before) || !std::isfinite(after) || before <= 0 || after <= 0
+        || before == after)
+        return false;
+
+    // The CRTC must still show precisely the compositor-owned buffer whose
+    // GBM lock is retained by this target. KMS will test the new timing.
+    const auto &plane = m_scanoutFrame.planes.front();
+    const auto &owned = m_scanoutFrame.composited->primary;
+    const base::Rect whole(size());
+    return !plane.isDirectScanout() && !plane.node && plane.acquireFenceFd() < 0
+            && plane.framebufferId != 0 && plane.framebufferId == owned.framebufferId
+            && plane.format != 0 && plane.format == owned.format
+            && plane.modifier == owned.modifier
+            && (!m_backend || plane.format == m_targetFormat)
+            && plane.planeId == m_config.planeId && plane.sourceRect == whole
+            && owned.sourceRect == whole && plane.displayRect == whole
+            && m_scanout->m_activePlanes.size() == 1
+            && m_scanout->m_activePlanes.front() == m_config.planeId;
+}
+
+void DrmOutput::rebaseRetainedMode(bool resume)
+{
+    // A blocking modeset, including a compensating one, changes the timing
+    // epoch but does not retire the retained FB. It is not a presented frame.
+    m_wakeup.stop();
+    m_scheduler.suspend();
+    m_target->invalidate();
+    m_scanoutFrame.presentation = {};
+    m_scheduler.setPeriod(framePeriod(pacingRate()));
+    if (resume) {
+        m_scheduler.resume();
+        m_forceFrame = true;
+        scheduleFrame(Reason::Scene);
+    }
+}
+
+void DrmOutput::resetNativeSequenceEpoch()
+{
+    ++m_nativeEpoch;
+    m_epochLastSequence.reset();
+}
+
 bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool testOnly,
                           DrmCommitStatus *status, std::string *diagnostic,
                           DrmDeviceApi **failedDevice)
 {
+    // A TEST_ONLY rejected retained FB may still work via a fresh allocation.
+    // Save the identity of the original transaction before any preparation.
+    struct Route {
+        base::WeakPtr<DrmOutput> output;
+        DrmBackend *backend;
+        uint64_t epoch;
+    };
+    std::vector<Route> routes;
+    for (const auto &change : configuration) {
+        if (!change.output)
+            return configureImpl(configuration, testOnly, status, diagnostic, failedDevice,
+                                 false, nullptr);
+        auto *backend = change.output->m_backend;
+        routes.push_back({change.output->weakPtr(), backend, backend ? backend->topologyEpoch() : 0});
+    }
+    bool retryFresh = false;
+    if (configureImpl(configuration, testOnly, status, diagnostic, failedDevice, true, &retryFresh))
+        return true;
+    if (!retryFresh)
+        return false;
+
+    // Prepared targets, blobs and configuring guards have now been released.
+    // Never issue another request against a removed route or a new session.
+    for (const auto &route : routes) {
+        auto *output = route.output.get();
+        if (!output || output->m_backend != route.backend || output->m_retiring
+            || output->m_configuring || !output->m_sessionActive || !output->m_sessionActive()
+            || (route.backend && route.backend->topologyEpoch() != route.epoch)) {
+            if (status)
+                *status = DrmCommitStatus::Invalidated;
+            if (diagnostic)
+                *diagnostic = drmCommitMessage(DrmCommitStatus::Invalidated)
+                        + "; route changed before fresh-buffer retry";
+            if (failedDevice)
+                *failedDevice = output ? output->m_device : nullptr;
+            return false;
+        }
+    }
+    return configureImpl(configuration, testOnly, status, diagnostic, failedDevice, false, nullptr);
+}
+
+bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, bool testOnly,
+                              DrmCommitStatus *status, std::string *diagnostic,
+                              DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh)
+{
+    if (retryFresh)
+        *retryFresh = false;
     std::string detail;
     DrmDeviceApi *device = nullptr;
     auto report = [status, diagnostic, failedDevice, &device, &detail](DrmCommitStatus result) {
@@ -459,7 +593,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             epochs[output->m_backend] = output->m_backend->topologyEpoch();
         guards.push_back(std::make_unique<base::AutoReset<bool>>(output->m_configuring, true));
     }
-    const auto valid = [&] {
+    const auto routesValid = [&] {
         for (const auto &[backend, epoch] : epochs)
             if (backend->topologyEpoch() != epoch)
                 return false;
@@ -470,15 +604,32 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
     };
     if (!device)
         return report(DrmCommitStatus::InvalidRequest);
-    if (!valid())
+    if (!routesValid())
         return report(DrmCommitStatus::Invalidated);
     report(DrmCommitStatus::PreparationFailed);
 
+    struct ReuseIdentity {
+        DrmDeviceApi *device;
+        DrmBackend *backend;
+        render::EglRenderer *renderer;
+        render::EglRenderTarget *target;
+        gbm_surface *surface;
+        ScanoutController *scanout;
+        CompositedBuffer *owner;
+        uint32_t blob;
+        uint64_t nativeEpoch;
+        uint64_t frameCount;
+        std::optional<render::OutputScheduler::Time> submitStart;
+        drmModeModeInfo mode;
+        PlaneContent primary;
+    };
     struct Prepared {
         DrmOutput *output = nullptr;
         drmModeModeInfo mode = {};
         bool enabled = false;
         bool blanked = false;
+        bool reuse = false;
+        std::optional<ReuseIdentity> retained;
         gbm_surface *surface = nullptr;
         std::unique_ptr<render::EglRenderTarget> target;
         std::unique_ptr<CompositedBuffer> buffer;
@@ -503,6 +654,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         DrmDeviceApi *device = nullptr;
         AtomicRequest candidate;
         AtomicRequest previous;
+        bool attempted = false;
         bool committed = false;
         bool restored = false;
     };
@@ -533,32 +685,47 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             if (size.isEmpty() || (!output->m_backend && !output->m_createTarget)
                 || !device->createPropertyBlob(&change.mode, sizeof(change.mode), &item->blob))
                 return false;
-            if (output->m_createTarget) {
-                item->target = output->m_createTarget(size);
+            item->reuse = allowReuse && output->canReuseForMode(change);
+            if (item->reuse) {
+                // A non-owning copy; the old scanout frame must keep its FB
+                // and GBM lock through the complete transaction.
+                planes = output->m_scanoutFrame.planes;
+                item->retained = ReuseIdentity {output->m_device, output->m_backend,
+                                               output->m_renderer, output->m_target.get(),
+                                               output->m_gbmSurface, output->m_scanout.get(),
+                                               output->m_scanoutFrame.composited.get(),
+                                               output->m_modeBlobId, output->m_nativeEpoch,
+                                               output->m_frameCount,
+                                               output->m_scanoutFrame.nativeSubmitStart,
+                                               output->m_config.mode, planes.front()};
             } else {
-                item->surface = output->createSurface(size);
-                if (!item->surface)
+                if (output->m_createTarget) {
+                    item->target = output->m_createTarget(size);
+                } else {
+                    item->surface = output->createSurface(size);
+                    if (!item->surface)
+                        return false;
+                    item->target = output->m_renderer->createTarget(item->surface, size);
+                }
+                if (!item->target
+                    || !output->fillModesetBuffer(item->target.get(), size,
+                                                  !item->blanked && !testOnly))
                     return false;
-                item->target = output->m_renderer->createTarget(item->surface, size);
+                if (output->m_createTarget) {
+                    item->buffer = output->m_acquireBuffer();
+                    if (!item->buffer)
+                        return false;
+                    item->buffer->primary.planeId = output->m_config.planeId;
+                    item->buffer->primary.displayRect = base::Rect(size);
+                } else {
+                    item->buffer = output->acquireComposited(item->surface);
+                    if (!item->buffer)
+                        return report(output->m_transferUnavailable
+                                              ? DrmCommitStatus::TransferUnavailable
+                                              : DrmCommitStatus::PreparationFailed);
+                }
+                planes.push_back(item->buffer->primary);
             }
-            if (!item->target
-                || !output->fillModesetBuffer(item->target.get(), size,
-                                              !item->blanked && !testOnly))
-                return false;
-            if (output->m_createTarget) {
-                item->buffer = output->m_acquireBuffer();
-                if (!item->buffer)
-                    return false;
-                item->buffer->primary.planeId = output->m_config.planeId;
-                item->buffer->primary.displayRect = base::Rect(size);
-            } else {
-                item->buffer = output->acquireComposited(item->surface);
-                if (!item->buffer)
-                    return report(output->m_transferUnavailable
-                                          ? DrmCommitStatus::TransferUnavailable
-                                          : DrmCommitStatus::PreparationFailed);
-            }
-            planes.push_back(item->buffer->primary);
         }
         // A blocked session must clear the application planes here, or a DPMS
         // wake shows the previous session's frame.
@@ -585,7 +752,51 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                                           previous.properties.begin(), previous.properties.end());
         prepared.push_back(std::move(item));
     }
+    const auto identityMatches = [](const Prepared &item) {
+        const auto *output = item.output;
+        if (!item.retained || output->m_scanoutFrame.planes.size() != 1)
+            return false;
+        const auto &old = *item.retained;
+        const auto &plane = output->m_scanoutFrame.planes.front();
+        return output->m_device == old.device && output->m_backend == old.backend
+                && output->m_renderer == old.renderer && output->m_target.get() == old.target
+                && output->m_gbmSurface == old.surface && output->m_scanout.get() == old.scanout
+                && output->m_scanoutFrame.composited.get() == old.owner
+                && output->m_modeBlobId == old.blob && output->m_nativeEpoch == old.nativeEpoch
+                && output->m_frameCount == old.frameCount
+                && output->m_scanoutFrame.nativeSubmitStart == old.submitStart
+                && sameNativeMode(output->m_config.mode, old.mode)
+                && plane.planeId == old.primary.planeId
+                && plane.framebufferId == old.primary.framebufferId
+                && plane.format == old.primary.format && plane.modifier == old.primary.modifier
+                && plane.sourceRect == old.primary.sourceRect && plane.displayRect == old.primary.displayRect;
+    };
+    const auto retainedValid = [&](const Prepared &item) {
+        return identityMatches(item)
+                && item.output->canReuseForMode({item.output, item.mode, item.enabled, item.blanked});
+    };
+    const auto valid = [&] {
+        return routesValid() && std::all_of(prepared.begin(), prepared.end(), [&](const auto &item) {
+            return !item->reuse || retainedValid(*item);
+        });
+    };
+    // Other outputs' preparation may have altered our retained image,
+    // security policy, or pending frame demand. Recheck before the first
+    // KMS request, before/after TEST_ONLY, and before every real commit.
+    if (!valid()) {
+        detail = "Retained mode image or display route changed during preparation";
+        return report(DrmCommitStatus::Invalidated);
+    }
+
     DrmCommitStatus outcome = DrmCommitStatus::Success;
+    const auto allowFreshRetry = [&] {
+        if (retryFresh && outcome == DrmCommitStatus::TestFailed && valid()
+            && std::any_of(prepared.begin(), prepared.end(), [](const auto &item) { return item->reuse; })
+            && std::none_of(batches.begin(), batches.end(), [](const auto &batch) {
+                   return batch->attempted;
+               }))
+            *retryFresh = true;
+    };
     if (testOnly) {
         for (const auto &batch : batches) {
             device = batch->device;
@@ -595,6 +806,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             if (outcome != DrmCommitStatus::Success)
                 break;
         }
+        allowFreshRetry();
         return report(outcome);
     }
     std::vector<DrmDeviceTransaction> transactions;
@@ -619,13 +831,27 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                                      outcome = DrmCommitStatus::Invalidated;
                                      return false;
                                  }
+                                 batch->attempted = true;
                                  batch->committed = batch->device->atomicCommit(
                                          batch->candidate, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
                                  if (!batch->committed)
                                      outcome = DrmCommitStatus::CommitFailed;
                                  return batch->committed;
                              },
-                             [batch] {
+                             [&, batch] {
+                                 // A previously accepted retained candidate must not
+                                 // reinstall its old image after security, capture,
+                                 // ownership or session eligibility was lost.
+                                 const bool hasReuse = std::any_of(prepared.begin(), prepared.end(),
+                                         [&](const auto &item) {
+                                             return item->reuse && item->output->m_device == batch->device;
+                                         });
+                                 if (hasReuse && (!routesValid()
+                                     || !std::all_of(prepared.begin(), prepared.end(), [&](const auto &item) {
+                                            return !item->reuse || item->output->m_device != batch->device
+                                                    || retainedValid(*item);
+                                        })))
+                                     return false;
                                  batch->restored = batch->device->atomicCommit(
                                          batch->previous, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
                                  return batch->restored;
@@ -634,12 +860,33 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
     const auto committed = DrmMultiDeviceCommitCoordinator::run(transactions, 0, [&] {
         return valid() ? 0 : 1;
     });
-    // A successful native modeset may have changed where the cursor plane
-    // is, including when compensation restored the old mode afterward.
+    // A successful native modeset (including compensation) can reset cursor
+    // placement. An actually restored timing also needs a new sequence epoch.
+    bool retainedStateInvalidated = false;
     for (const auto &item : prepared) {
         auto *output = item->output;
-        if (batchFor(output->m_device)->committed && output->m_cursor)
+        auto *batch = batchFor(output->m_device);
+        if (batch->committed && output->m_cursor)
             output->m_cursor->invalidatePosition();
+        if (!batch->committed || !batch->restored)
+            continue;
+        const bool confirmed = !item->reuse || retainedValid(*item);
+        output->resetNativeSequenceEpoch();
+        output->m_presentations.discontinuity();
+        if (item->reuse) {
+            // A genuine restored blocking modeset proves the retained image
+            // only while its identity and authority still match. Do not
+            // overwrite the batch's actual compensation result for peers.
+            if (!confirmed) {
+                output->m_scanoutFrame.nativeConfirmed = false;
+                output->m_wakeup.stop();
+                output->m_scheduler.suspend();
+                retainedStateInvalidated = true;
+            } else {
+                output->m_scanoutFrame.nativeConfirmed = true;
+                output->rebaseRetainedMode(true);
+            }
+        }
     }
     if (!committed.succeeded) {
         detail = committed.failedDevice + ": " + committed.message;
@@ -649,8 +896,12 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         for (const auto &batch : batches)
             if (batch->committed && !batch->restored)
                 outcome = DrmCommitStatus::RollbackFailed;
-        if (outcome != DrmCommitStatus::RollbackFailed)
+        if (retainedStateInvalidated)
+            outcome = DrmCommitStatus::RollbackFailed;
+        if (outcome != DrmCommitStatus::RollbackFailed) {
+            allowFreshRetry();
             return report(outcome);
+        }
     }
     std::vector<std::pair<DrmOutput *, uint64_t>> discarded;
     for (auto &item : prepared) {
@@ -658,6 +909,34 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         auto *batch = batchFor(output->m_device);
         if (!committed.succeeded && (!batch->committed || batch->restored))
             continue;
+        if (item->reuse) {
+            // All devices accepted, or this one kept its candidate after
+            // failed compensation. Never retire the retained compositor FB.
+            const bool confirmed = identityMatches(*item);
+            output->resetNativeSequenceEpoch();
+            output->m_presentations.discontinuity();
+            if (!confirmed) {
+                output->m_scanoutFrame.nativeConfirmed = false;
+                output->m_scanout->m_acceptedVrrHint.reset();
+                output->m_wakeup.stop();
+                output->m_scheduler.suspend();
+                outcome = DrmCommitStatus::RollbackFailed;
+                continue;
+            }
+            output->destroyModeBlob();
+            output->m_modeBlobId = std::exchange(item->blob, 0);
+            output->m_config.mode = item->mode;
+            output->m_scanout->m_config.modeSize = output->size();
+            output->m_scanoutFrame.nativeConfirmed = committed.succeeded;
+            if (committed.succeeded)
+                output->m_scanout->recordFixedRefresh();
+            else
+                output->m_scanout->m_acceptedVrrHint.reset(); // Native recovery is required.
+            output->rebaseRetainedMode(committed.succeeded);
+            continue;
+        }
+        output->resetNativeSequenceEpoch();
+        output->m_presentations.discontinuity();
         output->m_wakeup.stop();
         output->m_scheduler.suspend();
         for (const uint64_t frame : output->dropOutstandingFrames())
@@ -682,6 +961,8 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             gbm_surface_destroy(output->m_gbmSurface);
         output->m_gbmSurface = std::exchange(item->surface, nullptr);
         output->m_target = std::move(item->target);
+        output->m_targetLinearBuffers = output->m_linearBuffers;
+        output->m_targetFormat = output->m_backend ? output->m_backend->format() : 0;
         output->m_modeBlobId = std::exchange(item->blob, 0);
         output->m_config.mode = item->mode;
         output->m_scanout->m_config.modeSize = output->size();
@@ -689,6 +970,7 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         output->m_scanout->m_colorPending = false;
         output->m_scanoutFrame.planes = {item->buffer->primary};
         output->m_scanoutFrame.composited = std::move(item->buffer);
+        output->m_scanoutFrame.nativeConfirmed = committed.succeeded;
         output->m_scanoutFrame.secure =
                 output->m_secureScanout && isSecureConfiguration(output->m_scanoutFrame.planes);
         output->m_lastPresentedSecure = output->m_scanoutFrame.secure;
@@ -776,6 +1058,7 @@ bool DrmOutput::enable()
             m_pendingFrame = SubmittedFrame();
         }
         m_bufferFrame = 0;
+        m_scanoutFrame.nativeConfirmed = true; // Accepted blocking resume modeset.
         m_enabled = true;
         m_outstanding.push_back(frame);
         m_scheduler.submitted(frame);
@@ -836,6 +1119,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
         m_scanout->recordFixedRefresh();
     }
     m_enabled = false;
+    resetNativeSequenceEpoch();
     for (const uint64_t frame : dropOutstandingFrames())
         frameDiscarded(frame);
     releaseScanoutBuffers();
@@ -846,12 +1130,14 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
     m_renderCallback = {};
     m_beginFrameCallback = {};
     m_scanoutPlanner = {};
+    m_modeReuseVeto = {};
     presentationSubmitted = {};
     return true;
 }
 
 void DrmOutput::disable()
 {
+    resetNativeSequenceEpoch();
     m_wakeup.stop();
     m_flipTimeout.stop();
     m_scheduler.suspend();
@@ -911,6 +1197,7 @@ void DrmOutput::commitQueued()
         return;
     QueuedFrame queued = std::move(*m_queuedFrame);
     m_queuedFrame.reset();
+    const auto submitStart = m_now();
     if (!m_enabled || m_blanked || !commit(queued.submitted.planes, false, queued.frame)) {
         retire(queued.submitted, render::SyncFence());
         std::erase(m_outstanding, queued.frame);
@@ -918,6 +1205,7 @@ void DrmOutput::commitQueued()
         m_scheduler.failed(queued.frame);
         return;
     }
+    queued.submitted.nativeSubmitStart = submitStart;
     m_presentations.submitted(queued.frame, queued.submitted.presentation);
     queued.submitted.releaseFence = std::move(m_lastReleaseFence);
     retire(m_pendingFrame, render::SyncFence());
@@ -1151,6 +1439,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     }
 
     const bool queue = !modeset && m_bufferFrame != 0;
+    const auto submitStart = m_now();
     if (!queue && !commit(planes, modeset, frame)) {
         clearPromotions();
         return false;
@@ -1163,6 +1452,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     if (presentationSubmitted)
         presentationSubmitted(presentation);
     SubmittedFrame submitted;
+    if (!queue)
+        submitted.nativeSubmitStart = submitStart;
     submitted.presentation = std::move(presentation);
     if (!queue)
         m_presentations.submitted(frame, submitted.presentation);
@@ -1193,6 +1484,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         // done being read the moment it returns.
         releaseScanoutBuffers();
         m_scanoutFrame = std::move(submitted);
+        m_scanoutFrame.nativeConfirmed = true; // Accepted blocking modeset.
         m_lastPresentedSecure = m_scanoutFrame.secure;
         m_bufferFrame = 0;
     } else {
@@ -1215,21 +1507,26 @@ void DrmOutput::dispatchPageFlip(FlipEvent event, uint32_t seconds, uint32_t mic
 void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microseconds,
                            uint32_t sequence)
 {
-    if (!m_events.erase(frame))
+    const auto event = m_events.extract(frame);
+    if (!event)
         return; // One unique kernel event per token.
-    // virtio-gpu stamps every flip with sequence 0 under a made-up refresh, so
-    // such an output is paced at 60 Hz.
-    if (!m_unsynced && sequence == 0 && m_lastSequence == 0 && m_completions > 0
+    ++m_completions; // Lifetime count, not a native timing-epoch sample.
+    const uint32_t timeMs = seconds * 1000u + microseconds / 1000u;
+    if (event.mapped()->nativeEpoch != m_nativeEpoch) {
+        m_presentations.abandon(frame);
+        finishFlip(frame, timeMs, std::nullopt);
+        return;
+    }
+    // virtio-gpu stamps every flip with sequence 0 under a made-up refresh.
+    // Consecutive zeros must be in the same modeset epoch.
+    if (!m_unsynced && sequence == 0 && m_epochLastSequence == 0
         && !m_device->flipTimesMarkRefresh()) {
         m_unsynced = true;
         m_scheduler.setPeriod(framePeriod(pacingRate()));
         CF_INFO(cfDrm) << m_config.name << "has no vblank; pacing at" << pacingRate()
                        << "Hz instead of the mode's" << refreshRate();
     }
-    m_presentations.complete(frame, seconds, microseconds, sequence, m_monotonicClock,
-                             pacingRate(), presentationOutput);
-    const uint32_t timeMs = seconds * 1000u + microseconds / 1000u;
-    ++m_completions;
+    m_epochLastSequence = sequence;
     m_lastSequence = sequence;
     m_lastTimeMs = timeMs;
     // std::steady_clock is CLOCK_MONOTONIC on Linux, the clock a monotonic
@@ -1239,6 +1536,12 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         presented = render::OutputScheduler::Time(std::chrono::seconds(seconds)
                                                   + std::chrono::microseconds(microseconds));
     }
+    m_presentations.complete(frame, seconds, microseconds, sequence, m_monotonicClock,
+                             pacingRate(), presentationOutput);
+    // Completion may run callbacks that replace the mode. Do not let the
+    // old event establish ownership or timing in the new epoch.
+    if (event.mapped()->nativeEpoch != m_nativeEpoch)
+        presented.reset();
     finishFlip(frame, timeMs, presented);
 }
 
@@ -1266,6 +1569,15 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         // buffers being read, so its out-fence is their release fence.
         retire(m_scanoutFrame, m_pendingFrame.releaseFence);
         m_scanoutFrame = std::move(m_pendingFrame);
+        // The timeout also calls finishFlip, but its synthetic completion is
+        // not proof that this specific framebuffer reached the CRTC.
+        const auto submittedAt = m_scanoutFrame.nativeSubmitStart;
+        // DRM's timestamp has microsecond precision. Require the correlated
+        // real event to be no earlier than this actual ioctl's start at
+        // that precision, and no later than the monotonic clock now.
+        m_scanoutFrame.nativeConfirmed = presented && submittedAt && !m_unsynced
+                && *presented >= std::chrono::floor<std::chrono::microseconds>(*submittedAt)
+                && *presented <= m_now();
         m_lastPresentedSecure = m_scanoutFrame.secure;
         m_pendingFrame = SubmittedFrame();
         m_bufferFrame = 0;
@@ -1403,6 +1715,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
     FlipEvent *token = nullptr;
     if (frame) {
         auto event = std::make_unique<FlipEvent>(FlipEvent {weakPtr(), frame});
+        event->nativeEpoch = m_nativeEpoch + (modeset ? 1 : 0);
         token = event.get();
         m_events.emplace(frame, std::move(event));
     }
@@ -1424,8 +1737,10 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         m_cursor->setFlipPending(true);
     if (frame && !m_flipTimeout.isActive())
         m_flipTimeout.start();
-    if (modeset)
+    if (modeset) {
+        resetNativeSequenceEpoch();
         m_presentations.discontinuity();
+    }
     m_lastReleaseFence = std::move(releaseFence);
     ++m_commits;
     if (!modeset)

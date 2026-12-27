@@ -119,6 +119,7 @@ DisplayRuntime::~DisplayRuntime()
                 output->setPrepareCallback({});
                 output->setRenderCallback({});
                 output->setScanoutPlanner({});
+                output->setModeReuseVeto({});
                 output->setFullRepaintQuery({});
             }
         };
@@ -625,6 +626,9 @@ void DisplayRuntime::bindFrames()
         output->setCarryOverWhileSecure(carryOverWhileSecure);
         // Before its first modeset, which carries it.
         output->setColorTransform(colorTransform);
+        output->setModeReuseVeto([this, model] {
+            return capturePending && capturePending(model->name);
+        });
         output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
             // A mode switch can precede publication of the new logical coordinates.
             if (size != model->pixelSize || (capturePending && capturePending(model->name)))

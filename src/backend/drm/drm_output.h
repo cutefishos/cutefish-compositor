@@ -183,6 +183,10 @@ public:
     // Absent, or returning an empty plan, means everything is composited.
     void setScanoutPlanner(std::function<scene::OverlayPlan(const base::Size &, size_t)> planner);
 
+    // The display runtime vetoes retained-mode reuse during capture; absent
+    // on a native route is not permission to assume there is no capture.
+    void setModeReuseVeto(std::function<bool()> veto) { m_modeReuseVeto = std::move(veto); }
+
     // Nothing is presented; the next frame repaints in full.
     std::unique_ptr<render::Texture>
     renderOffscreen(const render::OutputRenderContext &context,
@@ -257,6 +261,7 @@ public:
         base::WeakPtr<DrmOutput> output;
         uint64_t frame;
         bool delivered = false;
+        uint64_t nativeEpoch = 0;
     };
 
     void setEventRetirementHandler(std::function<void(std::unique_ptr<FlipEvent>)> handler)
@@ -301,6 +306,10 @@ private:
         render::GpuTimer::Mark drawnMark;
         render::SyncFence drawnFence;
         bool secure = false;
+        // A real flip or an accepted blocking modeset established this
+        // retained image. The synthetic lost-event path never proves it.
+        bool nativeConfirmed = false;
+        std::optional<render::OutputScheduler::Time> nativeSubmitStart;
     };
 
     // KMS holds one flip per CRTC, so this is committed the moment the pending
@@ -310,6 +319,12 @@ private:
         SubmittedFrame submitted;
     };
 
+    static bool configureImpl(const std::vector<Configuration> &configuration, bool testOnly,
+                              DrmCommitStatus *status, std::string *diagnostic,
+                              DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh);
+    bool canReuseForMode(const Configuration &change) const;
+    void rebaseRetainedMode(bool resume);
+    void resetNativeSequenceEpoch();
     std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface);
     void commitQueued();
     // Returns their tokens for frameDiscarded once the caller's state is
@@ -365,6 +380,7 @@ private:
     bool m_forceFrame = true;
     bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
+    std::function<bool()> m_modeReuseVeto;
 
     std::unique_ptr<ScanoutController> m_scanout;
     std::unique_ptr<DrmCursor> m_cursor;
@@ -392,6 +408,10 @@ private:
     bool m_enabled = false;
     bool m_blanked = false;
     bool m_linearBuffers = false;
+    // Allocation policy of the target we actually own, not the desired
+    // policy for a resource fallback during the next configuration.
+    bool m_targetLinearBuffers = false;
+    uint32_t m_targetFormat = 0;
     bool m_transferUnavailable = false;
     int m_transferRoute = -1;
     bool m_retiring = false;
@@ -410,6 +430,8 @@ private:
     uint64_t m_frameCount = 0, m_commits = 0, m_flipCommits = 0, m_completions = 0;
     std::clock_t m_cpuStart = std::clock();
     uint32_t m_lastSequence = 0, m_lastTimeMs = 0;
+    uint64_t m_nativeEpoch = 0;
+    std::optional<uint32_t> m_epochLastSequence;
     bool m_unsynced = false;
     std::chrono::steady_clock::time_point m_statsStart = std::chrono::steady_clock::now();
     // Last, so flip events lose this output before anything else of it goes.
