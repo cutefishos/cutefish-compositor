@@ -11,6 +11,7 @@
 
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
+#include "core/client_work.h"
 #include "core/logging.h"
 #include "input/hit_test.h"
 #include "input/pointer_delegate.h"
@@ -161,6 +162,8 @@ void Pointer::updateCursor()
                           static_cast<int>(std::lround(topLeft.y())));
     if (m_cursorSurface->position() == position)
         return;
+    // Moving a client cursor repaints the scene without starting an animation.
+    core::ClientWorkScope cursorWork;
     m_cursorSurface->setPosition(position);
     if (compositor::Compositor *compositor = m_seat->compositor())
         compositor->scheduleRepaint();
