@@ -23,6 +23,7 @@
 #include "presentation_wire_fixture.h"
 #include "wayland/protocols/image_capture.h"
 #include "wayland/protocols/wp_fifo.h"
+#include "wayland/protocols/wp_commit_timing.h"
 #include "wayland/server_util.h"
 #include <GLES2/gl2.h>
 #include <algorithm>
@@ -35,6 +36,7 @@
 #include <ext-image-copy-capture-v1-client-protocol.h>
 #include <fcntl.h>
 #include <fifo-v1-client-protocol.h>
+#include <commit-timing-v1-client-protocol.h>
 #include <gbm.h>
 #include <optional>
 #include <set>
@@ -1126,6 +1128,200 @@ TEST_F(DrmFifoVrrTransitionTest, RetiredPublicRouteReleasesWireWaitButPrivateRep
     test::runFor(std::chrono::milliseconds(60));
     EXPECT_EQ(events.size(), before);
     EXPECT_TRUE(native->retireForReprobe(true, false));
+}
+
+// Unlike the FIFO slot fixtures, this one never freezes or offsets the
+// compositor clock: eligibility and the test's native-submit observation use
+// actual CLOCK_MONOTONIC independently of every scheduler estimate.
+class DrmCommitTimingWireTest : public DrmOutputTest
+{
+protected:
+    using Timestamp = compositor::CommitTimestamp;
+    bool usesFifoBridge() const override { return true; }
+    std::unique_ptr<wayland::CommitTimingRegistry> timingRegistry;
+    wl_registry *timingWatch = nullptr;
+    wp_commit_timing_manager_v1 *timingManager = nullptr;
+    wp_commit_timer_v1 *timer = nullptr;
+    uint32_t timingName = 0;
+    std::vector<wl_buffer *> buffers;
+    compositor::Surface *model = nullptr;
+
+    void SetUp() override
+    {
+        DrmOutputTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        ASSERT_EQ(clockId, uint32_t(CLOCK_MONOTONIC));
+        timingRegistry = std::make_unique<wayland::CommitTimingRegistry>(server, compositor, true);
+        ASSERT_TRUE(timingRegistry->available());
+        timingWatch = wl_display_get_registry(client);
+        static const wl_registry_listener listener = {
+            [](void *p, wl_registry *, uint32_t name, const char *interface, uint32_t version) {
+                auto &test = *static_cast<DrmCommitTimingWireTest *>(p);
+                if (!strcmp(interface, wp_commit_timing_manager_v1_interface.name)) {
+                    test.timingName = name;
+                    EXPECT_EQ(version, 1u);
+                }
+            },
+            [](void *, wl_registry *, uint32_t) {}
+        };
+        ASSERT_EQ(wl_registry_add_listener(timingWatch, &listener, this), 0);
+        ASSERT_GE(roundtrip(), 0);
+        ASSERT_NE(timingName, 0u);
+        timingManager = static_cast<wp_commit_timing_manager_v1 *>(
+                wl_registry_bind(timingWatch, timingName, &wp_commit_timing_manager_v1_interface, 1));
+        timer = wp_commit_timing_manager_v1_get_timer(timingManager, surface);
+        ASSERT_TRUE(timer);
+        ASSERT_GE(roundtrip(), 0);
+        model = compositor.surfaces().front();
+        drm->setDirectScanoutEnabled(false);
+        drm->setBeginFrameCallback([this](double time) {
+            compositor.frameStarted(time);
+            return sceneDemand();
+        });
+        ASSERT_NO_FATAL_FAILURE(attachGrey(71));
+        recordPixel = true;
+        wl_surface_commit(surface);
+        ASSERT_GE(roundtrip(), 0);
+        ASSERT_TRUE(drm->enable());
+        nativeFlip(0, 42);
+        drm->warmUp();
+        ASSERT_TRUE(waitEvents(2));
+        nativeFlip(1, 43);
+        test::runFor(std::chrono::milliseconds(30));
+        ASSERT_EQ(events.size(), 2u);
+        ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+        ASSERT_EQ(lastPixel, (std::array<uint8_t, 3> {71, 71, 71}));
+    }
+
+    void attachGrey(uint8_t grey)
+    {
+        std::array<uint32_t, 16 * 16> pixels;
+        pixels.fill(0xff000000u | uint32_t(grey) * 0x010101u);
+        ScopedFd fd(testsupport::makeMemfd(sizeof(pixels)));
+        ASSERT_TRUE(fd.isValid());
+        ASSERT_EQ(pwrite(fd.get(), pixels.data(), sizeof(pixels), 0), ssize_t(sizeof(pixels)));
+        auto *pool = wl_shm_create_pool(shm, fd.get(), sizeof(pixels));
+        ASSERT_TRUE(pool);
+        auto *wire = wl_shm_pool_create_buffer(pool, 0, 16, 16, 64, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_destroy(pool);
+        ASSERT_TRUE(wire);
+        buffers.push_back(wire);
+        wl_surface_attach(surface, wire, 0, 0);
+        wl_surface_damage(surface, 0, 0, 16, 16);
+    }
+
+    Timestamp future(unsigned milliseconds = 600)
+    {
+        const auto now = Timestamp::now().value();
+        const uint64_t nanos = uint64_t(now.nanos) + uint64_t(milliseconds) * 1000000;
+        return {now.seconds + nanos / 1000000000, uint32_t(nanos % 1000000000)};
+    }
+
+    void setTime(Timestamp target)
+    {
+        wp_commit_timer_v1_set_timestamp(timer, uint32_t(target.seconds >> 32),
+                                        uint32_t(target.seconds), target.nanos);
+    }
+
+    void TearDown() override
+    {
+        if (timer)
+            wp_commit_timer_v1_destroy(timer);
+        if (timingManager)
+            wp_commit_timing_manager_v1_destroy(timingManager);
+        for (auto *wire : buffers)
+            wl_buffer_destroy(wire);
+        if (timingWatch)
+            wl_registry_destroy(timingWatch);
+        timingRegistry.reset();
+        DrmOutputTest::TearDown();
+    }
+};
+
+TEST_F(DrmCommitTimingWireTest, IndependentEarlyRepaintStillShowsOldPixelsThenDueImageReallySubmits)
+{
+    const auto previous = model->buffer();
+    const auto before = prepared;
+    ASSERT_NO_FATAL_FAILURE(attachGrey(173));
+    const auto target = future();
+    setTime(target);
+    auto &feedback = request();
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_EQ(model->buffer(), previous);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    test::runFor(std::chrono::milliseconds(30));
+    ASSERT_LT(Timestamp::now().value(), target);
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_EQ(prepared, before);
+
+    drm->warmUp(); // other demand before the target must see only A
+    ASSERT_TRUE(waitEvents(3));
+    ASSERT_LT(Timestamp::now().value(), target);
+    EXPECT_EQ(model->buffer(), previous);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {71, 71, 71}));
+    EXPECT_TRUE(feedback.events.empty());
+    nativeFlip(2, 44);
+
+    std::optional<Timestamp> actualSubmit;
+    accept = [&](const auto &commit) {
+        if (commit.userData && !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && lastPixel == std::array<uint8_t, 3> {173, 173, 173})
+            actualSubmit = Timestamp::now();
+        return true;
+    };
+    ASSERT_TRUE(waitEvents(4));
+    accept = {};
+    ASSERT_TRUE(actualSubmit);
+    EXPECT_GE(*actualSubmit, target);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {173, 173, 173}));
+    EXPECT_NE(model->buffer(), previous);
+    EXPECT_EQ(model->heldCommitCount(), 0u);
+    EXPECT_TRUE(feedback.events.empty()); // the fake kernel accepted, not presented
+    nativeFlip(3, 45);
+    ASSERT_FALSE(feedback.events.empty());
+    EXPECT_EQ(feedback.events.back(), 'p');
+    const Timestamp reported {(uint64_t(feedback.secondsHi) << 32) | feedback.secondsLo,
+                               feedback.ns};
+    EXPECT_GE(reported, target);
+}
+
+TEST_F(DrmCommitTimingWireTest, BlankingAndFifoPacingLossCannotReleaseTheTimestamp)
+{
+    ASSERT_TRUE(compositor.fifoPacerFor(model));
+    const auto previous = model->buffer();
+    model->requestFifoBarrier();
+    ASSERT_TRUE(model->commit());
+    ASSERT_NO_FATAL_FAILURE(attachGrey(173));
+    const auto target = future();
+    setTime(target);
+    model->requestFifoWait();
+    wl_surface_commit(surface);
+    ASSERT_GE(roundtrip(), 0);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    // The explicit Wayland roundtrip does not dispatch the base-loop FIFO
+    // wakeup; this is an outstanding barrier when DPMS withdraws the route.
+    ASSERT_TRUE(compositor.hasFifoBarriers());
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), false}}, false));
+    ASSERT_FALSE(drm->isEnabled());
+    const auto blanked = events.size();
+    test::runFor(std::chrono::milliseconds(40));
+    ASSERT_LT(Timestamp::now().value(), target);
+    EXPECT_EQ(model->buffer(), previous);
+    EXPECT_EQ(model->heldCommitCount(), 1u);
+    EXPECT_FALSE(compositor.hasFifoBarriers());
+    ASSERT_TRUE(test::runUntil([&] { return model->heldCommitCount() == 0; },
+                               std::chrono::seconds(2)));
+    EXPECT_GE(Timestamp::now().value(), target);
+    EXPECT_NE(model->buffer(), previous);
+    EXPECT_EQ(events.size(), blanked); // due while Off is memory only
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true}}, false));
+    ASSERT_TRUE(drm->isEnabled());
+    // The blocking modeset may carry old/black content; the actual forced
+    // scene image which follows it must render the eligible update.
+    ASSERT_TRUE(waitEvents(blanked + 1));
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {173, 173, 173}));
+    nativeFlip(blanked, 46);
 }
 
 TEST_F(DrmOutputTest, RuntimeLogicalOnlyPublicationCannotAcceptAQueuedOldMappingTicket)

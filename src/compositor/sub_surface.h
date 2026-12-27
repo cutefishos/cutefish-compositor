@@ -19,7 +19,8 @@ class Surface;
 class SubSurface
 {
 public:
-    static std::unique_ptr<SubSurface> create(Surface* surface, Surface* parent);
+    static std::unique_ptr<SubSurface> create(Surface* surface, Surface* parent,
+                                              bool *resourceExhausted = nullptr);
     ~SubSurface();
     SubSurface(const SubSurface&) = delete;
     SubSurface& operator=(const SubSurface&) = delete;

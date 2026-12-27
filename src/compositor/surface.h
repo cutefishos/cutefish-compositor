@@ -23,6 +23,7 @@
 #include "base/transform.h"
 
 #include "compositor/buffer.h"
+#include "compositor/commit_timing.h"
 #include "compositor/fifo_barrier.h"
 #include "compositor/menu_model.h"
 #include "render/frame_demand.h"
@@ -268,6 +269,11 @@ public:
     bool hasFifoObject() const { return m_hasFifoObject; }
     void setHasFifoObject(bool present) { m_hasFifoObject = present; }
 
+    bool hasCommitTimer() const { return m_hasCommitTimer; }
+    void setHasCommitTimer(bool present) { m_hasCommitTimer = present; }
+    enum class TimestampResult { Accepted, Invalid, Exists, Unavailable };
+    TimestampResult requestCommitTimestamp(CommitTimestamp timestamp);
+
     bool hasContentTypeObject() const { return m_hasContentTypeObject; }
     void setHasContentTypeObject(bool hasObject) { m_hasContentTypeObject = hasObject; }
 
@@ -308,7 +314,7 @@ public:
     // What it shows was drawn for where it used to be.
     bool isMovedAheadOfContent() const { return m_movedAheadOfContent; }
 
-    // False means the FIFO-held root queue's resource budget is exhausted.
+    // False means the constrained root queue's resource budget is exhausted.
     // A Wayland caller must terminate the client with the ordinary no_memory
     // error, never apply the out-of-order request.
     bool commit();
@@ -317,6 +323,9 @@ public:
     // This budget applies when a root's oldest held request is actively
     // blocked by FIFO. Earlier fence-only queues retain their old behavior.
     static constexpr size_t kMaxFifoHeldCommits = 128;
+    // Includes every queued request of a hierarchy with a timed commit, even
+    // if a fence or a FIFO wait precedes that commit in the queue.
+    static constexpr size_t kMaxTimedHeldCommits = 128;
 
     size_t heldCommitCount() const { return m_heldCommits.size(); }
 
@@ -428,6 +437,7 @@ public:
 private:
     friend class SubSurface;
     friend class Compositor;
+    friend class CommitTiming;
     struct CommitRequest;
 
     void addSubSurface(Surface *child);
@@ -436,7 +446,14 @@ private:
     enum class HeldBehavior { Immediate, Deferred, Exhausted };
     HeldBehavior holdCommitBehavior(bool synchronized);
     bool fifoBlocks(const CommitRequest &request) const;
-    bool canHoldBehindFifo();
+    bool canHoldCommit(bool timed = false);
+    bool hasTimedHeldInTree() const;
+    bool hasCommitTimingConstraints() const;
+    bool canMergeTimedQueues(Surface *other);
+    bool commitReady(CommitRequest &request);
+    void cancelTimingInTree();
+    void commitTimingDue(uint64_t sequence);
+    void postReadyDrain();
     size_t heldCountInTree(size_t limit) const;
     void reconcileFifoPacer();
     void postFifoWork(bool drain);
@@ -472,6 +489,7 @@ private:
     bool m_hasFractionalScale = false;
     bool m_hasContentTypeObject = false;
     bool m_hasFifoObject = false;
+    bool m_hasCommitTimer = false;
     bool m_hasViewport = false;
     std::unique_ptr<scene::Node> m_detachedNode;
     bool m_needsCommitSurface = false;
@@ -514,6 +532,8 @@ private:
     struct ExtendedState {
         State basicState;
         FifoBarrier::Commit fifo;
+        // Nonpersistent; checked before the commit can enter the cache.
+        std::optional<CommitTimestamp> timestamp;
         // Unset in the pending state means attach() was not called since the
         // last commit.
         std::optional<BufferAttachment> buffer;
@@ -611,6 +631,9 @@ private:
     std::vector<SurfaceObserver *> m_observers;
 
     std::deque<std::unique_ptr<CommitRequest>> m_heldCommits;
+    // Do not walk an unrelated legacy fence queue merely because some other
+    // hierarchy has an unreachable timestamp.
+    size_t m_timedHeldCommits = 0;
 };
 
 } // namespace cutefish::compositor

@@ -1351,7 +1351,7 @@ bool CompositorShell::initDrm()
     applyScale();
     m_cursorRouter = std::make_unique<cursor::OutputCursorRouter>();
     if (m_backend->hasMonotonicPresentationClock())
-        wayland::createPresentationGlobal(m_server->display());
+        m_globals->enableCommitTiming(wayland::createPresentationGlobal(m_server->display()) != nullptr);
     m_scene.root()->setChangeCallback([this] {
         scheduleSceneSync();
         // A client's commits are its own frames, except while the user drags

@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <limits>
+#include <new>
 
+#include "compositor/commit_timing.h"
 #include "compositor/dmabuf_buffer.h"
 #include "compositor/shm_pool.h"
 #include "compositor/surface.h"
@@ -50,6 +52,43 @@ Compositor::Compositor(scene::Node *surfaceContainer)
 }
 
 Compositor::~Compositor() = default;
+
+bool Compositor::initializeCommitTiming()
+{
+    if (m_commitTiming)
+        return m_commitTiming->available();
+    try {
+        return initializeCommitTiming(std::make_unique<CommitTiming>(*this));
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+}
+
+bool Compositor::initializeCommitTiming(std::unique_ptr<CommitTiming> timing)
+{
+    if (m_commitTiming)
+        return m_commitTiming->available();
+    if (!timing || !timing->initialize())
+        return false;
+    m_commitTiming = std::move(timing);
+    return true;
+}
+
+bool Compositor::commitTimingAvailable() const
+{
+    return m_commitTiming && m_commitTiming->available();
+}
+
+void Compositor::reportCommitTimingFailure()
+{
+    commitTimingUnavailable();
+    // The signal may cause resources to be destroyed, so use the existing
+    // lifetime snapshot rather than retaining pointers or iterators.
+    for (const auto &alive : snapshotSurfaces()) {
+        if (*alive && (*alive)->hasCommitTimingConstraints())
+            commitTimingFailed(*alive);
+    }
+}
 
 std::unique_ptr<Surface> Compositor::createSurface()
 {
@@ -92,6 +131,8 @@ Surface *Compositor::surfaceForNode(const scene::Node *node) const
 void Compositor::surfaceDestroyed(Surface *surface)
 {
     m_fifoSurfaces.erase(surface);
+    if (m_commitTiming)
+        m_commitTiming->forget(*surface);
     m_surfaceByNode.erase(surface->node());
     m_surfaces.erase(std::remove(m_surfaces.begin(), m_surfaces.end(), surface), m_surfaces.end());
     CF_DEBUG(cfCompositor) << "Surface destroyed; total" << m_surfaces.size();

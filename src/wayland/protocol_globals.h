@@ -41,6 +41,7 @@ namespace wayland {
 
 class DataControlManager;
 class FifoRegistry;
+class CommitTimingRegistry;
 class ForeignToplevelList;
 class IdleInhibition;
 class ImageCaptureManager;
@@ -88,6 +89,7 @@ public:
 
     // Call once the server is listening. On false the reason has already been logged.
     bool initialize();
+    void enableCommitTiming(bool presentationClockAvailable);
 
     // Releases the globals. Must run after the clients are gone and before the
     // display is destroyed.
@@ -133,6 +135,7 @@ private:
     std::unique_ptr<PrivilegedClients> m_privileged;
     std::unique_ptr<WaylandSeat> m_seat;
     std::unique_ptr<FifoRegistry> m_fifo;
+    std::unique_ptr<CommitTimingRegistry> m_commitTiming;
     std::unique_ptr<IdleInhibition> m_idleInhibition;
     std::unique_ptr<WaylandXdgActivation> m_xdgActivation;
     std::unique_ptr<WaylandXdgShell> m_xdgShell;

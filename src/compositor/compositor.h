@@ -40,6 +40,7 @@ class SurfaceNode;
 namespace cutefish::compositor {
 
 class Buffer;
+class CommitTiming;
 class ShmPool;
 class Surface;
 
@@ -120,6 +121,14 @@ public:
     std::optional<std::string> fifoPacerFor(const Surface *surface) const;
     bool needsFifoOpportunity(const std::string &output) const;
     bool hasFifoBarriers() const { return !m_fifoSurfaces.empty(); }
+
+    // Initialized by the protocol registry only when clients have a
+    // presentation clock. An unusable wakeup is never advertised.
+    bool initializeCommitTiming();
+    bool initializeCommitTiming(std::unique_ptr<CommitTiming> timing);
+    bool commitTimingAvailable() const;
+    base::Signal<> commitTimingUnavailable;
+    base::Signal<Surface *> commitTimingFailed;
 
     // Captured after readiness selection for one non-tearing latching
     // opportunity. The adapter must capture once per unique generation and
@@ -218,6 +227,8 @@ public:
 
 private:
     friend class Surface;
+    friend class CommitTiming;
+    void reportCommitTimingFailure();
     void setFifoBarrierActive(Surface *surface, bool active);
     std::vector<std::shared_ptr<Surface *>> snapshotFifoSurfaces() const;
     std::vector<std::shared_ptr<Surface *>> snapshotSurfaces() const;
@@ -230,6 +241,7 @@ private:
     // Do not add an unconditional surface walk or allocation to every frame
     // for a protocol that most clients never use.
     std::unordered_set<Surface *> m_fifoSurfaces;
+    std::unique_ptr<CommitTiming> m_commitTiming;
     scene::Node *m_surfaceContainer = nullptr;
     scene::Node *m_inputMethodContainer = nullptr;
     render::DmaBufDevice *m_dmaBufDevice = nullptr;

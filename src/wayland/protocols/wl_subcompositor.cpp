@@ -68,8 +68,13 @@ void subcompositor_destroy(wl_client*, wl_resource* resource)
 void subcompositor_get_subsurface(wl_client* client, wl_resource* resource, uint32_t id,
                                   wl_resource* surface, wl_resource* parent)
 {
-    auto subsurface =
-        SubSurface::create(getUserDataAs<Surface>(surface), getUserDataAs<Surface>(parent));
+    bool exhausted = false;
+    auto subsurface = SubSurface::create(getUserDataAs<Surface>(surface),
+                                         getUserDataAs<Surface>(parent), &exhausted);
+    if (exhausted) {
+        wl_client_post_no_memory(client);
+        return;
+    }
     if (!subsurface) {
         wl_resource_post_error(resource, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE, "invalid surface");
         return;

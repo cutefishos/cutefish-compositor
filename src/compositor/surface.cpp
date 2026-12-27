@@ -62,6 +62,7 @@ constexpr base::Size kNoSize(-1, -1);
 
 // So that the common case never walks a tree.
 size_t s_heldCommits = 0;
+size_t s_timedHeldCommits = 0;
 uint64_t s_commitSequence = 0;
 
 // The watch may remove itself from its own callback, so the id is shared with
@@ -220,6 +221,7 @@ Surface::~Surface()
         it->surface->m_subSurface->onSurfaceDestroying(this);
     }
     s_heldCommits -= m_heldCommits.size();
+    s_timedHeldCommits -= m_timedHeldCommits;
     m_heldCommits.clear();
     if (auto buffer = std::move(m_cachedBuffer))
         buffer->onDetach(true);
@@ -428,6 +430,18 @@ void Surface::abandonUnsubmittedPresentation(const render::PresentationSubmissio
         m_node->setPresentationContent(nullptr);
 }
 
+Surface::TimestampResult Surface::requestCommitTimestamp(CommitTimestamp timestamp)
+{
+    if (!timestamp.valid())
+        return TimestampResult::Invalid;
+    if (m_pending.timestamp)
+        return TimestampResult::Exists;
+    if (!m_compositor || !m_compositor->commitTimingAvailable())
+        return TimestampResult::Unavailable;
+    m_pending.timestamp = timestamp;
+    return TimestampResult::Accepted;
+}
+
 bool Surface::commit()
 {
     const auto alive = m_lifetime;
@@ -477,12 +491,11 @@ bool Surface::commit()
             return true;
     }
 
-    if ((s_heldCommits == 0 || !rootSurface()->oldestHeldCommit()) && !fifoBlocks(*request)
-        && request->isReady()) {
+    if ((s_heldCommits == 0 || !rootSurface()->oldestHeldCommit()) && commitReady(*request)) {
         applyCommit(*request);
         return true;
     }
-    if (!canHoldBehindFifo())
+    if (!canHoldCommit(request->state.timestamp.has_value()))
         return false;
     holdCommit(std::move(request));
     return true;
@@ -593,8 +606,17 @@ void Surface::holdCommit(std::unique_ptr<CommitRequest> request)
                 (*alive)->applyReadyCommits();
         });
     }
+    const bool timed = request->state.timestamp.has_value();
     m_heldCommits.push_back(std::move(request));
     ++s_heldCommits;
+    s_timedHeldCommits += timed;
+    m_timedHeldCommits += timed;
+    // The deadline or a fence can have become ready between the original
+    // admission test and queue insertion. Recheck now that a wake is owned.
+    if (timed && rootSurface()->oldestHeldCommit() == this
+        && m_heldCommits.front()->state.timestamp
+        && commitReady(*m_heldCommits.front()))
+        postReadyDrain();
 }
 
 void Surface::applyReadyCommits()
@@ -605,12 +627,13 @@ void Surface::applyReadyCommits()
         if (!surface)
             return;
         surface->reconcileFifoPacer();
-        if (surface->fifoBlocks(*surface->m_heldCommits.front())
-            || !surface->m_heldCommits.front()->isReady())
+        if (!surface->commitReady(*surface->m_heldCommits.front()))
             return;
         std::unique_ptr<CommitRequest> request = std::move(surface->m_heldCommits.front());
         surface->m_heldCommits.pop_front();
         --s_heldCommits;
+        s_timedHeldCommits -= request->state.timestamp.has_value();
+        surface->m_timedHeldCommits -= request->state.timestamp.has_value();
         surface->applyCommit(*request);
     }
 }
@@ -619,7 +642,7 @@ Surface::HeldBehavior Surface::holdCommitBehavior(bool synchronized)
 {
     if (s_heldCommits == 0 || !rootSurface()->oldestHeldCommit())
         return HeldBehavior::Immediate;
-    if (!canHoldBehindFifo())
+    if (!canHoldCommit())
         return HeldBehavior::Exhausted;
     auto request = std::make_unique<CommitRequest>();
     request->sequence = ++s_commitSequence;
@@ -645,17 +668,85 @@ size_t Surface::heldCountInTree(size_t limit) const
     return count;
 }
 
-bool Surface::canHoldBehindFifo()
+bool Surface::hasTimedHeldInTree() const
+{
+    if (!s_timedHeldCommits)
+        return false;
+    if (m_timedHeldCommits)
+        return true;
+    for (const auto &entry : m_pendingSubSurfaces)
+        if (entry.surface != this && entry.surface->hasTimedHeldInTree())
+            return true;
+    return false;
+}
+
+bool Surface::hasCommitTimingConstraints() const
+{
+    return m_pending.timestamp || m_timedHeldCommits;
+}
+
+bool Surface::canMergeTimedQueues(Surface *other)
+{
+    if (!s_timedHeldCommits)
+        return true;
+    auto *first = rootSurface();
+    auto *second = other->rootSurface();
+    return first == second || (!first->hasTimedHeldInTree() && !second->hasTimedHeldInTree())
+            || (first->heldCountInTree(kMaxTimedHeldCommits + 1)
+                + second->heldCountInTree(kMaxTimedHeldCommits + 1) <= kMaxTimedHeldCommits);
+}
+
+bool Surface::canHoldCommit(bool timed)
 {
     if (s_heldCommits == 0)
         return true;
     Surface *root = rootSurface();
+    if (timed || root->hasTimedHeldInTree())
+        return root->heldCountInTree(kMaxTimedHeldCommits) < kMaxTimedHeldCommits;
     Surface *oldest = root->oldestHeldCommit();
     // Preserve existing fence-only queue behavior. The finite budget is for
     // a root hierarchy stalled by a FIFO wait, including subsequent role
     // changes and commits from other subsurfaces.
     return !oldest || !oldest->fifoBlocks(*oldest->m_heldCommits.front())
             || root->heldCountInTree(kMaxFifoHeldCommits) < kMaxFifoHeldCommits;
+}
+
+bool Surface::commitReady(CommitRequest &request)
+{
+    if (fifoBlocks(request) || !request.isReady()) {
+        if (request.held && request.state.timestamp && m_compositor
+            && m_compositor->m_commitTiming)
+            m_compositor->m_commitTiming->forget(*this);
+        return false;
+    }
+    return !request.state.timestamp || (m_compositor && m_compositor->m_commitTiming
+            && m_compositor->m_commitTiming->eligible(*this, request.sequence,
+                                                     *request.state.timestamp, request.held));
+}
+
+void Surface::cancelTimingInTree()
+{
+    if (m_compositor && m_compositor->m_commitTiming)
+        m_compositor->m_commitTiming->forget(*this);
+    for (const auto &entry : m_pendingSubSurfaces)
+        if (entry.surface != this)
+            entry.surface->cancelTimingInTree();
+}
+
+void Surface::commitTimingDue(uint64_t sequence)
+{
+    if (!m_heldCommits.empty() && m_heldCommits.front()->sequence == sequence)
+        applyReadyCommits(); // Re-selects the current root's actual oldest.
+}
+
+void Surface::postReadyDrain()
+{
+    core::mainLoop()->post([alive = m_lifetime] {
+        if (*alive) {
+            core::ClientWorkScope work;
+            (*alive)->applyReadyCommits();
+        }
+    });
 }
 
 void Surface::reconcileFifoPacer()
@@ -1005,6 +1096,12 @@ void Surface::addSubSurface(Surface *child)
     }
     for (auto *list : {&m_pendingSubSurfaces, &m_cachedSubSurfaces, &m_subSurfaces})
         list->push_back({child, {}});
+    // Joining two roots can replace either head. Withdraw old registrations
+    // before the event-loop turn that selects the merged root's actual head.
+    if (s_timedHeldCommits && rootSurface()->hasTimedHeldInTree()) {
+        rootSurface()->cancelTimingInTree();
+        postReadyDrain();
+    }
     child->updateMapping();
 }
 
@@ -1024,6 +1121,13 @@ void Surface::removeSubSurface(Surface *child)
     updateHitTestRegion();
     if (m_compositor)
         m_compositor->scheduleRepaint();
+    // A detached child is still linked to its former parent by the role
+    // object until this call returns. Cancel both trees by their membership.
+    if (s_timedHeldCommits
+        && (rootSurface()->hasTimedHeldInTree() || child->hasTimedHeldInTree())) {
+        rootSurface()->cancelTimingInTree();
+        child->cancelTimingInTree();
+    }
     // Not from here: this runs inside protocol requests and surface
     // destruction.
     if (s_heldCommits) {

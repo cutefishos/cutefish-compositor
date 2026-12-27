@@ -4,7 +4,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <fcntl.h>
+#include <limits>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <array>
@@ -640,6 +643,232 @@ TEST_F(CommitReadinessTest, FifoHeldBudgetCoversTheWholeRootHierarchyAndRoleChan
     ASSERT_TRUE(waitFor([&] {
         return m_surface->heldCommitCount() == 0 && child->heldCommitCount() == 0;
     }));
+}
+
+CommitTimestamp futureTime(unsigned milliseconds)
+{
+    const auto now = CommitTimestamp::now().value();
+    const uint64_t nanos = uint64_t(now.nanos) + milliseconds * uint64_t(1000000);
+    return {now.seconds + nanos / 1000000000, uint32_t(nanos % 1000000000)};
+}
+
+TEST(CommitTimestampTest, WireClockRangeAndKernelRangeAreDistinct)
+{
+    constexpr uint64_t maxNs = std::numeric_limits<int64_t>::max();
+    const CommitTimestamp end {maxNs / 1000000000, uint32_t(maxNs % 1000000000)};
+    const CommitTimestamp beyond {end.seconds, end.nanos + 1};
+    const CommitTimestamp huge {std::numeric_limits<uint64_t>::max(), 999999999};
+    const CommitTimestamp invalid {0, 1000000000};
+    EXPECT_TRUE(end.valid());
+    if (end.seconds <= uint64_t(std::numeric_limits<time_t>::max()))
+        EXPECT_TRUE(end.kernelDeadline());
+    EXPECT_FALSE(beyond.kernelDeadline());
+    EXPECT_TRUE(huge.valid());
+    EXPECT_FALSE(huge.kernelDeadline());
+    EXPECT_GT(huge, end);
+    EXPECT_FALSE(invalid.valid());
+    EXPECT_FALSE(invalid.kernelDeadline());
+    EXPECT_TRUE((CommitTimestamp{0, 0} < CommitTimestamp::now().value()));
+}
+
+TEST_F(CommitReadinessTest, TimestampFenceAndFifoAreConjunctiveInEitherOrder)
+{
+    fifoOutputs();
+    ASSERT_TRUE(m_compositor.initializeCommitTiming());
+    auto a = mapFifo(m_surface.get());
+    for (const bool timeFirst : {false, true}) {
+        SCOPED_TRACE(timeFirst);
+        m_surface->requestFifoBarrier();
+        ASSERT_TRUE(m_surface->commit());
+        auto b = std::make_shared<FencedBuffer>(true);
+        FakeFence fence;
+        m_surface->attach(b, {});
+        m_surface->setAcquireFence(fence.take());
+        m_surface->requestFifoWait();
+        const auto target = futureTime(300);
+        ASSERT_EQ(m_surface->requestCommitTimestamp(target), Surface::TimestampResult::Accepted);
+        ASSERT_TRUE(m_surface->commit());
+        const auto token = timeFirst ? 2u : 1u;
+        auto latch = prepareFifoLatch("left", token);
+        if (timeFirst)
+            ASSERT_TRUE(waitFor([&] { return CommitTimestamp::now().value() >= target; }));
+        else {
+            fence.signal();
+            m_compositor.completeFifoOpportunity(latch, "left", token, true);
+            test::runFor(std::chrono::milliseconds(20));
+            ASSERT_LT(CommitTimestamp::now().value(), target);
+        }
+        EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+        EXPECT_EQ(m_surface->buffer(), a);
+        if (timeFirst) {
+            fence.signal();
+            m_compositor.completeFifoOpportunity(latch, "left", token, true);
+        }
+        ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == b; }));
+        EXPECT_GE(CommitTimestamp::now().value(), target);
+        a = std::move(b);
+    }
+}
+
+TEST_F(CommitReadinessTest, HiddenOrOffscreenFifoProgressDoesNotClearTheTimestamp)
+{
+    fifoOutputs();
+    ASSERT_TRUE(m_compositor.initializeCommitTiming());
+    auto previous = mapFifo(m_surface.get());
+    for (const bool hidden : {false, true}) {
+        SCOPED_TRACE(hidden);
+        m_surface->requestFifoBarrier();
+        ASSERT_TRUE(m_surface->commit());
+        auto content = std::make_shared<FencedBuffer>(true);
+        m_surface->attach(content, {});
+        m_surface->requestFifoWait();
+        const auto target = futureTime(200);
+        ASSERT_EQ(m_surface->requestCommitTimestamp(target), Surface::TimestampResult::Accepted);
+        ASSERT_TRUE(m_surface->commit());
+        ASSERT_TRUE(m_compositor.hasFifoBarriers());
+        if (hidden)
+            m_surface->setHidden(true);
+        else {
+            m_surface->setPosition({500, 0});
+            m_compositor.takeMovedSurfaces();
+        }
+        ASSERT_TRUE(waitFor([&] { return !m_compositor.hasFifoBarriers(); }));
+        ASSERT_LT(CommitTimestamp::now().value(), target);
+        EXPECT_EQ(m_surface->buffer(), previous);
+        EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+        ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == content; }));
+        EXPECT_GE(CommitTimestamp::now().value(), target);
+        previous = content;
+        m_surface->setHidden(false);
+        m_surface->setPosition({});
+        m_compositor.takeMovedSurfaces();
+        // Give the next barrier a real prepared attachment again.
+        testsupport::FakeRenderer renderer;
+        m_compositor.updateTextures(renderer);
+    }
+}
+
+TEST_F(CommitReadinessTest, TimestampDeadlineDoesNotBypassNewOlderRootOnMergeOrDetach)
+{
+    ASSERT_TRUE(m_compositor.initializeCommitTiming());
+    FakeFence fence;
+    auto parentBuffer = commitFenced(m_surface.get(), fence);
+    auto child = m_compositor.createSurface();
+    auto childBuffer = std::make_shared<FencedBuffer>();
+    child->attach(childBuffer, {});
+    const auto target = futureTime(200);
+    ASSERT_EQ(child->requestCommitTimestamp(target), Surface::TimestampResult::Accepted);
+    ASSERT_TRUE(child->commit());
+    auto role = SubSurface::create(child.get(), m_surface.get());
+    ASSERT_TRUE(role);
+    ASSERT_TRUE(waitFor([&] { return CommitTimestamp::now().value() >= target; }));
+    EXPECT_EQ(child->heldCommitCount(), 1u);
+    EXPECT_EQ(child->buffer(), nullptr);
+    // The role's destruction is a real root split; the surviving child's own
+    // due timestamp is now eligible, without inventing a parent commit.
+    role.reset();
+    ASSERT_TRUE(waitFor([&] { return child->buffer() == childBuffer; }));
+    EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+    EXPECT_EQ(m_surface->buffer(), nullptr);
+    fence.signal();
+    ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == parentBuffer; }));
+}
+
+TEST_F(CommitReadinessTest, TimedBudgetIncludesOlderFenceAndPreventsMergingUnboundedRoots)
+{
+    ASSERT_TRUE(m_compositor.initializeCommitTiming());
+    FakeFence fence;
+    auto pure = commitFenced(m_surface.get(), fence);
+    for (size_t i = 1; i <= Surface::kMaxTimedHeldCommits; ++i)
+        ASSERT_TRUE(m_surface->commit()); // existing pure fence policy
+    ASSERT_EQ(m_surface->heldCommitCount(), Surface::kMaxTimedHeldCommits + 1);
+    const CommitTimestamp huge {std::numeric_limits<uint64_t>::max(), 999999999};
+    ASSERT_EQ(m_surface->requestCommitTimestamp(huge), Surface::TimestampResult::Accepted);
+    EXPECT_FALSE(m_surface->commit());
+    EXPECT_TRUE(m_surface->commit()); // rejected timed update did not change pure policy
+
+    auto timed = m_compositor.createSurface();
+    auto child = m_compositor.createSurface();
+    auto role = SubSurface::create(child.get(), timed.get());
+    ASSERT_TRUE(role);
+    ASSERT_EQ(timed->requestCommitTimestamp(huge), Surface::TimestampResult::Accepted);
+    ASSERT_TRUE(timed->commit());
+    bool exhausted = false;
+    EXPECT_FALSE(SubSurface::create(timed.get(), m_surface.get(), &exhausted));
+    EXPECT_TRUE(exhausted);
+    EXPECT_EQ(timed->parentSurface(), nullptr);
+    for (size_t i = 1; i < Surface::kMaxTimedHeldCommits; ++i)
+        ASSERT_TRUE(child->commit());
+    EXPECT_FALSE(child->commit());
+    EXPECT_FALSE(role->setCommitBehavior(false));
+    EXPECT_EQ(timed->heldCommitCount() + child->heldCommitCount(), Surface::kMaxTimedHeldCommits);
+    EXPECT_EQ(m_surface->heldCommitCount(), Surface::kMaxTimedHeldCommits + 2);
+    auto other = m_compositor.createSurface();
+    auto live = std::make_shared<FencedBuffer>();
+    other->attach(live, {});
+    ASSERT_TRUE(other->commit());
+    EXPECT_EQ(other->buffer(), live);
+    EXPECT_EQ(m_surface->buffer(), nullptr);
+}
+
+TEST_F(CommitReadinessTest, OneAbsoluteTimerRearmsAfterEarliestOwnerDies)
+{
+    auto programmed = std::make_shared<std::vector<itimerspec>>();
+    ASSERT_TRUE(m_compositor.initializeCommitTiming(std::make_unique<CommitTiming>(
+            m_compositor, [programmed](int fd, const itimerspec &value) {
+                programmed->push_back(value);
+                return timerfd_settime(fd, TFD_TIMER_ABSTIME, &value, nullptr);
+            })));
+    auto later = m_compositor.createSurface();
+    const auto earlyTarget = futureTime(150);
+    const auto lateTarget = futureTime(350);
+    ASSERT_EQ(m_surface->requestCommitTimestamp(earlyTarget), Surface::TimestampResult::Accepted);
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(later->requestCommitTimestamp(lateTarget), Surface::TimestampResult::Accepted);
+    ASSERT_TRUE(later->commit());
+    ASSERT_EQ(programmed->size(), 2u); // startup disarm + only the earliest
+    m_surface.reset();
+    ASSERT_EQ(programmed->size(), 3u);
+    EXPECT_EQ(uint64_t(programmed->back().it_value.tv_sec), lateTarget.seconds);
+    EXPECT_EQ(uint32_t(programmed->back().it_value.tv_nsec), lateTarget.nanos);
+    ASSERT_TRUE(waitFor([&] { return later->heldCommitCount() == 0; }));
+    EXPECT_GE(CommitTimestamp::now().value(), lateTarget);
+    EXPECT_EQ(programmed->size(), 3u); // one shot, no periodic wake or rearm
+}
+
+TEST_F(CommitReadinessTest, ReachableTimerProgrammingFailureFailsAllTimedClientsClosed)
+{
+    auto programs = std::make_shared<unsigned>(0);
+    unsigned failed = 0, unavailable = 0;
+    ASSERT_TRUE(m_compositor.initializeCommitTiming(std::make_unique<CommitTiming>(
+            m_compositor, [programs](int fd, const itimerspec &value) {
+                if (++*programs > 1) {
+                    errno = EIO;
+                    return -1;
+                }
+                return timerfd_settime(fd, TFD_TIMER_ABSTIME, &value, nullptr);
+            })));
+    auto signal = m_compositor.commitTimingFailed.connect([&](Surface *) { ++failed; });
+    auto lost = m_compositor.commitTimingUnavailable.connect([&] { ++unavailable; });
+    auto other = m_compositor.createSurface();
+    FakeFence fence;
+    auto first = commitFenced(other.get(), fence);
+    ASSERT_EQ(other->requestCommitTimestamp({UINT64_MAX, 999999999}),
+              Surface::TimestampResult::Accepted);
+    ASSERT_TRUE(other->commit()); // hidden behind older fence, no timer registered
+    auto a = mapFifo(m_surface.get());
+    auto b = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(b, {});
+    ASSERT_EQ(m_surface->requestCommitTimestamp(futureTime(100)),
+              Surface::TimestampResult::Accepted);
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_FALSE(m_compositor.commitTimingAvailable());
+    ASSERT_TRUE(waitFor([&] { return failed == 2 && unavailable == 1; }));
+    EXPECT_EQ(m_surface->buffer(), a);
+    EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+    EXPECT_EQ(other->heldCommitCount(), 2u);
+    EXPECT_EQ(m_surface->requestCommitTimestamp({0, 0}), Surface::TimestampResult::Unavailable);
+    EXPECT_EQ(*programs, 2u);
 }
 
 TEST_F(CommitReadinessTest, ACommitWaitsForItsAcquireFence)

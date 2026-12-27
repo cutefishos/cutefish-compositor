@@ -11,8 +11,11 @@
 
 namespace cutefish::compositor {
 
-std::unique_ptr<SubSurface> SubSurface::create(Surface* surface, Surface* parent)
+std::unique_ptr<SubSurface> SubSurface::create(Surface* surface, Surface* parent,
+                                                bool *resourceExhausted)
 {
+    if (resourceExhausted)
+        *resourceExhausted = false;
     // The parent must not be in the child's tree, and a surface with any role,
     // a cursor too, may not take this one.
     if (!surface || !parent || surface->hasRole())
@@ -20,6 +23,11 @@ std::unique_ptr<SubSurface> SubSurface::create(Surface* surface, Surface* parent
     for (auto* ancestor = parent; ancestor; ancestor = ancestor->parentSurface())
         if (ancestor == surface)
             return nullptr;
+    if (!surface->canMergeTimedQueues(parent)) {
+        if (resourceExhausted)
+            *resourceExhausted = true;
+        return nullptr;
+    }
     return std::unique_ptr<SubSurface>(new SubSurface(surface, parent));
 }
 

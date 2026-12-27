@@ -39,6 +39,7 @@
 #include "wayland/protocols/wl_subcompositor.h"
 #include "wayland/protocols/wp_content_type.h"
 #include "wayland/protocols/wp_fifo.h"
+#include "wayland/protocols/wp_commit_timing.h"
 #include "wayland/protocols/wp_fractional_scale.h"
 #include "wayland/protocols/wp_single_pixel_buffer.h"
 #include "wayland/protocols/wp_viewporter.h"
@@ -81,6 +82,13 @@ bool ProtocolGlobals::initialize()
     return registerCoreGlobals() && registerInputMethod() && registerClipboard()
             && registerCapture() && registerComputerControl() && registerWindowPlacement()
             && registerPrivateShell();
+}
+
+void ProtocolGlobals::enableCommitTiming(bool presentationClockAvailable)
+{
+    if (!m_commitTiming && presentationClockAvailable)
+        m_commitTiming = std::make_unique<CommitTimingRegistry>(
+                m_deps.server->display(), *m_deps.compositor, presentationClockAvailable);
 }
 
 bool ProtocolGlobals::registerCoreGlobals()
@@ -327,6 +335,7 @@ void ProtocolGlobals::sceneChanged()
 
 void ProtocolGlobals::shutdown()
 {
+    m_commitTiming.reset();
     m_fifo.reset();
     if (m_privileged && m_dataControl) {
         m_privileged->removeRestrictedGlobal(m_dataControl->extGlobal());
