@@ -1,4 +1,4 @@
-# Third optimization series (provisional scope)
+# Third optimization series
 
 This series continues the second reviewed optimization wave. It does not
 change the default animation, display layout, power profile or appearance
@@ -14,6 +14,17 @@ policy.
   are still coalesced in the existing turn; initial discovery and valid menu
   updates are not suppressed. This is not a new global throttling or network
   policy.
+- Surface-owned blur, glass or rounded/subtree visual effects veto plane
+  promotion when required to preserve their composition; effective opaque
+  policy is honored. Unaffected candidates keep the existing guarded path
+  and driver fallback.
+- Opt-in `--stats-interval-ms` diagnostics and bounded draw-completion
+  percentiles separate accepted unique kernel callbacks, unclassified/stale
+  native-epoch events, callback-only skips and lost flip timeouts. The
+  elapsed draw-completion duration includes CPU/driver/queue time and is
+  neither GPU-only execution time nor physical presentation latency. See
+  [field definitions](performance.md#optional-drm-scheduling-telemetry);
+  periodic logging is disabled by default.
 - A refresh-only native modeset can retain the already confirmed,
   compositor-owned full-output primary buffer and its render target. The
   route must be idle, fixed-refresh, nonsecure, capture-free, native and
@@ -33,8 +44,8 @@ Opting out of adaptive glass requires restarting without the option.
 Other changes have conservative fallback where applicable and no additional
 runtime knob; revert the related source commits together with their tests
 if needed. No automatic refresh-rate selection, VRR enable, FIFO/commit-timing
-integration, new idle/DPMS policy or frame-tracing interface is offered by
-this provisional wave.
+integration, new idle/DPMS policy or per-frame file-tracing interface is
+offered by this wave.
 
 Window appearance is deliberately unchanged. Maximized windows ordinarily
 leave a work-area boundary, title bar or other shell chrome, and do not
