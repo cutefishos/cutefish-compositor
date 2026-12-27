@@ -886,6 +886,17 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                 output->m_scanoutFrame.nativeConfirmed = true;
                 output->rebaseRetainedMode(true);
             }
+        } else if (output->canScheduleImages() && output->m_target
+                   && output->m_scheduler.state() != render::OutputScheduler::State::Suspended) {
+            // Fresh compensation actually restored the old route, but a
+            // userspace image selected before this modeset has an obsolete
+            // epoch and may already have consumed the last scene damage.
+            // Keep native ownership/old pending tokens until retirement;
+            // ask the restored route for a new real full image instead.
+            output->m_forceFrame = true;
+            output->m_target->invalidate();
+            output->m_scheduler.request(Reason::Scene, true, true);
+            output->armWakeup();
         }
     }
     if (!committed.succeeded) {
@@ -1329,6 +1340,20 @@ void DrmOutput::wakeup()
     const uint64_t nativeEpoch = m_nativeEpoch;
     const auto frame = m_scheduler.begin();
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
+    const auto deferConfiguration = [&] {
+        if (!frame || nativeEpoch != m_nativeEpoch || !canScheduleImages()
+            || !m_configuring || !m_scheduler.isRendering(frame))
+            return false;
+        // TEST_ONLY or a rejected configuration may leave the old layout in
+        // place. A nested wake must retain its demand, not consume it as an
+        // idle frame while the transaction is in progress.
+        m_compositorChange |= compositorChange;
+        m_scheduler.failed(frame); // no image attempted; bounded rearm, no notifications
+        armWakeup();
+        return true;
+    };
+    if (deferConfiguration())
+        return;
     auto demand = render::FrameDemand::Draw;
     if (frame && m_beginFrameCallback) {
         const double timeMs = std::chrono::duration<double, std::milli>(
@@ -1337,6 +1362,8 @@ void DrmOutput::wakeup()
         if (m_forceFrame)
             demand = render::FrameDemand::Draw;
     }
+    if (deferConfiguration())
+        return;
     // beginFrame advances the compositor and may reenter native layout or
     // seat operations. Its old selection cannot render a replacement route.
     if (frame && (nativeEpoch != m_nativeEpoch || !canScheduleImages()

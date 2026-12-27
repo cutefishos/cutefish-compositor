@@ -2095,6 +2095,100 @@ TEST_F(DrmOutputTest, BeginFrameObserverCanReplaceRouteWithoutSubmittingOldSelec
     drm->setBeginFrameCallback({});
 }
 
+TEST_F(DrmOutputTest, NestedRejectedModeTestRetainsPendingSceneDemandUntilItCanDraw)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    auto *model = compositor.surfaces().front();
+    auto image = colorBuffer(141);
+    ASSERT_TRUE(image);
+    const int before = prepared;
+    const auto failures = statCounter(*drm, "failures");
+    model->attach(image, {});
+    model->damage(base::Rect(drm->size()));
+    model->commit();
+    bool nested = false;
+    accept = [&](const auto &commit) {
+        if (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) {
+            if (!nested) {
+                nested = true;
+                // Deliberately admit a due timer during the native test.
+                EXPECT_TRUE(test::runUntil([&] {
+                    return statCounter(*drm, "failures") > failures;
+                }, std::chrono::milliseconds(150)));
+                EXPECT_EQ(prepared, before);
+                EXPECT_EQ(events.size(), 2u);
+            }
+            return false;
+        }
+        return true;
+    };
+    auto mode = drm->mode();
+    mode.hdisplay = 12;
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, true, &status));
+    ASSERT_TRUE(nested);
+    EXPECT_EQ(drm->size(), base::Size(16, 16)); // no native change accepted
+    EXPECT_EQ(prepared, before);
+    accept = {};
+    checkPixel = 141;
+    ASSERT_TRUE(waitEvents(3)); // same demand, no new scene request
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {141, 141, 141}));
+    flip(2, 0);
+    checkPixel.reset();
+}
+
+TEST_F(DrmOutputTest, FreshCompensationRepaintsAfterDiscardingOldEpochQueuedImage)
+{
+    const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
+    ASSERT_NO_FATAL_FAILURE(settleRecoveryScene(observed));
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(second->enable());
+    auto *model = compositor.surfaces().front();
+    auto first = colorBuffer(71), next = colorBuffer(169);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(next);
+    model->attach(first, {});
+    model->damage(base::Rect(drm->size()));
+    model->commit();
+    ASSERT_TRUE(waitEvents(3));
+    const int before = prepared;
+    model->attach(next, {});
+    model->damage(base::Rect(drm->size()));
+    model->commit();
+    ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 3u);
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    other.commitFilter = [](const auto &commit) {
+        return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    };
+    auto mode = drm->mode();
+    mode.hdisplay = 12; // fresh allocation, not retained refresh-only reuse
+    backend::DrmCommitStatus status;
+    std::string diagnostic;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}, {second.get(), mode, true}}, false,
+                                   &status, &diagnostic));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    EXPECT_NE(diagnostic.find("restored"), std::string::npos);
+    ASSERT_EQ(drm->size(), base::Size(16, 16));
+    EXPECT_EQ(events.size(), 3u);
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    std::vector<uint64_t> discarded;
+    auto discard = drm->frameDiscarded.connect([&](uint64_t frame) { discarded.push_back(frame); });
+    checkPixel = 169;
+    flip(2, 0); // old pending event retires; stale userspace queue cannot commit
+    ASSERT_EQ(events.size(), 3u);
+    ASSERT_EQ(discarded.size(), 1u);
+    ASSERT_TRUE(waitEvents(4)); // restored route draws the newest actual scene
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {169, 169, 169}));
+    EXPECT_NE(events.back().frame, discarded.front());
+    flip(3, 0);
+    checkPixel.reset();
+    other.commitFilter = {};
+}
+
 TEST_F(DrmOutputTest, FailedImageDoesNotRetryAfterDiscardObserverDisablesRoute)
 {
     const auto observed = std::make_shared<std::vector<render::FrameDemand>>();
