@@ -8,8 +8,11 @@
 
 #include "accelerators/accelerator_filter.h"
 
+#include <optional>
 #include <string>
+#include <utility>
 
+#include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include "accelerators/accelerator_controller.h"
@@ -46,6 +49,86 @@ bool isSystemKey(xkb_keysym_t keysym)
     default:
         return false;
     }
+}
+
+enum LayoutModifier : uint32_t {
+    LayoutSuper = 1u << 0,
+    LayoutAlt = 1u << 1,
+    LayoutShift = 1u << 2,
+    LayoutControl = 1u << 3,
+};
+
+struct LayoutShortcut {
+    uint32_t modifiers = 0;
+    uint32_t key = 0;
+};
+
+std::optional<LayoutShortcut> parseLayoutShortcut(const std::string &name)
+{
+    if (name == "Super+Space")
+        return LayoutShortcut{LayoutSuper, KEY_SPACE};
+    if (name == "Alt+Shift")
+        return LayoutShortcut{LayoutAlt | LayoutShift};
+    if (name == "Ctrl+Shift")
+        return LayoutShortcut{LayoutControl | LayoutShift};
+    return std::nullopt;
+}
+
+// What the physical key is to a layout shortcut; nothing for any other key.
+uint32_t layoutModifier(uint32_t physicalCode, const input::XkbTracker *xkb)
+{
+    switch (physicalCode) {
+    case KEY_LEFTMETA:
+    case KEY_RIGHTMETA:
+        return LayoutSuper;
+    case KEY_LEFTALT:
+        return LayoutAlt;
+    case KEY_RIGHTALT:
+        // A layout that types with the right Alt makes it AltGr, not the Alt of a chord.
+        return xkb && xkb->baseKeysym(KEY_RIGHTALT) == XKB_KEY_ISO_Level3_Shift ? 0 : LayoutAlt;
+    case KEY_LEFTSHIFT:
+    case KEY_RIGHTSHIFT:
+        return LayoutShift;
+    case KEY_LEFTCTRL:
+    case KEY_RIGHTCTRL:
+        return LayoutControl;
+    default:
+        return 0;
+    }
+}
+
+// True when the held keys are exactly the shortcut's modifiers, one physical
+// key each: two keys of a kind are another chord, however the mask reads.
+bool heldModifiersMatch(const std::set<uint32_t> &keys, uint32_t modifiers,
+                        const input::XkbTracker *xkb)
+{
+    uint32_t held = 0;
+    for (const uint32_t code : keys) {
+        const uint32_t modifier = layoutModifier(code, xkb);
+        if (!modifier || (held & modifier))
+            return false;
+        held |= modifier;
+    }
+    return held == modifiers;
+}
+
+// The same for a chord with a key of its own.
+bool heldChordMatches(const std::set<uint32_t> &keys, const LayoutShortcut &shortcut,
+                      const input::XkbTracker *xkb)
+{
+    uint32_t held = 0;
+    for (const uint32_t code : keys) {
+        const uint32_t modifier = layoutModifier(code, xkb);
+        if (!modifier) {
+            if (code != shortcut.key)
+                return false;
+            continue;
+        }
+        if (held & modifier)
+            return false;
+        held |= modifier;
+    }
+    return held == shortcut.modifiers;
 }
 
 } // namespace
@@ -99,11 +182,98 @@ void AcceleratorFilter::setKeyRepeatSettings(const input::KeyRepeatSettings &set
         stopRepeat();
 }
 
-void AcceleratorFilter::startRepeat(const Accelerator &accelerator)
+void AcceleratorFilter::setLayoutSwitchCallbacks(std::function<std::string()> shortcut,
+                                                 std::function<bool()> cycle)
+{
+    m_layoutShortcut = std::move(shortcut);
+    m_layoutCycle = std::move(cycle);
+}
+
+void AcceleratorFilter::onPhysicalKey(uint32_t physicalCode, bool pressed)
+{
+    m_physicalEvent = std::pair<uint32_t, bool>(physicalCode, pressed);
+    m_layoutChordFire = false;
+
+    if (!pressed) {
+        m_physicalKeys.erase(physicalCode);
+        if (m_layoutChord == LayoutChord::Armed) {
+            // The first key of the chord to come up ends it, and fires it; any
+            // other key coming up first means it was never just the chord.
+            m_layoutChordFire = m_layoutChordKeys.contains(physicalCode);
+            m_layoutChord = LayoutChord::Spent;
+            m_layoutChordKeys.erase(physicalCode);
+            if (m_layoutChordKeys.empty())
+                m_layoutChord = LayoutChord::Idle;
+        } else if (m_layoutChord == LayoutChord::Spent) {
+            m_layoutChordKeys.erase(physicalCode);
+            if (m_layoutChordKeys.empty())
+                m_layoutChord = LayoutChord::Idle;
+        }
+        return;
+    }
+
+    // A key that is already down is a repeat, which neither arms nor cancels.
+    if (!m_physicalKeys.insert(physicalCode).second)
+        return;
+
+    if (m_layoutChord != LayoutChord::Idle) {
+        // A third key cancels the chord, and it does not arm again while the
+        // keys that made it are still down.
+        m_layoutChord = LayoutChord::Spent;
+        return;
+    }
+
+    if (!m_layoutShortcut || !m_layoutCycle)
+        return;
+    const std::optional<LayoutShortcut> shortcut = parseLayoutShortcut(m_layoutShortcut());
+    if (!shortcut || shortcut->key)
+        return;
+    if (!heldModifiersMatch(m_physicalKeys, shortcut->modifiers, m_xkb))
+        return;
+    m_layoutChord = LayoutChord::Armed;
+    m_layoutChordKeys = m_physicalKeys;
+}
+
+bool AcceleratorFilter::switchLayoutForKey(bool secure)
+{
+    const std::optional<std::pair<uint32_t, bool>> event =
+            std::exchange(m_physicalEvent, std::nullopt);
+    const bool chordFire = std::exchange(m_layoutChordFire, false);
+    if (!event || !m_layoutShortcut || !m_layoutCycle)
+        return false;
+    // A window that inhibits shortcuts keeps its keys; the lock screen has none.
+    if (!secure) {
+        input::Seat *seat = m_windowManager ? m_windowManager->seat() : nullptr;
+        if (seat && seat->shortcutsInhibition()->isActive())
+            return false;
+    }
+    const std::optional<LayoutShortcut> shortcut = parseLayoutShortcut(m_layoutShortcut());
+    if (!shortcut)
+        return false;
+
+    // A chord of modifiers alone fires on the release that ends it, and leaves
+    // every key to the client.
+    if (!shortcut->key) {
+        if (chordFire)
+            m_layoutCycle();
+        return false;
+    }
+
+    // A chord with a key fires on that key, which is then the compositor's.
+    if (!event->second || event->first != shortcut->key)
+        return false;
+    if (!heldChordMatches(m_physicalKeys, *shortcut, m_xkb))
+        return false;
+    m_layoutCycle();
+    return true;
+}
+
+void AcceleratorFilter::startRepeat(const Accelerator &accelerator, uint32_t code)
 {
     if (!m_repeatSettings.enabled || !m_controller->isRepeatable(accelerator))
         return;
     m_repeatAccelerator = accelerator;
+    m_repeatCode = code;
     m_repeatTimer.start(m_repeatSettings.delay);
 }
 
@@ -174,7 +344,7 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
     const Accelerator accelerator = acceleratorForKey(evdevCode, pressed);
 
     // A key going down ends the repeat, as it does for the seat's.
-    if (pressed || evdevCode == m_repeatAccelerator.evdevCode())
+    if (pressed || evdevCode == m_repeatCode)
         stopRepeat();
 
     // Recorded first, so the history sees the key whatever happens to it afterwards.
@@ -185,6 +355,10 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
         onKeyReleased(accelerator);
     m_controller->launchpadStateMachine()->onKey(accelerator.keysym(), pressed);
 
+    // The launchpad has seen the key, so Super+Space switches layouts without opening it.
+    if (switchLayoutForKey(false))
+        return true;
+
     // The way out of a window holding the pointer or the shortcuts; checked
     // before an inhibitor could hand the key to it.
     input::Seat *seat = m_windowManager ? m_windowManager->seat() : nullptr;
@@ -193,23 +367,28 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
         return true;
     }
 
+    // Keep the original event for menus, history, text input and the secure
+    // path. Only compositor action lookup uses the alternative shortcut key.
+    const Accelerator shortcut = (accelerator.modifiers() & (MetaDown | ControlDown | AltDown))
+            ? m_controller->resolveShortcut(accelerator, m_xkb) : accelerator;
+
     // The client saw the cycle's modifiers go down, so it gets their release as well.
     if (m_windowCycle && m_windowCycle->isCycling()
-        && !m_controller->doesAcceleratorMatchAction(accelerator,
+        && !m_controller->doesAcceleratorMatchAction(shortcut,
                                                      AcceleratorAction::CycleForwardMru)
-        && !m_controller->doesAcceleratorMatchAction(accelerator,
+        && !m_controller->doesAcceleratorMatchAction(shortcut,
                                                      AcceleratorAction::CycleBackwardMru)) {
         if (!pressed && m_cycleModifiers && !(accelerator.modifiers() & m_cycleModifiers))
             m_windowCycle->completeCycling();
-        else if (m_windowCycle->onKey(accelerator.keysym(), pressed))
+        else if (m_windowCycle->onKey(shortcut.keysym(), pressed))
             return true;
     }
 
-    if (processAccelerator(accelerator)) {
+    if (processAccelerator(shortcut)) {
         if (m_windowCycle && m_windowCycle->isCycling())
             m_cycleModifiers = accelerator.modifiers() & ~ShiftDown;
         if (pressed)
-            startRepeat(accelerator);
+            startRepeat(shortcut, evdevCode);
         return true;
     }
     return m_next && m_next->onKey(timestamp, evdevCode, pressed);
@@ -218,13 +397,16 @@ bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bo
 bool AcceleratorFilter::onSecureKey(input::Timestamp, uint32_t evdevCode, bool pressed)
 {
     const Accelerator accelerator = acceleratorForKey(evdevCode, pressed);
-    if (pressed || evdevCode == m_repeatAccelerator.evdevCode())
+    if (pressed || evdevCode == m_repeatCode)
         stopRepeat();
+    // The lock screen gets the layout shortcut and the system keys, nothing else.
+    if (switchLayoutForKey(true))
+        return true;
     if (!isSystemKey(accelerator.keysym()))
         return false;
     m_controller->process(accelerator);
     if (pressed)
-        startRepeat(accelerator);
+        startRepeat(accelerator, evdevCode);
     return true;
 }
 

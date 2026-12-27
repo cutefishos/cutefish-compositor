@@ -391,8 +391,9 @@ void CompositorShell::initKeyboard()
     m_inputSubscriptions.push_back(m_keyboardSettings.repeatDelayChanged.connect(applyRepeat));
     m_inputSubscriptions.push_back(m_keyboardSettings.repeatIntervalChanged.connect(applyRepeat));
 
-    m_keyboardSettings.setLayoutApplier([this](const std::string &name) {
-        return m_seat.setKeyboardLayout(name);
+    m_keyboardSettings.setLayoutsApplier([this](const std::vector<std::string> &layouts,
+                                                const std::string &active) {
+        return m_seat.setKeyboardLayouts(layouts, active);
     });
 
     if (m_options.login) {
@@ -510,6 +511,17 @@ void CompositorShell::initAccelerators()
             m_acceleratorController.get(), m_seat.xkbTracker(), &m_windowManager,
             m_windowCycle.get(), m_inputManager.eventSink());
     m_acceleratorFilter->setKeyRepeatSettings(m_seat.keyRepeatSettings());
+    if (!m_options.login) {
+        m_inputManager.setPhysicalKeySink(m_acceleratorFilter.get());
+        m_acceleratorFilter->setLayoutSwitchCallbacks(
+                [this] {
+                    return m_keyboardSettings.layouts().size() > 1
+                            ? m_keyboardSettings.layoutSwitchShortcut() : std::string();
+                },
+                [this] { return m_keyboardSettings.cycleLayout(); });
+        m_inputSubscriptions.push_back(
+                m_keyboardSettings.layoutChanged.connect([this] { onKeyboardLayoutUpdated(); }));
+    }
     m_inputManager.setEventSink(m_acceleratorFilter.get());
 
     m_acceleratorService = std::make_unique<accelerators::AcceleratorService>(
@@ -844,9 +856,10 @@ void CompositorShell::initShell()
             &m_shell->tasks(), preferencesFile("shell"));
     shell::MenuBar *menuBarService = menuBar.get();
     auto *bar = m_shell->addComponent(
-            std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar)));
+            std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar), &m_keyboardSettings));
     bar->setWallpaper(wallpaper);
     bar->setLevelPopup(osd);
+    osd->followKeyboardLayout(m_keyboardSettings);
     osd->setBarCovered([this](const base::Rect &output) {
         return m_dockLayout.workspaceStateFor(output) == wm::WorkspaceState::Fullscreen;
     });
@@ -1462,6 +1475,7 @@ CompositorShell::~CompositorShell()
     m_quitAll.reset();
     m_powerButton.reset();
     m_acceleratorService.reset();
+    m_inputManager.setPhysicalKeySink(nullptr);
     m_acceleratorFilter.reset();
     m_acceleratorController.reset();
     // With input stopped, so what the agent holds is left to the seat's teardown.

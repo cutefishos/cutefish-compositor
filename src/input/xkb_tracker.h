@@ -4,12 +4,17 @@
 //
 // Upstream: chromium/src/components/exo/xkb_tracker.h
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
+//
+// The shared keymap with a group per layout follows cutefishos/cutefish-compositor#110
+// by belzEnn <vladimirlytvynenko1@gmail.com>, adapted to this revision.
 
 #ifndef CUTEFISH_INPUT_XKB_TRACKER_H_
 #define CUTEFISH_INPUT_XKB_TRACKER_H_
 
+#include <array>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,6 +42,14 @@ public:
     // Returns false and keeps the previous keymap on failure; only Caps Lock and Num Lock carry over.
     bool updateKeyboardLayout(const std::string &name);
 
+    // The same for one keymap with a group per layout ID, in the order given.
+    bool updateKeyboardLayouts(const std::vector<std::string> &layouts);
+
+    // Switches to another layout of the compiled keymap, without compiling a new one:
+    // the keymap, the held keys and the locks stay as they are. An empty name is the
+    // first group; false when the keymap has no such layout.
+    bool setActiveLayout(const std::string &name);
+
     void updateKey(uint32_t evdevCode, bool pressed);
 
     uint32_t keysym(uint32_t evdevCode) const;
@@ -54,6 +67,11 @@ public:
     // their own symbols.
     uint32_t latinKeysym(uint32_t evdevCode) const;
 
+    // For compositor shortcuts only: prefer the active group's symbols. An
+    // alternate script can borrow a letter or digit from the first configured
+    // Latin group, or from US when none is configured. Never changes XKB state.
+    uint32_t shortcutKeysym(uint32_t evdevCode, uint32_t base) const;
+
     // Uses Shift and the layout's AltGr at most, fewest modifiers first; nothing when no key types it.
     std::optional<KeyStroke> keyStroke(uint32_t keysym) const;
 
@@ -61,8 +79,8 @@ public:
     // does not make Ctrl+A a different accelerator.
     bool modifierPressed(const char *name) const;
 
-    // Empty for the built-in default.
-    const std::string &layoutName() const { return m_layoutName; }
+    // The active layout ID, or empty for the built-in default.
+    std::string layoutName() const;
     bool keyRepeats(uint32_t evdevCode) const;
 
     // The keymap in XKB_KEYMAP_FORMAT_TEXT_V1, which is what
@@ -87,6 +105,8 @@ public:
     static constexpr uint32_t kEvdevToXkbOffset = 8;
 
 private:
+    friend class Seat;
+
     struct ContextDeleter {
         void operator()(xkb_context *context) const { xkb_context_unref(context); }
     };
@@ -99,18 +119,47 @@ private:
         void operator()(xkb_state *state) const { xkb_state_unref(state); }
     };
 
-    bool updateKeyboardLayoutInternal(const xkb_rule_names *names);
+    struct Keymap {
+        std::unique_ptr<xkb_keymap, KeymapDeleter> handle;
+        // The layout IDs in group order; empty for the built-in default.
+        std::vector<std::string> layouts;
+        std::vector<xkb_layout_index_t> latinGroups;
+    };
+    using SharedKeymap = std::shared_ptr<const Keymap>;
+    using State = std::unique_ptr<xkb_state, StateDeleter>;
+
+    explicit XkbTracker(SharedKeymap keymap);
+    // Whether `layouts` can become the groups of one keymap.
+    static bool isValidLayoutList(const std::vector<std::string> &layouts);
+    SharedKeymap compileKeymap(const std::string &name) const;
+    SharedKeymap compileKeymap(const std::vector<std::string> &layouts) const;
+    SharedKeymap compileKeymapFromNames(const xkb_rule_names *names,
+                                        std::vector<std::string> layouts) const;
+    // A state for `keymap` with `heldKeys` down, replayed in `group`, and the locks this state had.
+    State prepareState(const Keymap &keymap, std::span<const uint32_t> heldKeys,
+                       xkb_layout_index_t group) const;
+    void applyKeymap(SharedKeymap keymap, State state);
+    bool hasLayouts(const std::vector<std::string> &layouts) const;
+    // The group of `keymap` that `name` selects; an empty name is the first.
+    static std::optional<xkb_layout_index_t> groupFor(const Keymap &keymap, const std::string &name);
+    std::optional<xkb_layout_index_t> groupFor(const std::string &name) const;
+    // Returns whether the effective group changed.
+    bool setGroup(xkb_layout_index_t group);
+    bool setLock(const char *name, bool enabled);
+    uint32_t usBaseKeysym(uint32_t evdevCode, uint32_t fallback) const;
 
     std::unique_ptr<xkb_context, ContextDeleter> m_context;
-    std::unique_ptr<xkb_keymap, KeymapDeleter> m_keymap;
-    std::unique_ptr<xkb_state, StateDeleter> m_state;
+    SharedKeymap m_keymap;
+    State m_state;
     mutable std::unique_ptr<xkb_keymap, KeymapDeleter> m_latinKeymap;
     mutable bool m_latinKeymapFailed = false;
     // A state with only Shift down, made on first use for the current keymap.
     mutable std::unique_ptr<xkb_state, StateDeleter> m_shiftState;
     // Whether the keymap types a-z on the A key; -1 until asked.
     mutable int m_typesLatin = -1;
-    std::string m_layoutName;
+    // Caps Lock and Num Lock can unlock on release.
+    std::array<bool, 2> m_lockedBeforePress {};
+    std::array<std::optional<bool>, 2> m_lockOnRelease {};
 };
 
 } // namespace cutefish::input

@@ -10,8 +10,10 @@
 #include "base/dbus.h"
 #include "base/i18n.h"
 #include "base/logging.h"
+#include "base/strings.h"
 #include "compositor/surface.h"
 #include "core/main_loop.h"
+#include "input/keyboard_settings.h"
 #include "shell/controlcenter/control_center_services.h"
 #include "shell/controlcenter/level_slider.h"
 #include "shell/controlcenter/panel_style.h"
@@ -180,6 +182,12 @@ Osd::Osd(Shell *shell, std::unique_ptr<OsdLevels> levels)
     content->addChild(std::move(track));
     m_track->setGeometry({double(kPadding), double(kPadding), double(kWidth - 2 * kPadding),
                           double(kTrackHeight)});
+    m_layoutLabel = content->addChild<ui::Label>();
+    m_layoutLabel->setTextAlignment(ui::Label::TextAlignment::Center);
+    m_layoutLabel->setVerticallyCentered(true);
+    m_layoutLabel->setElide(ui::Label::Elide::Middle);
+    m_layoutLabel->setFontSize(18);
+    m_layoutLabel->setWeight(600);
     m_module = content->addChild<Module>(this);
     // A module of the Control Center's: it wears its palette.
     panel::setControlCenterRoot(m_module, true);
@@ -237,6 +245,7 @@ Osd::Osd(Shell *shell, std::unique_ptr<OsdLevels> levels)
 
 Osd::~Osd()
 {
+    m_layoutChanged.reset();
     m_subscriptions.clear();
     if (m_service && m_shell->bus())
         m_shell->bus()->releaseName("org.cutefish.Osd");
@@ -246,22 +255,39 @@ Osd::~Osd()
     m_window.reset();
 }
 
+void Osd::followKeyboardLayout(input::KeyboardSettings &settings)
+{
+    m_layoutChanged = settings.layoutChanged.connect([this, &settings, last = settings.layout()]() mutable {
+        const auto active = settings.layout();
+        // Changing from an inherited layout to the same explicit layout can
+        // notify settings clients without changing what the keyboard types.
+        if (active == last)
+            return;
+        last = active;
+        m_layoutLabel->setText(base::strings::toUpper(active));
+        present(Kind::KeyboardLayout);
+    });
+}
+
 void Osd::configure()
 {
     m_separate = m_hung && panel::separateModules();
-    m_track->setVisible(!m_hung);
-    m_module->setVisible(m_hung);
+    const bool layout = m_kind == Kind::KeyboardLayout;
+    m_layoutLabel->setVisible(layout);
+    m_track->setVisible(!layout && !m_hung);
+    m_module->setVisible(!layout && m_hung);
     m_slider->setLine(m_separate);
     m_title->setWeight(m_separate ? panel::kModuleTitleWeight : 400);
     m_low->setVisible(m_separate);
     m_high->setVisible(m_separate);
     // The track is for the eye only: clicks go to whatever is underneath.
     // The module's slider sets the level, but not while it goes.
-    m_window->setAcceptsInput(m_hung && !m_presence->isHiding());
+    m_window->setAcceptsInput(m_hung && !layout && !m_presence->isHiding());
     // A module casts no shadow, as in the Control Center.
     m_window->surface()->setCastsShadow(!m_hung);
     const base::Size size = this->size();
     m_module->setGeometry({0, 0, double(size.width()), double(size.height())});
+    m_layoutLabel->setGeometry({double(kPadding), 0, double(size.width() - 2 * kPadding), double(size.height())});
     m_window->setSize(size);
     applyPresence();
 }
@@ -323,6 +349,7 @@ std::optional<MenuBarLevelItems::Level> Osd::levelOf(Kind kind)
         return MenuBarLevelItems::Level::Display;
     case Kind::Microphone:
     case Kind::KeyboardBrightness:
+    case Kind::KeyboardLayout:
         break;
     }
     return std::nullopt;
@@ -335,6 +362,8 @@ std::optional<MenuBarLevelItems::Item> Osd::item() const
     if (!m_items || barCovered())
         return std::nullopt;
     using Item = MenuBarLevelItems::Item;
+    if (m_kind == Kind::KeyboardLayout)
+        return m_items->levelAnchor(Item::KeyboardLayout) ? std::optional(Item::KeyboardLayout) : std::nullopt;
     if (m_kind == Kind::Volume && m_items->levelAnchor(Item::Sound))
         return Item::Sound;
     if (m_items->levelAnchor(Item::ControlCenter))
@@ -490,7 +519,7 @@ void Osd::dismiss()
 
 void Osd::holdOpen()
 {
-    if (!m_hung)
+    if (!m_hung || m_kind == Kind::KeyboardLayout)
         return;
     if (m_module->isHovered() || m_slider->isPressed())
         m_hideTimer.stop();
@@ -528,6 +557,7 @@ void Osd::moved(double fraction)
         m_levels->setKeyboardBrightness(m_pendingKeyboardBrightness);
         break;
     case Kind::Microphone:
+    case Kind::KeyboardLayout:
         return;
     }
     settle();
@@ -564,6 +594,7 @@ int Osd::steps() const
         return (maximum + step - 1) / step;
     }
     case Kind::Microphone:
+    case Kind::KeyboardLayout:
         break;
     }
     return 0;
@@ -577,7 +608,13 @@ void Osd::present(Kind kind)
         dismiss();
         return;
     }
+    const bool wasLayout = m_kind == Kind::KeyboardLayout;
     m_kind = kind;
+    if (wasLayout != (kind == Kind::KeyboardLayout)) {
+        m_slider->cancelPress();
+        configure();
+        applyKnobGlass();
+    }
     update();
     place();
     light();
@@ -589,7 +626,7 @@ void Osd::present(Kind kind)
         m_presence->setNone();
     applyPresence();
     if (m_hung)
-        m_window->setAcceptsInput(true);
+        m_window->setAcceptsInput(kind != Kind::KeyboardLayout);
     m_window->show();
     if (presence)
         m_presence->show(m_window->window(), presence->open);
@@ -658,6 +695,8 @@ double Osd::position() const
         return m_levels->keyboardMaximum() > 0
                 ? double(keyboardBrightness()) / m_levels->keyboardMaximum()
                 : 0;
+    case Kind::KeyboardLayout:
+        return 0;
     case Kind::Microphone:
         if (!m_levels->hasMicrophone() || microphoneMuted())
             return 0;
@@ -671,6 +710,8 @@ double Osd::position() const
 std::string Osd::iconFile() const
 {
     switch (m_kind) {
+    case Kind::KeyboardLayout:
+        return {};
     case Kind::Brightness:
         return shellDataFile("brightness.svg");
     case Kind::KeyboardBrightness:
@@ -693,6 +734,8 @@ std::string Osd::iconFile() const
 std::string Osd::moduleTitle() const
 {
     switch (m_kind) {
+    case Kind::KeyboardLayout:
+        return {};
     case Kind::Microphone:
         return tr("Microphone");
     case Kind::Brightness:
@@ -713,6 +756,8 @@ std::string Osd::moduleTitle() const
 std::string Osd::moduleIcon() const
 {
     switch (m_kind) {
+    case Kind::KeyboardLayout:
+        return {};
     case Kind::Brightness:
         return panel::artwork("brightness", false);
     case Kind::Microphone:
@@ -731,6 +776,8 @@ void Osd::updateLineIcons()
 {
     const bool white = panel::dark(m_module);
     switch (m_kind) {
+    case Kind::KeyboardLayout:
+        return;
     case Kind::Volume:
         m_low->setFile(panel::artwork(muted() ? "audio-volume-muted-symbolic" : "audio-volume-low-symbolic", white));
         m_high->setFile(panel::artwork("audio-volume-high-symbolic", white));
@@ -752,6 +799,11 @@ void Osd::updateLineIcons()
 
 void Osd::update()
 {
+    if (m_kind == Kind::KeyboardLayout) {
+        m_layoutLabel->setColor(m_separate ? panel::moduleTextColor(m_module)
+                                           : m_hung ? panel::ink(m_module) : std::nullopt);
+        return;
+    }
     if (m_hung) {
         m_title->setText(moduleTitle());
         m_slider->setIcon(moduleIcon());

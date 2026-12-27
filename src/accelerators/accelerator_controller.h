@@ -21,6 +21,10 @@
 #include "accelerators/accelerator_history.h"
 #include "base/signal.h"
 
+namespace cutefish::input {
+class XkbTracker;
+}
+
 namespace cutefish::accelerators {
 
 class AcceleratorConfiguration;
@@ -42,6 +46,7 @@ public:
 
     // True once a target handled it.
     bool process(const Accelerator &accelerator);
+    Accelerator resolveShortcut(const Accelerator &key, const input::XkbTracker *xkb) const;
 
     bool isReserved(const Accelerator &accelerator) const;
 

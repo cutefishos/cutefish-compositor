@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <ctime>
 #include <thread>
 
@@ -12,14 +14,17 @@
 
 #include <gtest/gtest.h>
 
+#include "base/file.h"
 #include "compositor/compositor.h"
 #include "compositor/menu_model.h"
 #include "compositor/surface.h"
 #include "dbus_test_client.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
+#include "input/keyboard_settings.h"
 #include "input/seat.h"
 #include "loop_test_util.h"
+#include "process_test_util.h"
 #include "scene/node.h"
 #include "scene/scene.h"
 #include "render/renderer.h"
@@ -127,6 +132,7 @@ protected:
     input::InputManager input {&seat};
     wm::WindowManager manager {&compositor, &seat};
     test::TemporaryDirectory directory;
+    input::KeyboardSettings keyboard {directory.filePath("compositor.conf")};
     std::unique_ptr<shell::Shell> shell;
     shell::MenuBarWindow *bar = nullptr;
     int time = 1000;
@@ -148,7 +154,7 @@ protected:
         directory.write("shell.conf", "");
         auto backend = std::make_unique<shell::MenuBar>(sessionBus(), dbus::Connection::system(core::mainLoop()),
                                                         &shell->tasks(), directory.filePath("shell.conf"));
-        bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(backend)));
+        bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(backend), &keyboard));
         frame();
     }
 
@@ -340,6 +346,106 @@ TEST_F(MenuBarViewTest, IndicatorsPickTheIcons)
     EXPECT_FALSE(bar->volumeIcon()->isVisible());
     EXPECT_FALSE(bar->networkIcon()->isVisible());
     bar->setIndicators(nullptr);
+}
+
+TEST_F(MenuBarViewTest, KeyboardLayoutMenuSelectsVariantsAndHidesForOneLayout)
+{
+    auto *icon = bar->keyboardLayoutIcon();
+    EXPECT_FALSE(icon->isVisible());
+    keyboard.setLayoutsApplier([](const std::vector<std::string> &, const std::string &) { return true; });
+    ASSERT_TRUE(keyboard.setLayouts({"us", "us-intl"}));
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    frame();
+    ASSERT_TRUE(icon->isVisible());
+    EXPECT_EQ("US", icon->label());
+    using Item = shell::MenuBarLevelItems::Item;
+    ASSERT_TRUE(bar->levelAnchor(Item::KeyboardLayout));
+    bar->showLevel(Item::KeyboardLayout);
+    EXPECT_TRUE(icon->isChecked());
+    bar->showLevel(std::nullopt);
+    EXPECT_FALSE(icon->isChecked());
+
+    const ui::RectF bounds = onScreen(icon);
+    click(bounds.x + bounds.width / 2, 16);
+    ASSERT_NE(nullptr, bar->controlMenu());
+    ASSERT_TRUE(bar->controlMenu()->isOpen());
+    key(KEY_DOWN);
+    key(KEY_DOWN);
+    key(KEY_ENTER);
+    EXPECT_EQ("us-intl", keyboard.layout());
+    EXPECT_EQ("US-INTL", icon->label());
+
+    const ui::RectF variant = onScreen(icon);
+    click(variant.x + variant.width / 2, 16);
+    ASSERT_TRUE(bar->controlMenu()->isOpen());
+    ASSERT_TRUE(keyboard.setLayouts({"us-intl"}));
+    frame();
+    EXPECT_FALSE(bar->controlMenu()->isOpen());
+    EXPECT_FALSE(icon->isVisible());
+    EXPECT_FALSE(bar->levelAnchor(Item::KeyboardLayout));
+}
+
+TEST_F(MenuBarViewTest, KeyboardLayoutLabelIsHorizontallyCentred)
+{
+    keyboard.setLayoutsApplier([](const std::vector<std::string> &, const std::string &) { return true; });
+    ASSERT_TRUE(keyboard.setLayouts({"us", "ru"}));
+    ASSERT_TRUE(keyboard.setLayout("ru"));
+    frame();
+
+    auto *icon = bar->keyboardLayoutIcon();
+    ASSERT_TRUE(icon->isVisible());
+    ASSERT_EQ("RU", icon->label());
+    ASSERT_EQ(icon->children().size(), 1u);
+    const auto &children = icon->children().front()->children();
+    EXPECT_EQ(std::count_if(children.begin(), children.end(), [](const auto &view) {
+                  return view->isVisible();
+              }), 1);
+    const auto label = std::find_if(children.begin(), children.end(), [](const auto &view) {
+        return dynamic_cast<shell::BarLabel *>(view.get());
+    });
+    ASSERT_NE(label, children.end());
+    const auto bounds = onScreen(icon);
+    const auto textBounds = onScreen(label->get());
+    EXPECT_NEAR(bounds.x + bounds.width / 2, textBounds.x + textBounds.width / 2, 0.5);
+}
+
+TEST_F(MenuBarViewTest, KeyboardLayoutMenuOpensKeyboardSettings)
+{
+    // An isolated executable records the real launcher arguments without
+    // opening any Settings window or relying on an installed application.
+    const std::string arguments = directory.filePath("settings-arguments");
+    ASSERT_TRUE(directory.write("cutefish-settings",
+                                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CUTEFISH_TEST_SETTINGS_ARGS\"\n"));
+    std::filesystem::permissions(directory.filePath("cutefish-settings"),
+                                 std::filesystem::perms::owner_all);
+    const test::ScopedEnvironmentVariable path("PATH", directory.path());
+    const test::ScopedEnvironmentVariable destination("CUTEFISH_TEST_SETTINGS_ARGS", arguments);
+
+    keyboard.setLayoutsApplier([](const std::vector<std::string> &, const std::string &) { return true; });
+    ASSERT_TRUE(keyboard.setLayouts({"us", "us-intl"}));
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    frame();
+    auto *icon = bar->keyboardLayoutIcon();
+    const ui::RectF bounds = onScreen(icon);
+    click(bounds.x + bounds.width / 2, 16);
+    ASSERT_NE(nullptr, bar->controlMenu());
+    ASSERT_TRUE(bar->controlMenu()->isOpen());
+
+    // Optional native popup capture, like the existing Launchpad preview.
+    if (const char *preview = std::getenv("CUTEFISH_KEYBOARD_MENU_PREVIEW"); preview && *preview) {
+        const ui::Image image = bar->controlMenu()->window()->grab();
+        ASSERT_FALSE(image.isNull());
+        EXPECT_TRUE(image.savePng(preview));
+    }
+
+    key(KEY_END);
+    key(KEY_ENTER);
+    EXPECT_TRUE(test::runUntil([&] {
+        return base::file::read(arguments).value_or(std::string()) == "-m\nkeyboard\n";
+    }));
+    EXPECT_FALSE(bar->controlMenu()->isOpen());
+    EXPECT_EQ("us", keyboard.layout());
+    EXPECT_EQ("US", icon->label());
 }
 
 TEST_F(MenuBarViewTest, ARightClickOnAControlOffersToRemoveIt)

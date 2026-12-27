@@ -10,11 +10,16 @@
 #define CUTEFISH_ACCELERATORS_ACCELERATOR_FILTER_H_
 
 #include <functional>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
 
 #include "accelerators/accelerator.h"
 #include "base/geometry.h"
 #include "base/timer.h"
 #include "input/event_sink.h"
+#include "input/input_manager.h"
 #include "input/types.h"
 
 namespace cutefish::input {
@@ -33,7 +38,7 @@ class AcceleratorController;
 // Every layout but the US ones pins punctuation shortcuts by position.
 bool usesPositionalShortcuts(const input::XkbTracker &xkb);
 
-class AcceleratorFilter : public input::EventSink
+class AcceleratorFilter : public input::EventSink, public input::PhysicalKeySink
 {
 
 public:
@@ -54,6 +59,13 @@ public:
     // again at the keyboard's own rate, the way the seat repeats for clients.
     void setKeyRepeatSettings(const input::KeyRepeatSettings &settings);
 
+    // `shortcut` names the chord that switches the keyboard layout, asked for
+    // every time so that it follows the settings: "Super+Space", "Alt+Shift",
+    // "Ctrl+Shift", or anything empty or unknown for none. `cycle` moves to
+    // the next layout and says whether it did.
+    void setLayoutSwitchCallbacks(std::function<std::string()> shortcut,
+                                  std::function<bool()> cycle);
+
     bool onPointerMotion(input::Timestamp timestamp, const base::PointF &location) override;
     bool onPointerButton(input::Timestamp timestamp, const base::PointF &location,
                          uint32_t evdevButton, bool pressed) override;
@@ -68,12 +80,21 @@ public:
     bool onTouchUp(input::Timestamp timestamp, int32_t id) override;
     void onTouchCancel(input::Timestamp timestamp) override;
 
+    // input::PhysicalKeySink: the key as the keyboard reports it, which the
+    // Command convention's swap of Alt and Meta would otherwise hide.
+    void onPhysicalKey(uint32_t physicalCode, bool pressed) override;
+
 private:
     bool processAccelerator(const Accelerator &accelerator);
     bool shouldProcessAcceleratorNow(const Accelerator &accelerator) const;
     bool canConsumeSystemKeys() const;
 
-    void startRepeat(const Accelerator &accelerator);
+    // Takes the key the input manager is about to hand over, switches the
+    // layout when it completes the shortcut, and says whether the key is the
+    // compositor's. `secure` is the lock screen's path, which has no inhibitor.
+    bool switchLayoutForKey(bool secure);
+
+    void startRepeat(const Accelerator &accelerator, uint32_t code);
     void stopRepeat();
     void onRepeat();
 
@@ -85,9 +106,22 @@ private:
     wm::WindowCycleController *m_windowCycle = nullptr;
     input::EventSink *m_next = nullptr;
 
+    std::function<std::string()> m_layoutShortcut;
+    std::function<bool()> m_layoutCycle;
+    // The physical keys held, and the event the input manager is handing over.
+    std::set<uint32_t> m_physicalKeys;
+    std::optional<std::pair<uint32_t, bool>> m_physicalEvent;
+    // A chord of modifiers alone arms when its last key goes down and fires on
+    // the first of them to come up, unless another key came between.
+    enum class LayoutChord { Idle, Armed, Spent };
+    LayoutChord m_layoutChord = LayoutChord::Idle;
+    std::set<uint32_t> m_layoutChordKeys;
+    bool m_layoutChordFire = false;
+
     input::KeyRepeatSettings m_repeatSettings;
     base::Timer m_repeatTimer;
     Accelerator m_repeatAccelerator;
+    uint32_t m_repeatCode = 0;
 };
 
 } // namespace cutefish::accelerators

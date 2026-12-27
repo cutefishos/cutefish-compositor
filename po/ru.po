@@ -768,3 +768,7 @@ msgstr "Снимок или запись экрана, окна или выбр�
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "снимок экрана;скриншот;запись экрана;снимок;запись;screenshot;"
+
+#: src/shell/menubar/menu_bar_window.cpp
+msgid "Keyboard Settings"
+msgstr "Настройки клавиатуры"

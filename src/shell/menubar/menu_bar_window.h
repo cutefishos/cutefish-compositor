@@ -1,4 +1,5 @@
 // Copyright 2026 Reion Wong <reionwong@gmail.com>
+// Keyboard layout switcher adapted from Wodsfort (#148).
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -7,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,6 +19,10 @@
 #include "shell/menubar/menu_bar.h"
 #include "shell/menubar/menu_bar_app_menus.h"
 #include "shell/menubar/menu_bar_panels.h"
+
+namespace cutefish::input {
+class KeyboardSettings;
+}
 
 namespace cutefish::ui {
 class Menu;
@@ -40,7 +46,8 @@ class MenuBarWindow : public Component, public BarContext, public MenuBarLevelIt
 public:
     static constexpr int kHeight = 32;
 
-    MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar);
+    MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar,
+                  input::KeyboardSettings *keyboardSettings = nullptr);
     ~MenuBarWindow() override;
 
     MenuBar &menuBar() { return *m_menuBar; }
@@ -82,6 +89,7 @@ public:
     StatusIcon *bluetoothIcon() const { return m_bluetooth; }
     StatusIcon *networkIcon() const { return m_network; }
     StatusIcon *batteryIcon() const { return m_battery; }
+    StatusIcon *keyboardLayoutIcon() const { return m_keyboardLayout; }
     StatusIcon *controlIcon() const { return m_control; }
     ClockItem *clock() const { return m_clock; }
     ui::Menu *controlMenu() const { return m_controlMenu.get(); }
@@ -98,9 +106,10 @@ private:
     void updateLook();
     void updateIndicators();
     void updateBattery();
+    void updateKeyboardLayout();
     void layoutRow();
     void armClock();
-    void toggleControlMenu(StatusIcon *icon, MenuBar::Control control);
+    void toggleControlMenu(StatusIcon *icon, std::optional<MenuBar::Control> control);
     void closeControlMenu();
     MenuBarPanels *panelsFor(MenuBarPanels::Panel panel) const;
     BarItem *itemFor(MenuBarPanels::Panel panel) const;
@@ -111,6 +120,7 @@ private:
 
     Shell *m_shell;
     std::unique_ptr<MenuBar> m_menuBar;
+    input::KeyboardSettings *m_keyboardSettings;
     std::unique_ptr<MenuBarBackdrop> m_backdrop;
     Wallpaper *m_wallpaper = nullptr;
     std::unique_ptr<DeviceUsage> m_deviceUsage;
@@ -128,6 +138,7 @@ private:
     StatusIcon *m_bluetooth = nullptr;
     StatusIcon *m_network = nullptr;
     StatusIcon *m_battery = nullptr;
+    StatusIcon *m_keyboardLayout = nullptr;
     StatusIcon *m_control = nullptr;
     ClockItem *m_clock = nullptr;
     std::unique_ptr<ui::Menu> m_controlMenu;

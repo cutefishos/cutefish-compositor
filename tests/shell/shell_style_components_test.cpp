@@ -17,6 +17,7 @@
 #include "fake_control_center_services.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
+#include "input/keyboard_settings.h"
 #include "input/seat.h"
 #include "loop_test_util.h"
 #include "scene/node.h"
@@ -113,6 +114,8 @@ public:
     shell::ShellWindow *levelBar() const override { return nullptr; }
     std::optional<base::Rect> levelAnchor(Item item) const override
     {
+        if (item == Item::KeyboardLayout)
+            return layoutShown ? std::optional<base::Rect>(base::Rect(1000, 0, 36, 32)) : std::nullopt;
         if (item == Item::Sound)
             return soundShown ? std::optional<base::Rect>(base::Rect(1100, 0, 36, 32)) : std::nullopt;
         return base::Rect(1180, 0, 36, 32);
@@ -130,6 +133,7 @@ public:
     bool controlCenterOpen = false;
     bool soundOpen = false;
     bool soundShown = true;
+    bool layoutShown = true;
     std::optional<Item> lit;
     int shown = 0;
 };
@@ -668,6 +672,43 @@ TEST_F(ShellStyleComponentsTest, AtTheTopTheOsdTakesNothingFromTheBar)
     EXPECT_FALSE(osd->isShown());
     EXPECT_EQ(0, items.shown);
     osd->setBarItems(nullptr);
+}
+
+TEST_F(ShellStyleComponentsTest, TheLayoutLabelHangsFromItsOwnItemWithoutTakingInput)
+{
+    using Item = shell::MenuBarLevelItems::Item;
+    restyle(hung());
+    FakeLevelItems items;
+    input::KeyboardSettings keyboard(directory.filePath("keyboard.conf"));
+    keyboard.setLayoutsApplier([](const auto &, const auto &) { return true; });
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    shell::Osd osd(shell.get(), std::make_unique<SteppedLevels>());
+    osd.setBarItems(&items);
+    osd.followKeyboardLayout(keyboard);
+    osd.brightnessUp();
+    ASSERT_EQ(Item::ControlCenter, items.lit);
+    ASSERT_TRUE(keyboard.setLayout("ru"));
+    frame();
+    ASSERT_TRUE(osd.isShown());
+    EXPECT_EQ(Item::KeyboardLayout, items.lit);
+    const auto bounds = osd.window()->wmWindow()->bounds();
+    EXPECT_EQ(1018 - bounds.width() / 2, bounds.x());
+    EXPECT_EQ(32 + shell::Osd::kTopMargin, bounds.y());
+    EXPECT_EQ("RU", osd.layoutLabel()->text());
+    EXPECT_TRUE(osd.layoutLabel()->isVisible());
+    EXPECT_FALSE(osd.slider()->parent()->isVisible());
+    ASSERT_TRUE(osd.window()->surface()->inputRegion());
+    EXPECT_TRUE(osd.window()->surface()->inputRegion()->isEmpty());
+    // With no layout item the card is centered, not hung from an unrelated item.
+    items.layoutShown = false;
+    ASSERT_TRUE(keyboard.setLayout("de-neo"));
+    EXPECT_EQ((1440 - bounds.width()) / 2, osd.window()->wmWindow()->bounds().x());
+    EXPECT_FALSE(items.lit);
+    osd.volumeUp();
+    EXPECT_EQ(Item::Sound, items.lit);
+    EXPECT_TRUE(osd.slider()->parent()->isVisible());
+    EXPECT_FALSE(osd.layoutLabel()->isVisible());
+    osd.setBarItems(nullptr);
 }
 
 TEST_F(ShellStyleComponentsTest, ALookHangsTheOsdUnderItsBarItemAsAModule)

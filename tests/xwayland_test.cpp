@@ -25,6 +25,7 @@
 #include <xcb/shape.h>
 #include <xcb/sync.h>
 #include <xcb/xcb.h>
+#include <xcb/xcbext.h>
 #include <xcb/xfixes.h>
 #include <xwayland-shell-v1-client-protocol.h>
 
@@ -91,6 +92,38 @@ template <typename F> auto xcbReply(F operation)
         return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }));
     return future.get();
+}
+
+xcb_extension_t xkbExtension = {"XKEYBOARD", 0};
+
+bool enableXkbGroupState(xcb_connection_t *c)
+{
+    return xcbReply([&] {
+        const auto *extension = xcb_get_extension_data(c, &xkbExtension);
+        if (!extension || !extension->present)
+            return false;
+        struct {
+            uint8_t majorOpcode, minorOpcode;
+            uint16_t length;
+            uint16_t wantedMajor, wantedMinor;
+        } request {0, 0, 0, 1, 0};
+        // xcb_send_request writes into the two iovecs before the ones it is given.
+        iovec parts[3] = {};
+        parts[2].iov_base = &request;
+        parts[2].iov_len = sizeof(request);
+        const xcb_protocol_request_t protocol {1, &xkbExtension, 0, 0};
+        const unsigned sequence =
+                xcb_send_request(c, XCB_REQUEST_CHECKED, parts + 2, &protocol);
+        if (!sequence)
+            return false;
+        xcb_flush(c);
+        xcb_generic_error_t *error = nullptr;
+        auto *reply = static_cast<uint8_t *>(xcb_wait_for_reply(c, sequence, &error));
+        const bool supported = reply && reply[1] != 0;
+        free(reply);
+        free(error);
+        return supported;
+    });
 }
 
 std::string hostName()
@@ -3039,6 +3072,72 @@ TEST_F(XwaylandTest, RealSoftwareRenderingAndInput)
         xcb_flush(c);
         xcb_disconnect(c);
     }
+}
+
+TEST_F(XwaylandTest, X11ClientReceivesGroupSwitchOnItsExistingKeyboard)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    ASSERT_TRUE(enableXkbGroupState(c));
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const auto id = xcb_generate_id(c);
+    const uint32_t values[] = {screen->white_pixel, XCB_EVENT_MASK_KEY_PRESS};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, id, screen->root, 0, 0, 300, 200, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xcb_map_window(c, id);
+    xcb_flush(c);
+    ASSERT_TRUE(until([&] {
+        return manager->windows().size() == 1;
+    }));
+    auto *window = manager->windows().front();
+    window->activate();
+    ASSERT_TRUE(until([&] {
+        auto *focus = xcbReply([&] {
+            return xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+        });
+        const bool focused = focus && focus->focus == id;
+        free(focus);
+        return focused;
+    }));
+
+    const auto pressKey = [&] {
+        const auto timestamp = std::chrono::steady_clock::now();
+        seat->onKey(timestamp, KEY_A, true);
+        seat->onKey(timestamp, KEY_A, false);
+    };
+    const auto keyPressGroup = [&] {
+        uint32_t group = 0xffu;
+        EXPECT_TRUE(until([&] {
+            while (auto *event = xcb_poll_for_event(c)) {
+                if ((event->response_type & 0x7f) == XCB_KEY_PRESS) {
+                    auto *press = reinterpret_cast<xcb_key_press_event_t *>(event);
+                    if (press->detail == KEY_A + 8) {
+                        // After XKB UseExtension, core key events carry the group index in state bits 13-14.
+                        group = (press->state >> 13) & 0x3;
+                    }
+                }
+                free(event);
+            }
+            return group != 0xffu;
+        }));
+        return group;
+    };
+
+    ASSERT_TRUE(seat->setKeyboardLayouts({"us", "ru"}, "us"));
+    pressKey();
+    EXPECT_EQ(keyPressGroup(), 0u);
+
+    ASSERT_TRUE(seat->setKeyboardLayouts({"us", "ru"}, "ru"));
+    pressKey();
+    EXPECT_EQ(keyPressGroup(), 1u);
 }
 
 struct XdndPeer {

@@ -19,6 +19,7 @@ using cutefish::input::readSystemKeyboardLayout;
 using cutefish::input::setSystemKeyboardFilesForTesting;
 using input_test::RemoteObject;
 using input_test::TemporaryDirectory;
+using Layouts = std::vector<std::string>;
 
 namespace {
 
@@ -361,4 +362,200 @@ TEST(KeyboardSettings, NumLockDefaultsToOffAndPersists)
     EXPECT_FALSE(stored.contains("Keyboard/numLock"));
     KeyboardSettings cleared(file);
     EXPECT_FALSE(cleared.numLock());
+}
+
+TEST(KeyboardSettings, LayoutsApplierRejectionIsAtomic)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string file = directory.filePath("compositor.conf");
+    KeyboardSettings settings(file);
+    Layouts applied;
+    std::string active = "?";
+    settings.setLayoutsApplier([&](const Layouts &list, const std::string &current) {
+        applied = list;
+        active = current;
+        return true;
+    });
+    ASSERT_TRUE(settings.setLayouts({"us", "de", "ru"}));
+    EXPECT_EQ(settings.layout(), "us");
+    applied.clear();
+    active.clear();
+    settings.setLayoutsApplier([&](const Layouts &list, const std::string &) {
+        applied = list;
+        return list != Layouts {"fr", "ua"};
+    });
+    EXPECT_FALSE(settings.setLayouts({"fr", "ua"}));
+    EXPECT_EQ(applied, (Layouts {"fr", "ua"}));
+    EXPECT_EQ(settings.layouts(), (Layouts {"us", "de", "ru"}));
+    EXPECT_EQ(settings.layout(), "us");
+    EXPECT_EQ(settings.savedLayout(), "us");
+}
+
+TEST(KeyboardSettings, LegacySetLayoutAppliesThroughLayoutsApplier)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    KeyboardSettings settings(directory.filePath("compositor.conf"));
+    Layouts applied;
+    std::string active;
+    settings.setLayoutsApplier([&](const Layouts &list, const std::string &current) {
+        applied = list;
+        active = current;
+        return true;
+    });
+    EXPECT_TRUE(settings.setLayout("de-neo"));
+    EXPECT_EQ(applied, (Layouts {"de-neo"}));
+    EXPECT_EQ(active, "de-neo");
+    EXPECT_EQ(settings.layouts(), (Layouts {"de-neo"}));
+    EXPECT_EQ(settings.layout(), "de-neo");
+    applied.clear();
+    active.clear();
+    EXPECT_TRUE(settings.setLayout({}));
+    EXPECT_EQ(applied, (Layouts {"us"}));
+    EXPECT_EQ(active, "us");
+    EXPECT_EQ(settings.layouts(), (Layouts {"us"}));
+    EXPECT_EQ(settings.layout(), "us");
+}
+
+TEST(KeyboardSettings, LayoutsKeepOneToFourUniqueOrderedVariants)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    KeyboardSettings settings(directory.filePath("compositor.conf"));
+    settings.setLayoutsApplier([](const Layouts &, const std::string &) { return true; });
+    EXPECT_TRUE(settings.setLayouts({"de-neo"}));
+    EXPECT_TRUE(settings.setLayouts({"de-neo", "us-intl", "ru"}));
+    EXPECT_EQ(settings.layouts(), (Layouts {"de-neo", "us-intl", "ru"}));
+    EXPECT_TRUE(settings.setLayouts({"us", "ru", "ua", "de-neo"}));
+    EXPECT_EQ(settings.layouts(), (Layouts {"us", "ru", "ua", "de-neo"}));
+    EXPECT_FALSE(settings.setLayouts({"us", "ru", "ua", "de-neo", "fr"}));
+    EXPECT_FALSE(settings.setLayouts({"us", "us"}));
+    EXPECT_FALSE(settings.setLayouts({}));
+    EXPECT_EQ(settings.layouts(), (Layouts {"us", "ru", "ua", "de-neo"}));
+}
+
+TEST(KeyboardSettings, ReorderPreservesActiveLayout)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    KeyboardSettings settings(directory.filePath("compositor.conf"));
+    settings.setLayoutsApplier([](const Layouts &, const std::string &) { return true; });
+    ASSERT_TRUE(settings.setLayouts({"us", "de", "ru"}));
+    ASSERT_TRUE(settings.setLayout("de"));
+    EXPECT_TRUE(settings.setLayouts({"ru", "de", "us"}));
+    EXPECT_EQ(settings.layouts(), (Layouts {"ru", "de", "us"}));
+    EXPECT_EQ(settings.layout(), "de");
+    EXPECT_EQ(settings.savedLayout(), "de");
+}
+
+TEST(KeyboardSettings, CycleLayoutAdvancesAndWraps)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    KeyboardSettings settings(directory.filePath("compositor.conf"));
+    settings.setLayoutsApplier([](const Layouts &, const std::string &) { return true; });
+    EXPECT_FALSE(settings.cycleLayout());
+    ASSERT_TRUE(settings.setLayouts({"us", "de", "ru"}));
+    ASSERT_TRUE(settings.setLayout("us"));
+    EXPECT_TRUE(settings.cycleLayout());
+    EXPECT_EQ(settings.layout(), "de");
+    EXPECT_TRUE(settings.cycleLayout());
+    EXPECT_EQ(settings.layout(), "ru");
+    EXPECT_TRUE(settings.cycleLayout());
+    EXPECT_EQ(settings.layout(), "us");
+}
+
+TEST(KeyboardSettings, LayoutsAndShortcutPersistAndFallbackOnReload)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string file = directory.filePath("compositor.conf");
+    {
+        KeyboardSettings settings(file);
+        settings.setLayoutsApplier([](const Layouts &, const std::string &) { return true; });
+        ASSERT_TRUE(settings.setLayouts({"us", "ru"}));
+        ASSERT_TRUE(settings.setLayout("us"));
+        ASSERT_TRUE(settings.setLayoutSwitchShortcut("Alt+Shift"));
+        settings.setRepeatEnabled(false);
+        EXPECT_FALSE(settings.repeatEnabled());
+        EXPECT_EQ(settings.layoutSwitchShortcut(), "Alt+Shift");
+    }
+    {
+        KeyboardSettings restored(file);
+        EXPECT_FALSE(restored.repeatEnabled());
+        EXPECT_EQ(restored.layouts(), (Layouts {"us", "ru"}));
+        EXPECT_EQ(restored.layout(), "us");
+        EXPECT_EQ(restored.layoutSwitchShortcut(), "Alt+Shift");
+        EXPECT_FALSE(restored.setLayoutSwitchShortcut("Invalid"));
+        EXPECT_TRUE(restored.setLayoutSwitchShortcut("Ctrl+Shift"));
+        EXPECT_EQ(restored.layoutSwitchShortcut(), "Ctrl+Shift");
+        EXPECT_TRUE(restored.setLayoutSwitchShortcut("Super+Space"));
+        EXPECT_EQ(restored.layoutSwitchShortcut(), "Super+Space");
+    }
+    {
+        Settings stored(file);
+        stored.setValue("Keyboard/layouts", Layouts {"us", "ru", "ru"});
+        ASSERT_TRUE(stored.sync());
+    }
+    {
+        KeyboardSettings invalid(file);
+        EXPECT_EQ(invalid.layouts().size(), 1u);
+        EXPECT_EQ(invalid.layout(), invalid.layouts().front());
+    }
+    {
+        Settings stored(file);
+        stored.setValue("Keyboard/layouts", Layouts {"us", "ru"});
+        stored.setValue("Keyboard/layout", "us");
+        stored.setValue("Keyboard/layoutSwitchShortcut", "Alt+Shift");
+        ASSERT_TRUE(stored.sync());
+    }
+    {
+        KeyboardSettings restored(file);
+        restored.setLayoutsApplier([](const Layouts &list, const std::string &) { return list.size() == 1; });
+        EXPECT_EQ(restored.layouts(), (Layouts {"us"}));
+        EXPECT_EQ(restored.layout(), "us");
+    }
+    {
+        KeyboardSettings restored(file);
+        restored.setLayoutsApplier([](const Layouts &, const std::string &) { return true; });
+        EXPECT_EQ(restored.layouts(), (Layouts {"us"}));
+        EXPECT_EQ(restored.layout(), "us");
+    }
+}
+
+TEST(KeyboardSettings, DBusLayoutPropertiesMethodsAndBooleanSetters)
+{
+    EventLoop loop;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    KeyboardSettings settings(directory.filePath("compositor.conf"));
+    settings.setLayoutsApplier([](const Layouts &, const std::string &) { return true; });
+    ASSERT_TRUE(settings.registerService());
+    RemoteObject proxy(loop, "org.cutefish.Keyboard1", "/org/cutefish/Keyboard1",
+                       "org.cutefish.Keyboard1");
+    ASSERT_TRUE(proxy.isValid());
+    const auto invoke = [&proxy](const std::string &method, auto value) {
+        const auto reply = proxy.call(method, value);
+        EXPECT_FALSE(reply.isError()) << method << ": " << reply.error().message;
+        return reply;
+    };
+    EXPECT_EQ(invoke("setLayouts", Layouts {"us", "ru"}).value<bool>(), true);
+    EXPECT_EQ(proxy.property<Layouts>("layouts"), (Layouts {"us", "ru"}));
+    EXPECT_EQ(proxy.property<std::string>("layoutSwitchShortcut"), "Super+Space");
+    EXPECT_EQ(invoke("setLayoutSwitchShortcut", std::string("Ctrl+Shift")).value<bool>(), true);
+    EXPECT_EQ(proxy.property<std::string>("layoutSwitchShortcut"), "Ctrl+Shift");
+    EXPECT_EQ(invoke("setLayoutSwitchShortcut", std::string("CapsLock")).value<bool>(), false);
+    EXPECT_EQ(invoke("setLayouts", Layouts {"us", "us"}).value<bool>(), false);
+    const std::string xml = proxy.introspect();
+    EXPECT_NE(xml.find(R"(<property name="layouts" type="as")"), std::string::npos) << xml;
+    EXPECT_NE(xml.find(R"(<property name="layoutSwitchShortcut" type="s")"), std::string::npos) << xml;
+    EXPECT_NE(xml.find("<method name=\"setLayouts\">"), std::string::npos) << xml;
+    EXPECT_NE(xml.find("<method name=\"setLayoutSwitchShortcut\">"), std::string::npos) << xml;
 }

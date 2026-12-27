@@ -192,17 +192,13 @@ Accelerator AcceleratorService::resolve(uint32_t keycode, uint32_t keysym, uint3
     uint32_t resolved = keycode != 0 && m_xkb ? m_xkb->baseKeysym(keycode) : 0;
     if (resolved == 0)
         resolved = xkb_keysym_to_lower(keysym);
-    // On a positional layout a punctuation key is stored as the US key at its
-    // position, which is what the filter will look it up by.
-    if (m_configuration->usesPositionalLookup() && keycode != 0) {
-        if (const uint32_t positional = positionalUsKeysym(keycode, resolved))
-            resolved = positional;
-    }
-    // A lone Meta triggers on release, so Meta+<key> can still be typed with Meta held.
     const uint32_t customizationModifiers = modifiers & kCustomizationModifierMask;
     const bool metaTap = isMetaKeysym(resolved) && customizationModifiers == NoModifier;
-    return Accelerator(resolved, keycode, customizationModifiers,
-                       metaTap ? Accelerator::KeyState::Released : Accelerator::KeyState::Pressed);
+    // Recording and dispatch use the same lookup. Calls without a physical
+    // key, including removal of existing native bindings, stay exact.
+    return m_configuration->resolveShortcut(
+            Accelerator(resolved, keycode, customizationModifiers,
+                        metaTap ? Accelerator::KeyState::Released : Accelerator::KeyState::Pressed), m_xkb);
 }
 
 std::optional<AcceleratorConfigResult>

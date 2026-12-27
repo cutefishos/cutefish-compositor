@@ -701,3 +701,363 @@ TEST_F(AcceleratorTest, MediaKeysDispatchAndCanBeReassignedWithoutRepeating)
     EXPECT_EQ(AcceleratorAction::MediaPlayPause, *reloaded.findAcceleratorAction(custom));
     EXPECT_FALSE(reloaded.findAcceleratorAction(original));
 }
+
+TEST_F(AcceleratorTest, AltShiftSwitchesLayoutsOnTheFirstReleaseInEitherOrder)
+{
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    EXPECT_EQ(0, switches);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(1, switches);
+
+    press(KEY_LEFTSHIFT);
+    press(KEY_LEFTALT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(2, switches);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(2, switches);
+
+    // A third modifier makes it another chord.
+    press(KEY_LEFTCTRL);
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    release(KEY_LEFTCTRL);
+    EXPECT_EQ(2, switches);
+}
+
+TEST_F(AcceleratorTest, ALayoutShortcutIgnoresRepeatsAndKeysHeldBesidesIt)
+{
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    press(KEY_LEFTSHIFT);
+    press(KEY_LEFTALT);
+    EXPECT_EQ(0, switches);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(1, switches);
+
+    press(KEY_A);
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    release(KEY_A);
+    EXPECT_EQ(1, switches);
+
+    press(KEY_RIGHTALT);
+    press(KEY_RIGHTSHIFT);
+    release(KEY_RIGHTSHIFT);
+    EXPECT_EQ(2, switches);
+    release(KEY_RIGHTALT);
+}
+
+TEST_F(AcceleratorTest, AThirdKeyCancelsTheLayoutChordEvenWhenItComesUpFirst)
+{
+    std::string shortcut = "Alt+Shift";
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([&shortcut] { return shortcut; },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    press(KEY_TAB);
+    release(KEY_TAB);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(0, switches);
+
+    shortcut = "Ctrl+Shift";
+    press(KEY_LEFTCTRL);
+    press(KEY_LEFTSHIFT);
+    press(KEY_C);
+    release(KEY_C);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTCTRL);
+    EXPECT_EQ(0, switches);
+}
+
+TEST_F(AcceleratorTest, ALayoutChordDoesNotArmAgainWhileItsKeysAreHeld)
+{
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(1, switches);
+
+    // A cancelled chord stays cancelled until its keys are up.
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    press(KEY_C);
+    release(KEY_C);
+    release(KEY_LEFTSHIFT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(1, switches);
+
+    // A chord of its own, once nothing of the last one is held.
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(2, switches);
+    release(KEY_LEFTALT);
+}
+
+TEST_F(AcceleratorTest, TwoKeysOfOneModifierAreNotTheLayoutChord)
+{
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    press(KEY_RIGHTSHIFT);
+    release(KEY_RIGHTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(0, switches);
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+}
+
+TEST_F(AcceleratorTest, SuperSpaceSwitchesLayoutsWithoutOpeningTheLaunchpad)
+{
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([] { return std::string("Super+Space"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTMETA);
+    press(KEY_SPACE);
+    EXPECT_EQ(1, switches);
+    release(KEY_SPACE);
+    release(KEY_LEFTMETA);
+    EXPECT_EQ(0, delegate.appListToggles);
+
+    // Anything else held makes it another chord.
+    press(KEY_LEFTMETA);
+    press(KEY_LEFTSHIFT);
+    press(KEY_SPACE);
+    EXPECT_EQ(1, switches);
+    release(KEY_SPACE);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTMETA);
+    EXPECT_EQ(0, delegate.appListToggles);
+}
+
+TEST_F(AcceleratorTest, TheLayoutShortcutIsAskedForEveryTime)
+{
+    std::string shortcut;
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([&shortcut] { return shortcut; },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(0, switches);
+
+    shortcut = "CapsLock";
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(0, switches);
+
+    shortcut = "Ctrl+Shift";
+    press(KEY_LEFTCTRL);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTCTRL);
+
+    shortcut.clear();
+    press(KEY_LEFTCTRL);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTCTRL);
+    EXPECT_EQ(1, switches);
+}
+
+TEST_F(AcceleratorTest, TheLayoutShortcutTakesThePhysicalKeysUnderTheCommandConvention)
+{
+    std::string shortcut = "Super+Space";
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([&shortcut] { return shortcut; },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+    seat.setShortcutConvention(input::ShortcutConvention::Command);
+
+    // The physical Super key, which the convention hands over as Alt.
+    press(KEY_LEFTMETA);
+    press(KEY_SPACE);
+    EXPECT_EQ(1, switches);
+    release(KEY_SPACE);
+    release(KEY_LEFTMETA);
+
+    // The physical Alt key is not Super.
+    press(KEY_LEFTALT);
+    press(KEY_SPACE);
+    EXPECT_EQ(1, switches);
+    release(KEY_SPACE);
+    release(KEY_LEFTALT);
+
+    shortcut = "Alt+Shift";
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(2, switches);
+    release(KEY_LEFTALT);
+}
+
+TEST_F(AcceleratorTest, AltGrIsNotTheAltOfTheLayoutShortcut)
+{
+    if (!seat.xkbTracker()->updateKeyboardLayout("de"))
+        GTEST_SKIP() << "no German keymap installed";
+    if (seat.xkbTracker()->baseKeysym(KEY_RIGHTALT) != XKB_KEY_ISO_Level3_Shift)
+        GTEST_SKIP() << "the German keymap does not type with the right Alt";
+
+    int switches = 0;
+    input.setPhysicalKeySink(filter.get());
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+
+    press(KEY_RIGHTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_RIGHTALT);
+    EXPECT_EQ(0, switches);
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+}
+
+TEST_F(AcceleratorTest, AnInhibitorKeepsTheLayoutShortcut)
+{
+    struct Inhibitor : input::ShortcutsInhibitorDelegate {
+        compositor::Surface *surface = nullptr;
+        bool active = false;
+
+        compositor::Surface *inhibitedSurface() const override { return surface; }
+
+        void onInhibitorActivated() override { active = true; }
+
+        void onInhibitorDeactivated() override { active = false; }
+    };
+
+    int switches = 0;
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+    input.setPhysicalKeySink(filter.get());
+    wm::Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    manager.activation()->activate(window);
+
+    Inhibitor inhibitor;
+    inhibitor.surface = window->rootSurface();
+    ASSERT_TRUE(seat.shortcutsInhibition()->add(&inhibitor));
+    EXPECT_TRUE(inhibitor.active);
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(0, switches);
+
+    seat.shortcutsInhibition()->remove(&inhibitor);
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+}
+
+TEST_F(AcceleratorTest, TheLockScreenSwitchesLayoutsAndPerformsNothingElse)
+{
+    int switches = 0;
+    filter->setLayoutSwitchCallbacks([] { return std::string("Alt+Shift"); },
+                                     [&switches] {
+                                         ++switches;
+                                         return true;
+                                     });
+    input.setPhysicalKeySink(filter.get());
+    wm::Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    manager.activation()->activate(window);
+    ASSERT_TRUE(session.requestLock());
+    session.notifyFramePresented();
+    ASSERT_EQ(session::SessionState::Locked, session.state());
+
+    press(KEY_LEFTALT);
+    press(KEY_LEFTSHIFT);
+    release(KEY_LEFTSHIFT);
+    EXPECT_EQ(1, switches);
+    release(KEY_LEFTALT);
+
+    chord({KEY_LEFTMETA}, KEY_UP);
+    EXPECT_EQ(wm::WindowStateType::Normal, window->stateType());
+}

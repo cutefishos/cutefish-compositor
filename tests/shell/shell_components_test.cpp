@@ -16,6 +16,8 @@
 #include "fake_renderer.h"
 #include "input/drag.h"
 #include "input/input_manager.h"
+#include "input/keyboard_settings.h"
+#include "input/xkb_tracker.h"
 #include "input/seat.h"
 #include "loop_test_util.h"
 #include "scene/node.h"
@@ -41,6 +43,7 @@
 #include "temporary_directory.h"
 #include "ui/drag.h"
 #include "ui/embedded_window.h"
+#include "ui/label.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
 #include "wm/window.h"
@@ -321,6 +324,63 @@ TEST_F(ShellComponentsTest, TheOsdMovesOnEveryFrameWhileAKeyIsHeld)
         frame();
         return osd->track()->drawnPosition() == osd->track()->position();
     }));
+}
+
+TEST_F(ShellComponentsTest, OnlyAnAppliedLayoutChangeShowsItsLabelInTheSharedOsd)
+{
+    input::KeyboardSettings keyboard(directory.filePath("keyboard.conf"));
+    keyboard.setLayoutsApplier([this](const auto &layouts, const auto &active) {
+        return seat.setKeyboardLayouts(layouts, active);
+    });
+    ASSERT_TRUE(keyboard.setLayouts({"us", "ru", "us-intl"}));
+    ASSERT_TRUE(keyboard.setLayout("us"));
+
+    shell::Osd osd(shell.get(), std::make_unique<FakeLevels>());
+    osd.followKeyboardLayout(keyboard);
+    EXPECT_FALSE(osd.isShown());
+    ASSERT_TRUE(keyboard.setLayout("us"));
+    ASSERT_TRUE(keyboard.setLayouts({"us-intl", "us", "ru"})); // Reorder, same active group.
+    EXPECT_FALSE(osd.isShown());
+    EXPECT_FALSE(keyboard.setLayout("not-a-real-layout"));
+    EXPECT_FALSE(osd.isShown());
+
+    ASSERT_TRUE(keyboard.cycleLayout());
+    frame();
+    ASSERT_TRUE(osd.isShown());
+    EXPECT_EQ("ru", seat.xkbTracker()->layoutName());
+    ASSERT_EQ(shell::Osd::Kind::KeyboardLayout, osd.kind());
+    EXPECT_EQ("RU", osd.layoutLabel()->text());
+    EXPECT_TRUE(osd.layoutLabel()->isVisible());
+    EXPECT_FALSE(osd.track()->isVisible());
+    auto *window = osd.window()->wmWindow();
+    const auto bounds = window->bounds();
+    EXPECT_EQ(base::Rect(580, kMenuBar + 6, 280, 54), bounds);
+    EXPECT_EQ(wm::FocusPolicy::NoFocus, window->focusPolicy());
+    ASSERT_TRUE(osd.window()->surface()->inputRegion());
+    EXPECT_TRUE(osd.window()->surface()->inputRegion()->isEmpty());
+    const auto image = osd.window()->window()->grab();
+    bool hasInk = false;
+    for (int x = image.width() / 4; x < image.width() * 3 / 4; ++x)
+        for (int y = 0; y < image.height(); ++y)
+            hasInk |= image.pixel(x, y).a != 0;
+    EXPECT_TRUE(hasInk);
+
+    // Variants keep their names. Rapid changes replace the content, not the window.
+    ASSERT_TRUE(keyboard.cycleLayout());
+    EXPECT_EQ("US-INTL", osd.layoutLabel()->text());
+    EXPECT_EQ(window, osd.window()->wmWindow());
+    osd.volumeUp();
+    EXPECT_EQ(shell::Osd::Kind::Volume, osd.kind());
+    EXPECT_TRUE(osd.track()->isVisible());
+    EXPECT_FALSE(osd.layoutLabel()->isVisible());
+    EXPECT_EQ(bounds, osd.window()->wmWindow()->bounds());
+    keyboard.layoutChanged(); // Even a redundant notification does not steal the volume OSD.
+    EXPECT_EQ(shell::Osd::Kind::Volume, osd.kind());
+    ASSERT_TRUE(keyboard.setLayout("ru"));
+    test::runFor(shell::Osd::kHideDelay + std::chrono::milliseconds(100));
+    EXPECT_FALSE(osd.isShown());
+    keyboard.layoutChanged();
+    EXPECT_FALSE(osd.isShown());
 }
 
 TEST_F(ShellComponentsTest, TheOsdVolumeUpKeepsAVolumeAboveNormal)

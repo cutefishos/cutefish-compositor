@@ -1094,6 +1094,39 @@ TEST_F(SeatProtocolTest, KeyboardSendsKeymapRepeatInfoEnterKeysAndModifiers)
     });
 }
 
+TEST_F(SeatProtocolTest, SwitchingGroupSendsOnlyModifiersAndKeepsShiftAndCapsLock)
+{
+    run([&](Client& c) {
+        c.getKeyboard();
+        c.makeSurface(base::Size(100, 100));
+        c.sync();
+        check([&] {
+            ASSERT_TRUE(seat.setKeyboardLayouts({"us", "ru"}, "us"));
+            seat.setFocusedSurface(compositor.surfaces()[0]);
+            seat.onKey(at(1), KEY_CAPSLOCK, true);
+            seat.onKey(at(2), KEY_CAPSLOCK, false);
+            seat.onKey(at(3), KEY_LEFTSHIFT, true);
+        });
+        c.sync();
+        ASSERT_FALSE(c.observed.modifiers.empty());
+        auto expected = c.observed.modifiers.back();
+        ASSERT_NE(0u, expected[0]);
+        ASSERT_NE(0u, expected[2]);
+        ASSERT_EQ(0u, expected[3]);
+        c.observed.keyboardEvents.clear();
+
+        check([&] { ASSERT_TRUE(seat.setKeyboardLayouts({"us", "ru"}, "ru")); });
+        c.sync();
+        expected[3] = 1;
+        EXPECT_EQ(expected, c.observed.modifiers.back());
+        EXPECT_EQ(std::vector<std::string>{"modifiers"}, c.observed.keyboardEvents);
+        check([&] { seat.onKey(at(4), KEY_LEFTSHIFT, false); });
+        c.sync();
+        expected[0] = 0;
+        EXPECT_EQ(expected, c.observed.modifiers.back());
+    });
+}
+
 TEST_F(SeatProtocolTest, ClickingASurfaceGivesItKeyboardFocus)
 {
     run([&](Client& c) {

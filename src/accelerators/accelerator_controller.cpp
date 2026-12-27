@@ -78,6 +78,11 @@ bool AcceleratorController::process(const Accelerator &accelerator)
     return m_manager.process(accelerator);
 }
 
+Accelerator AcceleratorController::resolveShortcut(const Accelerator &key, const input::XkbTracker *xkb) const
+{
+    return m_configuration->resolveShortcut(key, xkb);
+}
+
 bool AcceleratorController::isReserved(const Accelerator &accelerator) const
 {
     const AcceleratorAction *action = m_configuration->findAcceleratorAction(accelerator);

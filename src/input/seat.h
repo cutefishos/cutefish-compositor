@@ -4,6 +4,9 @@
 //
 // Upstream: chromium/src/components/exo/seat.h
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
+//
+// setKeyboardLayouts() follows cutefishos/cutefish-compositor#110 by
+// belzEnn <vladimirlytvynenko1@gmail.com>, adapted to this revision.
 
 #ifndef CUTEFISH_INPUT_SEAT_H_
 #define CUTEFISH_INPUT_SEAT_H_
@@ -81,6 +84,11 @@ public:
 
     // Keys held across the change stay held in the new state.
     bool setKeyboardLayout(const std::string &name);
+
+    // A nonempty list of layout IDs, in XKB group order; `active` picks the group and must
+    // be one of them, or empty for the first. The same list only switches the group, which
+    // keeps the compiled keymap, so no client is sent a new one.
+    bool setKeyboardLayouts(const std::vector<std::string> &layouts, const std::string &active);
 
     void setNumLock(bool enabled);
 
@@ -269,6 +277,12 @@ private:
     // One key out of the KeyTranslator: into the client xkb state, then to
     // the input method or the clients, then the modifiers it changed.
     void deliverKey(Timestamp timestamp, uint32_t evdevCode, bool pressed);
+
+    // Compiles nothing: both trackers take the one keymap the caller compiled, with the keys
+    // each holds still down, and `active` becomes the group of both. False leaves everything
+    // as it was, with no event sent.
+    bool applyKeymap(XkbTracker::SharedKeymap keymap, const std::string &active);
+    void notifyKeyboardLayoutUpdated();
 
     std::map<uint32_t, ButtonFlags> m_dragSerials;
     DragController m_drag;

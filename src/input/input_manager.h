@@ -37,6 +37,19 @@ class EventSink;
 struct RelativeMotion;
 class Seat;
 
+// A sink that needs each key as the keyboard reports it, before the Command
+// convention moves Alt and Meta.
+class PhysicalKeySink
+{
+public:
+    virtual ~PhysicalKeySink() = default;
+
+    // Called right before the sink's own onKey() or onSecureKey() for a press,
+    // and for every release the input manager takes, whether or not the sink
+    // is told about it.
+    virtual void onPhysicalKey(uint32_t physicalCode, bool pressed) = 0;
+};
+
 class InputManager : public SeatObserver
 {
 
@@ -65,6 +78,10 @@ public:
 
     // Sees every pointer and key event before the seat; may be null.
     void setEventSink(EventSink *sink) { m_eventSink = sink; }
+
+    // A sink that needs the keys as the keyboard reports them, wherever it
+    // sits in the chain of event sinks; may be null.
+    void setPhysicalKeySink(PhysicalKeySink *sink) { m_physicalKeySink = sink; }
 
     EventSink *eventSink() const { return m_eventSink; }
 
@@ -138,6 +155,8 @@ private:
 
     uint32_t positionalKey(uint32_t evdevCode, KeyboardModifierLayout layout) const;
 
+    void notifyPhysicalKey(uint32_t physicalCode, bool pressed);
+
     int vtForKey(uint32_t physicalCode) const;
 
     void dispatchMotion(Timestamp timestamp, const RelativeMotion *relative = nullptr);
@@ -151,6 +170,7 @@ private:
     display::DisplayManager *m_displayManager = nullptr;
     Seat *m_seat = nullptr;
     EventSink *m_eventSink = nullptr;
+    PhysicalKeySink *m_physicalKeySink = nullptr;
     GestureFilter *m_gestureFilter = nullptr;
     bool m_gestureClaimed = false;
     std::set<uint32_t> m_secureKeys;
