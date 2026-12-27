@@ -338,6 +338,71 @@ void EglRenderer::drawTextureMapped(Texture *texture, const base::Rect &target, 
     drawTextureMappedF(texture, aligned, alpha, texelMapping);
 }
 
+bool EglRenderer::drawCoveredTexture(Texture *texture, Texture *covering,
+                                     const base::Rect &target, float alpha,
+                                     const base::AffineTransform &mapping)
+{
+    auto *glTexture = dynamic_cast<GlTexture *>(texture);
+    auto *coverTexture = dynamic_cast<GlTexture *>(covering);
+    if (!m_current || !glTexture || !coverTexture || m_outlineWidth > 0
+        || m_roundedClips.size() > 16 || rasterScale() <= 0
+        || outputContext().transform != 0 || overwriteOpaque
+        || (pixelFormatHasAlpha(coverTexture->format()) && !coverTexture->contentOpaque)
+        || (coverTexture->target() == GL_TEXTURE_EXTERNAL_OES && !m_externalProgram))
+        return false;
+
+    // Equal logical bounds can have different buffer sizes and raster
+    // alignment. Only omit pixels guaranteed covered by the actual child draw.
+    base::RectF outer, cover;
+    base::AffineTransform uv, coverUv;
+    alignTextureDraw(texture, target, mapping, outer, uv);
+    alignTextureDraw(covering, target, {}, cover, coverUv);
+    if (outer.isEmpty() || cover.isEmpty())
+        return false;
+    auto hole = pixelsInside(target).intersected(pixelsInside(cover));
+    if (m_roundedClips.empty())
+        return hole == outer && hole == pixelsAround(target);
+
+    // Both layers contribute at antialiased edges. Keep the corners and
+    // two extra device pixels for filtering and alignment.
+    for (const auto &clip : m_roundedClips) {
+        if (clip.excluded)
+            return false;
+        const double x = cornerExtent(clip.radius * clip.radiusScale.width(),
+                                      clip.bounds.width() / 2) + 2 / rasterScale();
+        const double y = cornerExtent(clip.radius * clip.radiusScale.height(),
+                                      clip.bounds.height() / 2) + 2 / rasterScale();
+        if (clip.bounds.width() <= 2 * x || clip.bounds.height() <= 2 * y)
+            return false;
+        hole = hole.intersected(clip.bounds.adjusted(x, y, -x, -y));
+    }
+    if (hole.isEmpty())
+        return false;
+
+    // Align once so adjacent strips agree on both texels and shared edges.
+    const auto inside = pixelsInside(hole).intersected(outer);
+    if (inside.isEmpty())
+        return false;
+    TextureQuad quads[4];
+    size_t count = 0;
+    const auto strip = [&](double l, double t, double r, double b) {
+        if (l >= r || t >= b)
+            return;
+        const base::AffineTransform part((r - l) / outer.width(), 0, 0,
+                                         (b - t) / outer.height(),
+                                         (l - outer.left()) / outer.width(),
+                                         (t - outer.top()) / outer.height());
+        textureQuad(*glTexture, base::RectF::fromEdges(l, t, r, b), part * uv, {},
+                    quads[count++]);
+    };
+    strip(outer.left(), outer.top(), outer.right(), inside.top());
+    strip(outer.left(), inside.bottom(), outer.right(), outer.bottom());
+    strip(outer.left(), inside.top(), inside.left(), inside.bottom());
+    strip(inside.right(), inside.top(), outer.right(), inside.bottom());
+    drawTextureQuads(glTexture, quads, count, alpha);
+    return true;
+}
+
 void EglRenderer::drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                          float alpha)
 {

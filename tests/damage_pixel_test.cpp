@@ -523,3 +523,74 @@ TEST(DamagePixels, ABlurOverChildrenBelowKeepsToItsShapeAndToSnapshots)
     renderer->cancelFrame();
     renderer->releaseTarget(target.get());
 }
+
+TEST(DamagePixels, OpaqueSubsurfacePreservesTheParentsRoundedEdges)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const EGLint attributes[] = {EGL_WIDTH, 160, EGL_HEIGHT, 160, EGL_NONE};
+    const auto surface =
+            eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    const base::Size size(160, 160);
+    render::EglRenderTarget target(renderer->eglDisplay(), surface, nullptr, size);
+    render::TargetRetirement retire {renderer.get(), &target};
+    const base::Rect bounds(4, 4, 72, 72);
+    for (double scale : {1.0, 1.25, 1.5, 2.0}) {
+        renderer->setOutputContext({"test", base::Rect(0, 0, 80, 80), size, scale});
+        ASSERT_TRUE(renderer->beginFrame(&target));
+        scene::SurfaceNode parent;
+        parent.setGeometry(bounds);
+        auto *child = static_cast<scene::SurfaceNode *>(
+                parent.addChild(std::make_unique<scene::SurfaceNode>()));
+        child->setGeometry({0, 0, 72, 72});
+        std::vector<uint8_t> pixels(144 * 144 * 4, 255);
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            pixels[i] = uint8_t(i / 4);
+            pixels[i + 1] = 0;
+        }
+        parent.setTexture(renderer->createTexture({144, 144}, pixels.data(), 144 * 4,
+                                                   render::PixelFormat::Rgba8888));
+        child->setTexture(renderer->createTexture({72, 72}, pixels.data(), 72 * 4,
+                                                   render::PixelFormat::Rgba8888));
+        ASSERT_TRUE(parent.texture());
+        ASSERT_TRUE(child->texture());
+        // Prove the positive case actually omits the parent draw, not just
+        // that the unoptimized fallback produces the same final pixels.
+        child->setOpaque(true);
+        renderer->clear({0, 1, 0, 1});
+        EXPECT_TRUE(renderer->drawCoveredTexture(parent.texture(), child->texture(),
+                                                  bounds, 1, {})) << scale;
+        uint8_t untouched[4] {};
+        glReadPixels(40, 119, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, untouched);
+        EXPECT_EQ(untouched[0], 0);
+        EXPECT_EQ(untouched[1], 255);
+        EXPECT_EQ(untouched[2], 0);
+        const auto paint = [&](bool opaque) {
+            child->setOpaque(opaque);
+            renderer->clear({0, 1, 0, 1});
+            parent.render(*renderer);
+            ui::Bitmap image(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, 160, 160, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+            return image;
+        };
+        EXPECT_EQ(paint(false), paint(true));
+        renderer->pushRoundedClip({base::RectF(bounds), 10});
+        child->setOpaque(true);
+        renderer->clear({0, 1, 0, 1});
+        EXPECT_TRUE(renderer->drawCoveredTexture(parent.texture(), child->texture(),
+                                                  bounds, 1, {})) << scale;
+        glReadPixels(40, 119, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, untouched);
+        EXPECT_EQ(untouched[0], 0);
+        EXPECT_EQ(untouched[1], 255);
+        EXPECT_EQ(untouched[2], 0);
+        EXPECT_EQ(paint(false), paint(true));
+        child->setAlpha(0.5f);
+        EXPECT_EQ(paint(false), paint(true));
+        child->setAlpha(1);
+        child->setPosition({1, 0});
+        EXPECT_EQ(paint(false), paint(true));
+        renderer->popRoundedClip();
+        renderer->cancelFrame();
+    }
+}

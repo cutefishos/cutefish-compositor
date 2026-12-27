@@ -115,6 +115,31 @@ void SurfaceNode::render(render::Renderer &renderer) const
     Node::render(renderer);
 }
 
+// Only the first child above the parent can cover it without an
+// intervening draw sampling the parent as a backdrop.
+static const SurfaceNode *coveringChild(const SurfaceNode &node, const render::Renderer &renderer)
+{
+    const size_t first = node.childrenBelowParent();
+    if (first >= node.children().size() || renderer.capturing || renderer.revealHiddenSurfaces
+        || renderer.opacityScale != 1 || renderer.overwriteOpaque
+        || !node.contentGlassRect().isEmpty())
+        return nullptr;
+
+    // A non-surface sibling can replace the sibling draw path (e.g. an
+    // animation snapshot), so it cannot establish ordinary subsurface coverage.
+    for (size_t i = first; i < node.children().size(); ++i)
+        if (!dynamic_cast<const SurfaceNode *>(node.children()[i]))
+            return nullptr;
+
+    const auto *child = static_cast<const SurfaceNode *>(node.children()[first]);
+    return child->isVisible() && !child->childrenBelowParent()
+            && !child->isPromotedToOverlay() && !child->isExcludedFromCapture()
+            && child->content() == Node::Content::Opaque && child->alpha() == 1
+            && !child->hasSubsurfaceBlur() && child->contentGlassRect().isEmpty()
+            && child->textureMapping().isIdentity()
+            && child->geometry() == base::Rect(base::Point(), node.geometry().size()) ? child : nullptr;
+}
+
 void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const
 {
     // Content on a hardware plane must not also be composited.
@@ -135,7 +160,9 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
             renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
             renderer.popRoundedClip();
         }
-    } else {
+    } else if (const auto *child = coveringChild(*this, renderer);
+               !child || !renderer.drawCoveredTexture(m_texture.get(), child->texture(),
+                                                      absoluteGeometry, alpha, m_textureMapping)) {
         renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
     }
     paintContentGlass(renderer, absoluteGeometry);

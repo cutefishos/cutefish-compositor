@@ -97,6 +97,8 @@ public:
     void drawTexture(Texture *texture, const base::Rect &target, float alpha) override;
     void drawTextureMapped(Texture *texture, const base::Rect &target, float alpha,
                            const base::AffineTransform &mapping) override;
+    bool drawCoveredTexture(Texture *texture, Texture *covering, const base::Rect &target, float alpha,
+                            const base::AffineTransform &mapping) override;
     void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points, int columns,
                          int rows, float alpha) override;
     void drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,

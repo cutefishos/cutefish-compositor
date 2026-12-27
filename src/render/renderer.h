@@ -210,6 +210,14 @@ public:
     // Milliseconds; 0 outside an output frame.
     double framePeriod = 0;
 
+    // Return true if the draw was handled. An opaque child covers the
+    // target, except where antialiased clipping can reveal the parent.
+    virtual bool drawCoveredTexture(Texture *, Texture *, const base::Rect &, float,
+                                    const base::AffineTransform &)
+    {
+        return false;
+    }
+
     virtual void pushRoundedClip(const RoundedShape &shape) { m_roundedClips.push_back(shape); }
 
     virtual void pushExcludedRoundedClip(const RoundedShape &shape)
