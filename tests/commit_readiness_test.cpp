@@ -317,6 +317,12 @@ TEST_F(CommitReadinessTest, FifoHeldDamageIsPublishedOnlyAtAdmission)
     ASSERT_TRUE(m_surface->commit());
     const auto before = node->contentRevision();
     ASSERT_EQ(m_surface->damageRegion(), first);
+    // The image has already consumed the first damage; the surface's
+    // accumulated API retains it without requiring another image.
+    const render::OutputRenderContext left {"left", {0, 0, 100, 100}, {100, 100}};
+    renderer.setOutputContext(left);
+    m_scene.render(renderer);
+    ASSERT_FALSE(m_scene.hasDamage(left));
     m_surface->requestFifoBarrier();
     ASSERT_TRUE(m_surface->commit());
     m_surface->requestFifoWait();
@@ -325,6 +331,7 @@ TEST_F(CommitReadinessTest, FifoHeldDamageIsPublishedOnlyAtAdmission)
     ASSERT_EQ(m_surface->heldCommitCount(), 1u);
     EXPECT_EQ(node->contentRevision(), before);
     EXPECT_EQ(m_surface->damageRegion(), first);
+    ASSERT_FALSE(m_scene.hasDamage(left));
     auto latch = m_compositor.captureFifoOpportunity(
             "left", 1, Compositor::FifoOpportunityKind::Idle);
     m_compositor.completeFifoOpportunity(latch, "left", 1, true);
