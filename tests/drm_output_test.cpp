@@ -2044,6 +2044,15 @@ TEST_F(DirectVrrOutputTest, ExactFullscreenClientAndVrrHintShareNativeTransactio
 {
     ASSERT_NO_FATAL_FAILURE(configureDirect());
     const auto before = acquired;
+    const auto begins = statCounter(*drm, "gpu-output-begins");
+    auto metadataPrepares = std::make_shared<unsigned>(0);
+    drm->setScanoutMetadataCallback([this, metadataPrepares](uint64_t frame)
+            -> std::optional<render::OutputRenderContext> {
+        if (!compositor.prepareScanoutMetadata())
+            return std::nullopt;
+        ++*metadataPrepares;
+        return render::OutputRenderContext {output.name, base::Rect(drm->size()), drm->size(), 1, 0, frame};
+    });
     const auto directEvents = statCounter(*drm, "kernel-direct-events");
     for (int i = 0; i < 4; ++i) {
         const auto writes = device.commits.size();
@@ -2065,7 +2074,10 @@ TEST_F(DirectVrrOutputTest, ExactFullscreenClientAndVrrHintShareNativeTransactio
     }
     EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
     EXPECT_EQ(acquired, before); // no GPU primary allocated
+    EXPECT_EQ(*metadataPrepares, 3u); // established direct primary, after each actual flip
+    EXPECT_EQ(statCounter(*drm, "gpu-output-begins"), begins + 1); // only first promotion
     EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directEvents + 4);
+    drm->setScanoutMetadataCallback({});
     EXPECT_FALSE(*lifetimeFault);
 }
 
