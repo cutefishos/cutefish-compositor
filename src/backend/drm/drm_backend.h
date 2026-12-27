@@ -6,6 +6,7 @@
 #define CUTEFISH_BACKEND_DRM_DRM_BACKEND_H_
 
 #include "backend/drm/drm_output.h"
+#include "backend/drm/drm_vrr_faults.h"
 #include "base/signal.h"
 
 #include <cstdint>
@@ -117,6 +118,7 @@ private:
     void onSessionActiveChanged(bool active);
     void closeDevice();
     void retireDevice();
+    void bindVrrFaultRoute(DrmOutput &output);
 
     static void pageFlipHandler(int fd, unsigned int sequence, unsigned int tvSec,
                                 unsigned int tvUsec, unsigned int crtcId, void *userData);
@@ -125,10 +127,11 @@ private:
     DrmBackend *m_renderBackend = nullptr;
     double m_frameRateCap = 0;
     bool m_experimentalVrr = false;
-    // One compositor/seat lifetime. Faults must survive output recreation,
-    // connector reprobe and secondary-device discovery, never auto-retry.
-    std::shared_ptr<bool> m_vrrFaulted = std::make_shared<bool>(false);
-    std::shared_ptr<bool> m_vrrTimingFaulted = std::make_shared<bool>(false);
+    // All native backends in this compositor share the persistent registry,
+    // not their individual route fault flags. Capture physical device
+    // identity at open: hot-unplug cannot turn this into a different key.
+    std::shared_ptr<DrmVrrFaultRegistry> m_vrrFaults = std::make_shared<DrmVrrFaultRegistry>();
+    std::string m_vrrFaultDeviceKey;
     bool m_autoDevices = false;
     int m_routeAlternative = 0;
     bool m_linearAttempt = false;

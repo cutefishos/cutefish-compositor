@@ -14,6 +14,8 @@
 #include <map>
 #include <set>
 #include <sys/epoll.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <utility>
 #include <vector>
 #include <xf86drm.h>
@@ -57,6 +59,23 @@ std::string readDriverName(int fd)
 std::string fileName(const std::string &path)
 {
     return std::filesystem::path(path).filename().string();
+}
+
+std::string stableVrrDeviceKey(int fd)
+{
+    // Resolve the actual opened DRM character device, not a cardN spelling
+    // which can change on hotplug or refer to a different GPU after reprobe.
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISCHR(info.st_mode))
+        return {};
+    const auto dev = std::to_string(major(info.st_rdev)) + ':'
+            + std::to_string(minor(info.st_rdev));
+    std::error_code error;
+    const auto key = std::filesystem::canonical("/sys/dev/char/" + dev + "/device", error);
+    // An unstable identity must not silently lose a previously latched
+    // route fault. Without an identifiable physical device keep the normal
+    // renderer available, but do not admit experimental VRR.
+    return error || key.empty() ? std::string() : key.string();
 }
 
 bool isBootVga(const std::string &path)
@@ -230,6 +249,8 @@ bool DrmBackend::open(const std::string &devicePath)
         CF_CRITICAL(cfDrm) << "Failed to open a usable DRM device";
         return false;
     }
+
+    m_vrrFaultDeviceKey = stableVrrDeviceKey(m_fd);
 
     m_driverName = readDriverName(m_fd);
     CF_INFO(cfDrm) << "DRM device:" << m_devicePath;
@@ -409,6 +430,9 @@ bool DrmBackend::createOutputs()
     struct ConnectedConnector {
         drmModeConnector *connector = nullptr;
         std::string name;
+        std::string portPath;
+        bool stableVrrFaultRoute = false;
+        DrmPropertyMap properties;
         drmModeModeInfo mode = {};
         std::vector<drmModeModeInfo> modes;
         uint32_t possibleCrtcs = 0;
@@ -433,6 +457,42 @@ bool DrmBackend::createOutputs()
         ConnectedConnector entry;
         entry.connector = connector;
         entry.name = connectorName(connector->connector_type, connector->connector_type_id);
+        entry.properties = DrmPropertyMap::fromObject(m_fd, connector->connector_id,
+                                                       DRM_MODE_OBJECT_CONNECTOR);
+        entry.portPath = entry.name;
+        entry.stableVrrFaultRoute = !m_vrrFaultDeviceKey.empty() && !entry.portPath.empty();
+        if (const auto pathBlob = entry.properties.value("PATH")) {
+            // An MST connector's generated name can change with peer
+            // topology. Only a resolved base port + native path identifies
+            // the same connector route on future probes.
+            entry.stableVrrFaultRoute = false;
+            if (auto *blob = drmModeGetPropertyBlob(m_fd, pathBlob)) {
+                std::string path;
+                if (blob->data && blob->length)
+                    path.assign(static_cast<const char *>(blob->data), blob->length);
+                path = base::strings::latin1ToUtf8(path.substr(0, path.find('\0')));
+                drmModeFreePropertyBlob(blob);
+                const size_t separator = path.find('-', 4);
+                if (path.starts_with("mst:") && separator != std::string::npos && separator > 4) {
+                    const uint32_t baseId = base::strings::toNumber<uint32_t>(
+                            path.substr(4, separator - 4)).value_or(0);
+                    const auto suffix = path.substr(separator + 1);
+                    const bool validSuffix = !suffix.empty() && suffix.front() != '-'
+                            && suffix.back() != '-' && suffix.find("--") == std::string::npos
+                            && std::all_of(suffix.begin(), suffix.end(), [](char c) {
+                                return (c >= '0' && c <= '9') || c == '-';
+                            });
+                    for (const auto *base : connectors) {
+                        if (baseId && base->connector_id == baseId) {
+                            entry.portPath = connectorName(base->connector_type, base->connector_type_id)
+                                    + path.substr(separator);
+                            entry.stableVrrFaultRoute = !m_vrrFaultDeviceKey.empty() && validSuffix;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         entry.mode = *mode;
         entry.modes = std::move(modes);
         for (int i = 0; i < connector->count_encoders; ++i) {
@@ -444,8 +504,17 @@ bool DrmBackend::createOutputs()
                 entry.currentCrtc = encoder->crtc_id;
             drmModeFreeEncoder(encoder);
         }
-        connected.push_back(entry);
+        connected.push_back(std::move(entry));
     }
+
+    // Two connector objects claiming one persistent path are ambiguous, not
+    // two independently identified VRR experiments. Inhibit both before
+    // constructing any output; ordinary fixed scanout remains unchanged.
+    std::map<std::string, size_t> portCounts;
+    for (const auto &connector : connected)
+        ++portCounts[connector.portPath];
+    for (auto &connector : connected)
+        connector.stableVrrFaultRoute &= portCounts[connector.portPath] == 1;
 
     bool ok = false;
     if (connected.empty()) {
@@ -503,8 +572,7 @@ bool DrmBackend::createOutputs()
                 config.physicalSizeMm = base::Size(int(connector.connector->mmWidth),
                                                    int(connector.connector->mmHeight));
                 config.subpixel = connector.connector->subpixel;
-                config.connectorProperties = DrmPropertyMap::fromObject(
-                        m_fd, connector.connector->connector_id, DRM_MODE_OBJECT_CONNECTOR);
+                config.connectorProperties = connector.properties;
                 const auto edidBlob = config.connectorProperties.value("EDID");
                 if (edidBlob) {
                     if (auto *blob = drmModeGetPropertyBlob(m_fd, edidBlob)) {
@@ -513,27 +581,8 @@ bool DrmBackend::createOutputs()
                         drmModeFreePropertyBlob(blob);
                     }
                 }
-                config.portPath = connector.name;
-                if (const auto pathBlob = config.connectorProperties.value("PATH")) {
-                    if (auto *blob = drmModeGetPropertyBlob(m_fd, pathBlob)) {
-                        std::string path(static_cast<const char *>(blob->data), blob->length);
-                        path = base::strings::latin1ToUtf8(path.substr(0, path.find('\0')));
-                        drmModeFreePropertyBlob(blob);
-                        const size_t separator = path.find('-', 4);
-                        if (path.starts_with("mst:") && separator != std::string::npos
-                            && separator > 4) {
-                            const uint32_t baseId =
-                                    base::strings::toNumber<uint32_t>(path.substr(4, separator - 4))
-                                            .value_or(0);
-                            for (const auto *base : connectors) {
-                                if (base->connector_id == baseId)
-                                    config.portPath = connectorName(base->connector_type,
-                                                                    base->connector_type_id)
-                                            + path.substr(separator);
-                            }
-                        }
-                    }
-                }
+                config.portPath = connector.portPath;
+                config.stableVrrFaultRoute = connector.stableVrrFaultRoute;
                 config.crtcProperties =
                         DrmPropertyMap::fromObject(m_fd, assignment.crtcId, DRM_MODE_OBJECT_CRTC);
                 config.crtcIndex = assignment.crtcIndex;
@@ -572,7 +621,7 @@ bool DrmBackend::createOutputs()
                                           connector.mode.vdisplay, refreshRate(connector.mode));
                     auto output = std::make_unique<DrmOutput>(this, std::move(config));
                     output->setFrameRateCap(m_frameRateCap);
-                    output->setExperimentalVrr(m_experimentalVrr, m_vrrFaulted, m_vrrTimingFaulted);
+                    bindVrrFaultRoute(*output);
                     const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
                     if (AmdgpuBoost *boost = rendering->m_boost.get())
                         output->compositorFrameDrawn = [boost] { boost->compositorFrame(); };
@@ -796,8 +845,7 @@ bool DrmBackend::refreshDevices()
             continue;
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
-        device->m_vrrFaulted = m_vrrFaulted;
-        device->m_vrrTimingFaulted = m_vrrTimingFaulted;
+        device->m_vrrFaults = m_vrrFaults;
         device->setFrameRateCap(m_frameRateCap);
         device->setExperimentalVrr(m_experimentalVrr);
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
@@ -862,9 +910,27 @@ void DrmBackend::setExperimentalVrr(bool enabled)
 {
     m_experimentalVrr = enabled;
     for (const auto &output : m_outputs)
-        output->setExperimentalVrr(enabled, m_vrrFaulted, m_vrrTimingFaulted);
+        bindVrrFaultRoute(*output);
     for (const auto &device : m_devices)
         device->setExperimentalVrr(enabled);
+}
+
+void DrmBackend::bindVrrFaultRoute(DrmOutput &output)
+{
+    if (m_vrrFaultDeviceKey.empty()) {
+        // Keep the user's requested policy visible, but vrrPlatformSupported
+        // rejects a real output without a stable persistent fault route.
+        output.setExperimentalVrr(m_experimentalVrr);
+        return;
+    }
+    if (!output.hasStableVrrFaultRoute()) {
+        output.setExperimentalVrr(m_experimentalVrr, {}, {},
+                                  m_vrrFaults->deviceAuthority(m_vrrFaultDeviceKey));
+        return;
+    }
+    const auto faults = m_vrrFaults->route(m_vrrFaultDeviceKey, output.portPath());
+    output.setExperimentalVrr(m_experimentalVrr, faults.lifetime, faults.timing,
+                              faults.deviceAuthority);
 }
 
 void DrmBackend::setSleeping(bool sleeping)

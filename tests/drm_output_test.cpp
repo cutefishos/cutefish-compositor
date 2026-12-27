@@ -7731,3 +7731,45 @@ TEST_F(DrmOutputTest, StartupAcceptedFreshImageCannotCompensateAfterSeatLoss)
     accept = {};
     active = true;
 }
+
+TEST_F(ExperimentalVrrOutputTest, PersistentFaultFlagsGateOnlyTheirNativeRouteOrUnsafeDevice)
+{
+    backend::DrmVrrFaultRegistry registry;
+    const auto failed = registry.route("gpu0", "eDP-1");
+    // Models a previous accepted and retired route with a bad timing clock.
+    *failed.timing = true;
+    drm->setExperimentalVrr(true, failed.lifetime, failed.timing, failed.deviceAuthority);
+    drm->setVrrRouteQuery([] { return true; }, true);
+    EXPECT_FALSE(drm->usesPrivateCursorPolicy());
+
+    // Separate injected KMS owners isolate their plane fixtures; the shared
+    // registry identity models native connector routes on the same GPU.
+    const auto candidate = [&](cutefish::testing::FakeDrmDevice &native,
+                                const backend::DrmVrrFaultRegistry::Faults &faults) {
+        for (const auto &plane : initialConfig.planes)
+            native.currentPlanes.emplace(plane.id, plane.properties);
+        configureTestCursor(native);
+        auto output = secondOutput(false, &native);
+        if (output) {
+            output->setExperimentalVrr(true, faults.lifetime, faults.timing, faults.deviceAuthority);
+            output->setVrrRouteQuery([] { return true; }, true);
+        }
+        return output;
+    };
+    cutefish::testing::FakeDrmDevice recreatedDevice, peerDevice, blockedDevice, independentDevice;
+    auto replacement = candidate(recreatedDevice, registry.route("gpu0", "eDP-1"));
+    auto peer = candidate(peerDevice, registry.route("gpu0", "DP-1"));
+    ASSERT_TRUE(replacement && peer);
+    EXPECT_FALSE(replacement->usesPrivateCursorPolicy());
+    EXPECT_TRUE(peer->usesPrivateCursorPolicy());
+    EXPECT_FALSE(*failed.deviceAuthority);
+
+    // Unverified native device authority is intentionally a broader flag,
+    // but it cannot inhibit a connector on another physical KMS device.
+    *failed.deviceAuthority = true;
+    auto blocked = candidate(blockedDevice, registry.route("gpu0", "HDMI-A-1"));
+    auto independent = candidate(independentDevice, registry.route("gpu1", "eDP-1"));
+    ASSERT_TRUE(blocked && independent);
+    EXPECT_FALSE(blocked->usesPrivateCursorPolicy());
+    EXPECT_TRUE(independent->usesPrivateCursorPolicy());
+}

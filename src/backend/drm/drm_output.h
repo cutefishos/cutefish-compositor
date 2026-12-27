@@ -67,6 +67,9 @@ public:
         std::string name;
         std::string edid;
         std::string portPath;
+        // A transient/unresolved connector path cannot own a persistent
+        // VRR fault identity. Injected fixtures supply explicit identities.
+        bool stableVrrFaultRoute = true;
         base::Size physicalSizeMm;
         int subpixel = DRM_MODE_SUBPIXEL_UNKNOWN;
         DrmPropertyMap connectorProperties;
@@ -118,6 +121,7 @@ public:
     {
         return m_config.portPath.empty() ? m_config.name : m_config.portPath;
     }
+    bool hasStableVrrFaultRoute() const { return m_config.stableVrrFaultRoute; }
 
     // `keepRoute`: the replacement drives the same connector from the same
     // CRTC, so the route stays lit until its first commit.
@@ -278,7 +282,8 @@ public:
     bool noteFifoSelection(uint64_t generation);
     void requestFifoOpportunity();
     void setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetimeFault = {},
-                            std::shared_ptr<bool> timingFault = {});
+                            std::shared_ptr<bool> timingFault = {},
+                            std::shared_ptr<bool> deviceAuthorityFault = {});
     // The startup-only fixed-mode policy never shares a requested or admitted
     // private adaptive domain. Ordinary native configuration needs no such grant.
     bool permitsStartupLowRefresh() const { return !m_vrrRequested && !m_vrrPrivatePath; }
@@ -467,6 +472,7 @@ private:
     bool vrrNativeFramesPrivate() const;
     void resetVrrEpoch(bool clearInhibition);
     void latchVrrFault();
+    void latchVrrDeviceAuthorityFault();
     void recoverVrrTimingFault();
     bool verifiedPrivateDark() const;
     enum class CursorPlaneCheck { CanDetach, CursorDetached, AllDetached };
@@ -657,10 +663,14 @@ private:
     uint64_t m_secureGeneration = 0;
     VrrRecoverySchedule m_vrrRecoverySchedule;
     std::shared_ptr<bool> m_vrrLifetimeFault = std::make_shared<bool>(false);
-    // Separately inhibit the clock experiment for this backend lifetime
+    // Separately inhibit the clock experiment for this physical route
     // after untrustworthy timing or an unavailable phase timer. Reprobe may
     // use normal fixed rendering, but cannot silently readmit the bad clock.
     std::shared_ptr<bool> m_vrrTimingFault = std::make_shared<bool>(false);
+    // A local timing or recovered route failure does not contaminate any
+    // other connector. Unknown native ownership/authority is different:
+    // only this stable KMS device's peers receive the broader inhibition.
+    std::shared_ptr<bool> m_vrrDeviceAuthorityFault = std::make_shared<bool>(false);
     unsigned m_vrrQualifyingFlips = 0;
     uint64_t m_vrrEpoch = 0;
     std::optional<uint32_t> m_vrrLastSequence;

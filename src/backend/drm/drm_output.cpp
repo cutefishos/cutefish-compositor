@@ -1943,26 +1943,32 @@ void DrmOutput::setFrameRateCap(double hz)
 }
 
 void DrmOutput::setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetimeFault,
-                                    std::shared_ptr<bool> timingFault)
+                                    std::shared_ptr<bool> timingFault,
+                                    std::shared_ptr<bool> deviceAuthorityFault)
 {
     // Static startup option. Never switch a live output from client scanout
     // into a private domain by changing an option.
     if (!m_enabled && !m_vrrPrivatePath) {
         if (m_vrrAdmissionPending && (requested != m_vrrRequested
                 || (lifetimeFault && lifetimeFault != m_vrrLifetimeFault)
-                || (timingFault && timingFault != m_vrrTimingFault)))
+                || (timingFault && timingFault != m_vrrTimingFault)
+                || (deviceAuthorityFault && deviceAuthorityFault != m_vrrDeviceAuthorityFault)))
             invalidateVrrNativeAuthority();
         m_vrrRequested = requested;
         if (lifetimeFault)
             m_vrrLifetimeFault = std::move(lifetimeFault);
         if (timingFault)
             m_vrrTimingFault = std::move(timingFault);
+        if (deviceAuthorityFault)
+            m_vrrDeviceAuthorityFault = std::move(deviceAuthorityFault);
     }
 }
 
 bool DrmOutput::vrrPlatformSupported() const
 {
-    if (!m_vrrRequested || *m_vrrLifetimeFault || *m_vrrTimingFault || !m_scanout || !m_scanout->vrrKmsCapable() || !m_monotonicClock)
+    if (!m_vrrRequested || !m_config.stableVrrFaultRoute || *m_vrrLifetimeFault
+        || *m_vrrTimingFault || *m_vrrDeviceAuthorityFault
+        || !m_scanout || !m_scanout->vrrKmsCapable() || !m_monotonicClock)
         return false;
     // An injected device is used only by the existing fake-DRM test fixture.
     if (!m_backend)
@@ -2081,7 +2087,7 @@ void DrmOutput::resetVrrEpoch(bool clearInhibition)
     m_vrrLastSequence.reset();
     m_vrrQualifyingFlips = 0;
     if (clearInhibition)
-        m_vrrInhibited = *m_vrrLifetimeFault || *m_vrrTimingFault;
+        m_vrrInhibited = *m_vrrLifetimeFault || *m_vrrTimingFault || *m_vrrDeviceAuthorityFault;
 }
 
 void DrmOutput::retireVrrEvents()
@@ -4039,6 +4045,8 @@ std::string DrmOutput::statsLine() const
     add(*m_vrrLifetimeFault);
     add("experimental-vrr-timing-fault");
     add(*m_vrrTimingFault);
+    add("experimental-vrr-device-authority-fault");
+    add(*m_vrrDeviceAuthorityFault);
     add("experimental-vrr-recovery");
     add(m_vrrRecoveryBlocked);
     add("period-ns");
