@@ -19,6 +19,8 @@ namespace cutefish::render {
 class EglRenderer;
 }
 
+namespace cutefish::testing { struct NativeOutputFixture; }
+
 namespace cutefish::backend {
 
 class AmdgpuBoost;
@@ -102,6 +104,7 @@ public:
     void invalidateOutputsLater();
 
 private:
+    friend struct testing::NativeOutputFixture; // supplies an owned fake-device output in native binding tests
     void invalidateOutputs();
     void stopWatching();
     void onDrmEvent();

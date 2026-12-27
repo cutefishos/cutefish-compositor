@@ -72,6 +72,7 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
     , outputGlobal(primaryGlobal)
     , waylandDisplay(display)
     , compositor(compositor)
+    , fifoPacing(compositor)
     , inputManager(input)
     , windowManager(wm)
     , scene(scene)
@@ -116,6 +117,7 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
 DisplayRuntime::~DisplayRuntime()
 {
     activityConnection.reset();
+    fifoPacing.publish({});
     if (backend) {
         const auto detach = [](const auto &outputs) {
             for (const auto &output : outputs) {
@@ -313,6 +315,7 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
 
 void DisplayRuntime::replaceOutputs(std::vector<compositor::Output *> models)
 {
+    fifoPacing.publish({});
     cursor.setSink(nullptr);
     if (cursorRouter)
         cursorRouter->setTargets({});
@@ -380,10 +383,14 @@ void DisplayRuntime::setSecureScanout(bool secure)
     if (secureScanout == secure)
         return;
     secureScanout = secure;
+    if (secure)
+        fifoPacing.setBlocked(true);
     if (!backend)
         return;
     for (const auto &output : backend->allOutputs())
         output->setSecureScanout(secure);
+    if (!secure)
+        fifoPacing.setBlocked(false);
 }
 
 void DisplayRuntime::withdrawSecurePresentation()
@@ -615,8 +622,9 @@ void DisplayRuntime::bindFrames()
         if (boundOutputs.contains(output))
             continue;
         auto &binding = boundOutputs[output];
+        fifoPacing.bind(*output);
         binding.subscriptions.push_back(output->destroyed.connect([this, output] {
-            boundOutputs[output].repaint.reset();
+            boundOutputs.at(output).repaint.reset();
             boundOutputs.erase(output);
         }));
         auto *model = outputModels.at(index);
@@ -653,12 +661,14 @@ void DisplayRuntime::bindFrames()
             compositor.finishIdleFrameCallbacks(base::Rect(model->position, model->logicalSize()),
                                                 wayland::nowInMilliseconds(), ++nextFrameToken);
         }));
-        output->setPrepareCallback([this, model, tokens](render::Renderer &renderer,
+        output->setPrepareCallback([this, model, tokens, output](render::Renderer &renderer,
                                                          uint64_t generation) {
             const auto token = ++nextFrameToken;
             tokens->insert_or_assign(generation, token);
+            const auto lease = fifoPacing.imageLease(*output, generation);
             renderer.setOutputContext(renderContext(*model, token));
             compositor.updateTextures(renderer);
+            fifoPacing.imagePrepared(*output, generation, lease);
             compositor.frameSubmittedForOutput(base::Rect(model->position, model->logicalSize()),
                                                token);
         });
@@ -1204,6 +1214,11 @@ void DisplayRuntime::requireNativeRecovery()
 
 void DisplayRuntime::publish()
 {
+    fifoPacing.publishAfter([this] { return publishLayout(); });
+}
+
+FifoPacingBridge::Routes DisplayRuntime::publishLayout()
+{
     if (!displayManager.applied()) {
         if (backend) {
             for (auto *output : backend->allOutputs())
@@ -1219,7 +1234,7 @@ void DisplayRuntime::publish()
         cursor.setSink(nullptr);
         if (cursorRouter)
             cursorRouter->setTargets({});
-        return;
+        return {};
     }
     pruneAutoWakeDestinations();
     captureOutgoingFrames();
@@ -1239,6 +1254,7 @@ void DisplayRuntime::publish()
     std::vector<cutefish::compositor::Compositor::OutputView> views;
     std::vector<base::Rect> topology;
     std::set<std::string> logicalViews;
+    FifoPacingBridge::Routes fifoRoutes;
     base::Rect desktop;
     base::Rect rotating;
     base::Rect carried;
@@ -1285,6 +1301,10 @@ void DisplayRuntime::publish()
             output->setDirectScanoutEnabled(published
                     && displayManager.allowsDirectScanout(destination, output->size()));
         const base::Rect bounds = logical->bounds;
+        if (published && output)
+            fifoRoutes.emplace(output, FifoPacingBridge::Route {
+                    destination.value(), bounds, model->pixelSize, model->nativeContentRect,
+                    model->renderScale, static_cast<uint32_t>(model->transform)});
         if (logicalViews.insert(logical->id.value()).second) {
             views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name});
             topology.push_back(bounds);
@@ -1350,5 +1370,9 @@ void DisplayRuntime::publish()
     updatingOutput = false;
     for (auto *global : outputGlobals)
         cutefish::wayland::updateOutputMembership(global);
+    // Publish pacing only after the actual native mapping and placements are
+    // installed. A changed leader, viewport, transform or native target
+    // discards old tickets, even if the connector name is unchanged.
+    return fifoRoutes;
 }
 } // namespace cutefish::display

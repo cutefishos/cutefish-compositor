@@ -91,6 +91,7 @@ Surface *Compositor::surfaceForNode(const scene::Node *node) const
 
 void Compositor::surfaceDestroyed(Surface *surface)
 {
+    m_fifoSurfaces.erase(surface);
     m_surfaceByNode.erase(surface->node());
     m_surfaces.erase(std::remove(m_surfaces.begin(), m_surfaces.end(), surface), m_surfaces.end());
     CF_DEBUG(cfCompositor) << "Surface destroyed; total" << m_surfaces.size();
@@ -202,6 +203,126 @@ std::vector<std::shared_ptr<Surface *>> Compositor::takeMovedSurfaces()
             moved.push_back(surface->lifetimeToken());
     }
     return moved;
+}
+
+void Compositor::setFifoBarrierActive(Surface *surface, bool active)
+{
+    if (active)
+        m_fifoSurfaces.insert(surface);
+    else
+        m_fifoSurfaces.erase(surface);
+}
+
+std::vector<std::shared_ptr<Surface *>> Compositor::snapshotFifoSurfaces() const
+{
+    std::vector<std::shared_ptr<Surface *>> snapshot;
+    snapshot.reserve(m_fifoSurfaces.size());
+    for (Surface *surface : m_fifoSurfaces)
+        snapshot.push_back(surface->lifetimeToken());
+    return snapshot;
+}
+
+void Compositor::setFifoPacingOutputs(std::vector<FifoPacingOutput> outputs)
+{
+    m_fifoPacingOutputs = std::move(outputs);
+    m_fifoPacingPaused = false;
+    for (const auto &token : snapshotFifoSurfaces())
+        if (*token)
+            (*token)->reconcileFifoPacer();
+}
+
+std::optional<std::string> Compositor::fifoPacerFor(const Surface *surface) const
+{
+    if (m_fifoPacingPaused)
+        return std::nullopt;
+    const auto *node = surface ? surface->node() : nullptr;
+    if (!node || !m_surfaceContainer || !surface->isMapped() || !node->isEffectivelyVisible())
+        return std::nullopt;
+    // A bare wl_surface, detached input-method popup or cursor is not on the
+    // scene just because its node's private geometry happens to intersect it.
+    const auto rootOf = [](const scene::Node *item) {
+        while (item->parent())
+            item = item->parent();
+        return item;
+    };
+    if (rootOf(node) != rootOf(m_surfaceContainer))
+        return std::nullopt;
+    // A failed upload is explicitly exempt as content that will not be
+    // updated. Do not treat an old texture or consumed failed storage as the
+    // selected image of the current commit. A pending upload must first draw.
+    if (!surface->m_textureDirty && (!surface->m_hasPreparedAttachment || !node->texture()))
+        return std::nullopt;
+    const base::Rect bounds = node->absoluteGeometry();
+    std::optional<std::string> selected;
+    int64_t area = 0;
+    for (const auto &output : m_fifoPacingOutputs) {
+        if (!output.active || output.id.empty())
+            continue;
+        const base::Rect part = bounds.intersected(output.bounds);
+        const int64_t overlap = int64_t(part.width()) * part.height();
+        if (part.isEmpty() || overlap <= 0)
+            continue;
+        if (!selected || overlap > area || (overlap == area && output.id < *selected)) {
+            selected = output.id;
+            area = overlap;
+        }
+    }
+    return selected;
+}
+
+bool Compositor::needsFifoOpportunity(const std::string &output) const
+{
+    return !m_fifoPacingPaused && std::any_of(m_fifoSurfaces.begin(), m_fifoSurfaces.end(), [&](const Surface *surface) {
+        return surface->m_fifoBarrier.needsOpportunity(output)
+                && fifoPacerFor(surface) == output;
+    });
+}
+
+Compositor::FifoOpportunity Compositor::captureFifoOpportunity(const std::string &output,
+                                                               uint64_t generation,
+                                                               FifoOpportunityKind kind)
+{
+    FifoOpportunity opportunity;
+    opportunity.output = output;
+    opportunity.generation = generation;
+    if (m_fifoPacingPaused)
+        return opportunity;
+    for (const auto &alive : snapshotFifoSurfaces()) {
+        if (!*alive)
+            continue;
+        auto *surface = *alive;
+        surface->reconcileFifoPacer();
+        // An image latch needs preparation to have consumed the attachment.
+        // An idle latch cannot stand in for an upload or pending presentation.
+        // The display adapter must additionally reject idle during capture,
+        // forced modesets or scene damage and certify the actual deadline.
+        if (surface->m_textureDirty
+            || (kind == FifoOpportunityKind::Idle
+                && surface->frameDemand() == render::FrameDemand::Draw))
+            continue;
+        if (auto ticket = surface->m_fifoBarrier.capture(output, generation))
+            opportunity.participants.push_back({alive, std::move(*ticket)});
+    }
+    return opportunity;
+}
+
+void Compositor::completeFifoOpportunity(FifoOpportunity &opportunity,
+                                         const std::string &output, uint64_t generation,
+                                         bool latched)
+{
+    if (opportunity.settled || opportunity.output != output || opportunity.generation != generation)
+        return;
+    opportunity.settled = true;
+    // A discarded generation is terminal, even if a stale success arrives.
+    auto participants = std::exchange(opportunity.participants, {});
+    if (!latched || m_fifoPacingPaused)
+        return;
+    for (const auto &participant : participants) {
+        if (auto *surface = *participant.surface) {
+            surface->reconcileFifoPacer();
+            surface->completeFifoLatch(participant.ticket, output, generation);
+        }
+    }
 }
 
 render::FrameDemand Compositor::frameDemand(const base::Rect &viewport) const

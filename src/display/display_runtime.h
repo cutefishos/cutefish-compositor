@@ -6,6 +6,7 @@
 
 #include "base/signal.h"
 #include "display/display_identity.h"
+#include "display/fifo_pacing_bridge.h"
 #include "base/timer.h"
 #include "core/main_loop.h"
 #include "display/native_display_delegate.h"
@@ -160,6 +161,7 @@ private:
     NativeConfigure nativeConfigure;
     void requireNativeRecovery();
     void publish();
+    FifoPacingBridge::Routes publishLayout();
     void captureOutgoingFrames();
     void startStartupCover();
     void bindFrames();
@@ -189,6 +191,7 @@ private:
     wl_global *&outputGlobal;
     wl_display *waylandDisplay;
     compositor::Compositor &compositor;
+    FifoPacingBridge fifoPacing;
     input::InputManager &inputManager;
     wm::WindowManager &windowManager;
     scene::Scene &scene;

@@ -15,6 +15,7 @@
 #define CUTEFISH_BACKEND_DRM_SCANOUT_CONTROLLER_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -81,9 +82,12 @@ public:
 
     // A modeset commits blocking without an event, since drivers reject
     // ALLOW_MODESET with a non-blocking flip; `releaseFence` may be null;
-    // `secure` turns off every plane not in `planes`.
+    // `secure` turns off every plane not in `planes`; beforeAtomicCommit
+    // runs just before each real ioctl, including a colour fallback, never
+    // for TEST_ONLY validation.
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, void *userData,
-                uint32_t modeBlobId, render::SyncFence *releaseFence, bool secure = false);
+                uint32_t modeBlobId, render::SyncFence *releaseFence, bool secure = false,
+                const std::function<void()> &beforeAtomicCommit = {});
 
     bool disable();
 

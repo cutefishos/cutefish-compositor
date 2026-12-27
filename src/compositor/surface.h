@@ -23,6 +23,7 @@
 #include "base/transform.h"
 
 #include "compositor/buffer.h"
+#include "compositor/fifo_barrier.h"
 #include "compositor/menu_model.h"
 #include "render/frame_demand.h"
 #include "render/glass.h"
@@ -304,7 +305,15 @@ public:
     // What it shows was drawn for where it used to be.
     bool isMovedAheadOfContent() const { return m_movedAheadOfContent; }
 
-    void commit();
+    // False means the FIFO-held root queue's resource budget is exhausted.
+    // A Wayland caller must terminate the client with the ordinary no_memory
+    // error, never apply the out-of-order request.
+    bool commit();
+    void requestFifoBarrier() { m_pending.fifo.set = true; }
+    void requestFifoWait() { m_pending.fifo.wait = true; }
+    // This budget applies when a root's oldest held request is actively
+    // blocked by FIFO. Earlier fence-only queues retain their old behavior.
+    static constexpr size_t kMaxFifoHeldCommits = 128;
 
     size_t heldCommitCount() const { return m_heldCommits.size(); }
 
@@ -415,12 +424,21 @@ public:
 
 private:
     friend class SubSurface;
+    friend class Compositor;
     struct CommitRequest;
 
     void addSubSurface(Surface *child);
     void removeSubSurface(Surface *child);
     // False when none is held and the mode can change now.
-    bool holdCommitBehavior(bool synchronized);
+    enum class HeldBehavior { Immediate, Deferred, Exhausted };
+    HeldBehavior holdCommitBehavior(bool synchronized);
+    bool fifoBlocks(const CommitRequest &request) const;
+    bool canHoldBehindFifo();
+    size_t heldCountInTree(size_t limit) const;
+    void reconcileFifoPacer();
+    void postFifoWork(bool drain);
+    void completeFifoLatch(const FifoBarrier::Ticket &ticket, const std::string &output,
+                           uint64_t generation);
     void applyCommit(CommitRequest &request);
     void holdCommit(std::unique_ptr<CommitRequest> request);
     void applyReadyCommits();
@@ -431,7 +449,7 @@ private:
     void applyCachedState();
     void updateSubSurfaceStacking();
     void applyBackgroundBlurRegion();
-    void updateMapping();
+    void updateMapping(bool reconcileFifo = true);
     void updateHitTestRegion();
     void notifyWindowHintsChanged();
 
@@ -491,6 +509,7 @@ private:
 
     struct ExtendedState {
         State basicState;
+        FifoBarrier::Commit fifo;
         // Unset in the pending state means attach() was not called since the
         // last commit.
         std::optional<BufferAttachment> buffer;
@@ -529,7 +548,13 @@ private:
     // its parent applies it, even if there was no readiness fence to hold it.
     std::shared_ptr<Buffer> m_cachedBuffer;
     std::shared_ptr<Buffer> m_uploadBuffer;
+    FifoBarrier m_fifoBarrier;
+    bool m_fifoWorkPosted = false;
+    bool m_fifoDrainRequested = false;
     bool m_textureDirty = false;
+    // Whether the current applied attachment actually prepared its pixels.
+    // The previous texture is not evidence of a new, failed attachment.
+    bool m_hasPreparedAttachment = false;
     // In buffer pixels.
     base::Region m_uploadDamage;
     bool m_uploadAll = true;

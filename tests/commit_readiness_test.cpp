@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -18,6 +19,8 @@
 #include "compositor/surface.h"
 #include "compositor/surface_observer.h"
 #include "fake_fence.h"
+#include "fake_renderer.h"
+#include "shm_test_util.h"
 #include "loop_test_util.h"
 #include "render/drm_syncobj.h"
 #include "scene/scene.h"
@@ -31,9 +34,14 @@ namespace {
 class FencedBuffer final : public Buffer
 {
 public:
+    explicit FencedBuffer(bool renderable = false) : m_renderable(renderable) { }
     cutefish::base::Size size() const override { return {64, 64}; }
     render::PixelFormat format() const override { return render::PixelFormat::Bgrx8888; }
-    const uint8_t *pixels() const override { return nullptr; }
+    const uint8_t *pixels() const override
+    {
+        static const std::array<uint8_t, 64 * 64 * 4> pixels {};
+        return m_renderable ? pixels.data() : nullptr;
+    }
     int stride() const override { return 256; }
     bool supportsExplicitSync() const override { return true; }
 
@@ -45,6 +53,9 @@ public:
 
     mutable std::vector<render::SyncFence> fences;
     mutable int implicitFenceQueries = 0;
+
+private:
+    bool m_renderable;
 };
 
 class RecordingRelease final : public BufferRelease
@@ -93,6 +104,34 @@ private:
     Surface *m_surface;
 };
 
+class CommitActionObserver final : public SurfaceObserver
+{
+public:
+    CommitActionObserver(Surface *surface, std::function<void()> action)
+        : m_surface(surface), m_action(std::move(action))
+    {
+        surface->addSurfaceObserver(this);
+    }
+
+    ~CommitActionObserver() override
+    {
+        if (m_surface)
+            m_surface->removeSurfaceObserver(this);
+    }
+
+    void onSurfaceDestroying(Surface *surface) override
+    {
+        surface->removeSurfaceObserver(this);
+        m_surface = nullptr;
+    }
+
+    void onSurfaceCommit(Surface *) override { m_action(); }
+
+private:
+    Surface *m_surface;
+    std::function<void()> m_action;
+};
+
 bool waitFor(const std::function<bool()> &condition)
 {
     return cutefish::test::runUntil(condition, std::chrono::seconds(2));
@@ -112,6 +151,31 @@ protected:
         return buffer;
     }
 
+    void fifoOutputs()
+    {
+        m_scene.setSize({200, 100});
+        m_compositor.setFifoPacingOutputs({{"left", {0, 0, 100, 100}},
+                                           {"right", {100, 0, 100, 100}}});
+    }
+
+    Compositor::FifoOpportunity prepareFifoLatch(const std::string &output, uint64_t generation)
+    {
+        testsupport::FakeRenderer renderer;
+        m_compositor.updateTextures(renderer);
+        return m_compositor.captureFifoOpportunity(output, generation,
+                                                    Compositor::FifoOpportunityKind::Image);
+    }
+
+    std::shared_ptr<FencedBuffer> mapFifo(Surface *surface, const base::Point &position = {})
+    {
+        auto buffer = std::make_shared<FencedBuffer>(true);
+        surface->setPosition(position);
+        surface->attach(buffer, {});
+        EXPECT_TRUE(surface->commit());
+        EXPECT_TRUE(surface->isMapped());
+        return buffer;
+    }
+
     // Outlives the surfaces, whose destructors cancel callbacks that write here.
     std::vector<std::optional<uint32_t>> m_fired;
 
@@ -119,6 +183,464 @@ protected:
     Compositor m_compositor {m_scene.root()};
     std::unique_ptr<Surface> m_surface;
 };
+
+TEST_F(CommitReadinessTest, FifoSetAndWaitHoldForTheRelevantDistinctLatch)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit()); // An empty set still has a latch obligation.
+    EXPECT_TRUE(m_compositor.needsFifoOpportunity("left"));
+    EXPECT_FALSE(m_compositor.needsFifoOpportunity("right"));
+
+    auto b = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(b, {});
+    m_surface->requestFifoWait();
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    auto c = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(c, {});
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 2u);
+    EXPECT_EQ(m_surface->buffer(), a);
+
+    auto unprepared = m_compositor.captureFifoOpportunity(
+            "left", 1, Compositor::FifoOpportunityKind::Image);
+    m_compositor.completeFifoOpportunity(unprepared, "left", 1, true);
+    auto idleTooSoon = m_compositor.captureFifoOpportunity(
+            "left", 2, Compositor::FifoOpportunityKind::Idle);
+    m_compositor.completeFifoOpportunity(idleTooSoon, "left", 2, true);
+    EXPECT_EQ(m_surface->heldCommitCount(), 2u);
+    auto wrong = prepareFifoLatch("right", 3);
+    m_compositor.completeFifoOpportunity(wrong, "right", 3, true);
+    auto rejected = prepareFifoLatch("left", 4);
+    m_compositor.completeFifoOpportunity(rejected, "left", 4, false);
+    m_compositor.completeFifoOpportunity(rejected, "left", 4, true); // late success for a discard
+    auto original = prepareFifoLatch("left", 5);
+    auto first = std::move(original);
+    m_compositor.completeFifoOpportunity(original, "left", 5, true);
+    m_compositor.completeFifoOpportunity(first, "right", 5, true);
+    m_compositor.completeFifoOpportunity(first, "left", 6, true);
+    m_compositor.frameDrawn(20, 90);
+    m_compositor.frameDiscarded(91);
+    m_compositor.finishIdleFrameCallbacks({0, 0, 100, 100}, 20, 92);
+    EXPECT_EQ(m_surface->heldCommitCount(), 2u);
+    EXPECT_EQ(m_surface->buffer(), a);
+
+    m_compositor.completeFifoOpportunity(first, "left", 5, true);
+    // Never drain client commits inline from a display notification.
+    EXPECT_EQ(m_surface->heldCommitCount(), 2u);
+    ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == b; }));
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    m_compositor.completeFifoOpportunity(first, "left", 5, true);
+    EXPECT_EQ(m_surface->buffer(), b);
+    auto second = prepareFifoLatch("left", 6);
+    m_compositor.completeFifoOpportunity(second, "left", 6, true);
+    ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == c; }));
+    EXPECT_EQ(m_surface->heldCommitCount(), 0u);
+}
+
+TEST_F(CommitReadinessTest, FifoWaitAndAcquireFenceAreBothRequired)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    for (const bool fenceFirst : {false, true}) {
+        SCOPED_TRACE(fenceFirst);
+        m_surface->requestFifoBarrier();
+        ASSERT_TRUE(m_surface->commit());
+        auto b = std::make_shared<FencedBuffer>(true);
+        FakeFence fence;
+        m_surface->attach(b, {});
+        m_surface->setAcquireFence(fence.take());
+        m_surface->requestFifoWait();
+        ASSERT_TRUE(m_surface->commit());
+        const auto token = fenceFirst ? 2u : 1u;
+        auto latch = prepareFifoLatch("left", token);
+        if (fenceFirst)
+            fence.signal();
+        else
+            m_compositor.completeFifoOpportunity(latch, "left", token, true);
+        test::runFor(std::chrono::milliseconds(20));
+        ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+        EXPECT_EQ(m_surface->buffer(), a);
+        if (fenceFirst)
+            m_compositor.completeFifoOpportunity(latch, "left", token, true);
+        else
+            fence.signal();
+        ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == b; }));
+        a = std::move(b);
+    }
+}
+
+TEST_F(CommitReadinessTest, EmptyFifoSetNeedsAnOpportunityButNotAnImageOrCallback)
+{
+    fifoOutputs();
+    auto pool = testsupport::makePool(4096);
+    ASSERT_TRUE(pool);
+    auto pixels = pool->createBuffer({8, 8}, 0, 32, render::PixelFormat::Bgra8888, nullptr);
+    ASSERT_TRUE(pixels);
+    m_surface->attach(pixels, {});
+    ASSERT_TRUE(m_surface->commit());
+    testsupport::FakeRenderer renderer;
+    ASSERT_TRUE(m_surface->updateTexture(renderer));
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    EXPECT_EQ(m_compositor.frameDemand({0, 0, 100, 100}), render::FrameDemand::None);
+    EXPECT_TRUE(m_compositor.needsFifoOpportunity("left"));
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    // The adapter may report the actual following non-tearing latching
+    // deadline without submitting an image or manufacturing presentation.
+    auto latch = m_compositor.captureFifoOpportunity(
+            "left", 1, Compositor::FifoOpportunityKind::Idle);
+    m_compositor.completeFifoOpportunity(latch, "left", 1, true);
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_EQ(m_compositor.frameDemand({0, 0, 100, 100}), render::FrameDemand::None);
+}
+
+TEST_F(CommitReadinessTest, FifoWorkTargetsOnlyItsOwnerAndNeverAPlainRepaint)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get(), {110, 0});
+    testsupport::FakeRenderer renderer;
+    ASSERT_TRUE(m_surface->updateTexture(renderer));
+    std::vector<std::string> owners;
+    unsigned repaints = 0;
+    auto requests = m_compositor.fifoOpportunityNeeded.connect(
+            [&](const std::string &owner) { owners.push_back(owner); });
+    auto repaint = m_compositor.repaintNeeded.connect([&](bool) { ++repaints; });
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_TRUE(waitFor([&] { return !owners.empty(); }));
+    EXPECT_EQ(owners, std::vector<std::string> {"right"});
+    EXPECT_EQ(repaints, 0u);
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    auto latch = m_compositor.captureFifoOpportunity(
+            "right", 1, Compositor::FifoOpportunityKind::Idle);
+    m_compositor.completeFifoOpportunity(latch, "right", 1, true);
+    ASSERT_TRUE(waitFor([&] { return !m_compositor.hasFifoBarriers(); }));
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_EQ(owners.size(), 1u);
+}
+
+TEST_F(CommitReadinessTest, DetachedSurfaceAndFailedCurrentUploadAreExplicitProgressExemptions)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    testsupport::FakeRenderer renderer;
+    ASSERT_TRUE(m_surface->updateTexture(renderer));
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    m_surface->reparentNode(nullptr);
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_FALSE(m_compositor.hasFifoBarriers());
+    m_surface->reparentNode(m_scene.root());
+    auto failed = std::make_shared<FencedBuffer>();
+    m_surface->attach(failed, {});
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    auto tooSoon = m_compositor.captureFifoOpportunity(
+            "left", 1, Compositor::FifoOpportunityKind::Image);
+    EXPECT_TRUE(tooSoon.empty());
+    EXPECT_FALSE(m_surface->updateTexture(renderer));
+    EXPECT_FALSE(m_compositor.hasFifoBarriers());
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_EQ(m_surface->buffer(), failed);
+}
+
+TEST_F(CommitReadinessTest, FifoPacingUsesStableOwnerAndMakesProgressAfterOutputLoss)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get(), {68, 0}); // Same overlap with the two heads.
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    EXPECT_TRUE(m_compositor.needsFifoOpportunity("left"));
+    auto b = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(b, {});
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+
+    auto obsolete = prepareFifoLatch("left", 1);
+    m_compositor.setFifoPacingOutputs({{"left", {0, 0, 100, 100}, false},
+                                       {"right", {100, 0, 100, 100}, true}});
+    EXPECT_TRUE(m_compositor.needsFifoOpportunity("right"));
+    m_compositor.setFifoPacingOutputs({{"right", {100, 0, 100, 100}, false},
+                                       {"left", {0, 0, 100, 100}, true}});
+    EXPECT_TRUE(m_compositor.needsFifoOpportunity("left"));
+    m_compositor.completeFifoOpportunity(obsolete, "left", 1, true);
+    EXPECT_EQ(m_surface->buffer(), a);
+    // All heads gone/DPMS-off: no future deadline can progress this client.
+    m_compositor.setFifoPacingOutputs({});
+    EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+    ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == b; }));
+    EXPECT_FALSE(m_compositor.needsFifoOpportunity("left"));
+}
+
+TEST_F(CommitReadinessTest, HiddenSurfaceDoesNotStrandItsFifoWait)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    auto b = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(b, {});
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    m_surface->setHidden(true);
+    EXPECT_EQ(m_surface->buffer(), a);
+    ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == b; }));
+    EXPECT_FALSE(m_compositor.needsFifoOpportunity("left"));
+}
+
+TEST_F(CommitReadinessTest, MovedOffEveryOutputDoesNotStrandItsFifoWait)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    auto b = std::make_shared<FencedBuffer>(true);
+    m_surface->attach(b, {});
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    m_surface->setPosition({400, 400});
+    m_compositor.takeMovedSurfaces();
+    EXPECT_EQ(m_surface->buffer(), a);
+    ASSERT_TRUE(waitFor([&] { return m_surface->buffer() == b; }));
+}
+
+TEST_F(CommitReadinessTest, SynchronizedChildIgnoresFifoWaitUntilDesynchronization)
+{
+    fifoOutputs();
+    auto parent = mapFifo(m_surface.get());
+    auto child = m_compositor.createSurface();
+    auto role = SubSurface::create(child.get(), m_surface.get());
+    ASSERT_TRUE(role);
+    auto a = std::make_shared<FencedBuffer>(true);
+    child->attach(a, {});
+    child->requestFifoBarrier();
+    ASSERT_TRUE(child->commit());
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(child->buffer(), a);
+    ASSERT_TRUE(child->isSynchronized());
+    auto b = std::make_shared<FencedBuffer>(true);
+    child->attach(b, {});
+    child->requestFifoWait();
+    ASSERT_TRUE(child->commit());
+    EXPECT_EQ(child->heldCommitCount(), 0u);
+    EXPECT_EQ(child->buffer(), a);
+    ASSERT_TRUE(m_surface->commit());
+    EXPECT_EQ(child->buffer(), b);
+
+    ASSERT_TRUE(role->setCommitBehavior(false));
+    auto c = std::make_shared<FencedBuffer>(true);
+    child->attach(c, {});
+    child->requestFifoWait();
+    ASSERT_TRUE(child->commit());
+    EXPECT_EQ(child->heldCommitCount(), 1u);
+    auto latch = prepareFifoLatch("left", 1);
+    m_compositor.completeFifoOpportunity(latch, "left", 1, true);
+    ASSERT_TRUE(waitFor([&] { return child->buffer() == c; }));
+}
+
+TEST_F(CommitReadinessTest, DestroyedSurfaceCannotReceiveAStaleFifoOpportunity)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    auto obsolete = prepareFifoLatch("left", 1);
+    m_surface.reset();
+
+    m_surface = m_compositor.createSurface();
+    auto b = mapFifo(m_surface.get());
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    m_compositor.completeFifoOpportunity(obsolete, "left", 1, true);
+    test::runFor(std::chrono::milliseconds(10));
+    ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+    auto fresh = prepareFifoLatch("left", 2);
+    m_compositor.completeFifoOpportunity(fresh, "left", 2, true);
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+}
+
+TEST_F(CommitReadinessTest, FifoCompletionDefersRoleCallbacksThatDestroyAnotherSurface)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    auto other = m_compositor.createSurface();
+    auto b = mapFifo(other.get(), {20, 0});
+    for (auto *surface : {m_surface.get(), other.get()}) {
+        surface->requestFifoBarrier();
+        ASSERT_TRUE(surface->commit());
+        surface->requestFifoWait();
+        ASSERT_TRUE(surface->commit());
+        EXPECT_EQ(surface->heldCommitCount(), 1u);
+    }
+    CommitActionObserver observer(m_surface.get(), [&] { other.reset(); });
+    auto latch = prepareFifoLatch("left", 1);
+    m_compositor.completeFifoOpportunity(latch, "left", 1, true);
+    ASSERT_TRUE(other);
+    EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+    ASSERT_TRUE(waitFor([&] { return !other && m_surface->heldCommitCount() == 0; }));
+    EXPECT_EQ(m_surface->buffer(), a);
+}
+
+TEST_F(CommitReadinessTest, RemovingFifoBlockingChildOrRoleDrainsSurvivingRootAndPeer)
+{
+    for (const bool destroyRole : {false, true}) {
+        SCOPED_TRACE(destroyRole);
+        fifoOutputs();
+        auto rootBuffer = mapFifo(m_surface.get());
+        auto child = m_compositor.createSurface();
+        auto peer = m_compositor.createSurface();
+        auto role = SubSurface::create(child.get(), m_surface.get());
+        auto peerRole = SubSurface::create(peer.get(), m_surface.get());
+        ASSERT_TRUE(role);
+        ASSERT_TRUE(peerRole);
+        ASSERT_TRUE(role->setCommitBehavior(false));
+        ASSERT_TRUE(peerRole->setCommitBehavior(false));
+        auto childBuffer = mapFifo(child.get());
+        auto peerBuffer = mapFifo(peer.get(), {20, 0});
+        child->requestFifoBarrier();
+        ASSERT_TRUE(child->commit());
+        child->requestFifoWait();
+        ASSERT_TRUE(child->commit());
+        RoleObserver rootState(m_surface.get()), peerState(peer.get());
+        rootState.pending = 11;
+        peerState.pending = 12;
+        ASSERT_TRUE(m_surface->commit());
+        ASSERT_TRUE(peer->commit());
+        ASSERT_EQ(child->heldCommitCount(), 1u);
+        ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+        ASSERT_EQ(peer->heldCommitCount(), 1u);
+        auto obsolete = prepareFifoLatch("left", destroyRole ? 2 : 1);
+
+        if (destroyRole)
+            role.reset();
+        else
+            child.reset();
+        // Role removal must not apply arbitrary client commits from inside
+        // the protocol destructor. Neither surviving tree needs a new fence.
+        EXPECT_EQ(m_surface->heldCommitCount(), 1u);
+        EXPECT_EQ(peer->heldCommitCount(), 1u);
+        ASSERT_TRUE(waitFor([&] {
+            return m_surface->heldCommitCount() == 0 && peer->heldCommitCount() == 0
+                    && (!child || child->heldCommitCount() == 0);
+        }));
+        EXPECT_EQ(rootState.applied, std::vector<int> {11});
+        EXPECT_EQ(peerState.applied, std::vector<int> {12});
+        m_compositor.completeFifoOpportunity(obsolete, "left", destroyRole ? 2 : 1, true);
+        if (child)
+            EXPECT_FALSE(child->isMapped());
+    }
+}
+
+TEST_F(CommitReadinessTest, ReentrantNestedRemovalDuringFifoDrainLeavesReadyRootWorkProgressing)
+{
+    enum class Removal { InvokingLeaf, ItsAncestor, AncestorRole };
+    uint64_t generation = 0;
+    for (auto removal : {Removal::InvokingLeaf, Removal::ItsAncestor, Removal::AncestorRole}) {
+        SCOPED_TRACE(int(removal));
+        fifoOutputs();
+        auto rootBuffer = mapFifo(m_surface.get());
+        auto middle = m_compositor.createSurface();
+        auto leaf = m_compositor.createSurface();
+        auto peer = m_compositor.createSurface();
+        auto middleRole = SubSurface::create(middle.get(), m_surface.get());
+        auto leafRole = SubSurface::create(leaf.get(), middle.get());
+        auto peerRole = SubSurface::create(peer.get(), m_surface.get());
+        ASSERT_TRUE(middleRole);
+        ASSERT_TRUE(leafRole);
+        ASSERT_TRUE(peerRole);
+        ASSERT_TRUE(middleRole->setCommitBehavior(false));
+        ASSERT_TRUE(leafRole->setCommitBehavior(false));
+        ASSERT_TRUE(peerRole->setCommitBehavior(false));
+        auto middleBuffer = mapFifo(middle.get());
+        auto leafBuffer = mapFifo(leaf.get());
+        auto peerBuffer = mapFifo(peer.get(), {20, 0});
+        leaf->requestFifoBarrier();
+        ASSERT_TRUE(leaf->commit());
+        leaf->requestFifoWait();
+        ASSERT_TRUE(leaf->commit());
+        RoleObserver rootState(m_surface.get()), peerState(peer.get());
+        rootState.pending = 21;
+        peerState.pending = 22;
+        ASSERT_TRUE(m_surface->commit());
+        ASSERT_TRUE(peer->commit());
+        ASSERT_EQ(leaf->heldCommitCount(), 1u);
+        ASSERT_EQ(m_surface->heldCommitCount(), 1u);
+        int destructions = 0;
+        CommitActionObserver observer(leaf.get(), [&] {
+            ++destructions;
+            switch (removal) {
+            case Removal::InvokingLeaf:
+                leaf.reset();
+                break;
+            case Removal::ItsAncestor:
+                middle.reset();
+                break;
+            case Removal::AncestorRole:
+                middleRole.reset();
+                break;
+            }
+        });
+
+        auto latch = prepareFifoLatch("left", ++generation);
+        m_compositor.completeFifoOpportunity(latch, "left", generation, true);
+        EXPECT_EQ(destructions, 0); // Never inside display completion.
+        ASSERT_TRUE(waitFor([&] {
+            return destructions == 1 && m_surface->heldCommitCount() == 0
+                    && peer->heldCommitCount() == 0 && (!leaf || leaf->heldCommitCount() == 0);
+        }));
+        EXPECT_EQ(rootState.applied, std::vector<int> {21});
+        EXPECT_EQ(peerState.applied, std::vector<int> {22});
+    }
+}
+
+TEST_F(CommitReadinessTest, FifoHeldBudgetCoversTheWholeRootHierarchyAndRoleChanges)
+{
+    fifoOutputs();
+    auto a = mapFifo(m_surface.get());
+    auto child = m_compositor.createSurface();
+    auto role = SubSurface::create(child.get(), m_surface.get());
+    ASSERT_TRUE(role);
+    m_surface->requestFifoBarrier();
+    ASSERT_TRUE(m_surface->commit());
+    m_surface->requestFifoWait();
+    ASSERT_TRUE(m_surface->commit());
+    for (size_t i = 1; i < Surface::kMaxFifoHeldCommits; ++i)
+        ASSERT_TRUE((i % 2 ? child.get() : m_surface.get())->commit());
+    EXPECT_EQ(m_surface->heldCommitCount() + child->heldCommitCount(),
+              Surface::kMaxFifoHeldCommits);
+    EXPECT_FALSE(child->commit());
+    EXPECT_FALSE(role->setCommitBehavior(false));
+    EXPECT_TRUE(child->isSynchronized());
+    EXPECT_EQ(m_surface->heldCommitCount() + child->heldCommitCount(),
+              Surface::kMaxFifoHeldCommits);
+
+    // Tests can drive the limit without disconnecting. The wire caller posts
+    // wl_display.no_memory rather than bypassing root commit ordering.
+    auto latch = prepareFifoLatch("left", 1);
+    m_compositor.completeFifoOpportunity(latch, "left", 1, true);
+    ASSERT_TRUE(waitFor([&] {
+        return m_surface->heldCommitCount() == 0 && child->heldCommitCount() == 0;
+    }));
+}
 
 TEST_F(CommitReadinessTest, ACommitWaitsForItsAcquireFence)
 {

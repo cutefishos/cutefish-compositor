@@ -2,9 +2,18 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "backend/drm/drm_backend.h"
 #include "backend/drm/drm_mode_fallback_planner.h"
+#include "backend/session/session.h"
 #include "backend/drm/drm_output.h"
 #include "base/strings.h"
+#include "display/fifo_pacing_bridge.h"
+#include "display/display_runtime.h"
+#include "display/display_manager.h"
+#include "cursor/cursor.h"
+#include "input/input_manager.h"
+#include "input/seat.h"
+#include "wm/window_manager.h"
 #include "egl_test_util.h"
 #include "fake_drm_device.h"
 #include "loop_test_util.h"
@@ -14,6 +23,7 @@
 #include <GLES2/gl2.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <drm_fourcc.h>
 #include <ext-image-capture-source-v1-client-protocol.h>
@@ -23,8 +33,18 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+
+namespace cutefish::testing {
+struct NativeOutputFixture {
+    static void adopt(backend::DrmBackend &backend, std::unique_ptr<backend::DrmOutput> output)
+    {
+        backend.m_outputs.push_back(std::move(output));
+    }
+};
+} // namespace cutefish::testing
 
 namespace {
 using Output = backend::DrmOutput;
@@ -83,6 +103,8 @@ class DrmOutputTest : public PresentationProtocolTest
 {
 protected:
     virtual void addVrrProperties(Output::Config &) const { }
+    virtual bool usesFifoBridge() const { return false; }
+    std::unique_ptr<cutefish::display::FifoPacingBridge> fifoBridge;
 
     cutefish::testing::FakeDrmDevice device;
     ScopedFd gbmFd;
@@ -106,7 +128,9 @@ protected:
     bool active = true;
     ScopedFd outFence;
     std::chrono::steady_clock::duration clockOffset {};
+    std::optional<std::chrono::steady_clock::time_point> frozenClock;
     bool acquireFails = false;
+    bool captureFifoImage = false; // mock a nonempty adapter ticket at prepare
     // The first pixel every acquired buffer must have; a grey, so the byte order does not matter.
     std::optional<uint8_t> checkPixel;
     // The first pixel of the last acquired buffer, red, green and blue, while asked for.
@@ -147,6 +171,7 @@ protected:
         config.crtcProperties.insert("OUT_FENCE_PTR", 23, 0);
         config.crtcProperties.insert("CTM", 24, 0);
         config.connectorProperties.insert("CRTC_ID", 22, 0);
+        config.modes.push_back(config.mode);
         addVrrProperties(config);
         backend::DrmPlane primary;
         primary.id = 10;
@@ -185,7 +210,7 @@ protected:
                 },
                 true,
                 [&] {
-                    return std::chrono::steady_clock::now() + clockOffset;
+                    return frozenClock.value_or(std::chrono::steady_clock::now() + clockOffset);
                 });
         auto target = createTarget({16, 16});
         ASSERT_TRUE(target);
@@ -208,6 +233,12 @@ protected:
                 output->scheduleFrame(decoration ? Output::Reason::Decoration
                                                  : Output::Reason::Surface);
         });
+        if (usesFifoBridge()) {
+            fifoBridge = std::make_unique<cutefish::display::FifoPacingBridge>(compositor);
+            fifoBridge->bind(*drm);
+            fifoBridge->publish({{drm.get(), {"panel", {0, 0, 16, 16}, {16, 16},
+                                             {0, 0, 16, 16}, 1.0, 0}}});
+        }
         outputSubscriptions.push_back(drm->frameDiscarded.connect([&](uint64_t frame) {
             compositor.frameDiscarded(frame);
         }));
@@ -215,7 +246,12 @@ protected:
             ++prepared;
             renderer.setOutputContext(
                     {output.name, base::Rect(drm->size()), drm->size(), 1, 0, frame});
+            const auto lease = fifoBridge ? fifoBridge->imageLease(*drm, frame) : 0;
             compositor.updateTextures(renderer);
+            if (fifoBridge)
+                fifoBridge->imagePrepared(*drm, frame, lease);
+            if (captureFifoImage && drm->fifoSelectionAvailable(frame))
+                EXPECT_TRUE(drm->noteFifoSelection(frame));
             compositor.frameSubmitted(frame);
         });
         drm->setRenderCallback([&](render::Renderer &renderer, uint64_t) {
@@ -236,6 +272,7 @@ protected:
     {
         accept = {};
         repaintNeeded.reset();
+        fifoBridge.reset();
         drm.reset();
         storage.reset();
         PresentationProtocolTest::TearDown();
@@ -455,12 +492,374 @@ protected:
         return pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
     }
 
+    void flipAt(size_t index, render::OutputScheduler::Time when, uint32_t sequence)
+    {
+        ASSERT_LT(index, events.size());
+        const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
+                when.time_since_epoch()).count();
+        Output::dispatchPageFlip(events[index], uint32_t(micros / 1000000),
+                                 uint32_t(micros % 1000000), sequence);
+        ASSERT_GE(roundtrip(), 0);
+    }
+
+    render::OutputScheduler::Duration nativePeriod() const
+    {
+        return std::chrono::nanoseconds(int64_t(std::llround(1e9 / drm->refreshRate())));
+    }
+
+    // The first modeset's measured flip moves the original free-running grid
+    // relative to a regular frame already pending. Place that frame's aimed
+    // deadline in the first half of the new measured refresh, where the real
+    // scheduler permits preparation behind it without a second KMS commit.
+    void establishFifoClockWithAnEarlierPendingImage(render::OutputScheduler::Time &aimed,
+                                                   Output *owned = nullptr)
+    {
+        Output &native = owned ? *owned : *drm;
+        const auto period = std::chrono::nanoseconds(int64_t(std::llround(1e9 / native.refreshRate())));
+        frozenClock = render::OutputScheduler::Clock::now();
+        native.setFlipTimeout(std::chrono::seconds(5));
+        uint64_t lastAim = 0;
+        auto draw = native.frameDrawn.connect([&](uint64_t, uint64_t time) { lastAim = time; });
+        update();
+        ASSERT_TRUE(native.enable());
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_FALSE(native.fifoPacingAvailable());
+        *frozenClock += period;
+        update();
+        native.scheduleFrame();
+        ASSERT_TRUE(waitEvents(2));
+        ASSERT_NE(lastAim, 0u);
+        aimed = render::OutputScheduler::Time(std::chrono::nanoseconds(lastAim));
+        // Deliberately miss the modeset's aimed refresh by 9/16 P, so
+        // its late budget becomes 2/3 P. The pending image's aim is 7/16 P
+        // after the measured slot, inside the scheduler's half-period
+        // overlap window. Its new draw point is aim - 5/48 P; now (aim -
+        // 1/32 P) is past that draw point but still before the prior flip.
+        // A quarter-period shift would wake before the real draw point.
+        *frozenClock = aimed - period / 32;
+        flipAt(0, aimed - period * 7 / 16, 42);
+        ASSERT_TRUE(native.fifoPacingAvailable());
+    }
+
     void promote()
     {
         storage = std::make_shared<ScanoutStorage>();
         compositor.surfaces().front()->node()->setScanoutBuffer(storage);
     }
 };
+
+// The real compositor owns SHM attachments and barrier state; only the
+// final KMS device and its event clock are supplied by the fixture.
+class DrmFifoBridgeTest : public DrmOutputTest
+{
+protected:
+    bool usesFifoBridge() const override { return true; }
+
+    render::OutputScheduler::Time aimed;
+    std::shared_ptr<compositor::Buffer> a, b;
+    compositor::Surface *model = nullptr;
+
+    void start()
+    {
+        // Selecting the composition-only path is itself a forced redraw.
+        // Do it before enabling the output, not in the clean idle interval.
+        drm->setDirectScanoutEnabled(false);
+        ASSERT_NO_FATAL_FAILURE(establishFifoClockWithAnEarlierPendingImage(aimed));
+        drm->setBeginFrameCallback([this](double time) {
+            compositor.frameStarted(time);
+            return sceneDemand();
+        });
+        model = compositor.surfaces().front();
+        ASSERT_TRUE(compositor.fifoPacerFor(model));
+    }
+
+    void queueBarrierImage()
+    {
+        ASSERT_NO_FATAL_FAILURE(start());
+        a = colorBuffer(71);
+        b = colorBuffer(173);
+        ASSERT_TRUE(a);
+        ASSERT_TRUE(b);
+        recordPixel = true;
+        const auto before = prepared;
+        model->attach(a, {});
+        model->damage(base::Rect(drm->size()));
+        model->requestFifoBarrier();
+        ASSERT_TRUE(model->commit());
+        model->attach(b, {});
+        model->damage(base::Rect(drm->size()));
+        model->requestFifoWait();
+        ASSERT_TRUE(model->commit());
+        ASSERT_EQ(model->buffer(), a);
+        ASSERT_EQ(model->heldCommitCount(), 1u);
+        ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
+        ASSERT_EQ(events.size(), 2u); // A is painted but only queued
+        ASSERT_EQ(lastPixel, (std::array<uint8_t, 3> {71, 71, 71}));
+        ASSERT_TRUE(compositor.hasFifoBarriers());
+        ASSERT_EQ(model->buffer(), a);
+        ASSERT_EQ(model->heldCommitCount(), 1u);
+    }
+
+    void retirePriorImage()
+    {
+        *frozenClock = aimed + std::chrono::milliseconds(1);
+        flipAt(1, aimed, 43);
+    }
+};
+
+TEST_F(DrmFifoBridgeTest, ActualAcceptedQueuedShmImageReleasesOnlyItsWaitingCommit)
+{
+    ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
+    size_t releases = 0;
+    auto acceptance = drm->fifoImageAccepted.connect([&](uint64_t g) {
+        ++releases;
+        ASSERT_EQ(events.size(), 3u);
+        EXPECT_EQ(g, events.back().frame);
+    });
+    ASSERT_NO_FATAL_FAILURE(retirePriorImage());
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(releases, 1u);
+    EXPECT_FALSE(compositor.hasFifoBarriers());
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), b); // A need not have flipped yet; its slot is truly accepted.
+}
+
+TEST_F(DrmFifoBridgeTest, RejectedQueuedImageRetriesAndNeverUsesIdleAsAnImageLatch)
+{
+    ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
+    unsigned rejected = 0, idle = 0, latched = 0;
+    auto idleSlot = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    auto actual = drm->fifoImageAccepted.connect([&](uint64_t) { ++latched; });
+    accept = [&](const auto &commit) {
+        if (commit.userData && !rejected) {
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    const int initial = prepared;
+    ASSERT_NO_FATAL_FAILURE(retirePriorImage());
+    ASSERT_EQ(rejected, 1u);
+    ASSERT_EQ(events.size(), 2u);
+    ASSERT_EQ(model->buffer(), a);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    EXPECT_TRUE(compositor.hasFifoBarriers());
+    EXPECT_EQ(latched, 0u);
+    *frozenClock += nativePeriod() * 6;
+    ASSERT_TRUE(waitEvents(3)); // actual retry, no client commit or further surface damage
+    EXPECT_GT(prepared, initial);
+    EXPECT_EQ(latched, 1u);
+    EXPECT_EQ(idle, 0u);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {71, 71, 71}));
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), b);
+    accept = {};
+}
+
+TEST_F(DrmFifoBridgeTest, QueuedShmImageDroppedInsideRejectedModeTestOwesRealImageNotIdle)
+{
+    ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
+    unsigned idle = 0, accepted = 0;
+    auto idleSlot = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    auto actual = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    const auto painted = prepared;
+    bool nested = false;
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            return true;
+        if (!std::exchange(nested, true)) {
+            retirePriorImage(); // refuses to submit the painted A until native configuration settles
+            EXPECT_EQ(events.size(), 2u);
+            EXPECT_EQ(model->heldCommitCount(), 1u);
+            EXPECT_EQ(accepted, 0u);
+        }
+        return false;
+    };
+    auto mode = drm->mode();
+    mode.hdisplay = 12;
+    EXPECT_FALSE(Output::configure({{drm.get(), mode, true}}, true));
+    ASSERT_TRUE(nested);
+    ASSERT_EQ(model->buffer(), a);
+    ASSERT_TRUE(compositor.hasFifoBarriers());
+    accept = {};
+    *frozenClock += nativePeriod() * 6;
+    ASSERT_TRUE(waitEvents(3)); // no further client input, damage or feedback
+    EXPECT_EQ(prepared, painted + 1);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {71, 71, 71}));
+    EXPECT_EQ(accepted, 1u);
+    EXPECT_EQ(idle, 0u);
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), b);
+}
+
+TEST_F(DrmFifoBridgeTest, CleanShmBarrierSelectsOnceWithoutPreparingOrPresentingAnImage)
+{
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(retirePriorImage());
+    ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
+    const auto original = model->buffer();
+    const size_t real = events.size();
+    const auto pre = prepared, presented = pacing;
+    unsigned idle = 0, images = 0, callbacks = 0;
+    auto idleSlot = drm->fifoIdleOpportunity.connect([&](uint64_t) { ++idle; });
+    auto actual = drm->fifoImageAccepted.connect([&](uint64_t) { ++images; });
+    auto regular = drm->frameCallbacksDue.connect([&] { ++callbacks; });
+    model->requestFifoBarrier();
+    ASSERT_TRUE(model->commit());
+    model->requestFifoWait();
+    ASSERT_TRUE(model->commit());
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    *frozenClock += nativePeriod() * 3;
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), original);
+    EXPECT_EQ(idle, 1u);
+    EXPECT_EQ(images, 0u);
+    EXPECT_EQ(callbacks, 0u);
+    EXPECT_EQ(events.size(), real);
+    EXPECT_EQ(prepared, pre);
+    EXPECT_EQ(pacing, presented);
+}
+
+TEST_F(DrmFifoBridgeTest, NewIncarnationRejectsOldQueuedTicketAndWithdrawalUnblocks)
+{
+    ASSERT_NO_FATAL_FAILURE(queueBarrierImage());
+    const auto old = compositor.fifoPacerFor(model);
+    // The connector name is unchanged. A different mapping is a different
+    // pacing incarnation, not permission to accept the old selected image.
+    fifoBridge->publish({{drm.get(), {"panel", {0, 0, 16, 16}, {16, 16},
+                                      {0, 0, 16, 16}, 1.25, 0}}});
+    const auto replacement = compositor.fifoPacerFor(model);
+    ASSERT_TRUE(old && replacement && old != replacement);
+    unsigned accepted = 0;
+    auto actual = drm->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    ASSERT_NO_FATAL_FAILURE(retirePriorImage());
+    ASSERT_EQ(events.size(), 3u); // accepted native old image, not a new-incarnation latch
+    EXPECT_EQ(accepted, 0u);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    EXPECT_EQ(model->buffer(), a);
+    fifoBridge->publish({});
+    EXPECT_FALSE(compositor.fifoPacerFor(model));
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), b);
+    EXPECT_EQ(accepted, 0u);
+}
+
+TEST_F(DrmOutputTest, RuntimeLogicalOnlyPublicationCannotAcceptAQueuedOldMappingTicket)
+{
+    struct IsolatedSeat final : backend::Session {
+        std::string seatName() const override { return "seat0"; }
+        bool isActive() const override { return true; }
+        int openDevice(const std::string &, int *) override { return -1; }
+        void closeDevice(int) override {}
+        void switchSession(int) override {}
+    } injectedSeat;
+    backend::DrmBackend native(&injectedSeat); // no real device or seat is opened
+    Output *bound = drm.get();
+    cutefish::testing::NativeOutputFixture::adopt(native, std::move(drm));
+    repaintNeeded.reset();
+    outputSubscriptions.clear(); // the production runtime, not the fixture, owns these callbacks
+    input::Seat seat {&compositor};
+    input::InputManager input {&seat};
+    wm::WindowManager wm {&compositor, &seat};
+    cursor::Cursor cursor {seat, *scene.root()};
+    cutefish::display::DisplayManager manager;
+    wm.setDisplayManager(&manager);
+    output.name = bound->name();
+    output.model = output.name;
+    output.physicalSizeMm = {0, 0}; // no physical panel behind the virtual inventory
+    output.refreshMilliHz = int(std::lround(bound->refreshRate() * 1000));
+    // Seed logical inventory independently of physical device discovery. The
+    // injected output has a real scheduling path, but no parent GPU/EDID.
+    // The runtime below still binds that native output and publishes the layout.
+    cutefish::display::DisplayRuntime::initialize(manager, nullptr, {&output}, "fifo-runtime",
+                                                  compositor, input);
+    ASSERT_TRUE(manager.applied());
+    std::vector<wl_global *> globals {nullptr};
+    wl_global *primary = nullptr;
+    bool updating = false;
+    auto runtime = std::make_unique<cutefish::display::DisplayRuntime>(
+            manager, &native, std::vector<compositor::Output *> {&output}, globals, primary, server,
+            compositor, input, wm, scene, cursor, nullptr, updating);
+    render::OutputScheduler::Time aimed;
+    ASSERT_NO_FATAL_FAILURE(establishFifoClockWithAnEarlierPendingImage(aimed, bound));
+    auto *model = compositor.surfaces().front();
+    const auto oldOwner = compositor.fifoPacerFor(model);
+    ASSERT_TRUE(oldOwner);
+    auto a = colorBuffer(81), b = colorBuffer(168);
+    ASSERT_TRUE(a && b);
+    unsigned drawn = 0, accepted = 0;
+    auto draw = bound->frameDrawn.connect([&](uint64_t, uint64_t) { ++drawn; });
+    auto acceptance = bound->fifoImageAccepted.connect([&](uint64_t) { ++accepted; });
+    model->attach(a, {});
+    model->damage(base::Rect(bound->size()));
+    model->requestFifoBarrier();
+    ASSERT_TRUE(model->commit());
+    model->attach(b, {});
+    model->damage(base::Rect(bound->size()));
+    model->requestFifoWait();
+    ASSERT_TRUE(model->commit());
+    ASSERT_TRUE(test::runUntil([&] { return drawn != 0; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 2u);
+    ASSERT_EQ(model->heldCommitCount(), 1u);
+    auto newcomer = compositor.createSurface();
+    newcomer->reparentNode(compositor.surfaceContainer());
+    auto c = colorBuffer(118), d = colorBuffer(214);
+    ASSERT_TRUE(c && d);
+    bool observed = false;
+    auto layout = compositor.outputViewsChanged.connect([&] {
+        if (std::exchange(observed, true))
+            return;
+        // This runs synchronously *inside* DisplayRuntime's mapping publication.
+        // Deliver an actual pending event, causing the previously queued A to
+        // enter the native slot. It was not selected under the new mapping.
+        // New geometry is disjoint from all old pacing rectangles. Neither
+        // placement reconciliation nor a fresh barrier without a chosen
+        // output may mistake this transient state for genuine output loss.
+        EXPECT_TRUE(compositor.fifoPacingPaused());
+        model->setPosition({32, 0});
+        compositor.takeMovedSurfaces();
+        newcomer->setPosition({32, 0});
+        newcomer->attach(c, {});
+        newcomer->requestFifoBarrier();
+        ASSERT_TRUE(newcomer->commit());
+        newcomer->attach(d, {});
+        newcomer->requestFifoWait();
+        ASSERT_TRUE(newcomer->commit());
+        EXPECT_EQ(newcomer->heldCommitCount(), 1u);
+        EXPECT_EQ(newcomer->buffer(), c);
+        *frozenClock = aimed + std::chrono::milliseconds(1);
+        flipAt(1, aimed, 43);
+        EXPECT_EQ(events.size(), 3u);
+        EXPECT_EQ(accepted, 0u);
+        EXPECT_EQ(model->heldCommitCount(), 1u);
+        EXPECT_TRUE(compositor.hasFifoBarriers());
+    });
+    auto next = *manager.applied();
+    ++next.revision;
+    ASSERT_EQ(next.logicalDisplays.size(), 1u);
+    auto &logical = next.logicalDisplays.front();
+    logical.bounds = logical.bounds.translated(base::Point(32, 0));
+    logical.workArea = logical.workArea.translated(base::Point(32, 0));
+    ASSERT_TRUE(manager.installApplied(std::move(next)));
+    ASSERT_TRUE(observed);
+    const auto newOwner = compositor.fifoPacerFor(model);
+    ASSERT_TRUE(newOwner && newOwner != oldOwner);
+    EXPECT_EQ(model->heldCommitCount(), 1u);
+    EXPECT_EQ(model->buffer(), a);
+    EXPECT_FALSE(compositor.fifoPacingPaused());
+    EXPECT_EQ(compositor.fifoPacerFor(newcomer.get()), newOwner);
+    EXPECT_EQ(newcomer->heldCommitCount(), 1u);
+    EXPECT_EQ(newcomer->buffer(), c);
+    runtime.reset(); // explicit withdrawal, not a fake native latch
+    ASSERT_TRUE(test::runUntil([&] { return !model->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(model->buffer(), b);
+    ASSERT_TRUE(test::runUntil([&] { return !newcomer->heldCommitCount(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(newcomer->buffer(), d);
+    EXPECT_EQ(accepted, 0u);
+    seat.shutdown();
+    for (auto *global : globals)
+        wayland::removeOutputGlobal(global);
+}
 
 class DrmVrrOutputTest : public DrmOutputTest
 {
@@ -2268,6 +2667,401 @@ TEST_F(DrmOutputTest, FailedImageDoesNotRetryAfterDiscardObserverDisablesRoute)
     EXPECT_EQ(attempts, 1);
     EXPECT_EQ(events.size(), 2u);
     accept = {};
+}
+
+TEST_F(DrmOutputTest, FifoImageAcceptanceIgnoresUserspaceQueueUntilRealCommit)
+{
+    render::OutputScheduler::Time aimed;
+    ASSERT_NO_FATAL_FAILURE(establishFifoClockWithAnEarlierPendingImage(aimed));
+    captureFifoImage = true;
+    std::vector<uint64_t> accepted, drawn;
+    auto acceptance = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    auto draw = drm->frameDrawn.connect([&](uint64_t frame, uint64_t) { drawn.push_back(frame); });
+    auto &feedback = update();
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(test::runUntil([&] { return !drawn.empty(); }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 2u);
+    ASSERT_EQ(drawn.size(), 1u);
+    EXPECT_TRUE(accepted.empty());
+    EXPECT_TRUE(feedback.events.empty());
+    *frozenClock = aimed + std::chrono::milliseconds(1);
+    flipAt(1, aimed, 43);
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(accepted, std::vector<uint64_t> {drawn.front()});
+    EXPECT_EQ(events[2].frame, drawn.front());
+    EXPECT_TRUE(feedback.events.empty());
+    *frozenClock = aimed + nativePeriod();
+    flipAt(2, *frozenClock, 44);
+    EXPECT_EQ(accepted.size(), 1u);
+    EXPECT_EQ(feedback.events, std::vector<char> {'p'});
+}
+
+TEST_F(DrmOutputTest, FifoIdleSlotDefersBehindAnImageAndDoesNotCreatePresentation)
+{
+    render::OutputScheduler::Time aimed;
+    ASSERT_NO_FATAL_FAILURE(establishFifoClockWithAnEarlierPendingImage(aimed));
+    std::vector<uint64_t> idle, accepted;
+    int callbacks = 0;
+    auto idleSignal = drm->fifoIdleOpportunity.connect([&](uint64_t frame) { idle.push_back(frame); });
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    auto callback = drm->frameCallbacksDue.connect([&] { ++callbacks; });
+    drm->setBeginFrameCallback([](double) { return render::FrameDemand::CallbacksOnly; });
+    const auto drawn = prepared;
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(test::runUntil([&] { return callbacks > 0; }, std::chrono::seconds(2)));
+    EXPECT_TRUE(idle.empty());
+    EXPECT_TRUE(accepted.empty());
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_EQ(prepared, drawn);
+    const auto pacingBefore = pacing;
+    *frozenClock = aimed + std::chrono::milliseconds(1);
+    flipAt(1, aimed, 43);
+    *frozenClock += nativePeriod() * 2;
+    ASSERT_TRUE(test::runUntil([&] { return !idle.empty(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(idle.size(), 1u);
+    EXPECT_EQ(pacing, pacingBefore + 1); // only the actual earlier image
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_TRUE(accepted.empty());
+    EXPECT_EQ(prepared, drawn);
+}
+
+TEST_F(DrmOutputTest, FifoIdleSignalCannotCaptureAReentrantReplacementRoute)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    *frozenClock += nativePeriod() * 2;
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    drm->setFifoRouteSerial(1);
+    drm->setBeginFrameCallback([](double) { return render::FrameDemand::None; });
+    const auto rendered = prepared;
+    std::vector<bool> valid;
+    // A preceding observer can publish a new logical incarnation, without
+    // changing the still valid underlying native clock.
+    auto changeRoute = drm->fifoIdleOpportunity.connect([&](uint64_t generation) {
+        if (valid.empty()) {
+            EXPECT_TRUE(drm->fifoSelectionAvailable(generation));
+            drm->setFifoRouteSerial(2);
+            EXPECT_TRUE(drm->fifoPacingAvailable());
+        }
+    });
+    auto bind = drm->fifoIdleOpportunity.connect([&](uint64_t generation) {
+        valid.push_back(drm->fifoSelectionAvailable(generation));
+    });
+    *frozenClock += nativePeriod() * 2;
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(test::runUntil([&] { return !valid.empty(); }, std::chrono::seconds(2)));
+    EXPECT_EQ(valid, std::vector<bool> {false});
+    *frozenClock += nativePeriod() * 2;
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(test::runUntil([&] { return valid.size() == 2; }, std::chrono::seconds(2)));
+    EXPECT_EQ(valid, (std::vector<bool> {false, true}));
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_EQ(prepared, rendered);
+}
+
+TEST_F(DrmOutputTest, FifoOrdinaryImageWithoutCapturedTicketEmitsNoAcceptance)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    std::vector<uint64_t> accepted;
+    auto signal = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    EXPECT_TRUE(accepted.empty());
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    EXPECT_TRUE(accepted.empty());
+    captureFifoImage = true;
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    EXPECT_EQ(accepted, std::vector<uint64_t> {events[2].frame});
+    *frozenClock += nativePeriod();
+    flipAt(2, *frozenClock, 44);
+    captureFifoImage = false;
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(4));
+    EXPECT_EQ(accepted.size(), 1u);
+    *frozenClock += nativePeriod();
+    flipAt(3, *frozenClock, 45);
+}
+
+TEST_F(DrmOutputTest, FifoLostClockAndOldNativeEventCannotCertifyNewIncarnation)
+{
+    captureFifoImage = true;
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    ASSERT_FALSE(drm->fifoPacingAvailable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    std::vector<uint64_t> accepted, idle;
+    std::vector<bool> availability;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    auto idleSignal = drm->fifoIdleOpportunity.connect([&](uint64_t frame) { idle.push_back(frame); });
+    auto clock = drm->fifoPacingAvailabilityChanged.connect([&] {
+        availability.push_back(drm->fifoPacingAvailable());
+    });
+    drm->setFlipTimeout(std::chrono::milliseconds(120));
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_EQ(accepted, std::vector<uint64_t> {events[1].frame});
+    ASSERT_TRUE(test::runUntil([&] { return !drm->fifoPacingAvailable(); },
+                               std::chrono::seconds(2)));
+    EXPECT_EQ(availability, std::vector<bool> {false});
+    flipAt(1, *frozenClock, 43); // timed-out kernel cookie is stale
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(idle.empty());
+    EXPECT_EQ(accepted.size(), 1u);
+
+    // Actual new flip, not the timeout or stale completion, reestablishes it.
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    *frozenClock += nativePeriod();
+    flipAt(2, *frozenClock, 44);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    EXPECT_EQ(availability, (std::vector<bool> {false, true}));
+
+    active = false;
+    drm->disable();
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    active = true;
+    ASSERT_TRUE(drm->enable());
+    ASSERT_FALSE(drm->fifoPacingAvailable());
+    flipAt(2, *frozenClock, 44);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    *frozenClock += nativePeriod();
+    flipAt(3, *frozenClock, 45);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    EXPECT_EQ(availability, (std::vector<bool> {false, true, false, true}));
+}
+
+TEST_F(DrmOutputTest, FifoProofNeedsActualSubmitTimestampAndAdvancingNativeCounter)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock - std::chrono::milliseconds(1), 42);
+    EXPECT_FALSE(drm->fifoPacingAvailable()); // before the actual ioctl
+
+    size_t frame = 0;
+    const auto next = [&](uint32_t sequence) {
+        *frozenClock += nativePeriod() * 2;
+        update();
+        drm->scheduleFrame();
+        ASSERT_TRUE(waitEvents(++frame + 1));
+        *frozenClock += nativePeriod();
+        flipAt(frame, *frozenClock, sequence);
+    };
+    ASSERT_NO_FATAL_FAILURE(next(42));
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(42)); // increasing time but duplicate count
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(43));
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(42)); // backwards count in this epoch
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(UINT32_MAX - 1));
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(UINT32_MAX));
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(0)); // genuine wrap
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    ASSERT_NO_FATAL_FAILURE(next(1));
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+}
+
+TEST_F(DrmOutputTest, FifoOldPresentationCallbackCannotReestablishReenteredClock)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    auto *model = compositor.surfaces().front();
+    ASSERT_TRUE(model->node()->parent());
+    auto callbackRan = std::make_shared<bool>(false);
+    model->requestPresentationCallback([callbackRan, output = drm->weakPtr()](const auto &result) {
+        if (!result.valid() || !output)
+            return;
+        *callbackRan = true;
+        output->setSecureScanout(true);
+        output->setSecureScanout(false);
+    });
+    ASSERT_TRUE(model->commit());
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(*callbackRan);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    *frozenClock += nativePeriod() * 2;
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+}
+
+TEST_F(DrmOutputTest, FifoAvailabilityCallbackMayWithdrawNewlyMeasuredProof)
+{
+    frozenClock = render::OutputScheduler::Clock::now();
+    bool toggled = false;
+    auto availability = drm->fifoPacingAvailabilityChanged.connect([&] {
+        if (drm->fifoPacingAvailable() && !std::exchange(toggled, true)) {
+            drm->setSecureScanout(true);
+            drm->setSecureScanout(false);
+        }
+    });
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(toggled);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+}
+
+TEST_F(DrmOutputTest, FifoZeroSequenceDriverHintAloneDoesNotCertifyClock)
+{
+    device.flipTimesMark = true;
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 0);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 0);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+}
+
+TEST_F(DrmOutputTest, FifoPresentationSubmissionReentryInvalidatesTheAcceptedSelection)
+{
+    captureFifoImage = true;
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    std::vector<uint64_t> accepted;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    const auto original = drm->presentationSubmitted;
+    bool toggled = false;
+    drm->presentationSubmitted = [&, original](const auto &submission) {
+        original(submission);
+        if (!std::exchange(toggled, true)) {
+            drm->setSecureScanout(true);
+            drm->setSecureScanout(false);
+        }
+    };
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(waitEvents(2));
+    ASSERT_TRUE(toggled);
+    EXPECT_TRUE(accepted.empty());
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    EXPECT_FALSE(drm->fifoPacingAvailable()); // selected/submitted before both changes
+    *frozenClock += nativePeriod() * 2;
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(3));
+    *frozenClock += nativePeriod();
+    flipAt(2, *frozenClock, 44);
+    EXPECT_TRUE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(accepted.empty());
+    drm->presentationSubmitted = original;
+}
+
+TEST_F(DrmOutputTest, FifoQueuedCommitReentryCannotLatchIntoNewClockEpoch)
+{
+    render::OutputScheduler::Time aimed;
+    ASSERT_NO_FATAL_FAILURE(establishFifoClockWithAnEarlierPendingImage(aimed));
+    captureFifoImage = true;
+    std::vector<uint64_t> accepted;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    const int before = prepared;
+    update();
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 2u);
+    bool toggled = false;
+    accept = [&](const auto &commit) {
+        if (commit.userData && !std::exchange(toggled, true)) {
+            drm->setSecureScanout(true);
+            drm->setSecureScanout(false);
+        }
+        return true;
+    };
+    *frozenClock = aimed + std::chrono::milliseconds(1);
+    flipAt(1, aimed, 43);
+    ASSERT_TRUE(toggled);
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(accepted.empty());
+    accept = {};
+    *frozenClock += nativePeriod();
+    flipAt(2, *frozenClock, 44);
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_TRUE(accepted.empty());
+}
+
+TEST_F(DrmOutputTest, FifoRejectedRealCommitAndTestOnlyDoNotAcceptAnImage)
+{
+    captureFifoImage = true;
+    frozenClock = render::OutputScheduler::Clock::now();
+    update();
+    ASSERT_TRUE(drm->enable());
+    flipAt(0, *frozenClock, 42);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+    std::vector<uint64_t> accepted;
+    auto image = drm->fifoImageAccepted.connect([&](uint64_t frame) { accepted.push_back(frame); });
+    unsigned rejected = 0;
+    accept = [&](const auto &commit) {
+        if (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            return true;
+        ++rejected;
+        return false;
+    };
+    *frozenClock += nativePeriod() * 2;
+    update();
+    promote();
+    drm->requestFifoOpportunity();
+    ASSERT_TRUE(test::runUntil([&] { return rejected > 0; }, std::chrono::seconds(2)));
+    EXPECT_TRUE(accepted.empty());
+    EXPECT_EQ(events.size(), 1u);
+    EXPECT_GT(device.testCommitCount(), 0u);
+    accept = {};
+    *frozenClock += std::chrono::seconds(2); // move past the scheduler's normal backoff
+    ASSERT_TRUE(waitEvents(2));
+    EXPECT_EQ(accepted, std::vector<uint64_t> {events[1].frame});
+    *frozenClock += nativePeriod();
+    flipAt(1, *frozenClock, 43);
+    EXPECT_EQ(accepted.size(), 1u);
 }
 
 TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)

@@ -46,12 +46,14 @@ void subsurface_place_below(wl_client*, wl_resource* resource, wl_resource* refe
 
 void subsurface_set_sync(wl_client*, wl_resource* resource)
 {
-    getUserDataAs<SubSurface>(resource)->setCommitBehavior(true);
+    if (!getUserDataAs<SubSurface>(resource)->setCommitBehavior(true))
+        wl_resource_post_no_memory(resource);
 }
 
 void subsurface_set_desync(wl_client*, wl_resource* resource)
 {
-    getUserDataAs<SubSurface>(resource)->setCommitBehavior(false);
+    if (!getUserDataAs<SubSurface>(resource)->setCommitBehavior(false))
+        wl_resource_post_no_memory(resource);
 }
 
 const struct wl_subsurface_interface subsurface_implementation = {

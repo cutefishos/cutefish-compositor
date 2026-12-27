@@ -31,7 +31,7 @@ public:
     void setPosition(const base::Point& position);
     bool placeAbove(Surface* reference);
     bool placeBelow(Surface* reference);
-    void setCommitBehavior(bool synchronized);
+    bool setCommitBehavior(bool synchronized);
     // Once commits before it are applied.
     void applyCommitBehavior(bool synchronized);
     bool isSurfaceSynchronized() const;

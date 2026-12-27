@@ -62,13 +62,22 @@ bool SubSurface::placeBelow(Surface* reference)
     return m_parent->placeSubSurface(m_surface, reference, false);
 }
 
-void SubSurface::setCommitBehavior(bool synchronized)
+bool SubSurface::setCommitBehavior(bool synchronized)
 {
     // A synchronized commit still waiting for buffers goes to the cache for its
     // parent's commit, in commit order.
-    if (m_surface && m_surface->holdCommitBehavior(synchronized))
-        return;
+    if (m_surface) {
+        switch (m_surface->holdCommitBehavior(synchronized)) {
+        case Surface::HeldBehavior::Deferred:
+            return true;
+        case Surface::HeldBehavior::Exhausted:
+            return false;
+        case Surface::HeldBehavior::Immediate:
+            break;
+        }
+    }
     applyCommitBehavior(synchronized);
+    return true;
 }
 
 void SubSurface::applyCommitBehavior(bool synchronized)

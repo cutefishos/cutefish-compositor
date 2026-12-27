@@ -29,6 +29,7 @@ cutefish_add_test(serial_tracker_test cutefish-wayland)
 cutefish_add_test(client_tracker_test cutefish-wayland)
 cutefish_add_test(wayland_server_test cutefish-wayland PkgConfig::WaylandClient)
 cutefish_add_test(scene_test cutefish-scene)
+cutefish_add_test(fifo_barrier_test)
 cutefish_add_test(shm_pool_test cutefish-compositor-core)
 cutefish_add_test(buffer_test cutefish-compositor-core)
 cutefish_add_test(surface_test cutefish-compositor-core)
@@ -261,7 +262,7 @@ cutefish_add_test(presentation_protocol_test cutefish-compositor-core PkgConfig:
 add_executable(cutefish-presentation-client manual/presentation_client.cpp)
 target_link_libraries(cutefish-presentation-client PRIVATE cutefish-protocols PkgConfig::WaylandClient)
 
-cutefish_add_test(drm_output_test cutefish-backend cutefish-compositor-core PkgConfig::WaylandClient)
+cutefish_add_test(drm_output_test cutefish-display-runtime cutefish-fifo-pacing cutefish-backend cutefish-compositor-core PkgConfig::WaylandClient)
 target_sources(drm_output_test PRIVATE fake_drm_device.cpp)
 set_tests_properties(drm_output_test PROPERTIES TIMEOUT 60 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 

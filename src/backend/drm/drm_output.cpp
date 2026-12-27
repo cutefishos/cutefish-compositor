@@ -307,6 +307,7 @@ void DrmOutput::setSecureScanout(bool secure)
     if (m_secureScanout == secure)
         return;
     m_secureScanout = secure;
+    invalidateFifoPacing();
     // What is on screen was composed under the old policy, so nothing is secure
     // until a new frame is presented.
     withdrawSecurePresentation();
@@ -875,10 +876,13 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     });
     // A successful native modeset (including compensation) can reset cursor
     // placement. An actually restored timing also needs a new sequence epoch.
+    std::vector<DrmOutput *> fifoInvalidated;
     bool retainedStateInvalidated = false;
     for (const auto &item : prepared) {
         auto *output = item->output;
         auto *batch = batchFor(output->m_device);
+        if (batch->committed && output->invalidateFifoPacing(false))
+            fifoInvalidated.push_back(output);
         if (batch->committed && output->m_cursor)
             output->m_cursor->invalidatePosition();
         if (!batch->committed || !batch->restored)
@@ -912,6 +916,10 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             output->armWakeup();
         }
     }
+    const auto notifyFifoInvalidations = [&] {
+        for (auto *output : fifoInvalidated)
+            output->fifoPacingAvailabilityChanged();
+    };
     if (!committed.succeeded) {
         detail = committed.failedDevice + ": " + committed.message;
         CF_WARNING(cfDrm) << detail;
@@ -924,6 +932,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             outcome = DrmCommitStatus::RollbackFailed;
         if (outcome != DrmCommitStatus::RollbackFailed) {
             allowFreshRetry();
+            notifyFifoInvalidations();
             return report(outcome);
         }
     }
@@ -1006,6 +1015,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         }
     }
     // Observers must see every route updated before any completion notification.
+    notifyFifoInvalidations();
     for (const auto &[output, frame] : discarded)
         output->frameDiscarded(frame);
     return report(outcome);
@@ -1110,6 +1120,7 @@ bool DrmOutput::enable()
 bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
 {
     m_retiring = true;
+    invalidateFifoPacing();
     m_wakeup.stop();
     m_flipTimeout.stop();
     m_scheduler.suspend();
@@ -1162,6 +1173,7 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
 void DrmOutput::disable()
 {
     resetNativeSequenceEpoch();
+    invalidateFifoPacing();
     m_wakeup.stop();
     m_flipTimeout.stop();
     m_scheduler.suspend();
@@ -1255,10 +1267,10 @@ void DrmOutput::requestFailedImageRetry(uint64_t nativeEpoch)
     armWakeup();
 }
 
-void DrmOutput::commitQueued()
+uint64_t DrmOutput::commitQueued()
 {
     if (!m_queuedFrame)
-        return;
+        return 0;
     QueuedFrame queued = std::move(*m_queuedFrame);
     m_queuedFrame.reset();
     const auto submitStart = m_now();
@@ -1275,7 +1287,7 @@ void DrmOutput::commitQueued()
         m_scheduler.failed(queued.frame);
         if (retry)
             requestFailedImageRetry(nativeEpoch);
-        return;
+        return 0;
     }
     queued.submitted.nativeSubmitStart = submitStart;
     m_presentations.submitted(queued.frame, queued.submitted.presentation);
@@ -1283,6 +1295,7 @@ void DrmOutput::commitQueued()
     retire(m_pendingFrame, render::SyncFence());
     m_pendingFrame = std::move(queued.submitted);
     m_bufferFrame = queued.frame;
+    return queued.frame;
 }
 
 void DrmOutput::clearPromotions()
@@ -1300,6 +1313,121 @@ void DrmOutput::scheduleFrame(Reason reason, bool critical)
         m_forceFrame = true;
     m_scheduler.request(reason, m_fullRepaintQuery && m_fullRepaintQuery(), critical || m_forceFrame);
     armWakeup();
+}
+
+bool DrmOutput::fixedFifoRoute() const
+{
+    // The current backend never submits asynchronous flips. A future VRR or
+    // tearing path must withdraw this proof before changing the timing policy,
+    // not silently interpret a variable/unknown hint as fixed.
+    return m_enabled && !m_blanked && !m_retiring && !m_secureScanout
+            && m_sessionActive && m_sessionActive() && m_monotonicClock && !m_unsynced
+            && m_scanout && (!m_config.crtcProperties.id("VRR_ENABLED")
+                             || acceptedVrrHint() == false);
+}
+
+bool DrmOutput::fifoPacingAvailable() const
+{
+    return m_fifoLastPresented.has_value() && fixedFifoRoute();
+}
+
+bool DrmOutput::fifoSelectionAvailable(uint64_t generation) const
+{
+    return generation && generation == m_fifoSelectingGeneration
+            && m_fifoSelectingEpoch == m_fifoClockEpoch
+            && m_fifoSelectingRouteSerial == m_fifoRouteSerial && fifoPacingAvailable();
+}
+
+bool DrmOutput::validFifoFlip(const FifoFlip &flip,
+                                std::optional<render::OutputScheduler::Time> presented) const
+{
+    if (flip.epoch != m_fifoClockEpoch || !fixedFifoRoute() || !presented
+        || *presented <= render::OutputScheduler::Time()
+        || flip.submitStarted <= render::OutputScheduler::Time()
+        || *presented < std::chrono::floor<std::chrono::microseconds>(flip.submitStarted)
+        || *presented > m_now()
+        || (m_fifoLastPresented && *presented <= *m_fifoLastPresented))
+        return false;
+    // Require a real counter within this incarnation. Zero can be an actual
+    // wrap only once an advancing counter was proved. A driver name or two
+    // zero-sequence host timestamps cannot establish a fixed display clock.
+    if (!m_fifoLastSequence)
+        return flip.sequence != 0;
+    const uint32_t step = flip.sequence - *m_fifoLastSequence;
+    return step != 0 && step < 0x80000000u;
+}
+
+void DrmOutput::clearFifoCaptures()
+{
+    m_fifoSelectingCaptured = false;
+    m_pendingFrame.fifoCaptured = false;
+    m_scanoutFrame.fifoCaptured = false;
+    if (m_queuedFrame)
+        m_queuedFrame->submitted.fifoCaptured = false;
+}
+
+void DrmOutput::setFifoRouteSerial(uint64_t serial)
+{
+    if (m_fifoRouteSerial == serial)
+        return;
+    clearFifoCaptures();
+    m_fifoRouteSerial = serial;
+}
+
+bool DrmOutput::noteFifoSelection(uint64_t generation)
+{
+    if (!m_fifoSelectingImage || !fifoSelectionAvailable(generation)
+        || m_fifoSelectingCaptured)
+        return false;
+    m_fifoSelectingCaptured = true;
+    return true;
+}
+
+void DrmOutput::acceptFifoSelection(uint64_t frame)
+{
+    // No signal (and no Signal slot-snapshot allocation) on the ordinary
+    // frame path. The marker belongs to this exact immutable selected image.
+    if (!m_pendingFrame.fifoCaptured || m_bufferFrame != frame)
+        return;
+    const auto event = m_events.find(frame);
+    const bool exact = fifoPacingAvailable()
+            && m_pendingFrame.fifoSelectionEpoch == m_fifoClockEpoch
+            && m_pendingFrame.fifoRouteSerial == m_fifoRouteSerial
+            && event != m_events.end() && event->second->nativeEpoch == m_nativeEpoch
+            && event->second->fifoClockEpoch == m_fifoClockEpoch;
+    m_pendingFrame.fifoCaptured = false; // terminal before any observer can reenter
+    if (exact)
+        fifoImageAccepted(frame);
+}
+
+bool DrmOutput::invalidateFifoPacing(bool notify)
+{
+    const bool hadProof = m_fifoLastPresented.has_value();
+    ++m_fifoClockEpoch;
+    m_fifoLastPresented.reset();
+    m_fifoLastSequence.reset();
+    clearFifoCaptures();
+    m_fifoOpportunityPending = m_fifoIdleDeferred = false;
+    if (hadProof && notify)
+        fifoPacingAvailabilityChanged();
+    return hadProof;
+}
+
+void DrmOutput::requestFifoOpportunity()
+{
+    if (!fifoPacingAvailable() || m_fifoOpportunityPending || m_fifoIdleDeferred)
+        return;
+    m_fifoOpportunityPending = true;
+    scheduleFrame(Reason::Surface, true);
+}
+
+void DrmOutput::recheckFifoIdleAfterRetirement()
+{
+    if (!m_fifoIdleDeferred || m_bufferFrame || m_queuedFrame || !m_events.empty()
+        || m_scheduler.pendingFrames())
+        return;
+    m_fifoIdleDeferred = false;
+    requestFifoOpportunity();
 }
 
 void DrmOutput::setFrameRateCap(double hz)
@@ -1358,6 +1486,9 @@ void DrmOutput::wakeup()
         return;
     const uint64_t nativeEpoch = m_nativeEpoch;
     const auto frame = m_scheduler.begin();
+    const uint64_t fifoRequestEpoch = m_fifoClockEpoch;
+    const uint64_t fifoRequestRoute = m_fifoRouteSerial;
+    const bool fifoRequest = frame && std::exchange(m_fifoOpportunityPending, false);
     const bool compositorChange = frame && std::exchange(m_compositorChange, false);
     const auto deferConfiguration = [&] {
         if (!frame || nativeEpoch != m_nativeEpoch || !canScheduleImages()
@@ -1367,6 +1498,8 @@ void DrmOutput::wakeup()
         // place. A nested wake must retain its demand, not consume it as an
         // idle frame while the transaction is in progress.
         m_compositorChange |= compositorChange;
+        if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch && fifoRequestRoute == m_fifoRouteSerial)
+            m_fifoOpportunityPending = true;
         m_scheduler.failed(frame); // no image attempted; bounded rearm, no notifications
         armWakeup();
         return true;
@@ -1394,6 +1527,23 @@ void DrmOutput::wakeup()
     }
     if (frame && demand != render::FrameDemand::Draw) {
         m_scheduler.skipped(frame);
+        if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch
+            && fifoRequestRoute == m_fifoRouteSerial && fifoPacingAvailable()) {
+            // Do not substitute an idle latch for an accepted/pending image,
+            // an older modeset, or a frame queued in userspace. The actual
+            // retirement wakes this once, not a polling timer.
+            if (m_bufferFrame || m_queuedFrame || !m_events.empty()
+                || m_scheduler.pendingFrames())
+                m_fifoIdleDeferred = true;
+            else {
+                base::AutoReset<uint64_t> selection(m_fifoSelectingGeneration, frame);
+                base::AutoReset<uint64_t> epoch(m_fifoSelectingEpoch, fifoRequestEpoch);
+                base::AutoReset<uint64_t> route(m_fifoSelectingRouteSerial, fifoRequestRoute);
+                base::AutoReset<bool> image(m_fifoSelectingImage, false);
+                base::AutoReset<bool> captured(m_fifoSelectingCaptured, false);
+                fifoIdleOpportunity(frame);
+            }
+        }
         if (demand == render::FrameDemand::CallbacksOnly) {
             ++m_callbacksOnlySkips;
             frameCallbacksDue();
@@ -1402,7 +1552,13 @@ void DrmOutput::wakeup()
         const auto started = m_now();
         if (renderFrame(frame, false)) {
             m_forceFrame = false;
-            m_scheduler.submitted(frame);
+            const bool submitted = m_scheduler.submitted(frame);
+            if (m_bufferFrame == frame) {
+                if (!submitted)
+                    invalidateFifoPacing();
+                else
+                    acceptFifoSelection(frame);
+            }
             frameDrawn(frame, aimedNs());
             if (compositorChange && compositorFrameDrawn)
                 compositorFrameDrawn();
@@ -1418,6 +1574,9 @@ void DrmOutput::wakeup()
             const bool retry = markFailedImage(nativeEpoch);
             std::erase(m_outstanding, frame);
             frameDiscarded(frame);
+            if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch
+                && fifoRequestRoute == m_fifoRouteSerial && fifoPacingAvailable())
+                m_fifoOpportunityPending = true; // retain the existing retry/backoff
             m_scheduler.failed(frame);
             if (retry)
                 requestFailedImageRetry(nativeEpoch);
@@ -1430,7 +1589,13 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 {
     bool prepared = false;
     const uint64_t nativeEpoch = m_nativeEpoch;
-    if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared))
+    const uint64_t fifoSelectionEpoch = m_fifoClockEpoch;
+    base::AutoReset<uint64_t> selection(m_fifoSelectingGeneration, frame);
+    base::AutoReset<uint64_t> epoch(m_fifoSelectingEpoch, fifoSelectionEpoch);
+    base::AutoReset<uint64_t> route(m_fifoSelectingRouteSerial, m_fifoRouteSerial);
+    base::AutoReset<bool> image(m_fifoSelectingImage, true);
+    base::AutoReset<bool> captured(m_fifoSelectingCaptured, false);
+    if (renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, fifoSelectionEpoch))
         return true;
     if (!m_directScanoutEnabled || !canScheduleImages() || nativeEpoch != m_nativeEpoch
         || !m_scheduler.isRendering(frame))
@@ -1439,11 +1604,11 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
     // A configuration that passed TEST_ONLY can still fail the real commit; the
     // frame is then composited.
     CF_WARNING(cfDrm) << "Hardware plane commit failed; compositing this frame instead";
-    return renderAttempt(frame, modeset, false, prepared, true);
+    return renderAttempt(frame, modeset, false, prepared, fifoSelectionEpoch, true);
 }
 
 bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                              bool retry)
+                              uint64_t fifoSelectionEpoch, bool retry)
 {
     if (!canScheduleImages() || !m_renderer->beginFrame(m_target.get()))
         return false;
@@ -1573,6 +1738,9 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     SubmittedFrame submitted;
     if (!queue)
         submitted.nativeSubmitStart = submitStart;
+    submitted.fifoSelectionEpoch = fifoSelectionEpoch;
+    submitted.fifoRouteSerial = m_fifoSelectingRouteSerial;
+    submitted.fifoCaptured = m_fifoSelectingCaptured;
     submitted.presentation = std::move(presentation);
     if (!queue)
         m_presentations.submitted(frame, submitted.presentation);
@@ -1637,11 +1805,17 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
         finishFlip(frame, timeMs, std::nullopt);
         return;
     }
+    const FifoFlip fifoFlip {event.mapped()->fifoClockEpoch,
+                             event.mapped()->fifoSubmitStarted, sequence};
+    const bool currentNativeEvent =
+            std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end();
     // virtio-gpu stamps every flip with sequence 0 under a made-up refresh.
     // Consecutive zeros must be in the same modeset epoch.
-    if (!m_unsynced && sequence == 0 && m_epochLastSequence == 0
-        && !m_device->flipTimesMarkRefresh()) {
+    if (!m_unsynced && currentNativeEvent && sequence == 0 && m_epochLastSequence == 0
+        && !m_device->flipTimesMarkRefresh() && fifoFlip.epoch == m_fifoClockEpoch
+        && (!m_fifoLastPresented || m_fifoLastSequence == 0)) {
         m_unsynced = true;
+        invalidateFifoPacing();
         m_scheduler.setPeriod(framePeriod(pacingRate()));
         CF_INFO(cfDrm) << m_config.name << "has no vblank; pacing at" << pacingRate()
                        << "Hz instead of the mode's" << refreshRate();
@@ -1674,12 +1848,22 @@ void DrmOutput::onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microsecon
     // old event establish ownership or timing in the new epoch.
     if (event.mapped()->nativeEpoch != m_nativeEpoch)
         presented.reset();
-    finishFlip(frame, timeMs, presented);
+    // Presentation callbacks may have synchronously changed the route. Use
+    // the exact epoch from the accepted ioctl, not an earlier boolean.
+    if (fifoFlip.epoch == m_fifoClockEpoch
+        && std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end()
+        && !validFifoFlip(fifoFlip, presented))
+        invalidateFifoPacing();
+    finishFlip(frame, timeMs, presented, fifoFlip);
 }
 
 void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
-                           std::optional<render::OutputScheduler::Time> presented)
+                           std::optional<render::OutputScheduler::Time> presented,
+                           std::optional<FifoFlip> fifoFlip)
 {
+    const bool outstanding = std::find(m_outstanding.begin(), m_outstanding.end(), frame)
+            != m_outstanding.end();
+    uint64_t queuedAccepted = 0;
     if (m_events.empty())
         m_flipTimeout.stop();
     else
@@ -1715,19 +1899,40 @@ void DrmOutput::finishFlip(uint64_t frame, uint32_t timeMs,
         m_bufferFrame = 0;
         // Before anyone hears of this completion: the next frame is already
         // drawn, and every microsecond it waits here is latency.
-        commitQueued();
+        queuedAccepted = commitQueued();
     }
     // A device without vblank stamps when the host finished, which is no
     // refresh to lay the slots on.
     if (m_scheduler.complete(frame, m_unsynced ? std::nullopt : presented)) {
         std::erase(m_outstanding, frame);
+        // Buffer retirement, queued commit and presentation observers can
+        // change the route, including secure true -> false. Revalidate both
+        // the event's exact ioctl epoch and current accepted selection here,
+        // after those callbacks and exact scheduler completion.
+        if (fifoFlip && fifoFlip->epoch == m_fifoClockEpoch) {
+            if (validFifoFlip(*fifoFlip, presented)) {
+                const bool newProof = !m_fifoLastPresented;
+                m_fifoLastPresented = presented;
+                m_fifoLastSequence = fifoFlip->sequence;
+                if (newProof)
+                    fifoPacingAvailabilityChanged();
+                if (!newProof && queuedAccepted && fifoFlip->epoch == m_fifoClockEpoch)
+                    acceptFifoSelection(queuedAccepted);
+            } else {
+                invalidateFifoPacing();
+            }
+        }
         imagePresented(frame,
                               presented ? uint64_t(std::chrono::nanoseconds(
                                                            presented->time_since_epoch())
                                                            .count())
                                         : 0);
         framePresented(timeMs, frame);
+    } else if (outstanding && fifoFlip && fifoFlip->epoch == m_fifoClockEpoch) {
+        // An out-of-order completion cannot certify this incarnation.
+        invalidateFifoPacing();
     }
+    recheckFifoIdleAfterRetirement();
     armWakeup();
 }
 
@@ -1743,8 +1948,12 @@ void DrmOutput::onFlipTimeout()
                       << std::chrono::duration_cast<std::chrono::milliseconds>(m_flipTimeout.interval())
                                 .count()
                      << "ms; no longer waiting for it";
+    const uint64_t oldEpoch = oldest->second->fifoClockEpoch;
     retireEvent(std::move(oldest->second));
     m_events.erase(oldest);
+    if (oldEpoch == m_fifoClockEpoch
+        && std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end())
+        invalidateFifoPacing();
     m_presentations.abandon(frame);
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
             m_now().time_since_epoch());
@@ -1874,7 +2083,12 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
 
     render::SyncFence releaseFence;
     const bool ok = m_scanout->commit(planes, modeset, token, m_modeBlobId,
-                                      modeset ? nullptr : &releaseFence, m_secureScanout);
+                                      modeset ? nullptr : &releaseFence, m_secureScanout, [this, frame] {
+        if (const auto event = m_events.find(frame); event != m_events.end()) {
+            event->second->fifoClockEpoch = m_fifoClockEpoch;
+            event->second->fifoSubmitStarted = m_now();
+        }
+    });
     if (!ok) {
         if (frame)
             m_events.erase(frame);

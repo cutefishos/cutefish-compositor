@@ -349,6 +349,7 @@ set_target_properties(cutefish-scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(cutefish-compositor-core STATIC
     src/compositor/buffer.cpp
     src/compositor/buffer.h
+    src/compositor/fifo_barrier.h
     src/compositor/dmabuf_buffer.cpp
     src/compositor/dmabuf_buffer.h
     src/compositor/single_pixel_buffer.h
@@ -879,8 +880,11 @@ add_library(cutefish-output-scheduler STATIC src/render/output_scheduler.cpp)
 target_include_directories(cutefish-output-scheduler PUBLIC src)
 target_link_libraries(cutefish-backend PUBLIC cutefish-output-scheduler)
 
+add_library(cutefish-fifo-pacing STATIC src/display/fifo_pacing_bridge.cpp src/display/fifo_pacing_bridge.h)
+target_link_libraries(cutefish-fifo-pacing PUBLIC cutefish-backend cutefish-compositor-core)
+
 add_library(cutefish-display-runtime STATIC src/display/display_runtime.cpp)
-target_link_libraries(cutefish-display-runtime PUBLIC cutefish-backend cutefish-wayland-shell
+target_link_libraries(cutefish-display-runtime PUBLIC cutefish-fifo-pacing cutefish-backend cutefish-wayland-shell
     cutefish-wm cutefish-display cutefish-wayland-input cutefish-cursor)
 add_library(cutefish-toolkit-host STATIC
     src/toolkit/toolkit_host.cpp src/toolkit/toolkit_host.h

@@ -428,9 +428,10 @@ void Surface::abandonUnsubmittedPresentation(const render::PresentationSubmissio
         m_node->setPresentationContent(nullptr);
 }
 
-void Surface::commit()
+bool Surface::commit()
 {
     const auto alive = m_lifetime;
+    reconcileFifoPacer();
     auto request = std::make_unique<CommitRequest>();
     request->sequence = ++s_commitSequence;
     request->state = std::move(m_pending);
@@ -473,14 +474,18 @@ void Surface::commit()
         if (auto install = observer->onSurfaceCommitRequested(this))
             request->roleState.emplace_back(observer, std::move(install));
         if (!*alive)
-            return;
+            return true;
     }
 
-    if ((s_heldCommits == 0 || !rootSurface()->oldestHeldCommit()) && request->isReady()) {
+    if ((s_heldCommits == 0 || !rootSurface()->oldestHeldCommit()) && !fifoBlocks(*request)
+        && request->isReady()) {
         applyCommit(*request);
-        return;
+        return true;
     }
+    if (!canHoldBehindFifo())
+        return false;
     holdCommit(std::move(request));
+    return true;
 }
 
 void Surface::applyCommit(CommitRequest &request)
@@ -534,6 +539,9 @@ void Surface::applyCommit(CommitRequest &request)
         incoming.release->signal(render::SyncFence());
         incoming.release.reset();
     }
+    // Synchronized commits can merge in the cache; a set remains owed
+    // until that state becomes active. Wait was checked before caching.
+    m_cached.fifo.set |= incoming.fifo.set;
     m_cached.damage += incoming.damage;
     m_cached.bufferDamage += incoming.bufferDamage;
     m_cached.frameCallbacks.insert(m_cached.frameCallbacks.end(),
@@ -594,7 +602,11 @@ void Surface::applyReadyCommits()
     const auto alive = m_lifetime;
     while (*alive) {
         Surface *surface = rootSurface()->oldestHeldCommit();
-        if (!surface || !surface->m_heldCommits.front()->isReady())
+        if (!surface)
+            return;
+        surface->reconcileFifoPacer();
+        if (surface->fifoBlocks(*surface->m_heldCommits.front())
+            || !surface->m_heldCommits.front()->isReady())
             return;
         std::unique_ptr<CommitRequest> request = std::move(surface->m_heldCommits.front());
         surface->m_heldCommits.pop_front();
@@ -603,15 +615,103 @@ void Surface::applyReadyCommits()
     }
 }
 
-bool Surface::holdCommitBehavior(bool synchronized)
+Surface::HeldBehavior Surface::holdCommitBehavior(bool synchronized)
 {
     if (s_heldCommits == 0 || !rootSurface()->oldestHeldCommit())
-        return false;
+        return HeldBehavior::Immediate;
+    if (!canHoldBehindFifo())
+        return HeldBehavior::Exhausted;
     auto request = std::make_unique<CommitRequest>();
     request->sequence = ++s_commitSequence;
     request->commitBehavior = synchronized;
     holdCommit(std::move(request));
-    return true;
+    return HeldBehavior::Deferred;
+}
+
+bool Surface::fifoBlocks(const CommitRequest &request) const
+{
+    return request.state.fifo.wait && m_fifoBarrier.active()
+            && m_fifoBarrier.blocks(request.state.fifo, isSynchronized(),
+                                   m_compositor && m_compositor->fifoPacingPaused());
+}
+
+size_t Surface::heldCountInTree(size_t limit) const
+{
+    size_t count = std::min(limit, m_heldCommits.size());
+    for (const auto &entry : m_pendingSubSurfaces) {
+        if (entry.surface != this && count < limit)
+            count += entry.surface->heldCountInTree(limit - count);
+    }
+    return count;
+}
+
+bool Surface::canHoldBehindFifo()
+{
+    if (s_heldCommits == 0)
+        return true;
+    Surface *root = rootSurface();
+    Surface *oldest = root->oldestHeldCommit();
+    // Preserve existing fence-only queue behavior. The finite budget is for
+    // a root hierarchy stalled by a FIFO wait, including subsequent role
+    // changes and commits from other subsurfaces.
+    return !oldest || !oldest->fifoBlocks(*oldest->m_heldCommits.front())
+            || root->heldCountInTree(kMaxFifoHeldCommits) < kMaxFifoHeldCommits;
+}
+
+void Surface::reconcileFifoPacer()
+{
+    if (!m_fifoBarrier.active() || (m_compositor && m_compositor->fifoPacingPaused()))
+        return;
+    const auto output = m_compositor ? m_compositor->fifoPacerFor(this) : std::nullopt;
+    switch (m_fifoBarrier.select(output)) {
+    case FifoBarrier::Selection::PacerChanged:
+        postFifoWork(false);
+        break;
+    case FifoBarrier::Selection::Cleared:
+        if (m_compositor)
+            m_compositor->setFifoBarrierActive(this, false);
+        postFifoWork(true);
+        break;
+    case FifoBarrier::Selection::Unchanged:
+        break;
+    }
+}
+
+void Surface::completeFifoLatch(const FifoBarrier::Ticket &ticket, const std::string &output,
+                                uint64_t generation)
+{
+    if (m_fifoBarrier.complete(ticket, output, generation)) {
+        if (m_compositor)
+            m_compositor->setFifoBarrierActive(this, false);
+        postFifoWork(true);
+    }
+}
+
+void Surface::postFifoWork(bool drain)
+{
+    m_fifoDrainRequested |= drain;
+    if (m_fifoWorkPosted)
+        return;
+    m_fifoWorkPosted = true;
+    // Never run role callbacks while a frame is being submitted, discarded,
+    // or destroyed. The existing root-ordered drain will check every fence
+    // and barrier again on the next event-loop turn.
+    core::mainLoop()->post([alive = m_lifetime] {
+        if (!*alive)
+            return;
+        Surface *surface = *alive;
+        surface->m_fifoWorkPosted = false;
+        if (std::exchange(surface->m_fifoDrainRequested, false) && s_heldCommits)
+            surface->applyReadyCommits();
+        if (*alive && !surface->m_fifoWorkPosted && surface->m_fifoBarrier.active()
+            && surface->m_compositor) {
+            surface->reconcileFifoPacer();
+            if (const auto owner = surface->m_compositor->fifoPacerFor(surface);
+                owner && !surface->m_fifoWorkPosted
+                && surface->m_fifoBarrier.needsOpportunity(*owner))
+                surface->m_compositor->fifoOpportunityNeeded(*owner);
+        }
+    });
 }
 
 Surface *Surface::rootSurface()
@@ -684,6 +784,7 @@ void Surface::applyCachedState()
         m_cachedBuffer.reset();
         m_uploadBuffer = std::move(incoming);
         m_textureDirty = true;
+        m_hasPreparedAttachment = false;
         m_movedAheadOfContent = false;
     }
     // A new attachment is required before uploading released storage again.
@@ -739,6 +840,14 @@ void Surface::applyCachedState()
                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
         m_node->setContentGlass(contentGlassItems(), contentGlass());
     }
+    // A set is also meaningful for a commit with no damage, new buffer, or
+    // frame callback. Reconcile after updateMapping sees the applied state.
+    if (m_cached.fifo.set) {
+        m_fifoBarrier.set();
+        if (m_compositor)
+            m_compositor->setFifoBarrierActive(this, true);
+    }
+    m_cached.fifo = {};
     const base::Region damage = damageRegion();
     if (m_node) {
         // Texture preparation is shared by all outputs. An upload on A must
@@ -832,7 +941,9 @@ void Surface::commitSurfaceHierarchy(bool synchronized)
             return;
     }
     updateHitTestRegion();
-    updateMapping();
+    // Descendant state is applied before its parent's node is remapped.
+    // Reconcile FIFO only once the root has propagated final visibility.
+    updateMapping(!parentSurface());
 }
 
 void Surface::commitDesynchronized()
@@ -859,7 +970,7 @@ bool Surface::isMapped() const
     return parentSurface() && parentSurface()->isMapped();
 }
 
-void Surface::updateMapping()
+void Surface::updateMapping(bool reconcileFifo)
 {
     const auto alive = m_lifetime;
     auto replaced = m_node ? m_node->presentationContent() : nullptr;
@@ -869,13 +980,15 @@ void Surface::updateMapping()
         if (!m_node->isEffectivelyVisible())
             m_node->setPresentationContent(nullptr);
     }
+    if (reconcileFifo)
+        reconcileFifoPacer();
     std::vector<std::shared_ptr<Surface *>> children;
     for (const auto &entry : m_pendingSubSurfaces)
         if (entry.surface != this)
             children.push_back(entry.surface->lifetimeToken());
     for (const auto &child : children) {
         if (*child)
-            (*child)->updateMapping();
+            (*child)->updateMapping(reconcileFifo);
         if (!*alive)
             return;
     }
@@ -1149,6 +1262,7 @@ void Surface::reparentNode(scene::Node *newParent)
         newParent->addChild(std::move(owned));
     else
         m_detachedNode = std::move(owned);
+    reconcileFifoPacer();
 }
 
 void Surface::setHidden(bool hidden)
@@ -1187,6 +1301,7 @@ bool Surface::updateTexture(render::Renderer &renderer)
         return false;
 
     m_textureDirty = false;
+    m_hasPreparedAttachment = false;
     m_state.damage = base::Region();
     m_state.bufferDamage = base::Region();
 
@@ -1195,13 +1310,16 @@ bool Surface::updateTexture(render::Renderer &renderer)
     std::shared_ptr<Buffer> buffer = uploadBuffer ? uploadBuffer : this->buffer();
     // Resource destruction is not a null attachment; the last uploaded contents
     // stay.
-    if (!buffer && hasContents())
+    if (!buffer && hasContents()) {
+        reconcileFifoPacer();
         return false;
+    }
 
     if (!buffer || buffer->size().isEmpty()) {
         m_node->setTexture(nullptr);
         m_node->setScanoutBuffer(nullptr);
         m_node->setAcquireFence(render::SyncFence());
+        reconcileFifoPacer();
         return false;
     }
 
@@ -1216,12 +1334,15 @@ bool Surface::updateTexture(render::Renderer &renderer)
             m_node->setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer>(buffer, scanout));
         else
             m_node->setScanoutBuffer(nullptr);
+        m_hasPreparedAttachment = true;
+        reconcileFifoPacer();
         return true;
     }
 
     m_node->setScanoutBuffer(nullptr);
     if (!buffer->pixels()) {
         m_node->setTexture(nullptr);
+        reconcileFifoPacer();
         return false;
     }
 
@@ -1250,6 +1371,8 @@ bool Surface::updateTexture(render::Renderer &renderer)
         uploaded = false;
     }
 
+    m_hasPreparedAttachment = uploaded;
+    reconcileFifoPacer();
     buffer->onContentsConsumed();
     return uploaded;
 }
@@ -1305,6 +1428,7 @@ bool Surface::updatePlacement()
         current.bounds = m_node->absoluteGeometry();
         current.shown = m_node->isEffectivelyVisible() && !contentSize().isEmpty();
     }
+    reconcileFifoPacer();
     return std::exchange(m_placement, current) != current;
 }
 

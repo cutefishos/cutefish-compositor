@@ -378,7 +378,7 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
 
 bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool modeset,
                                void *userData, uint32_t modeBlobId, render::SyncFence *releaseFence,
-                               bool secure)
+                               bool secure, const std::function<void()> &beforeAtomicCommit)
 {
     const uint32_t outFenceProperty =
             releaseFence ? m_config.crtcProperties.id("OUT_FENCE_PTR") : 0;
@@ -399,6 +399,8 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
             request.add(m_config.crtcId, outFenceProperty,
                         reinterpret_cast<uint64_t>(&outFenceFd));
         }
+        if (beforeAtomicCommit)
+            beforeAtomicCommit();
         if (!m_device->atomicCommit(request, flags, userData)) {
             const ScopedFd failedFence(outFenceFd);
             return false;

@@ -249,6 +249,17 @@ public:
     // the next refresh for input, a lock, or the first frame of new content.
     void scheduleFrame(Reason reason = Reason::Scene, bool critical = true);
     void setFrameRateCap(double hz);
+    // A local fixed, non-tearing clock established by a matching actual
+    // monotonic page-flip. A mode hint alone is not a clock.
+    bool fifoPacingAvailable() const;
+    bool fifoSelectionAvailable(uint64_t generation) const;
+    // Opaque published logical-route incarnation, independent of the native
+    // display clock. Route changes invalidate any selection in progress.
+    void setFifoRouteSerial(uint64_t serial);
+    // Called only when the prepare callback actually captured a nonempty
+    // participant ticket for this exact image selection.
+    bool noteFifoSelection(uint64_t generation);
+    void requestFifoOpportunity();
     bool drawingFrame() const { return m_scheduler.state() == render::OutputScheduler::State::Rendering; }
     void warmUp();
     // Answers whether the frame requested next redraws the whole output, for
@@ -260,6 +271,8 @@ public:
     struct FlipEvent {
         base::WeakPtr<DrmOutput> output;
         uint64_t frame;
+        uint64_t fifoClockEpoch = 0;
+        render::OutputScheduler::Time fifoSubmitStarted {};
         bool delivered = false;
         uint64_t nativeEpoch = 0;
     };
@@ -283,6 +296,13 @@ public:
 
     // This slot has callbacks but no image submission.
     base::Signal<> frameCallbacksDue;
+    // Internal FIFO events, separate from callback and presentation signals.
+    // Image: actual non-tearing atomic commit accepted, never TEST_ONLY or a
+    // frame merely queued in userspace. Idle: a selected scheduler slot with
+    // nothing to draw and no pending image, never a manufactured page-flip.
+    base::Signal<uint64_t> fifoImageAccepted;
+    base::Signal<uint64_t> fifoIdleOpportunity;
+    base::Signal<> fifoPacingAvailabilityChanged;
     // The second value is the refresh it was drawn for, in monotonic
     // nanoseconds.
     base::Signal<uint64_t, uint64_t> frameDrawn;
@@ -310,6 +330,9 @@ private:
         // retained image. The synthetic lost-event path never proves it.
         bool nativeConfirmed = false;
         std::optional<render::OutputScheduler::Time> nativeSubmitStart;
+        uint64_t fifoSelectionEpoch = 0;
+        uint64_t fifoRouteSerial = 0;
+        bool fifoCaptured = false;
     };
 
     // KMS holds one flip per CRTC, so this is committed the moment the pending
@@ -327,7 +350,19 @@ private:
     void rebaseRetainedMode(bool resume);
     void resetNativeSequenceEpoch();
     std::unique_ptr<CompositedBuffer> acquireComposited(gbm_surface *surface);
-    void commitQueued();
+    uint64_t commitQueued();
+    bool fixedFifoRoute() const;
+    struct FifoFlip {
+        uint64_t epoch;
+        render::OutputScheduler::Time submitStarted;
+        uint32_t sequence;
+    };
+    bool validFifoFlip(const FifoFlip &flip,
+                       std::optional<render::OutputScheduler::Time> presented) const;
+    void acceptFifoSelection(uint64_t frame);
+    void clearFifoCaptures();
+    bool invalidateFifoPacing(bool notify = true);
+    void recheckFifoIdleAfterRetirement();
     bool canScheduleImages() const;
     bool canRetryFailedImage(uint64_t nativeEpoch) const;
     // Scene damage may already have been consumed before an image failed.
@@ -340,13 +375,14 @@ private:
     std::vector<uint64_t> dropOutstandingFrames();
     bool renderFrame(uint64_t frame, bool modeset);
     bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                       bool retry = false);
+                       uint64_t fifoSelectionEpoch, bool retry = false);
     void wakeup();
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
     uint64_t aimedNs() const;
     void finishFlip(uint64_t frame, uint32_t timeMs,
-                    std::optional<render::OutputScheduler::Time> presented);
+                    std::optional<render::OutputScheduler::Time> presented,
+                    std::optional<FifoFlip> fifoFlip = std::nullopt);
     void onFlipTimeout();
     // The kernel keeps the event's address as its cookie, so it must outlive
     // this output.
@@ -445,6 +481,14 @@ private:
     uint64_t m_nativeEpoch = 0;
     std::optional<uint32_t> m_epochLastSequence;
     bool m_unsynced = false;
+    uint64_t m_fifoClockEpoch = 1;
+    uint64_t m_fifoSelectingGeneration = 0, m_fifoSelectingEpoch = 0;
+    uint64_t m_fifoRouteSerial = 0, m_fifoSelectingRouteSerial = 0;
+    bool m_fifoSelectingImage = false, m_fifoSelectingCaptured = false;
+    std::optional<render::OutputScheduler::Time> m_fifoLastPresented;
+    std::optional<uint32_t> m_fifoLastSequence;
+    bool m_fifoOpportunityPending = false;
+    bool m_fifoIdleDeferred = false;
     std::chrono::steady_clock::time_point m_statsStart = std::chrono::steady_clock::now();
     // Last, so flip events lose this output before anything else of it goes.
     base::WeakPtrFactory<DrmOutput> m_weakFactory {this};
