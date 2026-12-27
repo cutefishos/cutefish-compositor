@@ -4025,6 +4025,12 @@ protected:
             mode.refreshMilliHz = index == 0 ? 60000 : 240000;
             physical.currentMode = physical.nativeMode = mode;
             physical.modes = {mode};
+            if (index == 0) {
+                auto lower = mode;
+                lower.pixelClockKHz = 25;
+                lower.refreshMilliHz = 50000;
+                physical.modes.push_back(lower);
+            }
         }
         applied.physicalDisplays = hardware.displays;
         ASSERT_TRUE(manager.installHardware(std::move(hardware)));
@@ -4036,6 +4042,9 @@ protected:
         initialConfig.mode.vtotal = 20;
         initialConfig.mode.clock = 30;
         initialConfig.modes = {initialConfig.mode};
+        auto lowerPanelMode = initialConfig.mode;
+        lowerPanelMode.clock = 25;
+        initialConfig.modes.push_back(lowerPanelMode);
         for (const auto &plane : initialConfig.planes)
             panelDevice.currentPlanes.emplace(plane.id, plane.properties);
         configureTestCursor(panelDevice);
@@ -4405,6 +4414,97 @@ TEST_F(RuntimeVrrRoutesTest, VerifiedDarkRouteAdoptsItsOwnConfirmedGeometry)
     EXPECT_EQ(panel->nativeEpoch(), panelEpoch);
     EXPECT_TRUE(panel->isEnabled());
     EXPECT_EQ(manager.mappingFor(externalId())->logicalBounds, (base::Rect{0, 16, 16, 16}));
+}
+
+TEST_F(RuntimeVrrRoutesTest, UnchangedDarkRecoveryDoesNotBlockPeerLayoutChange)
+{
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    using Power = display::NativeDisplayDelegate::PowerState;
+    panel->setExperimentalVrr(false);
+    // Match the actual published arrangement: the panel is primary at (0,0),
+    // the external output remains at (16,0) through both refresh changes.
+    auto original = request(true, true);
+    original.primary = panelId();
+    original.placements = {{externalId(), panelId(), display::LayoutEdge::Right, 0}};
+    ASSERT_TRUE(runtime->configure(original, Mode::Commit).succeeded);
+    ASSERT_NO_FATAL_FAILURE(publishConfirmedLayout());
+    makeFullscreen(*external);
+    for (int frame = 0; frame < 5 && external->acceptedVrrHint() != true; ++frame)
+        ASSERT_NO_FATAL_FAILURE(drawExternal());
+    ASSERT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
+
+    // A is logically On but native Off during a deferred local recovery.
+    runtime->setPowerLayoutStable(false);
+    external->setFlipTimeout(std::chrono::milliseconds(20));
+    external->scheduleFrame(Output::Reason::Surface);
+    ASSERT_TRUE(waitEvents(completedExternal + 1));
+    ASSERT_TRUE(test::runUntil([&] {
+        return !external->isEnabled() && external->hasPendingVrrLocalResume();
+    }));
+    ASSERT_FALSE(external->hasUnconfirmedPrivateScanout());
+    // A rejects every attempt to turn it back on; this must not prevent B
+    // testing or applying its own mode (even in a complete layout request).
+    accept = [&](const auto &commit) {
+        bool found = false;
+        const auto active = propertyValue(commit.request, external->crtcId(), 21, &found);
+        return !found || active == 0;
+    };
+    original.base.appliedRevision = manager.applied()->revision;
+    auto lower = original;
+    lower.displays.front().mode = manager.hardware()->displays.front().modes.back();
+    ASSERT_EQ(lower.displays.front().mode.refreshMilliHz, 50000);
+    const auto darkEpoch = external->nativeEpoch();
+    const auto writes = device.commits.size();
+    ASSERT_TRUE(runtime->configure(lower, Mode::TestOnly).succeeded);
+    EXPECT_EQ(device.commits.size(), writes);
+    EXPECT_TRUE(external->hasPendingVrrLocalResume());
+    ASSERT_TRUE(runtime->configure(lower, Mode::Commit).succeeded);
+    EXPECT_EQ(panel->mode().clock, 25u);
+    EXPECT_EQ(device.commits.size(), writes);
+    EXPECT_EQ(external->nativeEpoch(), darkEpoch);
+    EXPECT_TRUE(external->hasPendingVrrLocalResume());
+    EXPECT_FALSE(external->isEnabled());
+
+    auto applied = *manager.applied();
+    ++applied.revision;
+    applied.physicalDisplays.front().currentMode = lower.displays.front().mode;
+    ASSERT_TRUE(manager.installApplied(std::move(applied)));
+    runtime->setPowerLayoutStable(true);
+    ASSERT_TRUE(test::runUntil([&] { return external->hasFailedVrrLocalResume(); }));
+    ASSERT_FALSE(external->isEnabled());
+    ASSERT_FALSE(external->hasUnconfirmedPrivateScanout());
+
+    // After the bounded local attempt actually failed, changing B back must
+    // still neither retry A nor consume its failed state.
+    original.base.appliedRevision = manager.applied()->revision;
+    const auto failedWrites = device.commits.size();
+    ASSERT_TRUE(runtime->configure(original, Mode::TestOnly).succeeded);
+    ASSERT_TRUE(runtime->configure(original, Mode::Commit).succeeded);
+    EXPECT_EQ(panel->mode().clock, 30u);
+    EXPECT_EQ(device.commits.size(), failedWrites);
+    EXPECT_EQ(external->nativeEpoch(), darkEpoch);
+    EXPECT_TRUE(external->hasFailedVrrLocalResume());
+    EXPECT_FALSE(external->isEnabled());
+    applied = *manager.applied();
+    ++applied.revision;
+    applied.physicalDisplays.front().currentMode = original.displays.front().mode;
+    ASSERT_TRUE(manager.installApplied(std::move(applied)));
+
+    // A real mapping change on A still tests its native configuration,
+    // rather than filtering it out just because it is dark.
+    auto rotateExternal = original;
+    rotateExternal.base.appliedRevision = manager.applied()->revision;
+    rotateExternal.displays.back().rotation = display::DisplayRotation::Rotate180;
+    EXPECT_FALSE(runtime->configure(rotateExternal, Mode::TestOnly).succeeded);
+    EXPECT_GT(device.commits.size(), failedWrites);
+    EXPECT_TRUE(external->hasFailedVrrLocalResume());
+
+    // An explicit power On for A can recover it when the device works.
+    accept = {};
+    ASSERT_TRUE(runtime->setPower({externalId()}, Power::On).succeeded);
+    EXPECT_TRUE(external->isEnabled());
+    EXPECT_FALSE(external->hasFailedVrrLocalResume());
+    EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(false));
 }
 
 TEST_F(RuntimeVrrRoutesTest, OmittedNativeRouteNeverProvidesFreshReservation)

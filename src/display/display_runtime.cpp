@@ -1490,6 +1490,53 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
             }
         }
         requireSoftwarePeers(outputs, changes);
+        // A local recovery can deliberately leave a logically On route
+        // verified dark. A complete layout request still lists that route
+        // as enabled, even when the user only changes another display.
+        // Keep its existing recovery ticket (or bounded failed state) when
+        // its own confirmed native mode and logical mapping are unchanged.
+        // Explicit power commands and real changes to this route still go
+        // through the native transaction.
+        const auto keepDarkRecovery = [&](const auto &change) {
+            const auto *output = change.output;
+            const auto stillDarkRecovery = [&] {
+                return !output->isEnabled()
+                        && (output->hasPendingVrrLocalResume() || output->hasFailedVrrLocalResume())
+                        && backend::sameNativeTiming(change.mode, output->mode());
+            };
+            if (!change.enabled || change.blanked || !stillDarkRecovery()
+                || output->hasUnconfirmedPrivateScanout() || !stillDarkRecovery())
+                return false;
+            const auto index = std::ranges::find(outputs, output) - outputs.begin();
+            const auto &model = *outputModels.at(index);
+            const DisplayId id(model.displayId);
+            const auto binding = boundOutputs.find(change.output);
+            const auto desired = desiredVrrDestination(*output, model);
+            if (!desired || binding == boundOutputs.end()
+                || desired != binding->second.confirmedVrrDestination)
+                return false;
+            const auto &logical = displayManager.applied()->logicalDisplays;
+            const auto current = std::ranges::find_if(logical, [&id](const auto &display) {
+                return display.hasDestination(id);
+            });
+            if (current == logical.end())
+                return false;
+            std::vector<DisplayId> destinations {id};
+            for (const auto &group : result.normalized.mirrorGroups)
+                if (std::ranges::find(group, id) != group.end()) {
+                    destinations = group;
+                    break;
+                }
+            if (current->destinations != destinations)
+                return false;
+            const auto source = std::ranges::find_if(result.normalized.displays,
+                    [&destinations](const auto &request) { return request.display == destinations.front(); });
+            const auto bounds = result.logicalBounds.find(destinations.front());
+            return source != result.normalized.displays.end() && source->enabled
+                    && bounds != result.logicalBounds.end() && bounds->second == current->bounds
+                    && source->scale == current->scale && source->rotation == current->rotation;
+        };
+        std::erase_if(changes, keepDarkRecovery);
         const auto losesDirectMapping = [&](const auto &change) {
             if (!change.output->usesPrivateCursorPolicy() || !change.enabled)
                 return false;
