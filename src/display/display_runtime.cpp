@@ -7,6 +7,7 @@
 #include "backend/drm/drm_mode_fallback_planner.h"
 #include "backend/drm/drm_output.h"
 #include "backend/drm/drm_selection.h"
+#include "backend/session/session.h"
 #include "base/strings.h"
 #include "compositor/compositor.h"
 #include "compositor/output.h"
@@ -17,6 +18,7 @@
 #include "display/display_configuration_validator.h"
 #include "display/display_manager.h"
 #include "display/display_preferences.h"
+#include "display/startup_refresh_trial.h"
 #include "display/edid.h"
 #include "display/mirror_transform.h"
 #include "input/input_manager.h"
@@ -48,6 +50,22 @@ cutefish::render::OutputRenderContext renderContext(const cutefish::compositor::
 {
     return {model.name, logicalBounds(model), model.pixelSize, model.renderScale,
             static_cast<uint32_t>(model.transform), frame, model.nativeContentRect};
+}
+
+DisplayMode displayModeFromNative(const drmModeModeInfo &nativeMode)
+{
+    cutefish::display::DisplayMode mode;
+    mode.pixelSize = base::Size(nativeMode.hdisplay, nativeMode.vdisplay);
+    mode.refreshMilliHz = static_cast<int>(
+            std::lround(cutefish::backend::refreshRate(nativeMode) * 1000.0));
+    mode.pixelClockKHz = nativeMode.clock;
+    mode.horizontalTotal = nativeMode.htotal;
+    mode.verticalTotal = nativeMode.vtotal;
+    mode.flags = nativeMode.flags;
+    mode.name = base::strings::latin1ToUtf8(std::string_view(
+            nativeMode.name, strnlen(nativeMode.name, sizeof(nativeMode.name))));
+    mode.preferred = nativeMode.type & DRM_MODE_TYPE_PREFERRED;
+    return mode;
 }
 
 // How long the outgoing frame may wait for the shell to redraw.
@@ -116,6 +134,7 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
 
 DisplayRuntime::~DisplayRuntime()
 {
+    cancelStartupLowRefresh();
     activityConnection.reset();
     fifoPacing.publish({});
     if (backend) {
@@ -157,27 +176,13 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
         auto *nativeBackend = backend && index < backend->allOutputs().size()
                 ? backend->allOutputs()[index]->backend()
                 : nullptr;
-        const auto displayMode = [](const drmModeModeInfo &nativeMode) {
-            cutefish::display::DisplayMode mode;
-            mode.pixelSize = base::Size(nativeMode.hdisplay, nativeMode.vdisplay);
-            mode.refreshMilliHz = static_cast<int>(
-                    std::lround(cutefish::backend::refreshRate(nativeMode) * 1000.0));
-            mode.pixelClockKHz = nativeMode.clock;
-            mode.horizontalTotal = nativeMode.htotal;
-            mode.verticalTotal = nativeMode.vtotal;
-            mode.flags = nativeMode.flags;
-            mode.name = base::strings::latin1ToUtf8(std::string_view(
-                    nativeMode.name, strnlen(nativeMode.name, sizeof(nativeMode.name))));
-            mode.preferred = nativeMode.type & DRM_MODE_TYPE_PREFERRED;
-            return mode;
-        };
         cutefish::display::DisplayMode mode;
         std::vector<cutefish::display::DisplayMode> modes;
         if (backend && index < backend->allOutputs().size()) {
             const auto *drmOutput = backend->allOutputs()[index];
-            mode = displayMode(drmOutput->mode());
+            mode = displayModeFromNative(drmOutput->mode());
             for (const auto &nativeMode : drmOutput->modes())
-                modes.push_back(displayMode(nativeMode));
+                modes.push_back(displayModeFromNative(nativeMode));
         } else {
             mode.pixelSize = model->pixelSize;
             mode.refreshMilliHz = model->refreshMilliHz;
@@ -732,6 +737,121 @@ void DisplayRuntime::bindFrames()
     }
 }
 
+void DisplayRuntime::cancelStartupLowRefresh()
+{
+    // A nested native TEST_ONLY can call back into topology invalidation while
+    // configure() temporarily holds the trial outside this member.
+    if (startupRefreshAuthority)
+        *startupRefreshAuthority = false;
+    startupRefreshAuthority.reset();
+    startupRefresh.reset();
+}
+
+void DisplayRuntime::prepareStartupLowRefresh(const HardwareSnapshot &hardware,
+                                              const DisplayConfiguration &original,
+                                              const DisplayPreferences &preferences,
+                                              const std::string &proof,
+                                              std::function<bool()> saver)
+{
+    if (std::exchange(startupRefreshConsidered, true))
+        return;
+    // Snapshot actual resolved Saver at selection, not when the CLI was read.
+    if (!saver || !saver() || preferences.pristineStartupProof() != proof
+        || !backend || nativeConfigure || secureScanout || carryOverWhileSecure
+        || !backend->session() || !backend->session()->isActive()
+        || hardware.displays.size() != 1 || original.displays.size() != 1
+        || outputModels.size() != 1 || !original.placements.empty()
+        || !original.mirrorGroups.empty())
+        return;
+    const auto &physical = hardware.displays.front();
+    const auto &request = original.displays.front();
+    const auto outputs = backend->allOutputs();
+    if (outputs.size() != 1 || outputs.front()->backend() != backend
+        || !outputs.front()->permitsStartupLowRefresh()
+        || backend->usesForeignRenderer() || backend->driverName().empty()
+        || physical.connectionType != DisplayConnectionType::Internal
+        || physical.edidKey.empty() || physical.physicalSizeMm.isEmpty()
+        || outputs.front()->hasTiledTopology() || physical.pathTopology.size() != 2 || physical.baseConnectorKey != outputs.front()->portPath()
+        || physical.sessionId != request.display || original.primary != request.display
+        || outputModels.front()->displayId != request.display.value()
+        || !request.enabled || request.rotation != DisplayRotation::Normal
+        || isPoweredOff(request.display) || !physical.nativeMode
+        || request.mode != *physical.nativeMode
+        || outputModels.front()->transform != compositor::Output::Transform::Normal
+        || outputModels.front()->pixelSize != request.mode.pixelSize
+        || (!outputModels.front()->nativeContentRect.isEmpty()
+            && outputModels.front()->nativeContentRect != base::Rect(request.mode.pixelSize)))
+        return;
+
+    auto *output = outputs.front();
+    const drmModeModeInfo originalNative = output->mode();
+    // The exact lookup used by configureExact must identify the same original
+    // enumerated mode. The public signature alone omits vscan and sync fields.
+    if (displayModeFromNative(originalNative) != request.mode)
+        return;
+    const auto lowerNative = backend::startupLowerRefreshMode(output->modes(), originalNative);
+    if (!lowerNative)
+        return;
+    auto lower = original;
+    lower.displays.front().mode = displayModeFromNative(*lowerNative);
+    if (std::ranges::count(physical.modes, lower.displays.front().mode) != 1)
+        return;
+
+    const auto epoch = backend->topologyEpoch();
+    const auto nativeEpoch = output->nativeEpoch();
+    startupRefreshAuthority = std::make_shared<bool>(true);
+    const auto stillCurrent = [this, alive = std::weak_ptr<bool>(startupRefreshAuthority),
+                               saver = std::move(saver), preferences, proof,
+                               weakOutput = output->weakPtr(), epoch,
+                               nativeEpoch, originalNative, lowerNative = *lowerNative,
+                               originalPublic = request.mode,
+                               lowerPublic = lower.displays.front().mode,
+                               base = original.base, id = request.display,
+                               persistentKey = physical.persistentKey] {
+        const auto token = alive.lock();
+        if (!token || !*token || !saver() || !backend || secureScanout || carryOverWhileSecure
+            || !backend->session() || !backend->session()->isActive()
+            || backend->topologyEpoch() != epoch || isPoweredOff(id)
+            || preferences.pristineStartupProof() != proof)
+            return false;
+        const auto &hardwareNow = displayManager.hardware();
+        const auto &applied = displayManager.applied();
+        if (!hardwareNow || hardwareNow->compositorInstanceId != base.compositorInstanceId
+            || hardwareNow->topologyGeneration != base.topologyGeneration
+            || hardwareNow->displays.size() != 1
+            || hardwareNow->displays.front().sessionId != id
+            || hardwareNow->displays.front().persistentKey != persistentKey
+            || hardwareNow->displays.front().nativeMode != originalPublic
+            || !applied || applied->compositorInstanceId != base.compositorInstanceId
+            || applied->topologyGeneration != base.topologyGeneration
+            || applied->revision != base.appliedRevision || !applied->logicalDisplays.empty()
+            || outputModels.size() != 1 || outputModels.front()->displayId != id.value())
+            return false;
+
+        const auto current = backend->allOutputs();
+        auto *output = weakOutput.get();
+        if (!output || current.size() != 1 || current.front() != output
+            || output->backend() != backend || backend->usesForeignRenderer()
+            || !output->permitsStartupLowRefresh()
+            || output->hasTiledTopology() || output->nativeEpoch() != nativeEpoch
+            || !backend::sameNativeTiming(output->mode(), originalNative)
+            || displayModeFromNative(output->mode()) != originalPublic)
+            return false;
+        // Match both exact timings again: a stale candidate or changed list
+        // is never a license to commit an alternative native mode.
+        const auto selected = backend::startupLowerRefreshMode(output->modes(), originalNative);
+        return selected && backend::sameNativeTiming(*selected, lowerNative)
+                && displayModeFromNative(*selected) == lowerPublic;
+    };
+
+    if (!stillCurrent()) {
+        cancelStartupLowRefresh();
+        return;
+    }
+    startupRefresh = std::make_unique<StartupRefreshTrial>(
+            original, std::move(lower), std::move(stillCurrent));
+}
+
 ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &configuration,
                                               NativeDisplayDelegate::ConfigureMode mode)
 {
@@ -744,6 +864,46 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
             requireNativeRecovery();
         return result;
     };
+    int startupRounds = 0;
+    if (startupRefresh) {
+        auto trial = std::move(startupRefresh);
+        if (mode == NativeDisplayDelegate::ConfigureMode::TestOnly
+            && trial->matchesOriginal(configuration)) {
+            auto outcome = trial->test(configuration, [&](const auto &lower) {
+                bool definitive = false;
+                auto result = configureExact(lower, mode, &definitive, trial->nativeAuthority());
+                return StartupRefreshTrial::NativeTest {std::move(result), definitive};
+            });
+            if (outcome.decision == StartupRefreshTrial::Decision::Selected) {
+                startupRefresh = std::move(trial);
+                CF_INFO(cfCompositor) << "Startup refresh selected an enumerated lower mode";
+                return std::move(outcome.result);
+            }
+            cancelStartupLowRefresh();
+            if (outcome.decision != StartupRefreshTrial::Decision::TryOriginal)
+                return std::move(outcome.result);
+            // Only a definitive rejected native TEST_ONLY of the low mode
+            // authorizes the original request; reserve its spent budget round.
+            startupRounds = 1;
+            CF_INFO(cfCompositor) << "Startup lower refresh rejected; testing original mode";
+        } else if (trial->tested()) {
+            const bool authorized = mode == NativeDisplayDelegate::ConfigureMode::Commit
+                    && trial->authorizesCommit(configuration);
+            if (!authorized) {
+                cancelStartupLowRefresh();
+                return StartupRefreshTrial::stale();
+            }
+            // The replay grant was consumed by authorizesCommit, but the
+            // authority has to remain live during native preparation and the
+            // commit's own TEST_ONLY. Native route checks alone cannot detect
+            // an intervening preference/profile change.
+            auto committed = configureExact(configuration, mode, nullptr, trial->nativeAuthority());
+            cancelStartupLowRefresh();
+            return committed; // Never offer an alternative actual mode.
+        } else {
+            cancelStartupLowRefresh();
+        }
+    }
     if (!configuration.allowModeFallback || mode != NativeDisplayDelegate::ConfigureMode::TestOnly)
         return exact(configuration, mode);
     if (!displayManager.hardware())
@@ -789,7 +949,7 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
     ConfigurationResult last;
     DisplayConfiguration selected;
     const uint64_t epoch = backend ? backend->topologyEpoch() : 0;
-    int testRounds = 0;
+    int testRounds = startupRounds;
     std::vector<std::string> diagnostics;
     auto plan = backend::DrmModeFallbackPlanner::choose(
             heads,
@@ -939,8 +1099,12 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
 }
 
 ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &configuration,
-                                                   NativeDisplayDelegate::ConfigureMode mode)
+                                                   NativeDisplayDelegate::ConfigureMode mode,
+                                                   bool *definitiveTestRejection,
+                                                   const std::function<bool()> &authority)
 {
+    if (definitiveTestRejection)
+        *definitiveTestRejection = false;
     const uint64_t revision = displayManager.applied() ? displayManager.applied()->revision : 0;
     const auto result = cutefish::display::DisplayConfigurationValidator::validateExtended(
             *displayManager.hardware(), revision, configuration);
@@ -995,12 +1159,15 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
             && !cutefish::backend::DrmOutput::configure(
                     changes,
                     mode == cutefish::display::NativeDisplayDelegate::ConfigureMode::TestOnly,
-                    &status, &diagnostic, &failedDevice)) {
+                    &status, &diagnostic, &failedDevice, authority)) {
             std::vector<DisplayId> affected;
             const auto outputs = backend->allOutputs();
             for (size_t i = 0; i < outputs.size(); ++i)
                 if (outputs[i]->backend()->device() == failedDevice)
                     affected.push_back(DisplayId(outputModels[i]->displayId));
+            if (definitiveTestRejection)
+                *definitiveTestRejection = mode == NativeDisplayDelegate::ConfigureMode::TestOnly
+                        && status == backend::DrmCommitStatus::TestFailed && failedDevice;
             if (status == backend::DrmCommitStatus::RollbackFailed)
                 requireNativeRecovery();
             return cutefish::display::ConfigurationResult {

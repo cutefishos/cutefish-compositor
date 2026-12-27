@@ -24,6 +24,9 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"socket", "Wayland socket name to listen on.", "name"});
     parser.addOption({"drm-device", "DRM device to drive, e.g. /dev/dri/card0.", "path"});
     parser.addOption({"no-drm", "Run the Wayland server only, without acquiring a display."});
+    parser.addOption({"prefer-low-refresh-on-startup",
+                      "Experimental: prefer a lower native refresh for a pristine, single-panel "
+                      "Saver startup; no live modesetting."});
     parser.addOption({"headless-outputs", "Number of deterministic virtual outputs in --no-drm mode.",
                       "count", "1"});
     parser.addOption({"wm-demo", "Enable development-only F1–F9 WM shortcuts."});
@@ -156,6 +159,12 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     options.wmDemoScript = parser.isSet("wm-demo-script");
     options.shellControlSocket = parser.value("shell-control-socket");
     options.login = parser.isSet("login");
+    options.preferLowRefreshOnStartup = parser.isSet("prefer-low-refresh-on-startup");
+    if (options.preferLowRefreshOnStartup && options.experimentalVrr) {
+        CF_CRITICAL(base::LogCategory::defaultCategory())
+                << "--prefer-low-refresh-on-startup and --experimental-vrr are mutually exclusive";
+        return std::nullopt;
+    }
     options.clipboardClients = parser.values("clipboard-client");
     options.captureClients = parser.values("capture-client");
     options.computerControlClients = parser.values("computer-control-client");

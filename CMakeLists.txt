@@ -887,7 +887,8 @@ target_link_libraries(cutefish-backend PUBLIC cutefish-output-scheduler)
 add_library(cutefish-fifo-pacing STATIC src/display/fifo_pacing_bridge.cpp src/display/fifo_pacing_bridge.h)
 target_link_libraries(cutefish-fifo-pacing PUBLIC cutefish-backend cutefish-compositor-core)
 
-add_library(cutefish-display-runtime STATIC src/display/display_runtime.cpp)
+add_library(cutefish-display-runtime STATIC src/display/display_runtime.cpp
+    src/display/startup_refresh_trial.h)
 target_link_libraries(cutefish-display-runtime PUBLIC cutefish-fifo-pacing cutefish-backend cutefish-wayland-shell
     cutefish-wm cutefish-display cutefish-wayland-input cutefish-cursor)
 add_library(cutefish-toolkit-host STATIC

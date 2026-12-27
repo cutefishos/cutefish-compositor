@@ -39,8 +39,10 @@ PowerQualityController::PowerQualityController()
     const std::string quality = settings.stringValue("Power/Quality", "auto");
     if (quality == "full" || quality == "balanced" || quality == "saver")
         m_override = quality;
-    else if (quality != "auto")
+    else if (quality != "auto") {
+        m_qualitySettingKnown = false;
         CF_WARNING(cfPowerQuality) << "Unknown [Power] Quality" << quality << "in compositor.conf";
+    }
 
     // An explicit configuration has no dependency on desktop services.
     if (!m_override.empty()) {
@@ -54,6 +56,7 @@ PowerQualityController::PowerQualityController()
     // profile, nor launch it merely to read its optional hints.
     m_profileOwner = bus->watchName("org.freedesktop.UPower.PowerProfiles",
                                     [this, bus](const std::string &owner) {
+        m_profileOwnerKnown = true;
         m_profileChanged.reset();
         m_powerProfiles.reset();
         if (!owner.empty()) {
@@ -77,6 +80,19 @@ PowerQualityController::PowerQualityController()
 }
 
 PowerQualityController::~PowerQualityController() = default;
+
+bool PowerQualityController::startupSaverResolved() const
+{
+    if (!m_qualitySettingKnown)
+        return false;
+    if (!m_override.empty())
+        return m_override == "saver";
+    if (!m_profileOwnerKnown || m_level != PowerQuality::Saver)
+        return false;
+    if (m_powerProfiles)
+        return m_powerProfiles->activeProfile() == "power-saver";
+    return m_battery && m_battery->isAvailable() && m_battery->onBattery();
+}
 
 double PowerQualityController::frameRateCapHz() const
 {

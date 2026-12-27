@@ -59,6 +59,8 @@ class OutputCursorRouter;
 
 namespace display {
 class DisplayManager;
+class DisplayPreferences;
+class StartupRefreshTrial;
 
 class DisplayRuntime
 {
@@ -82,6 +84,11 @@ public:
     void replaceOutputs(std::vector<compositor::Output *> models);
     ConfigurationResult configure(const DisplayConfiguration &configuration,
                                   NativeDisplayDelegate::ConfigureMode mode);
+    // Called exactly once by the opt-in startup coordinator, not by IPC.
+    void prepareStartupLowRefresh(const HardwareSnapshot &, const DisplayConfiguration &,
+                                  const DisplayPreferences &, const std::string &proof,
+                                  std::function<bool()> saver);
+    void cancelStartupLowRefresh();
     enum class PowerOrigin { Explicit, Idle };
     ConfigurationResult setPower(const std::vector<DisplayId> &displays,
                                  NativeDisplayDelegate::PowerState state,
@@ -159,8 +166,13 @@ public:
 
 private:
     ConfigurationResult configureExact(const DisplayConfiguration &configuration,
-                                       NativeDisplayDelegate::ConfigureMode mode);
+                                       NativeDisplayDelegate::ConfigureMode mode,
+                                       bool *definitiveTestRejection = nullptr,
+                                       const std::function<bool()> &authority = {});
     NativeConfigure nativeConfigure;
+    std::unique_ptr<StartupRefreshTrial> startupRefresh;
+    std::shared_ptr<bool> startupRefreshAuthority;
+    bool startupRefreshConsidered = false;
     void requireNativeRecovery();
     void publish();
     FifoPacingBridge::Routes publishLayout();

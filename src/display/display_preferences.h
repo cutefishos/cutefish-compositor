@@ -26,6 +26,12 @@ public:
                                                 uint64_t appliedRevision,
                                                 DisplayError *error = nullptr) const;
     std::vector<std::string> persistentKeys() const;
+
+    // First-run only: absence, or a strictly recognized empty v2 history.
+    // Nonempty history (including unrelated or older monitor aliases), unsafe
+    // paths, malformed/unreadable documents and races cannot prove absence.
+    // The private proof must be read again and equal before each trial phase.
+    std::optional<std::string> pristineStartupProof() const;
     static std::string topologyKey(const HardwareSnapshot &hardware);
 
 private:

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 #include "base/event_loop.h"
 #include "core/main_loop.h"
@@ -35,6 +36,7 @@ DisplayTopologyCoordinator::DisplayTopologyCoordinator(DisplayManager *manager,
                         return;
                     if (m_running && token == m_operationToken) {
                         m_running = false;
+                        cancelStartup();
                         if (!m_pending)
                             m_controller->finishTopologyReconciliation(succeeded);
                         reconciled(succeeded);
@@ -45,16 +47,34 @@ DisplayTopologyCoordinator::DisplayTopologyCoordinator(DisplayManager *manager,
             });
 }
 
+DisplayTopologyCoordinator::~DisplayTopologyCoordinator()
+{
+    cancelStartup();
+}
+
+void DisplayTopologyCoordinator::cancelStartup()
+{
+    m_startupSelect = {};
+    if (auto cancel = std::exchange(m_cancelStartup, {}))
+        cancel();
+}
+
 void DisplayTopologyCoordinator::invalidate()
 {
+    cancelStartup();
     if (!m_pending && !m_running && m_manager->applied()
         && !m_manager->applied()->logicalDisplays.empty())
         m_previous = m_controller->recoveryState();
     schedule();
 }
 
-void DisplayTopologyCoordinator::start()
+void DisplayTopologyCoordinator::start(StartupSelect select, std::function<void()> cancel)
 {
+    cancelStartup();
+    if (!std::exchange(m_started, true)) {
+        m_startupSelect = std::move(select);
+        m_cancelStartup = std::move(cancel);
+    }
     m_previous.reset();
     schedule();
 }
@@ -70,11 +90,13 @@ void DisplayTopologyCoordinator::schedule()
 }
 
 DisplayConfiguration DisplayTopologyCoordinator::candidate(const HardwareSnapshot &hardware,
-                                                           uint64_t revision) const
+                                                           uint64_t revision, bool &restored) const
 {
     if (auto saved = m_preferences.restore(hardware, revision)) {
-        if (DisplayConfigurationValidator::validateExtended(hardware, revision, *saved).succeeded)
+        if (DisplayConfigurationValidator::validateExtended(hardware, revision, *saved).succeeded) {
+            restored = true;
             return *saved;
+        }
     }
     DisplayConfiguration result;
     result.base = {hardware.compositorInstanceId, hardware.topologyGeneration, revision};
@@ -173,14 +195,21 @@ void DisplayTopologyCoordinator::run()
             m_retry.start(std::chrono::milliseconds(250));
         else {
             m_pending = false;
+            cancelStartup();
             m_controller->finishTopologyReconciliation(false);
             reconciled(false);
         }
         return;
     }
     const uint64_t revision = ++m_revision;
-    const auto request = candidate(*hardware, revision);
+    // Read the proof before restore; a previously restored or changed history
+    // cannot be treated as pristine merely because the file later disappeared.
+    const auto pristine = m_startupSelect && !m_previous
+            ? m_preferences.pristineStartupProof() : std::nullopt;
+    bool restored = false;
+    const auto request = candidate(*hardware, revision, restored);
     if (!m_manager->installHardware(*hardware)) {
+        cancelStartup();
         reconciled(false);
         return;
     }
@@ -193,15 +222,20 @@ void DisplayTopologyCoordinator::run()
     for (auto &physical : empty.physicalDisplays)
         physical.currentMode.reset();
     if (!m_manager->installApplied(empty)) {
+        cancelStartup();
         reconciled(false);
         return;
     }
     m_pending = false;
     if (hardware->displays.empty()) {
+        cancelStartup();
         m_controller->finishTopologyReconciliation(true);
         reconciled(true);
         return;
     }
+    if (auto select = std::exchange(m_startupSelect, {}); select && pristine && !restored
+        && m_preferences.pristineStartupProof() == pristine)
+        select(*hardware, request, m_preferences, *pristine);
     m_running = true;
     m_operationToken = m_controller->apply(request, "topology", -1);
 }

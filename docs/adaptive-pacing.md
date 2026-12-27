@@ -72,7 +72,9 @@ energy results.
 ## Private-composition experiment
 
 The subsequent experimental integration adds an explicit `--experimental-vrr`
-opt-in. Without it the ordinary fixed scheduler, direct scanout and overlay
+opt-in. It is mutually exclusive with `--prefer-low-refresh-on-startup`;
+a requested or admitted private route never uses that startup native-mode
+selection trial. Without it the ordinary fixed scheduler, direct scanout and overlay
 behavior is unchanged. The experiment is not selected for login, a virtual
 or foreign-rendered device, an unsupported driver, a missing KMS capability,
 or a topology that was not a single physical native output at discovery.

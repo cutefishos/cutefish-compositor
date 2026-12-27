@@ -5,6 +5,8 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <string>
 
 #include "base/file.h"
@@ -114,4 +116,89 @@ TEST_F(DisplayPreferencesTest, FractionalNumbersFallBack)
     ASSERT_EQ(restored->displays.size(), 1u);
     EXPECT_EQ(restored->displays.front().scale.numerator(), 180u);
     EXPECT_EQ(restored->displays.front().rotation, display::DisplayRotation::Rotate90);
+}
+
+TEST_F(DisplayPreferencesTest, PristineStartupProofChangesOnAnyHistory)
+{
+    display::DisplayPreferences preferences(path());
+    const auto absent = preferences.pristineStartupProof();
+    ASSERT_TRUE(absent);
+    EXPECT_EQ(preferences.pristineStartupProof(), absent);
+    ASSERT_TRUE(base::file::writeAtomically(path(), R"({"version":2,"monitors":{},"topologies":{}})"));
+    const auto empty = preferences.pristineStartupProof();
+    ASSERT_TRUE(empty);
+    EXPECT_NE(empty, absent);
+    EXPECT_EQ(preferences.pristineStartupProof(), empty);
+    // The exact bytes/identity are compared even for equivalent empty files.
+    ASSERT_TRUE(base::file::writeAtomically(path(), R"({"topologies":{},"monitors":{},"version":2})"));
+    const auto reordered = preferences.pristineStartupProof();
+    ASSERT_TRUE(reordered);
+    EXPECT_NE(reordered, empty);
+    const auto h = hardware();
+    ASSERT_TRUE(preferences.save(h, configuration(h)));
+    EXPECT_FALSE(preferences.pristineStartupProof());
+}
+
+TEST_F(DisplayPreferencesTest, AnyOldAliasOrTopologyOnlyRecordBlocksStartupPreference)
+{
+    display::DisplayPreferences preferences(path());
+    for (const std::string bytes : {
+            R"({"version":2,"monitors":{"edid:old@/dev/dri/card0/eDP-1":{}},"topologies":{}})",
+            R"({"version":2,"monitors":{"session:eDP-1":{}},"topologies":{}})",
+            R"({"version":2,"monitors":{},"topologies":{"session:eDP-1@port:eDP-1":{"enabled":[]}}})",
+            R"({"version":2,"monitors":{"unrelated-monitor":{}},"topologies":{}})"}) {
+        ASSERT_TRUE(base::file::writeAtomically(path(), bytes));
+        EXPECT_FALSE(preferences.pristineStartupProof()) << bytes;
+        EXPECT_EQ(base::file::read(path()), bytes);
+    }
+}
+
+TEST_F(DisplayPreferencesTest, AmbiguousAndUnsupportedHistoryDoesNotProveAbsence)
+{
+    display::DisplayPreferences preferences(path());
+    for (const std::string bytes : {
+            "", "{", R"({"version":1,"monitors":{},"topologies":{}})",
+            R"({"version":2,"monitors":[],"topologies":{}})",
+            R"({"version":2,"monitors":{"old":{}},"monitors":{},"topologies":{}})",
+            R"({"version":2,"monitors":{},"topologies":{},"unexpected":0})"}) {
+        ASSERT_TRUE(base::file::writeAtomically(path(), bytes));
+        EXPECT_FALSE(preferences.pristineStartupProof()) << bytes;
+    }
+    ASSERT_TRUE(base::file::writeAtomically(path(), std::string(1024 * 1024 + 1, ' ')));
+    EXPECT_FALSE(preferences.pristineStartupProof());
+}
+
+TEST_F(DisplayPreferencesTest, NonregularSymlinkAndUnreadablePreferencesAreNotPristine)
+{
+    const auto file = path();
+    display::DisplayPreferences preferences(file);
+    ASSERT_EQ(::mkfifo(file.c_str(), 0600), 0);
+    EXPECT_FALSE(preferences.pristineStartupProof());
+    ASSERT_TRUE(std::filesystem::remove(file));
+    const auto target = file + ".target";
+    ASSERT_TRUE(base::file::writeAtomically(target,
+            R"({"version":2,"monitors":{},"topologies":{}})"));
+    std::filesystem::create_symlink(target, file);
+    EXPECT_FALSE(preferences.pristineStartupProof());
+    ASSERT_TRUE(std::filesystem::remove(file));
+    std::filesystem::create_symlink(file + ".missing", file);
+    EXPECT_FALSE(preferences.pristineStartupProof());
+    ASSERT_TRUE(std::filesystem::remove(file));
+    ASSERT_TRUE(base::file::writeAtomically(file,
+            R"({"version":2,"monitors":{},"topologies":{}})"));
+    ASSERT_EQ(::chmod(file.c_str(), 0000), 0);
+    if (::geteuid() != 0)
+        EXPECT_FALSE(preferences.pristineStartupProof());
+    EXPECT_EQ(::chmod(file.c_str(), 0600), 0);
+}
+
+TEST_F(DisplayPreferencesTest, ParentTraversalNeverProvesAbsenceForANormalizedPath)
+{
+    const auto pathParent = std::filesystem::path(path()).parent_path();
+    const auto sub = pathParent / "sub";
+    ASSERT_TRUE(std::filesystem::create_directory(sub));
+    const auto link = pathParent / "link";
+    std::filesystem::create_symlink(sub, link);
+    display::DisplayPreferences throughParent((link / ".." / "display.json").string());
+    EXPECT_FALSE(throughParent.pristineStartupProof());
 }

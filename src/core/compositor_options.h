@@ -47,6 +47,8 @@ struct CompositorOptions {
     std::string logRules;
     // Optional DRM stats polling; zero leaves the timing path unchanged.
     unsigned statsIntervalMs = 0;
+    // Optional one-shot native refresh preference for a pristine Saver startup.
+    bool preferLowRefreshOnStartup = false;
     // Soft limit for historical backdrop scratch allocations; zero disables.
     uint64_t backdropScratchCacheCapBytes = 0;
     // Experimental: at most half capture density for large tracked glass.

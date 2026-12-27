@@ -527,7 +527,7 @@ void DrmOutput::resetNativeSequenceEpoch()
 
 bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool testOnly,
                           DrmCommitStatus *status, std::string *diagnostic,
-                          DrmDeviceApi **failedDevice)
+                          DrmDeviceApi **failedDevice, const std::function<bool()> &authority)
 {
     // A TEST_ONLY rejected retained FB may still work via a fresh allocation.
     // Save the identity of the original transaction before any preparation.
@@ -540,12 +540,13 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
     for (const auto &change : configuration) {
         if (!change.output)
             return configureImpl(configuration, testOnly, status, diagnostic, failedDevice,
-                                 false, nullptr);
+                                 false, nullptr, authority);
         auto *backend = change.output->m_backend;
         routes.push_back({change.output->weakPtr(), backend, backend ? backend->topologyEpoch() : 0});
     }
     bool retryFresh = false;
-    if (configureImpl(configuration, testOnly, status, diagnostic, failedDevice, true, &retryFresh))
+    if (configureImpl(configuration, testOnly, status, diagnostic, failedDevice, true, &retryFresh,
+                      authority))
         return true;
     if (!retryFresh)
         return false;
@@ -567,12 +568,14 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             return false;
         }
     }
-    return configureImpl(configuration, testOnly, status, diagnostic, failedDevice, false, nullptr);
+    return configureImpl(configuration, testOnly, status, diagnostic, failedDevice, false, nullptr,
+                         authority);
 }
 
 bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, bool testOnly,
                               DrmCommitStatus *status, std::string *diagnostic,
-                              DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh)
+                              DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh,
+                              const std::function<bool()> &authority)
 {
     if (retryFresh)
         *retryFresh = false;
@@ -601,6 +604,17 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                     output->settlePrivateConfiguration();
         }
     } settled; // Destroyed after prepared resources and all configuration guards.
+    // A startup restoration may ignore a changed profile or experiment
+    // request, but never a changed native/secure incarnation or a private
+    // owner. No-authority configurations keep their existing checks.
+    struct StartupRoute {
+        base::WeakPtr<DrmOutput> output;
+        DrmBackend *backend;
+        uint64_t topologyEpoch;
+        uint64_t nativeEpoch;
+        uint64_t secureGeneration;
+    };
+    std::vector<StartupRoute> startupRoutes;
     // A real flip can retire a userspace-queued image while a TEST_ONLY
     // callback reenters this transaction. Only rearm its repair once the
     // configuration guard is down and the same native epoch is still live.
@@ -623,6 +637,10 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             || primaryPlanes.contains({output->m_device, output->m_config.planeId}))
             return report(DrmCommitStatus::InvalidRequest);
         device = output->m_device;
+        if (authority && !output->permitsStartupLowRefresh()) {
+            detail = "Startup refresh selection cannot own a requested or private VRR route";
+            return report(DrmCommitStatus::Invalidated);
+        }
         if (output->privateFrameTransactionActive()) {
             detail = "Private image ownership is still being installed; retry after frame selection";
             return report(DrmCommitStatus::Invalidated);
@@ -659,9 +677,25 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         primaryPlanes.insert({device, output->m_config.planeId});
         if (output->m_backend)
             epochs[output->m_backend] = output->m_backend->topologyEpoch();
+        if (authority)
+            startupRoutes.push_back({output->weakPtr(), output->m_backend,
+                    output->m_backend ? output->m_backend->topologyEpoch() : 0,
+                    output->m_nativeEpoch, output->m_secureGeneration});
         guards.push_back(std::make_unique<Configuring>(*output));
     }
+    const auto startupRoutesMatch = [&] {
+        return std::all_of(startupRoutes.begin(), startupRoutes.end(), [](const auto &route) {
+            const auto *output = route.output.get();
+            return output && !output->m_vrrPrivatePath && !output->m_retiring
+                    && output->m_configuring && output->m_backend == route.backend
+                    && output->m_nativeEpoch == route.nativeEpoch
+                    && output->m_secureGeneration == route.secureGeneration
+                    && (!route.backend || route.backend->topologyEpoch() == route.topologyEpoch);
+        });
+    };
     const auto routesValid = [&] {
+        if (!startupRoutesMatch())
+            return false;
         // Native property reads (including injected callbacks) may invalidate
         // another route or toggle security. Confirm every epoch after all
         // current inventory reads, not merely an equal final policy bit.
@@ -681,14 +715,34 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                 return entry.first->m_nativeEpoch == entry.second;
             }))
             return false;
+        if (authority) {
+            for (const auto &route : startupRoutes) {
+                const auto *output = route.output.get();
+                if (!output || !output->m_sessionActive || !output->m_sessionActive()
+                    || !startupRoutesMatch())
+                    return false; // session callback may change/destroy any startup route
+            }
+            return startupRoutesMatch();
+        }
         return std::all_of(configuration.begin(), configuration.end(), [](const auto &change) {
             return !change.output->m_retiring && !change.output->m_vrrRecoveryRequested
                     && change.output->m_sessionActive && change.output->m_sessionActive();
         });
     };
+    const auto startupPolicyValid = [&] {
+        if (!authority)
+            return true;
+        // This callback (and retained-image preparation) may reenter. The
+        // final pure experiment/identity checks follow all those callbacks.
+        return authority() && routesValid()
+                && std::all_of(startupRoutes.begin(), startupRoutes.end(), [](const auto &route) {
+                       const auto *output = route.output.get();
+                       return output && output->permitsStartupLowRefresh();
+                   });
+    };
     if (!device)
         return report(DrmCommitStatus::InvalidRequest);
-    if (!routesValid())
+    if (!routesValid() || !startupPolicyValid())
         return report(DrmCommitStatus::Invalidated);
     report(DrmCommitStatus::PreparationFailed);
 
@@ -876,7 +930,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     const auto valid = [&] {
         return routesValid() && std::all_of(prepared.begin(), prepared.end(), [&](const auto &item) {
             return !item->reuse || retainedValid(*item);
-        });
+        }) && startupPolicyValid();
     };
     // Other outputs' preparation may have altered our retained image,
     // security policy, or pending frame demand. Recheck before the first
@@ -975,6 +1029,12 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                                             return !item->reuse || item->output->m_device != batch->device
                                                     || retainedValid(*item);
                                         })))
+                                     return false;
+                                 // A changed startup policy alone permits restoration;
+                                 // a changed native/secure route does not. Recheck
+                                 // after every retained-image callback, immediately
+                                 // before the real compensation, even for a fresh FB.
+                                 if (authority && !routesValid())
                                      return false;
                                  batch->restored = batch->device->atomicCommit(
                                          batch->previous, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
@@ -1172,6 +1232,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         }
         output->m_scanoutFrame.secure =
                 output->m_secureScanout && isSecureConfiguration(output->m_scanoutFrame.planes)
+                && (!authority || (committed.succeeded && item->secure))
                 && (!output->m_vrrPrivatePath || (committed.succeeded && item->secure && !securityChanged));
         output->m_lastPresentedSecure = output->m_scanoutFrame.secure;
         output->m_scheduler.setPeriod(framePeriod(output->pacingRate()));
@@ -1762,9 +1823,14 @@ bool DrmOutput::vrrPlatformSupported() const
 void DrmOutput::setVrrRouteQuery(std::function<bool()> query, bool singlePhysicalOutput)
 {
     m_vrrRouteQuery = std::move(query);
-    if (!m_vrrPrivatePath && singlePhysicalOutput && m_vrrRouteQuery
+    if (!m_vrrPrivatePath && !m_configuring && !m_vrrFrameBusy && !drawingFrame()
+        && singlePhysicalOutput && m_vrrRouteQuery
         && vrrPlatformSupported() && checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach)
         && m_sessionActive && m_sessionActive()
+        // Native property and session reads can reenter. Only a still-fresh,
+        // unguarded route may become private, never an in-flight startup trial.
+        && !m_vrrPrivatePath && m_vrrRequested && !*m_vrrLifetimeFault && m_vrrRouteQuery
+        && !m_configuring && !m_vrrFrameBusy && !drawingFrame()
         && (!m_cursor || !m_cursor->isVisible())
         && !m_enabled && m_nativeEpoch == 0 && m_events.empty() && m_outstanding.empty()
         && m_scanoutFrame.planes.empty() && !m_scanoutFrame.composited

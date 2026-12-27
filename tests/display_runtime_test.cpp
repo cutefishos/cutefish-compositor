@@ -2157,3 +2157,117 @@ TEST_F(DisplayRuntimeTest, MirroredSecureBarrierWaitsForEveryPhysicalDestination
     session.notifyOutputPresented(second.displayId);
     EXPECT_EQ(session.state(), session::SessionState::Locked);
 }
+
+TEST_F(DisplayRuntimeTest, StartupPreferenceSelectionIsOfferedOnceNotOnHotplug)
+{
+    auto original = *manager.hardware();
+    int offered = 0, cancelled = 0;
+    display::DisplayTopologyCoordinator coordinator(
+            &manager, delegate.get(), controller.get(), [&] {
+                auto next = original;
+                next.topologyGeneration = manager.hardware()->topologyGeneration + 1;
+                return std::optional(next);
+            }, display::DisplayPreferences(filePath("display.json")));
+    Spy done(coordinator.reconciled);
+    coordinator.start([&](const auto &hardware, const auto &request, const auto &prefs,
+                          const auto &proof) {
+        ++offered;
+        EXPECT_EQ(hardware.topologyGeneration, request.base.topologyGeneration);
+        EXPECT_EQ(manager.applied()->revision, request.base.appliedRevision);
+        EXPECT_TRUE(manager.applied()->logicalDisplays.empty());
+        EXPECT_EQ(prefs.pristineStartupProof(), proof);
+        // The real adapter refuses this headless fixture (no DRM route).
+        runtime->prepareStartupLowRefresh(hardware, request, prefs, proof, [] { return true; });
+    }, [&] {
+        ++cancelled;
+        runtime->cancelStartupLowRefresh();
+    });
+    ASSERT_TRUE(done.wait(2000));
+    ASSERT_TRUE(done.last<0>());
+    EXPECT_EQ(offered, 1);
+    EXPECT_EQ(cancelled, 1);
+    EXPECT_FALSE(std::filesystem::exists(filePath("display.json")));
+
+    coordinator.invalidate();
+    ASSERT_TRUE(done.wait(2000));
+    ASSERT_TRUE(done.last<0>());
+    EXPECT_EQ(offered, 1);
+    EXPECT_EQ(cancelled, 1);
+}
+
+TEST_F(DisplayRuntimeTest, StartupPreferenceIsCancelledByAnInvalidationBeforeSelection)
+{
+    auto original = *manager.hardware();
+    int offered = 0, cancelled = 0;
+    display::DisplayTopologyCoordinator coordinator(
+            &manager, delegate.get(), controller.get(), [&] {
+                auto next = original;
+                next.topologyGeneration = manager.hardware()->topologyGeneration + 1;
+                return std::optional(next);
+            }, display::DisplayPreferences(filePath("display.json")));
+    Spy done(coordinator.reconciled);
+    coordinator.start([&](const auto &, const auto &, const auto &, const auto &) {
+        ++offered;
+    }, [&] { ++cancelled; });
+    coordinator.invalidate();
+    ASSERT_TRUE(done.wait(2000));
+    ASSERT_TRUE(done.last<0>());
+    EXPECT_EQ(offered, 0);
+    EXPECT_EQ(cancelled, 1);
+}
+
+TEST_F(DisplayRuntimeTest, SavedOrChangedHistoryNeverOffersStartupPreference)
+{
+    auto original = *manager.hardware();
+    const auto path = filePath("display.json");
+    display::DisplayPreferences preferences(path);
+    ASSERT_TRUE(preferences.save(original, request()));
+    const auto saved = base::file::read(path);
+    ASSERT_TRUE(saved);
+    int offered = 0;
+    display::DisplayTopologyCoordinator coordinator(
+            &manager, delegate.get(), controller.get(), [&] {
+                auto next = original;
+                next.topologyGeneration = manager.hardware()->topologyGeneration + 1;
+                return std::optional(next);
+            }, preferences);
+    Spy done(coordinator.reconciled);
+    coordinator.start([&](const auto &, const auto &, const auto &, const auto &) {
+        ++offered;
+    });
+    ASSERT_TRUE(done.wait(2000));
+    ASSERT_TRUE(done.last<0>());
+    EXPECT_EQ(offered, 0);
+    EXPECT_EQ(base::file::read(path), saved);
+}
+
+TEST_F(DisplayRuntimeTest, PreferenceAppearingDuringStartupPublicationCancelsTheOffer)
+{
+    auto original = *manager.hardware();
+    const auto path = filePath("display.json");
+    bool created = false;
+    auto subscription = manager.displaysChanged.connect([&](uint64_t, uint64_t) {
+        if (!created && manager.applied() && manager.applied()->logicalDisplays.empty()
+            && manager.applied()->topologyGeneration > original.topologyGeneration) {
+            created = true;
+            EXPECT_TRUE(base::file::writeAtomically(path,
+                    R"({"version":2,"monitors":{"session:eDP-1":{}},"topologies":{}})"));
+        }
+    });
+    int offered = 0;
+    display::DisplayTopologyCoordinator coordinator(
+            &manager, delegate.get(), controller.get(), [&] {
+                auto next = original;
+                next.topologyGeneration = manager.hardware()->topologyGeneration + 1;
+                return std::optional(next);
+            }, display::DisplayPreferences(path));
+    Spy done(coordinator.reconciled);
+    coordinator.start([&](const auto &, const auto &, const auto &, const auto &) {
+        ++offered;
+    });
+    ASSERT_TRUE(done.wait(2000));
+    ASSERT_TRUE(done.last<0>());
+    EXPECT_TRUE(created);
+    EXPECT_EQ(offered, 0);
+    EXPECT_EQ(base::file::read(path), R"({"version":2,"monitors":{"session:eDP-1":{}},"topologies":{}})");
+}

@@ -143,6 +143,8 @@ public:
     double pacingRate() const;
 
     const drmModeModeInfo &mode() const { return m_config.mode; }
+    uint64_t nativeEpoch() const { return m_nativeEpoch; }
+    bool hasTiledTopology() const { return m_config.connectorProperties.value("TILE") != 0; }
 
     const std::vector<drmModeModeInfo> &modes() const { return m_config.modes; }
 
@@ -169,9 +171,12 @@ public:
         bool blanked = false;
     };
 
+    // Optional extra authority applies to a private startup trial, not to
+    // restoration of a previous actually committed layout.
     static bool configure(const std::vector<Configuration> &configuration, bool testOnly,
                           DrmCommitStatus *status = nullptr, std::string *diagnostic = nullptr,
-                          DrmDeviceApi **failedDevice = nullptr);
+                          DrmDeviceApi **failedDevice = nullptr,
+                          const std::function<bool()> &authority = {});
 
     void setRenderCallback(std::function<void(render::Renderer &, uint64_t)> callback);
 
@@ -266,6 +271,9 @@ public:
     bool noteFifoSelection(uint64_t generation);
     void requestFifoOpportunity();
     void setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetimeFault = {});
+    // The startup-only fixed-mode policy never shares a requested or admitted
+    // private adaptive domain. Ordinary native configuration needs no such grant.
+    bool permitsStartupLowRefresh() const { return !m_vrrRequested && !m_vrrPrivatePath; }
     bool hasUnconfirmedPrivateScanout() const { return m_vrrPrivatePath && !verifiedPrivateDark(); }
     // Only once the blocking native mode explicitly detached the assigned
     // cursor planes in this authority epoch can the private scene show its
@@ -388,7 +396,8 @@ private:
 
     static bool configureImpl(const std::vector<Configuration> &configuration, bool testOnly,
                               DrmCommitStatus *status, std::string *diagnostic,
-                              DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh);
+                              DrmDeviceApi **failedDevice, bool allowReuse, bool *retryFresh,
+                              const std::function<bool()> &authority);
     bool canReuseForMode(const Configuration &change) const;
     void rebaseRetainedMode(bool resume);
     void resetNativeSequenceEpoch();

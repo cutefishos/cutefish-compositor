@@ -44,6 +44,9 @@ public:
     PowerQualityController &operator=(const PowerQualityController &) = delete;
 
     PowerQuality level() const { return m_level; }
+    // Unlike the decorative fallback, the native startup policy must not use
+    // a battery hint while the profile service's ownership is still unknown.
+    bool startupSaverResolved() const;
 
     // The rate decorative frames are drawn at; zero follows the display. A
     // client's own frames, input and forced frames are never held back by it.
@@ -58,6 +61,8 @@ private:
     PowerQuality resolve() const;
 
     PowerQuality m_level = PowerQuality::Full;
+    bool m_profileOwnerKnown = false;
+    bool m_qualitySettingKnown = true;
     // Empty for auto.
     std::string m_override;
     std::unique_ptr<powerprofiles::PowerProfiles> m_powerProfiles;

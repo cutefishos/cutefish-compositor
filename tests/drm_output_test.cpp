@@ -1449,6 +1449,170 @@ TEST_F(ExperimentalVrrOutputTest, NonAdmittedOrdinaryFixedRouteStillProvesFifoAn
     EXPECT_FALSE(drm->waitingForPrivateNativeCursorClear());
 }
 
+TEST_F(ExperimentalVrrOutputTest, StartupAuthorityCannotSelectRequestedOrAdmittedPrivateRoute)
+{
+    auto lower = drm->mode();
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    const std::vector<Output::Configuration> change {{drm.get(), lower, true}};
+    const auto authority = [] { return true; };
+    backend::DrmCommitStatus status;
+    drm->setExperimentalVrr(true, lifetimeFault);
+    drm->setVrrRouteQuery([] { return true; }, false); // requested, not admitted
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->permitsStartupLowRefresh());
+    EXPECT_FALSE(Output::configure(change, true, &status, nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_FALSE(Output::configure(change, false, &status, nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.commits.size(), 0u);
+
+    configureExperiment(); // pristine native allocation can enter private policy
+    ASSERT_TRUE(drm->usesPrivateCursorPolicy());
+    EXPECT_FALSE(drm->permitsStartupLowRefresh());
+    EXPECT_FALSE(Output::configure(change, true, &status, nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_FALSE(Output::configure(change, false, &status, nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.commits.size(), 0u);
+    EXPECT_EQ(acquired, 0);
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true}}, false)); // no authority: ordinary V2 path
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy());
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+}
+
+TEST_F(ExperimentalVrrOutputTest, StartupAuthorityCallbackCannotAdmitPrivateOrAuthorizeLower)
+{
+    auto lower = drm->mode();
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    bool called = false;
+    const auto authority = [&] {
+        if (!std::exchange(called, true)) {
+            drm->setExperimentalVrr(true, lifetimeFault);
+            drm->setVrrRouteQuery([] { return true; }, true);
+            EXPECT_TRUE(drm->permitsFifoRoute()); // configuring guard prevents admission
+            EXPECT_FALSE(drm->permitsStartupLowRefresh());
+        }
+        return true; // the predicate itself must not lend stale authority
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), lower, true}}, false, &status,
+                                   nullptr, nullptr, authority));
+    EXPECT_TRUE(called);
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.commits.size(), 0u);
+    EXPECT_EQ(acquired, 0);
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_EQ(drm->nativeEpoch(), 0u);
+    drm->setVrrRouteQuery([] { return true; }, true); // after the guard, still a pristine allocation
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy());
+}
+
+TEST_F(ExperimentalVrrOutputTest, ReentrantVrrRequestDuringStartupCommitTestCannotReachRealModeset)
+{
+    const auto original = drm->mode();
+    auto lower = original;
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    const std::vector<Output::Configuration> change {{drm.get(), lower, true}};
+    const auto authority = [] { return true; };
+    backend::DrmCommitStatus status;
+    ASSERT_TRUE(Output::configure(change, true, &status, nullptr, nullptr, authority));
+    ASSERT_EQ(device.realCommitCount(), 0u);
+    device.commits.clear();
+    bool nested = false;
+    accept = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        nested = true;
+        drm->setExperimentalVrr(true, lifetimeFault);
+        drm->setVrrRouteQuery([] { return true; }, true);
+        EXPECT_TRUE(drm->permitsFifoRoute());
+        EXPECT_FALSE(drm->permitsStartupLowRefresh());
+        return true;
+    };
+    EXPECT_FALSE(Output::configure(change, false, &status, nullptr, nullptr, authority));
+    EXPECT_TRUE(nested);
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(drm->mode().clock, original.clock);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_EQ(drm->nativeEpoch(), 0u);
+    accept = {};
+    drm->setVrrRouteQuery([] { return true; }, true);
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy()); // admission only on the original untouched route
+}
+
+TEST_F(ExperimentalVrrOutputTest, VrrRequestAfterAcceptedStartupLowerRestoresSameOrdinaryNativeRoute)
+{
+    const auto original = drm->mode();
+    auto lower = original;
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    const auto authority = [] { return true; };
+    bool requested = false;
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && !std::exchange(requested, true)) {
+            drm->setExperimentalVrr(true, lifetimeFault);
+            drm->setVrrRouteQuery([] { return true; }, true);
+            EXPECT_TRUE(drm->permitsFifoRoute()); // private owner cannot arise during ordinary commit
+            EXPECT_FALSE(drm->permitsStartupLowRefresh());
+        }
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), lower, true}}, false, &status,
+                                   nullptr, nullptr, authority));
+    EXPECT_TRUE(requested);
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    ASSERT_EQ(device.realCommitCount(), 2u); // real lower, then its ordinary prior disabled route
+    bool found = false;
+    EXPECT_EQ(propertyValue(device.commits.back().request, 7, 21, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_EQ(drm->mode().clock, original.clock);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    EXPECT_EQ(acquired, released);
+    accept = {};
+    drm->setVrrRouteQuery([] { return true; }, true);
+    EXPECT_TRUE(drm->permitsFifoRoute()); // actual prior native work is not a pristine allocation
+}
+
+TEST_F(ExperimentalVrrOutputTest, StartupLowerAcceptedBeforeLockAndSeatLossCannotCompensateOrClaimSecure)
+{
+    auto lower = drm->mode();
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    const auto authority = [&] { return active; };
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            drm->setSecureScanout(true);
+            active = false; // lost native authority; the accepted image remains owned
+        }
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), lower, true}}, false, &status,
+                                   nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 1u); // no stale compensation
+    EXPECT_EQ(drm->mode().clock, lower.clock);
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_EQ(acquired - released, 1); // accepted owner retained
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->fifoPacingAvailable());
+    accept = {};
+    active = true;
+}
+
 TEST_F(ExperimentalVrrOutputTest, ThreeActualPrivateFlipsQualifySameImageHintAndFixedExit)
 {
     ASSERT_NO_FATAL_FAILURE(qualify());
@@ -6345,4 +6509,93 @@ TEST_F(DrmOutputTest, DpmsWakeWhileLockedComesBackSecureFromItsFirstFrame)
     EXPECT_EQ(propertyValue(device.commits.back().request, 11, 1, &found), 0u);
     EXPECT_TRUE(found) << "the overlay plane survived the wake";
     EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DrmOutputTest, StartupAuthorityRevokedInsideCommitTestCannotPerformRealModeset)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    const auto original = drm->mode();
+    auto lower = original;
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    bool authorized = true;
+    const auto authority = [&] { return authorized; };
+    const std::vector<Output::Configuration> change {{drm.get(), lower, true}};
+
+    device.commits.clear();
+    backend::DrmCommitStatus status;
+    ASSERT_TRUE(Output::configure(change, true, &status, nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Success);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(drm->mode().clock, original.clock);
+
+    // The separately tested selection's actual transaction has its own
+    // TEST_ONLY. A profile/preference change during this native call must
+    // prevent the real ioctl, even though the CRTC's route is still valid.
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        authorized = false;
+        return true;
+    };
+    EXPECT_FALSE(Output::configure(change, false, &status, nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(drm->mode().clock, original.clock);
+    accept = {};
+}
+
+TEST_F(DrmOutputTest, StartupAuthorityLostDuringAcceptedModesetRestoresThePriorImage)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    const auto original = drm->mode();
+    auto lower = original;
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    bool authorized = true;
+    const auto authority = [&] { return authorized; };
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            authorized = false;
+        return true; // The first actual modeset and its compensation succeed.
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), lower, true}}, false, &status,
+                                   nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 2u); // Accepted lower, then real restoration only.
+    EXPECT_EQ(drm->mode().clock, original.clock);
+    accept = {};
+}
+
+TEST_F(DrmOutputTest, StartupAcceptedFreshImageCannotCompensateAfterSeatLoss)
+{
+    ASSERT_NO_FATAL_FAILURE(settleForModeReuse());
+    drm->setModeReuseVeto([] { return true; }); // Candidate has fresh ownership.
+    const auto original = drm->mode();
+    auto lower = original;
+    ASSERT_GT(lower.clock, 5u);
+    lower.clock -= 5;
+    const auto authority = [&] { return active; };
+    device.commits.clear();
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            active = false;
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), lower, true}}, false, &status,
+                                   nullptr, nullptr, authority));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.testCommitCount(), 1u);
+    EXPECT_EQ(device.realCommitCount(), 1u); // No compensation without native authority.
+    // The accepted candidate still owns the native buffer; it is not proof
+    // the previous high-rate image was restored. Recovery must reprobe.
+    EXPECT_EQ(drm->mode().clock, lower.clock);
+    accept = {};
+    active = true;
 }

@@ -104,6 +104,34 @@ TEST(CompositorOptionsTest, DistinguishesAutomaticAndExplicitDisplayRate)
         EXPECT_FALSE(parse({"--frame-rate-cap-hz", invalid})) << invalid;
 }
 
+TEST(CompositorOptionsTest, LowerNativeRefreshIsAnExplicitStartupOption)
+{
+    ASSERT_TRUE(parse({}));
+    EXPECT_FALSE(parse({})->preferLowRefreshOnStartup);
+    const auto opt = parse({"--prefer-low-refresh-on-startup"});
+    ASSERT_TRUE(opt);
+    EXPECT_TRUE(opt->preferLowRefreshOnStartup);
+    // The option never creates a DRM route for headless or greeter mode.
+    const auto headless = parse({"--no-drm", "--prefer-low-refresh-on-startup"});
+    ASSERT_TRUE(headless);
+    EXPECT_TRUE(headless->noDrm);
+}
+
+TEST(CompositorOptionsTest, NativeRefreshExperimentsAreMutuallyExclusive)
+{
+    const auto lower = parse({"--prefer-low-refresh-on-startup"});
+    const auto variable = parse({"--experimental-vrr"});
+    ASSERT_TRUE(lower);
+    ASSERT_TRUE(variable);
+    EXPECT_TRUE(lower->preferLowRefreshOnStartup);
+    EXPECT_FALSE(lower->experimentalVrr);
+    EXPECT_TRUE(variable->experimentalVrr);
+    EXPECT_FALSE(variable->preferLowRefreshOnStartup);
+    EXPECT_FALSE(parse({"--prefer-low-refresh-on-startup", "--experimental-vrr"}));
+    EXPECT_FALSE(parse({"--experimental-vrr", "--prefer-low-refresh-on-startup"}));
+    EXPECT_FALSE(parse({"--no-drm", "--prefer-low-refresh-on-startup", "--experimental-vrr"}));
+}
+
 TEST(CompositorOptionsTest, AdaptiveGlassQualityIsOptIn)
 {
     const auto options = parse({"--adaptive-glass-quality"});

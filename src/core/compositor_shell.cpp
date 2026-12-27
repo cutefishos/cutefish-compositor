@@ -1473,7 +1473,21 @@ bool CompositorShell::initDisplay()
                         CF_WARNING(cfWayland) << "Display topology recovery failed; waiting for "
                                                 "another hardware event or seat activation";
                 }));
-        m_topologyCoordinator->start();
+        if (m_options.preferLowRefreshOnStartup && !m_options.experimentalVrr && !m_options.login) {
+            m_topologyCoordinator->start(
+                    [this](const auto &hardware, const auto &request,
+                           const auto &preferences, const auto &proof) {
+                        m_displayRuntime->prepareStartupLowRefresh(
+                                hardware, request, preferences, proof, [this] {
+                                    return m_powerQuality.startupSaverResolved()
+                                            && m_sessionController.state() == session::SessionState::Active
+                                            && !m_sessionController.isSleeping();
+                                });
+                    },
+                    [this] { m_displayRuntime->cancelStartupLowRefresh(); });
+        } else {
+            m_topologyCoordinator->start();
+        }
     } else {
         display::DisplayPreferences preferences;
         auto restored = preferences.restore(*m_displayManager.hardware(),
