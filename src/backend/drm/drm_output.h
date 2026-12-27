@@ -12,6 +12,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 #include <xf86drmMode.h>
 
@@ -249,6 +251,9 @@ public:
     // the next refresh for input, a lock, or the first frame of new content.
     void scheduleFrame(Reason reason = Reason::Scene, bool critical = true);
     void setFrameRateCap(double hz);
+    // Domain eligibility only, not a native timing proof. A private VRR
+    // output never supplies a public FIFO route, even internally Fixed.
+    bool permitsFifoRoute() const { return !m_vrrPrivatePath; }
     // A local fixed, non-tearing clock established by a matching actual
     // monotonic page-flip. A mode hint alone is not a clock.
     bool fifoPacingAvailable() const;
@@ -260,6 +265,31 @@ public:
     // participant ticket for this exact image selection.
     bool noteFifoSelection(uint64_t generation);
     void requestFifoOpportunity();
+    void setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetimeFault = {});
+    bool hasUnconfirmedPrivateScanout() const { return m_vrrPrivatePath && !verifiedPrivateDark(); }
+    // Only once the blocking native mode explicitly detached the assigned
+    // cursor planes in this authority epoch can the private scene show its
+    // software cursor. No inherited or private legacy plane is claimed.
+    bool usesPrivateCursorPolicy() const { return m_vrrPrivatePath; }
+    bool privateSoftwareCursorReady() const;
+    bool waitingForPrivateNativeCursorClear() const { return m_vrrPrivatePath && !privateCursorClearKnown(); }
+    bool privateFrameTransactionActive() const
+    {
+        return m_vrrPrivatePath && (m_vrrFrameBusy || m_configuring || drawingFrame());
+    }
+    void invalidateVrrNativeAuthority();
+    // Test adapter can observe the exact predicate consumed on the native
+    // invalidation turn. The real backend owns this callback.
+    using VrrRecoverySchedule = std::function<void(std::function<bool()>)>;
+    void setVrrRecoverySchedule(VrrRecoverySchedule schedule)
+    {
+        if (!m_backend)
+            m_vrrRecoverySchedule = std::move(schedule);
+    }
+    // Bind before first native enable after complete device discovery. The
+    // private-composition experiment is never entered from a live client plane.
+    void setVrrRouteQuery(std::function<bool()> query, bool singlePhysicalOutput);
+    void revalidateVrrRoute();
     bool drawingFrame() const { return m_scheduler.state() == render::OutputScheduler::State::Rendering; }
     void warmUp();
     // Answers whether the frame requested next redraws the whole output, for
@@ -275,6 +305,19 @@ public:
         render::OutputScheduler::Time fifoSubmitStarted {};
         bool delivered = false;
         uint64_t nativeEpoch = 0;
+        uint64_t vrrEpoch = 0;
+        uint64_t authorityEpoch = 0;
+        uint64_t secureGeneration = 0;
+        std::optional<render::OutputScheduler::Time> submitStart;
+        // Immutable monotonic upper bound from the first actual receipt.
+        // A deferred continuation must not age a future kernel stamp valid.
+        std::optional<render::OutputScheduler::Time> receivedAt;
+        bool modeset = false;
+        bool qualifying = false;
+        // Delivered marks actual receipt, even if native ownership still
+        // needs to settle. Recovery can account for it before its deferred
+        // continuation; retirement must not count that receipt a second time.
+        bool recoveryCallbackCounted = false;
     };
 
     void setEventRetirementHandler(std::function<void(std::unique_ptr<FlipEvent>)> handler)
@@ -373,6 +416,27 @@ private:
     // then schedule a full retry only if that native route still exists.
     bool markFailedImage(uint64_t nativeEpoch);
     void requestFailedImageRetry(uint64_t nativeEpoch);
+    bool vrrPlatformSupported() const;
+    bool vrrRouteEligible() const;
+    bool vrrQualifyingScene() const;
+    bool vrrTimingActive() const;
+    bool vrrPrivateImage(const std::vector<PlaneContent> &planes) const;
+    bool vrrNativeFramesPrivate() const;
+    void resetVrrEpoch(bool clearInhibition);
+    void latchVrrFault();
+    bool verifiedPrivateDark() const;
+    enum class CursorPlaneCheck { CanDetach, CursorDetached, AllDetached };
+    bool checkAssignedCursorPlanes(CursorPlaneCheck check) const;
+    bool recordPrivateCursorClear(uint64_t authority, bool off);
+    void settlePrivateConfiguration();
+    bool privateCursorClearKnown() const;
+    bool verifyPrivateOff(bool connectorExists = true);
+    void recoverVrr(bool fault = true);
+    void retireVrrEvents();
+    void countAbandonedVrrFlip(FlipEvent &event);
+    void continueVrrFlip(uint64_t frame, uint32_t seconds, uint32_t microseconds, uint32_t sequence);
+    void finishVrrFlip(FlipEvent event, uint32_t seconds, uint32_t microseconds, uint32_t sequence);
+    bool notifyVrrSubmission(uint64_t frame, bool modeset);
     // Returns their tokens for frameDiscarded once the caller's state is
     // consistent.
     std::vector<uint64_t> dropOutstandingFrames();
@@ -390,7 +454,8 @@ private:
     // The kernel keeps the event's address as its cookie, so it must outlive
     // this output.
     void retireEvent(std::unique_ptr<FlipEvent> event);
-    bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0);
+    bool commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame = 0,
+                bool qualifying = false, uint64_t secureGeneration = 0);
     // Copies the CRTC's current framebuffer when the sizes match and clears it
     // black otherwise.
     bool fillModesetBuffer(render::EglRenderTarget *target, const base::Size &size, bool copyScanout);
@@ -492,6 +557,32 @@ private:
     std::optional<uint32_t> m_fifoLastSequence;
     bool m_fifoOpportunityPending = false;
     bool m_fifoIdleDeferred = false;
+    // The requested flag is static. Only an initially discovered single native
+    // output can enter the private-composition experiment, before it ever
+    // scans a client's buffer out. It stays private for its whole lifetime.
+    bool m_vrrRequested = false;
+    bool m_vrrPrivatePath = false;
+    bool m_vrrInhibited = false;
+    bool m_vrrRecoveryRequested = false;
+    bool m_vrrRecoveryBlocked = false;
+    // General native selection, private timing, and active native authority.
+    using PrivateEpoch = std::tuple<uint64_t, uint64_t, uint64_t>;
+    PrivateEpoch privateEpoch() const { return {m_nativeEpoch, m_vrrEpoch, m_vrrAuthorityEpoch}; }
+    std::optional<PrivateEpoch> m_postedPrivateRecovery;
+    bool m_vrrNativeDark = false;
+    bool m_vrrFrameBusy = false;
+    uint64_t m_vrrAuthorityEpoch = 0;
+    uint64_t m_vrrDarkEpoch = 0;
+    uint64_t m_vrrCursorClearEpoch = 0;
+    bool m_vrrCursorCleared = false;
+    uint64_t m_secureGeneration = 0;
+    VrrRecoverySchedule m_vrrRecoverySchedule;
+    std::shared_ptr<bool> m_vrrLifetimeFault = std::make_shared<bool>(false);
+    unsigned m_vrrQualifyingFlips = 0;
+    uint64_t m_vrrEpoch = 0;
+    std::optional<uint32_t> m_vrrLastSequence;
+    std::optional<render::OutputScheduler::Time> m_vrrLastPresentation;
+    std::function<bool()> m_vrrRouteQuery;
     std::chrono::steady_clock::time_point m_statsStart = std::chrono::steady_clock::now();
     // Last, so flip events lose this output before anything else of it goes.
     base::WeakPtrFactory<DrmOutput> m_weakFactory {this};

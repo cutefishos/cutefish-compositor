@@ -146,6 +146,16 @@ TEST(CompositorOptionsTest, StatsIntervalIsOptInBoundedAndDrmOnly)
     EXPECT_FALSE(parse({"--no-drm", "--stats-interval-ms=1000"}));
 }
 
+TEST(CompositorOptionsTest, ExperimentalVrrRequiresExplicitOptIn)
+{
+    const auto defaults = parse({});
+    ASSERT_TRUE(defaults);
+    EXPECT_FALSE(defaults->experimentalVrr);
+    const auto opted = parse({"--experimental-vrr"});
+    ASSERT_TRUE(opted);
+    EXPECT_TRUE(opted->experimentalVrr);
+}
+
 TEST(CompositorOptionsTest, TakesTheReadyDescriptor)
 {
     int fds[2];

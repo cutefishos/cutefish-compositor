@@ -54,6 +54,11 @@ DrmDevice::DrmDevice(int fd, gbm_device *gbm)
 
 DrmDevice::~DrmDevice() = default;
 
+DrmPropertyMap DrmDevice::planeProperties(uint32_t id) const
+{
+    return DrmPropertyMap::fromObject(m_fd, id, DRM_MODE_OBJECT_PLANE);
+}
+
 bool DrmDevice::addFramebuffer(const FramebufferParams& params, uint32_t* framebufferId)
 {
     uint64_t modifiers[4] = {};

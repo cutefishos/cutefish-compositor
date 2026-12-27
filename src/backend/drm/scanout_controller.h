@@ -82,12 +82,14 @@ public:
 
     // A modeset commits blocking without an event, since drivers reject
     // ALLOW_MODESET with a non-blocking flip; `releaseFence` may be null;
-    // `secure` turns off every plane not in `planes`; beforeAtomicCommit
+    // `secure` turns off every plane not in `planes`; aboutToCommit
     // runs just before each real ioctl, including a colour fallback, never
     // for TEST_ONLY validation.
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, void *userData,
                 uint32_t modeBlobId, render::SyncFence *releaseFence, bool secure = false,
-                const std::function<void()> &beforeAtomicCommit = {});
+                std::optional<bool> timingHint = std::nullopt,
+                const std::function<bool()> &stillValid = {},
+                const std::function<void()> &aboutToCommit = {});
 
     bool disable();
 
@@ -127,8 +129,9 @@ private:
 
     AtomicRequest buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
                                uint32_t modeBlobId, bool off, bool secure = false,
-                               bool previousVrrHint = false) const;
-    // This version only accepts fixed refresh. Remember the hint for
+                               bool previousVrrHint = false,
+                               std::optional<bool> timingHint = std::nullopt) const;
+    // Blocking modesets establish fixed refresh. Remember the hint for
     // compensation of an already-owned route, never a probed former master.
     void recordFixedRefresh();
     void destroyBlobs(const ColorPipeline &color);

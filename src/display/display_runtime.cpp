@@ -128,6 +128,7 @@ DisplayRuntime::~DisplayRuntime()
                 output->setRenderCallback({});
                 output->setScanoutPlanner({});
                 output->setModeReuseVeto({});
+                output->setVrrRouteQuery({}, false);
                 output->setFullRepaintQuery({});
             }
         };
@@ -643,6 +644,18 @@ void DisplayRuntime::bindFrames()
         output->setModeReuseVeto([this, model] {
             return capturePending && capturePending(model->name);
         });
+        output->setVrrRouteQuery([this, model, output] {
+            const auto &applied = displayManager.applied();
+            const DisplayId destination(model->displayId);
+            return backend && backend->allOutputs().size() == 1 && applied
+                    && hasAuthoritativePowerLayout()
+                    && applied->logicalDisplays.size() == 1
+                    && applied->logicalDisplays.front().destinations.size() == 1
+                    && displayManager.allowsDirectScanout(destination, output->size())
+                    && !isPoweredOff(destination) && !secureScanout && !isStartupCoverShowing()
+                    && !(screenTransition && screenTransition->isActive())
+                    && !(capturePending && capturePending(model->name));
+        }, backend->allOutputs().size() == 1);
         output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
             // A mode switch can precede publication of the new logical coordinates.
             if (size != model->pixelSize || (capturePending && capturePending(model->name)))
@@ -665,10 +678,12 @@ void DisplayRuntime::bindFrames()
                                                          uint64_t generation) {
             const auto token = ++nextFrameToken;
             tokens->insert_or_assign(generation, token);
-            const auto lease = fifoPacing.imageLease(*output, generation);
+            const auto lease = output->permitsFifoRoute()
+                    ? fifoPacing.imageLease(*output, generation) : 0;
             renderer.setOutputContext(renderContext(*model, token));
             compositor.updateTextures(renderer);
-            fifoPacing.imagePrepared(*output, generation, lease);
+            if (lease)
+                fifoPacing.imagePrepared(*output, generation, lease);
             compositor.frameSubmittedForOutput(base::Rect(model->position, model->logicalSize()),
                                                token);
         });
@@ -1021,6 +1036,9 @@ void DisplayRuntime::setPowerLayoutStable(bool stable)
     powerLayoutStable = stable;
     if (stable)
         pruneAutoWakeDestinations();
+    if (backend)
+        for (auto *output : backend->allOutputs())
+            output->revalidateVrrRoute();
     powerChanged();
 }
 
@@ -1187,6 +1205,9 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
     }
     powerStates = std::move(next);
     pruneAutoWakeDestinations();
+    if (backend)
+        for (auto *output : backend->allOutputs())
+            output->revalidateVrrRoute();
     // With every display off nothing draws, so closing windows finish now.
     if (std::all_of(displayManager.applied()->physicalDisplays.begin(),
                     displayManager.applied()->physicalDisplays.end(),
@@ -1199,10 +1220,38 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
         }
     }
 
-    if (cursorRouter)
-        cursorRouter->refresh();
+    if (cursorRouter) {
+        const auto outputs = backend ? backend->allOutputs() : std::vector<backend::DrmOutput *>{};
+        if (outputs.size() == 1 && outputs.front()->usesPrivateCursorPolicy())
+            selectCursorSink(); // The actual power commit may have established cursor clear.
+        else
+            cursorRouter->refresh(); // Preserve ordinary hardware cursor restoration.
+    }
     powerChanged();
     return {true, false, {}, displayManager.applied()};
+}
+
+void DisplayRuntime::selectCursorSink()
+{
+    // This decision is about native ownership, not whether a panel is lit.
+    // Keep the scene cursor selected through Off, logical publication and On.
+    // Before verified native detach the private sink consumes cursor uploads
+    // without programming a legacy plane or drawing a second cursor.
+    const auto outputs = backend->allOutputs();
+    if (outputs.size() == 1 && outputs.front()->usesPrivateCursorPolicy()) {
+        const bool ready = outputs.front()->privateSoftwareCursorReady();
+        cursor.setSink(ready ? nullptr : cursorRouter);
+        if (ready && privateCursorReady)
+            privateCursorReady();
+        return;
+    }
+    const auto *primary = displayManager.primaryDisplay();
+    bool uniform = primary != nullptr;
+    for (const auto &logical : displayManager.applied()->logicalDisplays) {
+        uniform &= primary && logical.scale == primary->scale
+                && logical.rotation == DisplayRotation::Normal && logical.destinations.size() == 1;
+    }
+    cursor.setSink(uniform ? cursorRouter : nullptr);
 }
 
 void DisplayRuntime::requireNativeRecovery()
@@ -1301,7 +1350,7 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
             output->setDirectScanoutEnabled(published
                     && displayManager.allowsDirectScanout(destination, output->size()));
         const base::Rect bounds = logical->bounds;
-        if (published && output)
+        if (published && output && output->permitsFifoRoute())
             fifoRoutes.emplace(output, FifoPacingBridge::Route {
                     destination.value(), bounds, model->pixelSize, model->nativeContentRect,
                     model->renderScale, static_cast<uint32_t>(model->transform)});
@@ -1326,6 +1375,9 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
         }
     }
     compositor.setOutputViews(std::move(views));
+    if (backend)
+        for (auto *output : backend->allOutputs())
+            output->revalidateVrrRoute();
     base::Rect primary;
     for (const auto &logical : displayManager.applied()->logicalDisplays) {
         if (logical.primary)
@@ -1356,14 +1408,8 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
                                displayManager.mappingFor(destination)->transform()});
         }
         cursorRouter->setTargets(std::move(targets));
+        selectCursorSink();
         const auto *primary = displayManager.primaryDisplay();
-        bool uniform = primary != nullptr;
-        for (const auto &logical : displayManager.applied()->logicalDisplays) {
-            uniform &= primary && logical.scale == primary->scale
-                    && logical.rotation == cutefish::display::DisplayRotation::Normal
-                    && logical.destinations.size() == 1;
-        }
-        cursor.setSink(uniform ? cursorRouter : nullptr);
         if (primary)
             cursor.setScale(primary->scale.value());
     }

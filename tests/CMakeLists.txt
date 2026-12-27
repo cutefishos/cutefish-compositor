@@ -157,6 +157,9 @@ add_test(NAME frame_rate_cap_test COMMAND frame_rate_cap_test)
 add_executable(output_scheduler_metrics_test output_scheduler_metrics_test.cpp)
 target_link_libraries(output_scheduler_metrics_test PRIVATE cutefish-output-scheduler GTest::gtest_main)
 add_test(NAME output_scheduler_metrics_test COMMAND output_scheduler_metrics_test)
+add_executable(adaptive_scheduler_test adaptive_scheduler_test.cpp)
+target_link_libraries(adaptive_scheduler_test PRIVATE cutefish-output-scheduler GTest::gtest_main)
+add_test(NAME adaptive_scheduler_test COMMAND adaptive_scheduler_test)
 
 cutefish_add_test(clipboard_protocol_test cutefish-wayland-input PkgConfig::WaylandClient)
 set_tests_properties(clipboard_protocol_test PROPERTIES TIMEOUT 30)
@@ -266,7 +269,9 @@ target_link_libraries(cutefish-presentation-client PRIVATE cutefish-protocols Pk
 
 cutefish_add_test(drm_output_test cutefish-display-runtime cutefish-fifo-pacing cutefish-backend cutefish-compositor-core PkgConfig::WaylandClient)
 target_sources(drm_output_test PRIVATE fake_drm_device.cpp)
-set_tests_properties(drm_output_test PROPERTIES TIMEOUT 60 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+# This suite also exercises the private native route, each with a fresh EGL
+# fixture and bounded nested event loops.
+set_tests_properties(drm_output_test PROPERTIES TIMEOUT 180 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 
 cutefish_add_test(window_visual_test cutefish-decoration)
 cutefish_add_test(window_visual_pixel_test cutefish-decoration cutefish-render)

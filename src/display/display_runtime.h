@@ -109,6 +109,8 @@ public:
     }
 
     std::function<void()> lockRequested;
+    // Retry a startup hold when a real private mode proves cursor detachment.
+    std::function<void()> privateCursorReady;
     // A rotation's transition waits for it as for the desktop window.
     std::function<bool()> backgroundReady;
     std::function<bool(const std::string &)> capturePending;
@@ -162,6 +164,7 @@ private:
     void requireNativeRecovery();
     void publish();
     FifoPacingBridge::Routes publishLayout();
+    void selectCursorSink();
     void captureOutgoingFrames();
     void startStartupCover();
     void bindFrames();

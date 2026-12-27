@@ -77,6 +77,9 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"frame-rate-cap-hz",
                       "Target decorative frame rate (1–1000 Hz); 0 follows the display, "
                       "omitting the option follows automatic policy.", "hz"});
+    parser.addOption({"experimental-vrr",
+                      "Experimental adaptive pacing for an eligible fullscreen composition on "
+                      "one native display. Direct scanout is not used on that path."});
     parser.process(argc, argv);
 
     CompositorOptions options;
@@ -97,6 +100,7 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
         return std::nullopt;
     }
     options.animationDurationScale = *durationScale;
+    options.experimentalVrr = parser.isSet("experimental-vrr");
 
     if (parser.isSet("frame-rate-cap-hz")) {
         const auto hz = base::strings::toDouble(parser.value("frame-rate-cap-hz"));

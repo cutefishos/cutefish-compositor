@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace cutefish::render {
 
@@ -74,10 +75,20 @@ void OutputScheduler::request(Reason reason, bool fullRepaint, bool critical)
 
 void OutputScheduler::schedule()
 {
-    if (m_state != State::Idle || m_requested == m_consumed)
+    if (m_state != State::Idle || m_requested == m_consumed
+        || m_timingMode == TimingMode::RecoveryRequired)
         return;
     // Demand before the draw point waits for it; later demand is drawn at once.
     const Time now = m_now();
+    if (m_timingMode != TimingMode::Fixed) {
+        // No future vblank grid exists in a variable epoch. At most one
+        // image is pending and the kernel owns the physical refresh bounds.
+        m_deadline = std::max(now, m_next);
+        if (!m_criticalDemand && m_variableBegan)
+            m_deadline = std::max(m_deadline, *m_variableBegan + m_cap);
+        m_state = State::Scheduled;
+        return;
+    }
     m_deadline = std::max(now, drawPoint(m_next));
     // A full repaint from idle past the draw point would miss the vblank, so it
     // starts at the next one.
@@ -104,7 +115,7 @@ void OutputScheduler::setFrameIntervalCap(Duration interval)
         return;
     m_cap = interval;
     m_ideal.reset();
-    if (m_hasCapAnchor && m_cap > m_period)
+    if (m_timingMode == TimingMode::Fixed && m_hasCapAnchor && m_cap > m_period)
         m_ideal = m_frameTime + m_cap;
     reschedule();
 }
@@ -136,9 +147,108 @@ void OutputScheduler::setMaxPendingFrames(unsigned count)
     settle();
 }
 
+void OutputScheduler::resetTimingHistory()
+{
+    m_landed.reset();
+    m_vblank.reset();
+    m_ideal.reset();
+    m_hasCapAnchor = false;
+    m_variableBegan.reset();
+    m_verifiedPresentation.reset();
+    m_drawTimes.clear();
+    m_fullDrawTimes.clear();
+    m_drawnBudget = m_lateBudget = m_period / 3;
+}
+
+void OutputScheduler::setPeriod(Duration period)
+{
+    if (period <= Duration::zero())
+        throw std::invalid_argument("nonpositive output period");
+    if (m_timingMode != TimingMode::Fixed) {
+        if (period != m_period) {
+            m_period = period;
+            loseTiming();
+        }
+        return;
+    }
+
+    // The fixed scheduler's existing behavior.
+    m_period = period;
+    m_drawTimes.clear();
+    m_drawnBudget = m_lateBudget = period / 3;
+    m_vblank.reset();
+    m_ideal.reset();
+    m_hasCapAnchor = false;
+    reschedule();
+}
+
+bool OutputScheduler::canChangeTimingHint(uint64_t frame, bool adaptive) const
+{
+    return frame && frame == m_frame && m_state == State::Rendering && m_pending.empty()
+            && !m_hintAcceptedForFrame
+            && m_timingMode == (adaptive ? TimingMode::Fixed : TimingMode::Adaptive);
+}
+
+bool OutputScheduler::acceptTimingHint(uint64_t frame, bool adaptive)
+{
+    if (!canChangeTimingHint(frame, adaptive))
+        return false;
+    const auto trusted = m_timingMode == TimingMode::Fixed ? m_vblank : m_verifiedPresentation;
+    resetTimingHistory();
+    m_verifiedPresentation = trusted;
+    m_timingMode = adaptive ? TimingMode::Adaptive : TimingMode::FixedReanchor;
+    m_hintAcceptedForFrame = true;
+    // The accepted image has already begun. Keep its demand snapshot and
+    // token, but rebase future work on when it really started.
+    m_variableBegan = m_began;
+    m_next = m_began + m_period;
+    return true;
+}
+
+bool OutputScheduler::establishFixedTiming()
+{
+    if (m_state == State::Rendering || !m_pending.empty())
+        return false;
+    resetTimingHistory();
+    m_timingMode = TimingMode::FixedReanchor;
+    m_hintAcceptedForFrame = false;
+    m_next = m_now();
+    m_failures = 0;
+    reschedule();
+    settle();
+    return true;
+}
+
+std::optional<OutputScheduler::TimingMode> OutputScheduler::frameTiming(uint64_t frame) const
+{
+    if (!frame)
+        return std::nullopt;
+    if (frame == m_frame && m_state == State::Rendering)
+        return m_timingMode;
+    const auto it = std::find_if(m_pending.begin(), m_pending.end(), [frame](const auto &p) {
+        return p.frame == frame;
+    });
+    return it != m_pending.end() ? std::optional(it->timing) : std::nullopt;
+}
+
+void OutputScheduler::loseTiming()
+{
+    if (m_timingMode == TimingMode::RecoveryRequired)
+        return;
+    m_timingMode = TimingMode::RecoveryRequired;
+    resetTimingHistory();
+    ++m_stats.timingRecoveries;
+    // The platform must establish fixed timing before another image is
+    // begun. Preserve any outstanding demand and ensure the uncertain image
+    // is repainted even if no client happens to submit another commit.
+    if (m_state == State::Scheduled || (m_state == State::FlipPending && m_pending.empty()))
+        m_state = State::Idle;
+    request(Reason::Resume, true, true);
+}
+
 void OutputScheduler::resume()
 {
-    if (m_state != State::Suspended)
+    if (m_state != State::Suspended || m_timingMode == TimingMode::RecoveryRequired)
         return;
     m_next = m_now();
     m_failures = 0;
@@ -151,16 +261,14 @@ void OutputScheduler::suspend()
     m_state = State::Suspended;
     m_frame = 0;
     m_pending.clear();
-    m_landed.reset();
-    // The display may come back on another timing.
-    m_vblank.reset();
-    m_drawTimes.clear();
-    m_fullDrawTimes.clear();
+    // A display may have lost mastership or changed timing. The optional
+    // adaptive path must explicitly confirm a new fixed mode on resume.
+    if (m_timingMode != TimingMode::Fixed)
+        m_timingMode = TimingMode::RecoveryRequired;
+    resetTimingHistory();
+    m_hintAcceptedForFrame = false;
     m_fullDemand = m_fullFrame = false;
     m_criticalDemand = m_criticalFrame = false;
-    m_ideal.reset();
-    m_hasCapAnchor = false;
-    m_drawnBudget = m_lateBudget = m_period / 3;
 }
 
 std::optional<OutputScheduler::Time> OutputScheduler::deadline() const
@@ -173,9 +281,13 @@ std::optional<OutputScheduler::Time> OutputScheduler::deadline() const
 uint64_t OutputScheduler::begin()
 {
     const auto now = m_now();
-    if (m_state != State::Scheduled || now + kWakeupSlack <= m_deadline)
+    const bool fixed = m_timingMode == TimingMode::Fixed;
+    if (m_state != State::Scheduled
+        || (fixed ? now + kWakeupSlack <= m_deadline : now < m_deadline))
         return 0;
-    if (behindPendingFrame(now)) {
+    // Variable pacing uses a strict software deadline (the platform should
+    // round its timer UP), and permits exactly one image in flight.
+    if ((!fixed && throttled()) || (fixed && behindPendingFrame(now))) {
         m_state = State::FlipPending;
         return 0;
     }
@@ -183,7 +295,11 @@ uint64_t OutputScheduler::begin()
     m_began = now;
     m_frame = ++m_serial;
     m_state = State::Rendering;
-    if (m_vblank) {
+    m_hintAcceptedForFrame = false;
+    if (!fixed) {
+        m_frameTime = now;
+        m_variableBegan = now;
+    } else if (m_vblank) {
         // A wakeup up to kWakeupSlack early still draws for the slot it was
         // scheduled in.
         m_frameTime = slotAt(std::max(now, m_deadline));
@@ -192,13 +308,13 @@ uint64_t OutputScheduler::begin()
         m_frameTime = m_deadline + ((now - m_deadline) / m_period) * m_period;
     }
     // Demand drawn at once, early in a slot, shows the moment it was drawn.
-    m_sampleTime = std::min(drawPoint(m_frameTime), std::max(now, m_deadline));
-    m_punctual = !m_vblank || now <= drawPoint(m_frameTime) + kWakeupSlack;
+    m_sampleTime = fixed ? std::min(drawPoint(m_frameTime), std::max(now, m_deadline)) : now;
+    m_punctual = !fixed || !m_vblank || now <= drawPoint(m_frameTime) + kWakeupSlack;
     m_frameBudget = budget();
-    m_hasCapAnchor = true;
+    m_hasCapAnchor = fixed;
     m_criticalFrame = m_criticalDemand;
     m_criticalDemand = false;
-    if (m_cap > m_period) {
+    if (fixed && m_cap > m_period) {
         // Critical work and missed cadences start fresh. A long idle does not
         // accumulate a debt of decorative frames that must be caught up.
         const bool onCadence = !m_criticalFrame && m_ideal
@@ -217,8 +333,9 @@ bool OutputScheduler::submitted(uint64_t frame)
         return false;
     m_consumed = m_snapshot; // Re-entrant requests after begin remain outstanding.
     m_pending.push_back({frame, m_frameTime + m_period, !m_pending.empty(), m_began, m_punctual,
-                         m_fullFrame, m_frameBudget});
+                         m_fullFrame, m_frameBudget, std::nullopt, m_timingMode});
     m_frame = 0;
+    m_hintAcceptedForFrame = false;
     m_failures = 0;
     // Outstanding demand is served in the next slot, whether or not this frame
     // has landed by then, up to the display's limit.
@@ -234,6 +351,9 @@ bool OutputScheduler::complete(uint64_t frame, std::optional<Time> presented)
         ++m_stats.staleCompletions;
         return false;
     }
+    if (m_pending.front().timing != TimingMode::Fixed
+        || m_timingMode == TimingMode::RecoveryRequired)
+        return completeVariable(presented);
     const auto now = m_now();
     const Time landed = presented && *presented <= now ? *presented : now;
     // A queued frame waits for the flip ahead of it; counting that as a miss
@@ -266,6 +386,40 @@ bool OutputScheduler::complete(uint64_t frame, std::optional<Time> presented)
     }
     m_pending.pop_front();
     settle(); // Only outstanding demand; never creates demand itself.
+    return true;
+}
+
+bool OutputScheduler::completeVariable(std::optional<Time> presented)
+{
+    const auto now = m_now();
+    const Pending front = m_pending.front();
+    // Caller has already checked order/token. Retire this precise token
+    // without inventing a timestamp when its event was lost or implausible.
+    m_pending.pop_front();
+    const bool valid = m_timingMode != TimingMode::RecoveryRequired && presented
+            && *presented >= front.began && *presented <= now
+            && (!m_verifiedPresentation || *presented > *m_verifiedPresentation);
+    if (!valid) {
+        loseTiming();
+        settle();
+        return false;
+    }
+    m_verifiedPresentation = *presented;
+    m_landed = *presented;
+    // A long variable interval is not a missed fixed slot. Never tune the
+    // fixed draw-point budget with these intervals, nor synthesize vblanks.
+    if (front.timing == TimingMode::FixedReanchor) {
+        m_timingMode = TimingMode::Fixed;
+        m_vblank = *presented;
+        m_next = std::max(*presented, slotAt(now));
+        m_frameTime = *presented - m_period;
+        m_hasCapAnchor = true;
+        if (m_cap > m_period)
+            m_ideal = m_frameTime + m_cap;
+        m_variableBegan.reset();
+        m_verifiedPresentation.reset();
+    }
+    settle();
     return true;
 }
 
@@ -323,6 +477,14 @@ void OutputScheduler::skipped(uint64_t frame)
 {
     if (!frame || frame != m_frame || m_state != State::Rendering)
         return;
+    if (m_hintAcceptedForFrame) {
+        // A frame which changed KMS timing cannot become callback-only.
+        m_hintAcceptedForFrame = false;
+        m_frame = 0;
+        m_state = State::Idle;
+        loseTiming();
+        return;
+    }
     m_consumed = m_snapshot;
     m_frame = 0;
     ++m_stats.skips;
@@ -341,13 +503,25 @@ void OutputScheduler::failed(uint64_t frame)
         m_fullDemand = m_fullDemand || m_fullFrame;
         m_frame = 0;
         m_state = State::Idle;
+        if (std::exchange(m_hintAcceptedForFrame, false)) {
+            ++m_stats.failures;
+            loseTiming();
+            return;
+        }
     } else {
         const auto it = std::find_if(m_pending.begin(), m_pending.end(), [frame](const auto &p) {
             return p.frame == frame;
         });
         if (it == m_pending.end())
             return;
+        const auto timing = it->timing;
         m_pending.erase(it);
+        if (timing != TimingMode::Fixed || m_timingMode == TimingMode::RecoveryRequired) {
+            ++m_stats.failures;
+            loseTiming();
+            settle();
+            return;
+        }
     }
     ++m_stats.failures;
     const auto backoff = std::chrono::milliseconds(50 * (1u << std::min(m_failures++, 5u)));

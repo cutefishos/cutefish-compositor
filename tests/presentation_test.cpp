@@ -114,6 +114,23 @@ TEST_F(PresentationTest, PendingMultipleRequestsAndExactKernelResult)
     EXPECT_EQ(results.size(), 2u);
 }
 
+TEST_F(PresentationTest, VariableRefreshIsCapturedPerSubmissionAndDoesNotClaimAPeriod)
+{
+    request();
+    surface->commit();
+    tracker.submitted(1, draw(), true);
+    request();
+    surface->commit();
+    tracker.submitted(2, draw(), false);
+    complete(1);
+    complete(2, 43);
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_EQ(results[0].refresh, 0u);
+    EXPECT_EQ(results[1].refresh, 13333333u);
+    EXPECT_TRUE(results[0].valid());
+    EXPECT_TRUE(results[1].valid());
+}
+
 TEST_F(PresentationTest, SubmittedASurvivesBAndCachedBIsNotReportedWithC)
 {
     request();

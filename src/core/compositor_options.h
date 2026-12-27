@@ -38,6 +38,7 @@ struct CompositorOptions {
     double animationDurationScale = 1;
     // Unset follows automatic policy. Zero explicitly follows the display.
     std::optional<double> frameRateCapHz;
+    bool experimentalVrr = false;
     std::string displayConfigService;
     bool xwayland = true;
     bool xwaylandSoftware = false;

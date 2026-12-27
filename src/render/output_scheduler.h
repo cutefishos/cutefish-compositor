@@ -40,6 +40,14 @@ public:
         FlipPending,
         Suspended
     };
+    // Fixed is the existing vblank-grid policy. The other states are used
+    // only by callers which explicitly confirm a KMS timing transition.
+    enum class TimingMode {
+        Fixed,
+        Adaptive,
+        FixedReanchor,
+        RecoveryRequired,
+    };
     enum class Reason {
         Startup,
         Resume,
@@ -54,6 +62,7 @@ public:
         uint64_t missed = 0;
         // Counted apart: their lost refresh is latency, not judder.
         uint64_t lateDemand = 0;
+        uint64_t timingRecoveries = 0;
         std::array<uint64_t, static_cast<size_t>(Reason::Count)> reasons {};
     };
 
@@ -68,7 +77,9 @@ public:
     uint64_t begin();
     bool submitted(uint64_t frame);
     // Frames land in submission order; `presented` is the display's stamp on
-    // this clock, if any.
+    // this clock, if any. An invalid/missing stamp on an adaptive or reanchor
+    // submission retires its scheduler token but returns false and requires
+    // recovery. No synthetic timestamp establishes an adaptive timing epoch.
     bool complete(uint64_t frame, std::optional<Time> presented = std::nullopt);
     // Called before its complete().
     void drawn(uint64_t frame, Time done);
@@ -86,13 +97,29 @@ public:
     void setFrameIntervalCap(Duration interval);
     Duration frameIntervalCap() const { return m_cap; }
 
+    TimingMode timingMode() const { return m_timingMode; }
+
+    // The transition must be part of a real image commit with no older
+    // submission or queued image. The caller preflights this before its ioctl
+    // and confirms the hint *only* after acceptance on that same frame.
+    bool canChangeTimingHint(uint64_t frame, bool adaptive) const;
+    bool acceptTimingHint(uint64_t frame, bool adaptive);
+
+    // An externally confirmed fixed modeset/recovery which has drained or
+    // retired all image tokens. The first real subsequent flip re-anchors the
+    // grid. This neither changes hardware nor fabricates a timestamp.
+    bool establishFixedTiming();
+
+    // For integration's per-submission presentation metadata. A transition
+    // frame must not claim a constant refresh period.
+    std::optional<TimingMode> frameTiming(uint64_t frame) const;
+
     unsigned pendingFrames() const { return unsigned(m_pending.size()); }
 
-    // The nominal slot start, never when the wakeup ran.
+    // Fixed: nominal slot start. Adaptive/reanchor: actual frame begin time.
     Time frameTime() const { return m_frameTime; }
 
-    // The slot's draw point; animations step on it rather than on the wall
-    // clock.
+    // Fixed: slot's draw point. Adaptive/reanchor: monotonic begin time.
     Time sampleTime() const { return m_sampleTime; }
 
     State state() const { return m_state; }
@@ -105,17 +132,9 @@ public:
 
     Duration period() const { return m_period; }
 
-    // Also drops the vblank the slots were laid on.
-    void setPeriod(Duration period)
-    {
-        m_period = period;
-        m_drawTimes.clear();
-        m_drawnBudget = m_lateBudget = period / 3;
-        m_vblank.reset();
-        m_ideal.reset();
-        m_hasCapAnchor = false;
-        reschedule();
-    }
+    // Also drops the vblank the slots were laid on. Changing the nominal
+    // period during an unconfirmed adaptive epoch requires fixed recovery.
+    void setPeriod(Duration period);
 
     // Once flips carry timestamps.
     Duration drawBudget() const { return std::max(m_lateBudget, m_drawnBudget); }
@@ -151,6 +170,7 @@ private:
         bool fullRepaint = false;
         Duration budget {};
         std::optional<Duration> took;
+        TimingMode timing = TimingMode::Fixed;
     };
 
     void schedule();
@@ -161,10 +181,22 @@ private:
     Duration budget() const;
     Time slotAt(Time time) const;
     bool behindPendingFrame(Time now) const;
-    bool throttled() const { return m_pending.size() >= m_maxPending; }
+    bool throttled() const
+    {
+        return m_pending.size() >= (m_timingMode == TimingMode::Fixed ? m_maxPending : 1u);
+    }
+    void resetTimingHistory();
+    void loseTiming();
+    bool completeVariable(std::optional<Time> presented);
     Duration m_period;
     std::function<Time()> m_now;
     State m_state = State::Suspended;
+    TimingMode m_timingMode = TimingMode::Fixed;
+    // Software cadence uses actual begin times, not a fabricated vblank grid.
+    std::optional<Time> m_variableBegan;
+    // Only a valid actual presentation (never a timeout's fallback time).
+    std::optional<Time> m_verifiedPresentation;
+    bool m_hintAcceptedForFrame = false;
     Time m_next {}, m_deadline {}, m_frameTime {}, m_sampleTime {}, m_began {};
     // Unset without timestamps.
     std::optional<Time> m_vblank;

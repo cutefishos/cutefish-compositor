@@ -1169,6 +1169,18 @@ void CompositorShell::probeCursor()
 
 void CompositorShell::releaseCursor()
 {
+    if (m_cursorHeld && m_backend) {
+        // The startup hold represents a previous master's native cursor, not
+        // a software fallback. A failed/TEST_ONLY private modeset has not
+        // detached it; wait for accepted clear or the ordinary fallback route.
+        const auto waiting = [](const auto &outputs) {
+            return std::any_of(outputs.begin(), outputs.end(), [](const auto *output) {
+                return output->waitingForPrivateNativeCursorClear();
+            });
+        };
+        if (waiting(m_backend->allOutputs()) || waiting(m_backend->allOutputs(true)))
+            return;
+    }
     if (!std::exchange(m_cursorHeld, false))
         return;
     m_cursorRelease.stop();
@@ -1286,6 +1298,7 @@ bool CompositorShell::initDrm()
     }));
     m_backend->setSleeping(m_sessionController.isSleeping());
     m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
+    m_backend->setExperimentalVrr(m_options.experimentalVrr && !m_options.login);
     if (!m_backend->createOutputs())
         return false;
     if (!m_backend->initRenderer() || !m_backend->refreshDevices())
@@ -1387,6 +1400,7 @@ bool CompositorShell::initDisplay()
             m_displayManager, m_backend.get(), outputModels(), m_outputGlobals, m_outputGlobal,
             m_server->display(), m_compositor, m_inputManager, m_windowManager, m_scene, m_cursor,
             m_cursorRouter.get(), m_updatingOutput);
+    m_displayRuntime->privateCursorReady = [this] { releaseCursor(); };
     m_displayRuntime->carryOverWhileSecure = m_options.login;
     m_displayRuntime->setStartupCover(
             m_startupCover,

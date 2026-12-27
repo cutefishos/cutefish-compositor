@@ -28,3 +28,9 @@ another pacing mechanism when they cannot rely on a non-tearing output.
 
 The protocol XML comes from the installed wayland-protocols package. This
 feature does not implement commit timestamps, tearing or variable refresh.
+
+An output admitted to the opt-in experimental VRR private-composition domain
+is not a FIFO pacing route during any of its internal timing states, even when
+its accepted VRR hint is false. A public fixed route's withdrawal releases
+blocked barriers by the ordinary no-pacer rule, not a private image/idle
+latch; an already advertised FIFO global and client objects remain usable.

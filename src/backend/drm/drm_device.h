@@ -20,6 +20,7 @@ public:
     ~DrmDevice() override;
 
     int fd() const override { return m_fd; }
+    DrmPropertyMap planeProperties(uint32_t id) const override;
 
     gbm_device *gbmDevice() const override { return m_gbm; }
 
