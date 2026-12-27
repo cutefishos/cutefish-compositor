@@ -29,8 +29,9 @@ class IdleInhibition;
 
 namespace cutefish::core {
 
-// Optional internal idle blanking. Native transactions remain in the
-// display runtime/controller. This only owns the timer and retry intent.
+// Guarded wake-on-input, with optional internal idle blanking. A zero
+// timeout (including the greeter) retains wake intent without an idle timer.
+// Native transactions remain in the display runtime/controller.
 class IdleDisplayController final : public session::SessionObserver
 {
 public:

@@ -9,10 +9,13 @@ standalone DRM sessions without such a policy, opt in with this entry in
 IdleDisplayTimeoutSec=300
 ```
 
-The default is zero (disabled); the accepted range is 0–86400 seconds. The
-login greeter and headless backend never enable this policy. Existing
-Wayland idle inhibition and the ScreenSaver service share the inhibitor
-count, including the existing lock-screen rules. Sleep and inactive seats
+The default is zero (automatic idle blanking disabled); the accepted range
+is 0–86400 seconds. Invalid values also disable automatic blanking. The
+login greeter and headless backend never enable automatic blanking. On DRM,
+even with the timeout disabled, guarded wake-on-input remains available for
+displays powered off by the existing external all-display policy. Wake-only
+mode has no idle timer. Existing Wayland idle inhibition and the ScreenSaver
+service share the inhibitor count, including the existing lock-screen rules. Sleep and inactive seats
 disarm the timer. Real user-activity events follow the compositor's existing
 input policy (including its permitted virtual input); moving the pointer by
 scene layout is not activity.

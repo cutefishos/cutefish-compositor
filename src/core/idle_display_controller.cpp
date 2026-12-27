@@ -24,7 +24,9 @@ IdleDisplayController::IdleDisplayController(display::DisplayRuntime &runtime,
         backend::Session &seat, session::SessionController &session,
         wayland::IdleInhibition &inhibition, std::chrono::seconds timeout)
     : m_runtime(runtime), m_controller(controller), m_manager(manager), m_seat(seat),
-      m_session(session), m_inhibition(inhibition), m_policy(timeout, Policy::Clock::now())
+      m_session(session), m_inhibition(inhibition),
+      m_policy(session.state() == session::SessionState::Login ? std::chrono::seconds(0) : timeout,
+               Policy::Clock::now())
 {
     m_timer.setSingleShot(true);
     m_timer.onTimeout = [this] {
@@ -79,7 +81,7 @@ bool IdleDisplayController::ready() const
 {
     return m_controller.powerLayoutStable() && m_runtime.hasAuthoritativePowerLayout()
             && m_seat.isActive()
-            && !m_session.isSleeping() && m_session.state() != session::SessionState::Login;
+            && !m_session.isSleeping();
 }
 
 void IdleDisplayController::activity()
@@ -115,7 +117,9 @@ void IdleDisplayController::environmentChanged(bool restart)
 
 void IdleDisplayController::scheduleEvaluation()
 {
-    if (m_evaluationPosted)
+    // In wake-only mode unrelated signals never need a posted evaluation
+    // or a timer. Positive idle timeouts keep their existing deadline.
+    if (m_evaluationPosted || (!m_policy.wakeRequested() && !m_policy.deadline()))
         return;
     m_evaluationPosted = true;
     mainLoop()->post([weak = m_weakFactory.getWeakPtr()] {

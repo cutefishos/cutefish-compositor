@@ -25,6 +25,23 @@ TEST(IdlePowerPolicy, TimeoutMustBeExplicitAndBounded)
     EXPECT_EQ(policy.next(start + 12h, true, false), Action::None);
 }
 
+TEST(IdlePowerPolicy, ZeroTimeoutRetainsOnlyWakeIntentThroughUnavailableLayout)
+{
+    IdlePowerPolicy policy(0s, start);
+    policy.setConditions(false, false, start);
+    policy.activity(start + 1s, true);
+    EXPECT_TRUE(policy.wakeRequested());
+    EXPECT_FALSE(policy.deadline());
+    EXPECT_EQ(policy.next(start + 2s, false, false), Action::None);
+    policy.setConditions(true, false, start + 3s);
+    ASSERT_EQ(policy.next(start + 3s, false, true), Action::Wake);
+    policy.started(Action::Wake);
+    policy.finished(Result::Succeeded, start + 3s);
+    EXPECT_FALSE(policy.wakeRequested());
+    EXPECT_FALSE(policy.deadline());
+    EXPECT_EQ(policy.next(start + 12h, true, false), Action::None);
+}
+
 TEST(IdlePowerPolicy, EarlierTimerAfterMotionCannotTurnOffTheDisplays)
 {
     IdlePowerPolicy policy(10s, start);

@@ -1468,17 +1468,23 @@ bool CompositorShell::initDisplay()
             m_displayController->apply(*restored, "internal", 0);
     }
 
-    if (m_backend && m_session && !m_options.login && m_globals && m_globals->idleInhibition()) {
-        const base::Settings settings(preferencesFile("compositor"));
-        const auto timeout = display::IdlePowerPolicy::parseTimeout(
-                settings.stringValue("Power/IdleDisplayTimeoutSec", "0"));
-        if (!timeout) {
-            CF_WARNING(cfWayland) << "Invalid [Power] IdleDisplayTimeoutSec; expected 0 through 86400";
-        } else if (timeout->count() > 0) {
-            m_idleDisplayController = std::make_unique<IdleDisplayController>(
-                    *m_displayRuntime, *m_displayController, m_displayManager, *m_session,
-                    m_sessionController, *m_globals->idleInhibition(), *timeout);
+    if (m_backend && m_session && m_globals && m_globals->idleInhibition()) {
+        std::chrono::seconds timeout {0};
+        if (!m_options.login) {
+            const base::Settings settings(preferencesFile("compositor"));
+            const auto configured = display::IdlePowerPolicy::parseTimeout(
+                    settings.stringValue("Power/IdleDisplayTimeoutSec", "0"));
+            if (!configured)
+                CF_WARNING(cfWayland) << "Invalid [Power] IdleDisplayTimeoutSec; expected 0 through 86400";
+            else
+                timeout = *configured;
         }
+        // External all-display power-off already supports wake on input, even
+        // when automatic idle blanking is disabled. Keep its guarded wake
+        // intent across a provisional layout or busy native transaction.
+        m_idleDisplayController = std::make_unique<IdleDisplayController>(
+                *m_displayRuntime, *m_displayController, m_displayManager, *m_session,
+                m_sessionController, *m_globals->idleInhibition(), timeout);
     }
 
     m_nightLight = std::make_unique<display::NightLight>(

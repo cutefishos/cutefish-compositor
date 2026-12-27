@@ -1030,6 +1030,151 @@ TEST_F(DisplayRuntimeTest, PreviewConfirmDisablePrunesIdleOwnerOnlyAfterPersiste
     EXPECT_EQ(manager.display(secondId), nullptr);
 }
 
+TEST_F(DisplayRuntimeTest, ZeroTimeoutGuardsExternalGlobalOffWakeDuringPreview)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using namespace std::chrono_literals;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController wake(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    0s);
+    Spy power(controller->operationFinished);
+    controller->setPower({firstId}, State::Off);
+    ASSERT_TRUE(power.wait(2000));
+    ASSERT_TRUE(power.last<1>().succeeded);
+
+    // The same zero-timeout controller handles the ordinary wake and all
+    // preview outcomes. External all-Off owns only the just-powered-off head.
+    for (int outcome = 0; outcome < 4; ++outcome) {
+        SCOPED_TRACE(outcome);
+        controller->setPower({}, State::Off);
+        ASSERT_TRUE(power.wait(2000));
+        ASSERT_TRUE(power.last<1>().succeeded);
+        EXPECT_EQ(runtime->autoWakeDestinations(), std::vector<display::DisplayId>{secondId});
+        if (outcome == 0) {
+            // A screen-position warp is not user input.
+            input.warpPointer(base::PointF(20, 20));
+            EXPECT_TRUE(runtime->isPoweredOff(secondId));
+            input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+        } else {
+            auto candidate = request();
+            if (outcome != 3) {
+                candidate.displays.back().enabled = false;
+                candidate.placements.clear();
+            }
+            controller->apply(candidate, "wake-only-preview", outcome == 2 ? 250 : 5000);
+            ASSERT_TRUE(power.wait(2000));
+            ASSERT_TRUE(power.last<1>().succeeded);
+            ASSERT_FALSE(controller->previewToken().empty());
+            EXPECT_FALSE(runtime->hasAuthoritativePowerLayout());
+            EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+            input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+            test::runFor(30ms);
+            EXPECT_TRUE(runtime->isPoweredOff(secondId));
+            EXPECT_TRUE(runtime->isPoweredOff(firstId));
+            if (outcome == 1)
+                controller->revert(controller->previewToken(), "wake-only-preview");
+            else if (outcome == 3)
+                controller->confirm(controller->previewToken(), "wake-only-preview");
+            // outcome 2 expires naturally. None needs a second input event.
+            ASSERT_TRUE(test::runUntil([&] { return controller->previewToken().empty(); },
+                                       2000ms));
+        }
+        ASSERT_TRUE(test::runUntil([&] { return !runtime->isPoweredOff(secondId); }, 1000ms));
+        EXPECT_TRUE(runtime->isPoweredOff(firstId));
+        EXPECT_TRUE(runtime->hasAuthoritativePowerLayout());
+        EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    }
+}
+
+TEST_F(DisplayRuntimeTest, ZeroTimeoutConfirmDisableDoesNotWakeAnExplicitlyOffDestination)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using namespace std::chrono_literals;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController wake(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    0s);
+    Spy power(controller->operationFinished);
+    controller->setPower({firstId}, State::Off);
+    ASSERT_TRUE(power.wait(2000));
+    ASSERT_TRUE(power.last<1>().succeeded);
+    controller->setPower({}, State::Off);
+    ASSERT_TRUE(power.wait(2000));
+    ASSERT_TRUE(power.last<1>().succeeded);
+    auto candidate = request();
+    candidate.displays.back().enabled = false;
+    candidate.placements.clear();
+    controller->apply(candidate, "wake-only-confirm", 5000);
+    ASSERT_TRUE(power.wait(2000));
+    ASSERT_TRUE(power.last<1>().succeeded);
+    ASSERT_FALSE(controller->previewToken().empty());
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    test::runFor(30ms);
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    EXPECT_TRUE(runtime->hasAutoWakeDestinations());
+    controller->confirm(controller->previewToken(), "wake-only-confirm");
+    ASSERT_TRUE(runtime->hasAuthoritativePowerLayout());
+    ASSERT_TRUE(power.last<1>().succeeded);
+    EXPECT_FALSE(runtime->hasAutoWakeDestinations());
+    EXPECT_EQ(manager.display(secondId), nullptr);
+    test::runFor(30ms);
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+
+    // Lost ownership must not leave a stale wake that later turns on a newly
+    // powered-off head after it has been enabled again.
+    ASSERT_TRUE(apply(request()).succeeded);
+    ASSERT_NE(manager.display(secondId), nullptr);
+    controller->setPower({}, State::Off);
+    ASSERT_TRUE(power.wait(2000));
+    ASSERT_TRUE(power.last<1>().succeeded);
+    test::runFor(30ms);
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    EXPECT_EQ(runtime->autoWakeDestinations(), std::vector<display::DisplayId>{secondId});
+}
+
+TEST_F(DisplayRuntimeTest, GreeterCanWakeExternalGlobalOffButCannotIdleBlank)
+{
+    using State = display::NativeDisplayDelegate::PowerState;
+    using namespace std::chrono_literals;
+    const auto firstId = manager.applied()->physicalDisplays.front().sessionId;
+    const auto secondId = manager.applied()->physicalDisplays.back().sessionId;
+    const auto authority = bindPowerLayoutAuthority();
+    IdleTestSeat fakeSeat;
+    session::SecureContainer secure(scene.root()->addChild(std::make_unique<scene::Node>()));
+    session::SessionController session(&secure, nullptr, session::SessionState::Login);
+    wayland::IdleInhibition inhibition;
+    core::IdleDisplayController wake(*runtime, *controller, manager, fakeSeat, session, inhibition,
+                                    1s);
+    // Greeter suppresses automatic idle blanking even if given a positive
+    // session timeout, but its ordinary external wake must still work.
+    test::runFor(1100ms);
+    EXPECT_FALSE(runtime->isPoweredOff(firstId));
+    EXPECT_FALSE(runtime->isPoweredOff(secondId));
+    Spy power(controller->operationFinished);
+    controller->setPower({}, State::Off);
+    ASSERT_TRUE(power.wait(2000));
+    ASSERT_TRUE(power.last<1>().succeeded);
+    EXPECT_TRUE(runtime->isPoweredOff(firstId));
+    EXPECT_TRUE(runtime->isPoweredOff(secondId));
+    input.onPointerMotion(input::Timestamp {}, base::PointF(1, 0));
+    ASSERT_TRUE(test::runUntil([&] {
+        return !runtime->isPoweredOff(firstId) && !runtime->isPoweredOff(secondId);
+    }, 1000ms));
+    EXPECT_EQ(session.state(), session::SessionState::Login);
+}
+
 TEST_F(DisplayRuntimeTest, FailedPreviewRollbackRetainsOwnershipAndPendingWakeUntilConfirmedLayout)
 {
     using State = display::NativeDisplayDelegate::PowerState;
