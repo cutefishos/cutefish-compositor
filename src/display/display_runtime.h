@@ -216,6 +216,7 @@ private:
     DisplayIdentity identity;
     std::vector<std::unique_ptr<compositor::Output>> ownedModels;
     uint64_t nextFrameToken = 0;
+    uint64_t nextCaptureAttempt = 0;
     uint64_t nextResumeGeneration = 0;
     unsigned nativeTransactionDepth = 0;
     struct OutputBinding {

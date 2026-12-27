@@ -125,6 +125,8 @@ public:
     void setNativeCursorNode(uint64_t id) { m_outputContext.nativeCursorNode = id; }
     uint64_t nativeCursorNode() const { return capturing ? 0 : m_outputContext.nativeCursorNode; }
 
+    void setCaptureAttempt(uint64_t attempt) { m_outputContext.captureAttempt = attempt; }
+
     base::PointF pixelAligned(const base::PointF &logical) const
     {
         const base::PointF outputOrigin = m_outputContext.logicalViewport.topLeft();

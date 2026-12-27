@@ -1942,6 +1942,306 @@ protected:
     }
 };
 
+class AtomicCursorVrrOutputTest : public ExperimentalVrrOutputTest
+{
+protected:
+    static constexpr uint64_t kSystemCursor = 4242;
+    std::shared_ptr<render::CursorImageStorage> cursorPixels;
+    base::PointF cursorPosition {8, 8};
+    bool allowCursor = true;
+    std::vector<uint64_t> paintedCursorNodes;
+
+    void addTestPlanes(Output::Config &config) const override
+    {
+        ExperimentalVrrOutputTest::addTestPlanes(config);
+        for (auto &plane : config.planes) {
+            plane.properties.insert("type", plane.properties.id("type"), plane.type);
+            if (plane.type == DRM_PLANE_TYPE_CURSOR) {
+                plane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+                plane.properties.insert("zpos", 100, 2);
+            }
+        }
+    }
+
+    void configureAtomicCursor()
+    {
+        configureExperiment();
+        cursorPixels = std::make_shared<render::CursorImageStorage>();
+        cursorPixels->size = {4, 4};
+        cursorPixels->hotspot = {1, 1};
+        cursorPixels->pixels.resize(4 * 4 * 4, 255);
+        drm->setCursorPlanQuery([this](const render::OutputRenderContext &context) {
+            const render::CursorSnapshot snapshot {
+                    cursorPixels, cursorPosition, {cursorPosition.x() - 1, cursorPosition.y() - 1, 4, 4}, 1};
+            return Output::CursorSelection {
+                    cursor::planOutputCursor(snapshot, context, allowCursor), kSystemCursor};
+        });
+        drm->setScanoutPlannerWithCursor([this](const base::Size &size, size_t, uint64_t nativeCursorNode) {
+            scene::OverlayPlan plan;
+            if (fullscreen && nativeCursorNode == kSystemCursor) {
+                plan.primary.buffer = storage;
+                plan.primary.sourceRect = base::Rect(size);
+                plan.primary.displayRect = base::Rect(size);
+                plan.primary.opaque = true;
+            }
+            return plan; // The visible software system cursor vetoes direct admission.
+        });
+        drm->setRenderCallback([this](render::Renderer &renderer, uint64_t) {
+            paintedCursorNodes.push_back(renderer.nativeCursorNode());
+            renderer.clear({0.1f, 0.2f, 0.3f, 1});
+        });
+        ASSERT_TRUE(drm->enable());
+        ASSERT_TRUE(waitEvents(1));
+        actual(0);
+        ASSERT_TRUE(drm->privateSoftwareCursorReady());
+    }
+
+    uint64_t cursorFbIn(const cutefish::testing::FakeDrmDevice::Commit &commit) const
+    {
+        return propertyValue(commit.request, kCursorPlane,
+                             device.currentPlanes.at(kCursorPlane).id("FB_ID"));
+    }
+
+    uint64_t nativeCursorFb() const
+    {
+        return device.currentPlanes.at(kCursorPlane).value("FB_ID");
+    }
+
+    render::OutputRenderContext context() const
+    {
+        return {output.name, base::Rect(drm->size()), drm->size(), 1, 0, 0};
+    }
+};
+
+TEST_F(AtomicCursorVrrOutputTest, CompositedImagesAndCursorShareExactAtomicVrrTransaction)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    const auto start = device.commits.size();
+    drawNext();
+    const auto cursorFb = nativeCursorFb();
+    ASSERT_NE(cursorFb, 0u);
+    ASSERT_GE(device.commits.size(), start + 2);
+    const auto &real = device.commits.back();
+    const auto &test = device.commits[device.commits.size() - 2];
+    EXPECT_TRUE(test.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    EXPECT_FALSE(real.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    EXPECT_EQ(cursorFbIn(test), cursorFb);
+    EXPECT_EQ(cursorFbIn(real), cursorFb);
+    EXPECT_EQ(propertyValue(test.request, initialConfig.planeId,
+                            initialConfig.planes.front().properties.id("FB_ID")),
+              propertyValue(real.request, initialConfig.planeId,
+                            initialConfig.planes.front().properties.id("FB_ID")));
+    ASSERT_FALSE(paintedCursorNodes.empty());
+    EXPECT_EQ(paintedCursorNodes.back(), kSystemCursor);
+    EXPECT_EQ(device.setCursorCalls, 0);
+    EXPECT_EQ(device.moveCursorCalls, 0);
+    actual(events.size() - 1);
+
+    auto damageContext = context();
+    EXPECT_FALSE(drm->cursorFrameDemand(damageContext));
+    EXPECT_EQ(damageContext.nativeCursorNode, kSystemCursor);
+    cursorPosition = {10, 10};
+    EXPECT_TRUE(drm->cursorFrameDemand(damageContext));
+    EXPECT_EQ(damageContext.nativeCursorNode, kSystemCursor);
+    // The same immutable cursor FB is reused while content still composited.
+    for (int i = 0; i < 3; ++i) {
+        drawNext();
+        EXPECT_EQ(nativeCursorFb(), cursorFb);
+        actual(events.size() - 1);
+    }
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(device.liveFramebuffers.size(), 1u);
+    EXPECT_EQ(drm->directScanoutFrames(), 0u);
+    EXPECT_EQ(drm->overlayFrames(), 0u);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, TestOnlyCursorRejectionRepaintsSameFrameInSoftware)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    const auto renders = paintedCursorNodes.size();
+    const auto images = acquired;
+    const auto prepares = prepared;
+    const auto realBefore = device.realCommitCount();
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        if (cursorFbIn(commit)) {
+            EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    drawNext();
+    EXPECT_EQ(rejected, 1);
+    EXPECT_EQ(device.realCommitCount(), realBefore + 1);
+    ASSERT_EQ(paintedCursorNodes.size(), renders + 2);
+    EXPECT_EQ(paintedCursorNodes[renders], kSystemCursor);
+    EXPECT_EQ(paintedCursorNodes.back(), 0u);
+    EXPECT_EQ(prepared, prepares + 1);
+    EXPECT_EQ(acquired, images + 2);
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    EXPECT_TRUE(device.liveFramebuffers.empty());
+    EXPECT_FALSE(*lifetimeFault);
+    actual(events.size() - 1);
+    EXPECT_TRUE(drm->isEnabled());
+}
+
+TEST_F(AtomicCursorVrrOutputTest, RealCursorRejectionKeepsOldLeaseUntilFallbackReceipt)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    const auto oldFb = nativeCursorFb();
+    ASSERT_NE(oldFb, 0u);
+    actual(events.size() - 1);
+
+    cursorPosition = {11, 10};
+    const auto renders = paintedCursorNodes.size();
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        if (cursorFbIn(commit) && !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            EXPECT_EQ(nativeCursorFb(), oldFb);
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    drawNext();
+    EXPECT_EQ(rejected, 1);
+    ASSERT_EQ(paintedCursorNodes.size(), renders + 2);
+    EXPECT_EQ(paintedCursorNodes[renders], kSystemCursor);
+    EXPECT_EQ(paintedCursorNodes.back(), 0u);
+    EXPECT_EQ(nativeCursorFb(), 0u); // New full image+detach accepted, not yet retired.
+    EXPECT_EQ(device.liveFramebuffers, std::vector<uint32_t>{uint32_t(oldFb)});
+    actual(events.size() - 1);
+    EXPECT_TRUE(device.liveFramebuffers.empty());
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_TRUE(drm->isEnabled());
+}
+
+TEST_F(AtomicCursorVrrOutputTest, LateCursorPolicyVetoRepaintsWithoutPublishingCandidate)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    const auto renders = paintedCursorNodes.size();
+    int vetoed = 0;
+    accept = [&](const auto &commit) {
+        if (cursorFbIn(commit)) {
+            EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+            allowCursor = false; // e.g. a capture request arrives during validation.
+            ++vetoed;
+        }
+        return true;
+    };
+    drawNext();
+    EXPECT_EQ(vetoed, 1);
+    ASSERT_EQ(paintedCursorNodes.size(), renders + 2);
+    EXPECT_EQ(paintedCursorNodes[renders], kSystemCursor);
+    EXPECT_EQ(paintedCursorNodes.back(), 0u);
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    actual(events.size() - 1);
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_FALSE(*lifetimeFault);
+
+    // A transient policy veto must not inhibit the hardware cursor itself.
+    accept = {};
+    allowCursor = true;
+    drawNext();
+    EXPECT_NE(nativeCursorFb(), 0u);
+    EXPECT_EQ(paintedCursorNodes.back(), kSystemCursor);
+    actual(events.size() - 1);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, SceneMutationDuringExactTestRequiresFreshSoftwarePreparation)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    const auto renders = paintedCursorNodes.size();
+    const auto prepares = prepared;
+    int invalidated = 0;
+    accept = [&](const auto &commit) {
+        if (cursorFbIn(commit)) {
+            EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+            scene.root()->notifyChanged();
+            ++invalidated;
+        }
+        return true;
+    };
+    drawNext();
+    EXPECT_EQ(invalidated, 1);
+    EXPECT_EQ(prepared, prepares + 2); // The rejected paint cannot certify later scene pixels.
+    ASSERT_EQ(paintedCursorNodes.size(), renders + 2);
+    EXPECT_EQ(paintedCursorNodes[renders], kSystemCursor);
+    EXPECT_EQ(paintedCursorNodes.back(), 0u);
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    actual(events.size() - 1);
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_TRUE(drm->isEnabled());
+}
+
+TEST_F(AtomicCursorVrrOutputTest, SecureAcknowledgmentRequiresTheLandedCursorFreeOwner)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    ASSERT_NE(nativeCursorFb(), 0u);
+    actual(events.size() - 1);
+    ASSERT_FALSE(drm->lastPresentedFrameWasSecure());
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+
+    const auto next = events.size();
+    drm->setSecureScanout(true);
+    ASSERT_FALSE(drm->lastPresentedFrameWasSecure());
+    ASSERT_TRUE(waitEvents(next + 1));
+    EXPECT_EQ(nativeCursorFb(), 0u); // Accepted secure image explicitly detached old cursor.
+    EXPECT_EQ(paintedCursorNodes.back(), 0u);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    actual(events.size() - 1);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+    EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, RejectedSecureCursorDetachForcesProvenBlockingOff)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    drawNext();
+    const auto cursorFb = nativeCursorFb();
+    ASSERT_NE(cursorFb, 0u);
+    actual(events.size() - 1);
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    const auto oldEvents = events.size();
+    const auto oldPacing = pacing;
+    int rejected = 0;
+    bool offAccepted = false;
+    accept = [&](const auto &commit) {
+        const auto primaryFb = propertyValue(commit.request, initialConfig.planeId,
+                initialConfig.planes.front().properties.id("FB_ID"));
+        bool cursorSpecified = false;
+        const auto cursor = propertyValue(commit.request, kCursorPlane,
+                device.currentPlanes.at(kCursorPlane).id("FB_ID"), &cursorSpecified);
+        if (!cursorSpecified || cursor)
+            return true;
+        if (primaryFb) {
+            EXPECT_EQ(nativeCursorFb(), cursorFb);
+            EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+            ++rejected;
+            return false; // Reject the secure image, including cursor detach.
+        }
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+        EXPECT_EQ(nativeCursorFb(), cursorFb); // Off has not landed yet.
+        offAccepted = true;
+        return true;
+    };
+    drm->setSecureScanout(true);
+    ASSERT_TRUE(test::runUntil([&] { return offAccepted && !drm->isEnabled(); },
+                               std::chrono::seconds(2)));
+    EXPECT_GE(rejected, 1);
+    EXPECT_EQ(nativeCursorFb(), 0u);
+    EXPECT_EQ(events.size(), oldEvents);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // Verified dark, not synthetic secure frame.
+    EXPECT_FALSE(*lifetimeFault);
+}
+
 TEST_F(ExperimentalVrrOutputTest, PrivateFixedAdaptiveAndReanchorNeverEstablishOrCaptureFifoPacing)
 {
     display::FifoPacingBridge bridge(compositor);
@@ -6845,9 +7145,17 @@ TEST_F(DrmOutputTest, RejectedQueuedImageRetriesEvenAfterItsDemandAndDamageWereC
     model->damage(base::Rect(drm->size()));
     checkPixel = 173;
     const int before = prepared;
+    const auto beforeCommits = statCounter(*drm, "KMS-commits");
+    const auto beforePaints = statCounter(*drm, "gpu-render-passes");
+    const auto beforeSwaps = statCounter(*drm, "gpu-swaps");
+    const auto beforeImages = statCounter(*drm, "accepted-composited-frames");
     model->commit();
     ASSERT_TRUE(test::runUntil([&] { return prepared > before; }, std::chrono::seconds(2)));
     ASSERT_EQ(events.size(), 3u); // drawn into a queued userspace snapshot
+    EXPECT_EQ(statCounter(*drm, "gpu-render-passes"), beforePaints + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), beforeSwaps + 1);
+    EXPECT_EQ(statCounter(*drm, "KMS-commits"), beforeCommits);
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), beforeImages);
     ASSERT_EQ(prepared, before + 1);
     ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
     int rejected = 0;
@@ -6863,8 +7171,13 @@ TEST_F(DrmOutputTest, RejectedQueuedImageRetriesEvenAfterItsDemandAndDamageWereC
     flip(2, 0); // attempts the queued image's real ioctl and rejects it
     ASSERT_EQ(rejected, 1);
     ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), beforeImages);
+    EXPECT_EQ(statCounter(*drm, "KMS-commits"), beforeCommits);
     ASSERT_EQ(sceneDemand(), render::FrameDemand::None);
     ASSERT_TRUE(waitEvents(4)); // no new request from the client or scene
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), beforeImages + 1);
+    EXPECT_EQ(statCounter(*drm, "KMS-commits"), beforeCommits + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), beforeSwaps + 2);
     EXPECT_EQ(observed->back(), render::FrameDemand::None);
     EXPECT_EQ(prepared, before + 2);
     EXPECT_EQ(callbacksOnly, 0u);
@@ -8404,6 +8717,9 @@ TEST_F(DrmOutputTest, MixedCompositionAndOverlayHaveDifferentWireFlags)
     const auto beforeEvents = statCounter(*drm, "unique-completions");
     const auto beforeOverlay = statCounter(*drm, "kernel-overlay-events");
     const auto beforeComposited = statCounter(*drm, "kernel-composited-events");
+    const auto acceptedCompositedBefore = statCounter(*drm, "accepted-composited-frames");
+    const auto acceptedOverlayBefore = statCounter(*drm, "accepted-overlay-frames");
+    const auto swapsBefore = statCounter(*drm, "gpu-swaps");
     auto &background = update();
     auto *backgroundSurface = surface;
     surface = wl_compositor_create_surface(factory);
@@ -8424,6 +8740,9 @@ TEST_F(DrmOutputTest, MixedCompositionAndOverlayHaveDifferentWireFlags)
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
     EXPECT_EQ(drm->overlayFrames(), 1u);
+    EXPECT_EQ(statCounter(*drm, "accepted-overlay-frames"), acceptedOverlayBefore + 1);
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), acceptedCompositedBefore);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), swapsBefore + 1);
     EXPECT_EQ(statCounter(*drm, "kernel-overlay-events"), beforeOverlay);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), beforeEvents);
     EXPECT_TRUE(background.events.empty());
@@ -8467,6 +8786,9 @@ TEST_F(DrmOutputTest, MixedCompositionAndOverlayHaveDifferentWireFlags)
     EXPECT_EQ(fallback.flags, 7u);
     EXPECT_EQ(storage->references, 0);
     EXPECT_EQ(drm->overlayFrames(), 1u);
+    EXPECT_EQ(statCounter(*drm, "accepted-overlay-frames"), acceptedOverlayBefore + 1);
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), acceptedCompositedBefore + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), swapsBefore + 3); // Repaint after rejection.
     drm->setRenderCallback({});
     wl_surface_destroy(surface);
     wl_buffer_destroy(overlayBuffer);
@@ -8829,6 +9151,11 @@ TEST_F(DrmOutputTest, PopupDemotionAndReturnRetireOnlyOnReplacementFlip)
     const auto directBefore = statCounter(*drm, "kernel-direct-events");
     const auto composedBefore = statCounter(*drm, "kernel-composited-events");
     const auto unknownBefore = statCounter(*drm, "kernel-unclassified-events");
+    const auto attempts = statCounter(*drm, "render-attempts");
+    const auto paints = statCounter(*drm, "gpu-render-passes");
+    const auto swaps = statCounter(*drm, "gpu-swaps");
+    const auto acceptedComposited = statCounter(*drm, "accepted-composited-frames");
+    const auto acceptedDirect = statCounter(*drm, "accepted-direct-frames");
     EXPECT_EQ(before, directBefore + composedBefore + unknownBefore);
     flip(0); // Duplicate or retired cookie.
     EXPECT_EQ(statCounter(*drm, "unique-completions"), before);
@@ -8837,6 +9164,11 @@ TEST_F(DrmOutputTest, PopupDemotionAndReturnRetireOnlyOnReplacementFlip)
     drm->scheduleFrame();
     ASSERT_TRUE(waitEvents(2));
     EXPECT_EQ(drm->directScanoutFrames(), 1u);
+    EXPECT_EQ(statCounter(*drm, "accepted-direct-frames"), acceptedDirect + 1);
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), acceptedComposited);
+    EXPECT_EQ(statCounter(*drm, "render-attempts"), attempts + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-render-passes"), paints);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), swaps);
     EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directBefore);
     flip(1);
     EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directBefore + 1);
@@ -8855,10 +9187,49 @@ TEST_F(DrmOutputTest, PopupDemotionAndReturnRetireOnlyOnReplacementFlip)
     flip(3);
     EXPECT_EQ(storage->references, 1);
     EXPECT_EQ(drm->directScanoutFrames(), 2u);
+    EXPECT_EQ(statCounter(*drm, "accepted-direct-frames"), acceptedDirect + 2);
+    EXPECT_EQ(statCounter(*drm, "accepted-composited-frames"), acceptedComposited + 1);
+    EXPECT_EQ(statCounter(*drm, "render-attempts"), attempts + 3);
+    EXPECT_EQ(statCounter(*drm, "gpu-render-passes"), paints + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), swaps + 1);
     EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directBefore + 2);
     EXPECT_EQ(statCounter(*drm, "kernel-composited-events"), composedBefore + 1);
     EXPECT_EQ(statCounter(*drm, "kernel-unclassified-events"), unknownBefore);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), before + 3);
+}
+
+TEST_F(DrmOutputTest, QueuedDirectImageIsCountedOnlyWhenAcceptedByKms)
+{
+    render::OutputScheduler::Time aimed;
+    ASSERT_NO_FATAL_FAILURE(establishFifoClockWithAnEarlierPendingImage(aimed));
+    const auto attempts = statCounter(*drm, "render-attempts");
+    const auto paints = statCounter(*drm, "gpu-render-passes");
+    const auto swaps = statCounter(*drm, "gpu-swaps");
+    const auto commits = statCounter(*drm, "KMS-commits");
+    const auto direct = statCounter(*drm, "accepted-direct-frames");
+    const auto legacyDirect = drm->directScanoutFrames();
+    update();
+    promote();
+    int drawn = 0;
+    auto draw = drm->frameDrawn.connect([&](uint64_t, uint64_t) { ++drawn; });
+    drm->scheduleFrame();
+    ASSERT_TRUE(test::runUntil([&] { return drawn != 0; }, std::chrono::seconds(2)));
+    ASSERT_EQ(events.size(), 2u); // Direct image selected but only queued in userspace.
+    EXPECT_EQ(storage->references, 1);
+    EXPECT_EQ(statCounter(*drm, "render-attempts"), attempts + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-render-passes"), paints);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), swaps);
+    EXPECT_EQ(statCounter(*drm, "KMS-commits"), commits);
+    EXPECT_EQ(statCounter(*drm, "accepted-direct-frames"), direct);
+    EXPECT_EQ(drm->directScanoutFrames(), legacyDirect);
+
+    *frozenClock = aimed + std::chrono::milliseconds(1);
+    flipAt(1, aimed, 43);
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(statCounter(*drm, "KMS-commits"), commits + 1);
+    EXPECT_EQ(statCounter(*drm, "accepted-direct-frames"), direct + 1);
+    EXPECT_EQ(drm->directScanoutFrames(), legacyDirect + 1);
+    EXPECT_EQ(statCounter(*drm, "gpu-swaps"), swaps);
 }
 
 TEST_F(DrmOutputTest, TestOnlyRejectionComposesTheSameFrameAndCanPromoteAgain)

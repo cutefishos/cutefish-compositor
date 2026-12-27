@@ -168,8 +168,14 @@ Cursor::Cursor(input::Seat &seat, scene::Node &container, int size)
     m_seat.addObserver(this);
     m_node->onFrameChanged = [this] {
         m_deviceImage.reset();
-        if (!m_hardware || !pushToSink())
+        if (!m_hardware || !pushToSink()) {
             updatePresentation();
+            // An animation changes pixels even when the position and
+            // visibility stay the same. Wake composition (or its atomic
+            // cursor plan) just as a software cursor movement would.
+            if (!m_hardware && m_node->isVisible())
+                m_node->notifyChanged();
+        }
     };
     onCursorChanged();
 }

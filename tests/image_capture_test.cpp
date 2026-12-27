@@ -44,7 +44,7 @@ public:
         paint();
         setNativeCursorNode(nativeCursorNode);
         ui::Bitmap image(viewportSize(), ui::Bitmap::Format::Argb32Premultiplied);
-        image.fill(0xff0c2238);
+        image.fill(captureColor);
         return image;
     }
 
@@ -59,6 +59,7 @@ public:
         }
     };
 
+    uint32_t captureColor = 0xff0c2238;
     bool readsLater = false;
     int taken = 0;
     bool copiesOutput = false;
@@ -335,6 +336,103 @@ TEST_F(ImageCaptureTest, PixelsStrideAndPresentation)
     EXPECT_EQ(bytes[19], 255);
     EXPECT_EQ(bytes[48], 0xab);
     EXPECT_EQ(bytes[16 + 5 * 64], 56);
+}
+
+TEST_F(ImageCaptureTest, RetryingOneLogicalFrameOnlyDeliversTheLatestReadback)
+{
+    renderer.readsLater = true;
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    EXPECT_EQ(renderer.taken, 0);
+
+    // The cursor/plane TEST_ONLY rejected this first paint. Its replacement
+    // keeps the same logical output token (17) for surface callbacks.
+    renderer.setCaptureAttempt(2);
+    renderer.captureColor = 0xff173859;
+    int paints = 0;
+    manager->renderPending(renderer, [&](bool) { ++paints; });
+    EXPECT_EQ(paints, 1);
+    manager->renderPending(renderer, [&](bool) { ++paints; });
+    EXPECT_EQ(paints, 1); // Re-entering the same attempt is not another capture.
+    EXPECT_EQ(renderer.taken, 0);
+    manager->drawn(17, 1000000123); // The final async readback still awaits presentation.
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 1);
+    EXPECT_EQ(renderer.taken, 1);
+    EXPECT_EQ(timestamp, 1000000456u);
+    EXPECT_EQ(failed, -1);
+    const auto *bytes = static_cast<const uint8_t *>(pixels);
+    EXPECT_EQ(bytes[16], 0x59);
+    EXPECT_EQ(bytes[17], 0x38);
+    EXPECT_EQ(bytes[18], 0x17);
+    EXPECT_EQ(bytes[19], 255);
+}
+
+TEST_F(ImageCaptureTest, RetryingSynchronousCaptureWritesOnlyTheFinalReportedPixels)
+{
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    renderer.setCaptureAttempt(2);
+    renderer.captureColor = 0xff446688;
+    manager->renderPending(renderer, [](bool) {});
+    manager->drawn(17, 1000000123);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 1);
+    EXPECT_EQ(timestamp, 1000000456u);
+    EXPECT_EQ(failed, -1);
+    const auto *bytes = static_cast<const uint8_t *>(pixels);
+    EXPECT_EQ(bytes[16], 0x88);
+    EXPECT_EQ(bytes[17], 0x66);
+    EXPECT_EQ(bytes[18], 0x44);
+    EXPECT_EQ(bytes[19], 255);
+}
+
+TEST_F(ImageCaptureTest, DiscardingTheFinalRetryNeverDeliversEitherCaptureAttempt)
+{
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    renderer.setCaptureAttempt(2);
+    renderer.captureColor = 0xff445566;
+    manager->renderPending(renderer, [](bool) {});
+    manager->drawn(17, 1000000123); // The final draw is queued but not presented.
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    manager->discarded(17); // The real device rejected the final attempt too.
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    EXPECT_EQ(renderer.taken, 0);
+    EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+}
+
+TEST_F(ImageCaptureTest, NativeCaptureWithoutTrustedPresentationTimeFails)
+{
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    manager->drawn(17, 1000000123);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    manager->presented(17, 0);
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+    EXPECT_FALSE(manager->hasPending(model.name));
 }
 
 TEST_F(ImageCaptureTest, AFrameInItsBufferIsReadyOnceDrawn)

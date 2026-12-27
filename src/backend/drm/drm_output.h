@@ -26,6 +26,7 @@
 #include "compositor/output.h"
 #include "core/main_loop.h"
 #include "core/scoped_fd.h"
+#include "cursor/output_cursor_router.h"
 #include "backend/drm/drm_plane.h"
 #include "backend/drm/drm_properties.h"
 #include "backend/drm/presentation_tracker.h"
@@ -52,6 +53,7 @@ namespace cutefish::backend {
 
 class DrmBackend;
 class DrmCursor;
+class AtomicDrmCursor;
 class DrmDeviceApi;
 
 class DrmOutput : public render::CursorSink
@@ -201,6 +203,22 @@ public:
 
     // Absent, or returning an empty plan, means everything is composited.
     void setScanoutPlanner(std::function<scene::OverlayPlan(const base::Size &, size_t)> planner);
+    // The exact system cursor node may be excluded only when its plane is
+    // part of this same framebuffer submission, never on a software retry.
+    void setScanoutPlannerWithCursor(
+            std::function<scene::OverlayPlan(const base::Size &, size_t, uint64_t)> planner);
+    struct CursorSelection {
+        cursor::OutputCursorPlan plan;
+        uint64_t nodeId = 0;
+    };
+    using CursorPlanQuery = std::function<CursorSelection(const render::OutputRenderContext &)>;
+    void setCursorPlanQuery(CursorPlanQuery query) { m_cursorPlanQuery = std::move(query); }
+
+    // Scope begin-frame damage to the accepted cursor representation. A
+    // changed or withdrawn hardware cursor is separate image demand even
+    // when the rest of the scene has no damage.
+    bool cursorFrameDemand(render::OutputRenderContext &context) const;
+
     using SceneAcceptanceFactory = std::function<std::function<void()>(
             const render::OutputRenderContext &, bool direct)>;
     void setAcceptedSceneFactory(SceneAcceptanceFactory factory)
@@ -295,9 +313,10 @@ public:
     // private adaptive domain. Ordinary native configuration needs no such grant.
     bool permitsStartupLowRefresh() const { return !m_vrrRequested && !m_vrrPrivatePath; }
     bool hasUnconfirmedPrivateScanout() const { return m_vrrPrivatePath && !verifiedPrivateDark(); }
-    // Only once the blocking native mode explicitly detached the assigned
-    // cursor planes in this authority epoch can the private scene show its
-    // software cursor. No inherited or private legacy plane is claimed.
+    // An accepted blocking mode must first detach the inherited cursor
+    // planes in this authority epoch. Subsequently only this route's exact
+    // atomic frame owner may attach a cursor; the global scene remains
+    // available for output-local software composition and fallback.
     bool usesPrivateCursorPolicy() const { return m_vrrPrivatePath; }
     bool privateSoftwareCursorReady() const;
     bool ordinarySoftwareCursorReady() const;
@@ -467,6 +486,8 @@ private:
         uint64_t secureGeneration = 0;
         uint64_t topologyEpoch = 0;
         bool leasesAcquired = false;
+        bool cursorOnly = false;
+        std::optional<CursorSelection> cursorSelection;
         std::function<void()> acceptedScene;
         uint64_t fifoSelectionEpoch = 0;
         uint64_t fifoRouteSerial = 0;
@@ -528,7 +549,14 @@ private:
     bool pristinePrivateVrrCandidate(bool configuring) const;
     void adoptPrivateVrrReservation();
     bool vrrRouteEligible() const;
-    bool vrrQualifyingScene() const;
+    bool vrrQualifyingScene(uint64_t nativeCursorNode = 0) const;
+    bool canPresentAtomicCursor() const;
+    bool cursorSelectionStillAllowed(const CursorSelection *selection) const;
+    struct PreparedAtomicCursor {
+        PlaneContent plane;
+        CursorSelection selection;
+    };
+    std::optional<PreparedAtomicCursor> prepareAtomicCursor();
     bool vrrTimingActive() const;
     bool vrrPrivateImage(const std::vector<PlaneContent> &planes) const;
     bool vrrNativeFramesPrivate() const;
@@ -574,7 +602,7 @@ private:
     std::vector<uint64_t> dropOutstandingFrames();
     bool renderFrame(uint64_t frame, bool modeset);
     bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                       uint64_t fifoSelectionEpoch, bool retry = false);
+                       uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr);
     void wakeup();
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
@@ -593,9 +621,12 @@ private:
     void retireEvent(std::unique_ptr<FlipEvent> event);
     std::optional<AcceptedCommit> commit(const std::vector<PlaneContent> &planes, bool modeset,
                                          uint64_t frame, bool qualifying, uint64_t secureGeneration,
-                                         uint64_t topologyEpoch);
+                                         uint64_t topologyEpoch, const CursorSelection *cursorSelection = nullptr,
+                                         std::optional<uint64_t> cursorReadyMutation = std::nullopt,
+                                         bool *retryCursor = nullptr);
     static void acquireLeases(SubmittedFrame &frame);
     void installAccepted(SubmittedFrame &frame, AcceptedCommit accepted);
+    void recordAcceptedImage(const std::vector<PlaneContent> &planes, bool cursorOnly = false);
     void notifyAcceptedScene(SubmittedFrame &frame);
     void postDeferredColorTransform();
     void clearAcceptedScene();
@@ -635,12 +666,24 @@ private:
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
     bool m_compositorChange = false;
-    std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
+    std::function<scene::OverlayPlan(const base::Size &, size_t, uint64_t)> m_scanoutPlanner;
+    CursorPlanQuery m_cursorPlanQuery;
     std::function<bool()> m_modeReuseVeto;
     SceneAcceptanceFactory m_acceptedSceneFactory;
 
     std::unique_ptr<ScanoutController> m_scanout;
     std::unique_ptr<DrmCursor> m_cursor;
+    std::unique_ptr<AtomicDrmCursor> m_atomicCursor;
+    // Do not keep retrying an identical rejected geometry. Invalid plane
+    // inventory needs a new native epoch; actual TEST/commit rejection may
+    // instead be specific to cursor position or image (e.g. edge clipping).
+    struct CursorRejection {
+        uint64_t nativeEpoch;
+        std::shared_ptr<const render::CursorImageStorage> image;
+        base::Point hotspot;
+        bool incompatiblePlaneSet;
+    };
+    std::optional<CursorRejection> m_cursorRejection;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.
     std::vector<base::WeakPtr<scene::SurfaceNode>> m_promoted;
@@ -661,7 +704,10 @@ private:
     bool m_carryOverWhileSecure = false;
     std::unique_ptr<render::Texture> m_carriedFrame;
     bool m_lastPresentedSecure = false;
+    // Accepted native images, not proposed planes or userspace-queued frames.
     uint64_t m_directScanoutFrames = 0, m_overlayFrames = 0;
+    uint64_t m_acceptedCompositedFrames = 0, m_acceptedDirectFrames = 0;
+    uint64_t m_acceptedCursorOnlyCommits = 0;
 
     bool m_enabled = false;
     bool m_blanked = false;
@@ -708,9 +754,15 @@ private:
     // committed, queued, or a modeset's; gone once presented or discarded.
     std::vector<uint64_t> m_outstanding;
     uint64_t m_frameCount = 0, m_commits = 0, m_flipCommits = 0, m_completions = 0;
+    // Render preparation can include texture uploads even when no GPU scene
+    // pass follows. Scene paint/configuration clear passes and successful EGL
+    // swaps are independent of native acceptance, and do not measure GPU
+    // execution time. Attempts count runtime frame preparation only.
+    uint64_t m_renderAttempts = 0, m_gpuRenderPasses = 0, m_gpuSwaps = 0;
     // Classified unique kernel callbacks, never the timeout completion path.
     uint64_t m_kernelDirect = 0, m_kernelComposited = 0, m_kernelOverlay = 0;
     uint64_t m_kernelUnclassified = 0, m_flipTimeouts = 0, m_callbacksOnlySkips = 0;
+    uint64_t m_kernelCursorOnly = 0;
     std::clock_t m_cpuStart = std::clock();
     uint32_t m_lastSequence = 0, m_lastTimeMs = 0;
     uint64_t m_nativeEpoch = 0;

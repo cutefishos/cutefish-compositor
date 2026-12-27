@@ -290,6 +290,7 @@ DisplayRuntime::~DisplayRuntime()
                 output->setPrepareCallback({});
                 output->setRenderCallback({});
                 output->setScanoutPlanner({});
+                output->setCursorPlanQuery({});
                 output->setAcceptedSceneFactory({});
                 output->setModeReuseVeto({});
                 output->setVrrRouteQuery({}, false);
@@ -997,17 +998,35 @@ void DisplayRuntime::bindFrames()
             // rotation or mirroring; these only inhibit adaptive timing.
             return backend::DrmOutput::VrrLocalResumeAuthority {generation, true};
         });
-        output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
+        output->setScanoutPlannerWithCursor([this, model](const base::Size &size, size_t maxOverlays,
+                                                           uint64_t nativeCursorNode) {
             // A mode switch can precede publication of the new logical coordinates.
             if (size != model->pixelSize || (capturePending && capturePending(model->name)))
                 return scene::OverlayPlan();
             return scene::proposeOverlays(*scene.root(), size, maxOverlays, model->renderScale,
-                                          logicalBounds(*model));
+                                          logicalBounds(*model), nativeCursorNode);
         });
-        output->setBeginFrameCallback([this, model](double frameTime) {
+        output->setCursorPlanQuery([this, model](const render::OutputRenderContext &context) {
+            // The private route already proves its confirmed mapping and
+            // native authority. Only its verified, globally available scene
+            // cursor may be selected here. Never assume the artwork can be
+            // transformed or scaled independently of that output's geometry.
+            const bool allowHardware = !cursor.isHardware() && !secureScanout
+                    && context.outputId == model->name
+                    && context.logicalViewport == logicalBounds(*model)
+                    && context.nativeTargetSize == model->pixelSize
+                    && displayManager.allowsDirectScanout(DisplayId(model->displayId), model->pixelSize)
+                    && !(capturePending && capturePending(model->name));
+            return backend::DrmOutput::CursorSelection {
+                    cursor::planOutputCursor(cursor.snapshot(), context, allowHardware),
+                    cursor.systemNode()->damageId()};
+        });
+        output->setBeginFrameCallback([this, model, output](double frameTime) {
             compositor.beginOutputFrame(frameTime);
+            auto context = renderContext(*model, 0);
+            const bool cursorChanged = output->cursorFrameDemand(context);
             if ((capturePending && capturePending(model->name))
-                || scene.hasDamage(renderContext(*model, 0)))
+                || cursorChanged || scene.hasDamage(context))
                 return render::FrameDemand::Draw;
             return compositor.frameDemand(base::Rect(model->position, model->logicalSize()));
         });
@@ -1017,8 +1036,13 @@ void DisplayRuntime::bindFrames()
         }));
         output->setPrepareCallback([this, model, tokens, output](render::Renderer &renderer,
                                                          uint64_t generation) {
-            const auto token = ++nextFrameToken;
-            tokens->insert_or_assign(generation, token);
+            // A stale selection may require fresh texture preparation for
+            // this same native frame. Keep its first logical token so any
+            // frame callbacks already moved in-flight are still completed.
+            const auto [entry, inserted] = tokens->try_emplace(generation, 0);
+            if (inserted)
+                entry->second = ++nextFrameToken;
+            const auto token = entry->second;
             const auto lease = output->permitsFifoRoute()
                     ? fifoPacing.imageLease(*output, generation) : 0;
             renderer.setOutputContext(renderContext(*model, token));
@@ -1031,6 +1055,9 @@ void DisplayRuntime::bindFrames()
                                                token);
         });
         output->setRenderCallback([this](render::Renderer &renderer, uint64_t) {
+            // A hardware-plane rejection can repaint the same logical
+            // frame. Capture must only retain the pixels of its latest paint.
+            renderer.setCaptureAttempt(++nextCaptureAttempt);
             scene.render(renderer);
             compositor.outputRendered(renderer);
         });
