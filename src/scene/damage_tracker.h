@@ -180,6 +180,13 @@ private:
         // Only the empty scratch; neither the active nor a still-unconsumed
         // probe's history can be overwritten by this collection.
         frame.history.swap(m_historyScratch);
+        // Two unconsumed probes may need a third backing store, or the
+        // old scene may exceed the retained scratch budget. The committed
+        // entry count is a bounded sizing hint, not a claim about this walk.
+        constexpr size_t kMaxHistoryReserve = 1024;
+        const size_t reserve = std::min(m_history.size(), kMaxHistoryReserve);
+        if (frame.history.capacity() < reserve)
+            frame.history.reserve(reserve);
         bool filtered = false;
         const base::Point origin = viewport.topLeft();
         // Move the empty backing store out while traversing: nested queries
@@ -187,6 +194,11 @@ private:
         // decisions just because its node revisions have not changed.
         std::vector<Step> steps;
         steps.swap(m_steps);
+        // Nodes often still arrive in ID order within a subtree. Try the
+        // next previous entry first, but never use it unless the ID matches.
+        // Any insertion, removal or reordering can instead require a full
+        // binary search in the immutable sorted previous history.
+        auto nextPrevious = m_history.begin();
         // A hidden node, under a sibling occluding the viewport, is drawn by
         // nothing: its history is kept, its damage and blurs are not.
         const auto visit = [&](const auto &self, const Node &node, bool ancestorChanged,
@@ -204,12 +216,19 @@ private:
             const Entry current {absolute.translated(-origin), node.revision(), node.contentRevision(),
                                  surface ? surface->contentGlassRevision() : 0};
             const auto id = node.damageId();
-            auto previous = std::lower_bound(m_history.begin(), m_history.end(), id,
-                                             [](const auto &entry, uint64_t key) {
-                                                 return entry.first < key;
-                                             });
-            if (previous != m_history.end() && previous->first != id)
+            auto previous = nextPrevious;
+            if (previous == m_history.end() || previous->first != id) {
+                previous = std::lower_bound(m_history.begin(), m_history.end(), id,
+                                            [](const auto &entry, uint64_t key) {
+                                                return entry.first < key;
+                                            });
+            }
+            if (previous != m_history.end() && previous->first == id) {
+                nextPrevious = previous + 1;
+            } else {
+                nextPrevious = previous; // Insertion point, still only a hint.
                 previous = m_history.end();
+            }
             const bool changed = ancestorChanged || previous == m_history.end()
                     || previous->second.bounds != current.bounds
                     || previous->second.revision != current.revision;

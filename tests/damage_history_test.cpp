@@ -166,18 +166,23 @@ TEST(DamageHistory, LargeHistoryCanBeReplacedRepeatedlyWithoutStaleEntries)
     }
     scene::DamageTracker tracker(true);
     tracker.update(root, viewport);
-    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_FALSE(tracker.hasDamage(root, viewport));
 
     // More entries than the retained scratch budget. Keep old IDs and add
     // them again in reverse paint order, with no aliasing of active history.
     std::vector<std::unique_ptr<scene::Node>> detached;
     for (size_t i = nodes.size(); i-- > 1;)
         detached.push_back(root.removeChild(nodes[i]));
-    EXPECT_TRUE(tracker.hasDamage(root, viewport));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_TRUE(tracker.hasDamage(root, viewport));
     EXPECT_EQ(tracker.update(root, viewport), removed);
-    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_FALSE(tracker.hasDamage(root, viewport));
     for (auto &node : detached)
         root.addChild(std::move(node));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_TRUE(tracker.hasDamage(root, viewport));
     EXPECT_EQ(tracker.update(root, viewport), removed);
     EXPECT_TRUE(tracker.update(root, viewport).isEmpty());
 
@@ -223,4 +228,32 @@ TEST(DamageHistory, ChangingSiblingRangeDiscardsOnlyTheUnconsumedProbe)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(first->geometry()) + second->geometry());
     EXPECT_FALSE(tracker.hasDamage(root, viewport));
+}
+
+
+TEST(DamageHistory, SmallRepeatedUnconsumedProbesDoNotAdvancePreviousEntries)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 120, 100);
+    std::vector<scene::Node *> nodes;
+    for (int i = 0; i < 73; ++i) {
+        auto *node = root.addChild(std::make_unique<scene::Node>());
+        node->setGeometry({3 * (i % 20), 3 * (i / 20), 2, 2});
+        nodes.push_back(node);
+    }
+    scene::DamageTracker tracker(true);
+    tracker.update(root, viewport);
+    for (int i = 0; i < 8; ++i) {
+        auto *node = nodes[i];
+        const auto before = node->geometry();
+        node->setPosition({90 + i, 70});
+        for (int p = 0; p < 5; ++p)
+            EXPECT_TRUE(tracker.hasDamage(root, viewport));
+        // Reordered after the previous probe, its first matching old entry
+        // still describes pre-mutation coverage, not an earlier cached frame.
+        root.raise(node);
+        EXPECT_EQ(tracker.update(root, viewport), base::Region(before) + node->geometry());
+        for (int p = 0; p < 3; ++p)
+            EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    }
 }
