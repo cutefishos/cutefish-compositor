@@ -320,6 +320,10 @@ public:
     using VrrLocalResumeQuery = std::function<std::optional<VrrLocalResumeAuthority>()>;
     void setVrrLocalResumeQuery(VrrLocalResumeQuery query);
     void reevaluateVrrLocalResume(); // Runtime calls after authority/transaction settles.
+    // A newly confirmed geometry-only publication may replace the runtime
+    // desired token without changing this proved dark native allocation.
+    // The caller proves same physical destination, topology and native mode.
+    void retargetVrrLocalResume(uint64_t previousGeneration, uint64_t confirmedGeneration);
     bool hasPendingVrrLocalResume() const
     {
         return m_vrrLocalResume.has_value() && !*m_vrrDeviceAuthorityFault;
@@ -661,7 +665,7 @@ private:
     bool m_fifoOpportunityPending = false;
     bool m_fifoIdleDeferred = false;
     // The requested flag is static. A pristine allocation may reserve the
-    // private-composition experiment for a prospective singleton native route.
+    // private-composition experiment independently for its prospective native route.
     // Once admitted it stays private for its whole lifetime.
     bool m_vrrRequested = false;
     bool m_vrrPrivatePath = false;
@@ -671,9 +675,13 @@ private:
     bool m_peerCursorPending = false;
     bool m_peerSoftwareCursor = false;
     bool m_peerCursorCleared = false;
+    bool m_peerCursorDeviceFault = false;
     uint64_t m_peerCursorNativeEpoch = 0, m_peerCursorAuthorityEpoch = 0, m_peerCursorTopologyEpoch = 0;
     bool m_vrrInhibited = false;
     bool m_vrrRecoveryRequested = false;
+    // A secure transition is compositor-wide, not an isolated timing fault.
+    // Remember it even when lock/unlock reenters an in-flight native owner.
+    bool m_vrrSecureRecoveryRequested = false;
     bool m_vrrRecoveryBlocked = false;
     // General native selection, private timing, and active native authority.
     using PrivateEpoch = std::tuple<uint64_t, uint64_t, uint64_t>;
@@ -690,6 +698,7 @@ private:
     bool m_vrrLocalResumeTried = false;
     bool m_vrrLocalResumeFailed = false;
     bool m_vrrNativeDark = false;
+    bool m_vrrDarkDeviceFault = false;
     bool m_vrrFrameBusy = false;
     uint64_t m_vrrAuthorityEpoch = 0;
     uint64_t m_vrrDarkEpoch = 0;
@@ -706,6 +715,15 @@ private:
     // other connector. Unknown native ownership/authority is different:
     // only this stable KMS device's peers receive the broader inhibition.
     std::shared_ptr<bool> m_vrrDeviceAuthorityFault = std::make_shared<bool>(false);
+    // The registry's persistent VRR admission inhibitor may already be
+    // latched when a fresh ordinary allocation is created after reprobe.
+    // A transition on this allocation is a different, live authority loss.
+    bool m_vrrDeviceFaultBindingEstablished = false;
+    bool m_vrrDeviceFaultAtBinding = false;
+    bool ordinaryPeerDeviceAuthorityCurrent() const
+    {
+        return *m_vrrDeviceAuthorityFault == m_vrrDeviceFaultAtBinding;
+    }
     unsigned m_vrrQualifyingFlips = 0;
     uint64_t m_vrrEpoch = 0;
     std::optional<uint32_t> m_vrrLastSequence;

@@ -69,40 +69,38 @@ DisplayMode displayModeFromNative(const drmModeModeInfo &nativeMode)
     return mode;
 }
 
-// A connected but disabled connector is not an active KMS route. A
-// software-blanked output, however, still occupies its CRTC. Require a
-// complete native transaction before granting *new* private ownership: an
+// Every newly private CRTC needs an authoritative native layout. An
 // omitted connector, especially a newly discovered inherited route, is
-// not evidence that its CRTC will be disabled by this modeset.
-backend::DrmOutput::Configuration *freshPrivateRoute(
-        backend::DrmBackend &nativeBackend, std::vector<backend::DrmOutput::Configuration> &changes)
+// not evidence that its CRTC will be disabled by this modeset. Once the
+// complete layout is known, each enabled, unblanked, pristine route may
+// be considered independently; native allocation and cursor-plane
+// ownership are still checked by DrmOutput before an actual commit.
+bool completeNativePlan(backend::DrmBackend &nativeBackend,
+                        const std::vector<backend::DrmOutput::Configuration> &changes)
 {
     const auto outputs = nativeBackend.allOutputs();
-    if (changes.size() != outputs.size() || !nativeBackend.allOutputs(true).empty())
-        return nullptr;
-    backend::DrmOutput::Configuration *only = nullptr;
-    for (auto *output : outputs) {
-        const auto change = std::ranges::find_if(changes, [output](const auto &candidate) {
-            return candidate.output == output;
-        });
-        if (change == changes.end())
-            return nullptr;
-        if (!change->enabled)
-            continue;
-        if (only)
-            return nullptr;
-        only = &*change;
-    }
-    if (!only || only->blanked || only->output->isEnabled()
-        || only->output->nativeEpoch() != 0)
-        return nullptr;
-    // A private owner stays private for its native lifetime, including when
-    // powered off. Do not admit a second owner on another fresh connector.
-    if (std::ranges::any_of(outputs, [only](const auto *output) {
-            return output != only->output && output->usesPrivateCursorPolicy();
-        }))
-        return nullptr;
-    return only;
+    return changes.size() == outputs.size() && nativeBackend.allOutputs(true).empty()
+            && std::ranges::all_of(outputs, [&changes](const auto *output) {
+                   return std::ranges::any_of(changes, [output](const auto &change) {
+                       return change.output == output;
+                   });
+               });
+}
+
+bool freshPrivateRoute(const backend::DrmOutput::Configuration &change)
+{
+    // A previously used ordinary native allocation may not be promoted.
+    // Existing lifetime-private outputs need no new reservation.
+    return change.enabled && !change.blanked && !change.output->isEnabled()
+            && !change.output->usesPrivateCursorPolicy() && change.output->nativeEpoch() == 0;
+}
+
+bool matchesNativeMode(const DisplayMode &mode, const drmModeModeInfo &native)
+{
+    return base::Size(native.hdisplay, native.vdisplay) == mode.pixelSize
+            && native.clock == mode.pixelClockKHz
+            && native.htotal == mode.horizontalTotal && native.vtotal == mode.verticalTotal
+            && native.flags == mode.flags;
 }
 
 bool directMapping(const DisplayRequest &request, const base::Rect &logical,
@@ -118,11 +116,17 @@ bool directMapping(const DisplayRequest &request, const base::Rect &logical,
                     == int64_t(native.vdisplay) * compositor::OutputScale::denominator;
 }
 
-bool noMirrors(const AppliedConfiguration &applied)
+bool isMirrorMember(const DisplayConfiguration &configuration, const DisplayId &destination)
 {
-    return std::ranges::all_of(applied.logicalDisplays, [](const auto &logical) {
-        return logical.destinations.size() == 1;
+    return std::ranges::any_of(configuration.mirrorGroups, [&destination](const auto &group) {
+        return std::ranges::find(group, destination) != group.end();
     });
+}
+
+bool hasCurrentAppliedLayout(const AppliedConfiguration &applied, const HardwareSnapshot &hardware)
+{
+    return applied.topologyGeneration == hardware.topologyGeneration
+            && applied.compositorInstanceId == hardware.compositorInstanceId;
 }
 
 bool hasPrivateOwner(const std::vector<backend::DrmOutput *> &outputs)
@@ -144,6 +148,50 @@ void requireSoftwarePeers(const std::vector<backend::DrmOutput *> &outputs,
         if (change.enabled && !change.output->usesPrivateCursorPolicy())
             change.requireSoftwareCursor = true;
 }
+
+bool nativeChangeNeeded(const backend::DrmOutput::Configuration &change)
+{
+    const auto *output = change.output;
+    return change.enabled != output->isEnabled() || change.blanked != output->isBlanked()
+            || !backend::sameNativeTiming(change.mode, output->mode()) || change.reservePrivateVrr
+            || (change.requireSoftwareCursor && !output->ordinarySoftwareCursorReady())
+            || (!change.enabled && output->hasUnconfirmedPrivateScanout());
+}
+
+// Validate the complete prospective layout before calling this. Each
+// unchanged, already-proved route retains its native epoch and timing
+// phase, including when another output enters or leaves DPMS. First-time
+// admission may need native detach proof for an ordinary peer, so include
+// it even if its mode does not change. Never omit a fresh inherited CRTC.
+template<typename Keep>
+void filterIndependentNativeChanges(const std::vector<backend::DrmOutput *> &outputs,
+                                    std::vector<backend::DrmOutput::Configuration> &changes,
+                                    Keep keep)
+{
+    const bool existingPrivate = hasPrivateOwner(outputs);
+    const bool prospectivePrivate = std::ranges::any_of(changes, [](const auto &change) {
+        return change.reservePrivateVrr;
+    });
+    if (!existingPrivate && !prospectivePrivate)
+        return; // Preserve the ordinary native batch path.
+    std::erase_if(changes, [&](const auto &change) {
+        return change.output->nativeEpoch() != 0 && !nativeChangeNeeded(change) && !keep(change)
+                && !(prospectivePrivate && !existingPrivate && change.enabled);
+    });
+}
+
+// An asynchronous local recovery cannot start a native modeset inside a
+// display transaction, including a speculative TEST_ONLY.
+class NativeTransactionScope
+{
+public:
+    NativeTransactionScope(unsigned &depth, std::function<void()> settled)
+        : depth(depth), settled(std::move(settled)) { ++depth; }
+    ~NativeTransactionScope() { if (--depth == 0) settled(); }
+private:
+    unsigned &depth;
+    std::function<void()> settled;
+};
 
 // During native recovery a mixture of an unchecked peer and a verified
 // private output cannot safely share Cursor's global hardware/software bit.
@@ -239,6 +287,7 @@ DisplayRuntime::~DisplayRuntime()
                 output->setScanoutPlanner({});
                 output->setModeReuseVeto({});
                 output->setVrrRouteQuery({}, false);
+                output->setVrrLocalResumeQuery({});
                 output->setFullRepaintQuery({});
             }
         };
@@ -413,11 +462,16 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
 void DisplayRuntime::replaceOutputs(std::vector<compositor::Output *> models)
 {
     fifoPacing.publish({});
+    invalidateVrrResumeAuthorities();
     const bool privateOwner = backend && (hasPrivateOwner(backend->allOutputs())
             || hasPrivateOwner(backend->allOutputs(true)));
     cursor.setSink(privateOwner ? &suppressedCursor : nullptr);
-    if (cursorRouter)
-        cursorRouter->setTargets({});
+    if (cursorRouter) {
+        if (privateOwner)
+            cursorRouter->setTargetsWhileDetached({});
+        else
+            cursorRouter->setTargets({});
+    }
     // A connector that is still there keeps its wl_output global; re-announcing
     // an unchanged output is a hotplug that some clients cannot survive.
     std::vector<wl_global *> kept(models.size(), nullptr);
@@ -446,11 +500,16 @@ std::optional<HardwareSnapshot> DisplayRuntime::reprobe()
 {
     if (!backend)
         return std::nullopt;
+    invalidateVrrResumeAuthorities();
     const bool privateOwner = hasPrivateOwner(backend->allOutputs())
             || hasPrivateOwner(backend->allOutputs(true));
     cursor.setSink(privateOwner ? &suppressedCursor : nullptr);
-    if (cursorRouter)
-        cursorRouter->setTargets({});
+    if (cursorRouter) {
+        if (privateOwner)
+            cursorRouter->setTargetsWhileDetached({});
+        else
+            cursorRouter->setTargets({});
+    }
     if (!backend->reprobe())
         return std::nullopt;
     std::vector<std::unique_ptr<compositor::Output>> replacement;
@@ -484,14 +543,19 @@ void DisplayRuntime::setSecureScanout(bool secure)
     if (secureScanout == secure)
         return;
     secureScanout = secure;
+    invalidateVrrResumeAuthorities();
     if (secure)
         fifoPacing.setBlocked(true);
     if (!backend)
         return;
     for (const auto &output : backend->allOutputs())
         output->setSecureScanout(secure);
-    if (!secure)
+    if (!secure) {
+        refreshVrrRouteAuthorities();
+        for (const auto &output : backend->allOutputs())
+            output->revalidateVrrRoute();
         fifoPacing.setBlocked(false);
+    }
 }
 
 void DisplayRuntime::withdrawSecurePresentation()
@@ -714,6 +778,117 @@ void DisplayRuntime::startStartupCover()
     startupCoverDeadline.start(kStartupCoverTimeout);
 }
 
+std::optional<DisplayRuntime::DesiredVrrDestination>
+DisplayRuntime::desiredVrrDestination(const backend::DrmOutput &output,
+                                      const compositor::Output &model) const
+{
+    const auto &applied = displayManager.applied();
+    const auto &hardware = displayManager.hardware();
+    const DisplayId destination(model.displayId);
+    if (!backend || !applied || !hardware || applied->logicalDisplays.empty()
+        || !hasCurrentAppliedLayout(*applied, *hardware)
+        || !backend->allOutputs(true).empty() || isPoweredOff(destination) || secureScanout)
+        return std::nullopt;
+    const auto outputs = backend->allOutputs();
+    const auto current = std::ranges::find(outputs, &output);
+    if (current == outputs.end() || outputs.size() != outputModels.size()
+        || outputModels.at(current - outputs.begin()) != &model)
+        return std::nullopt;
+    // Publication must describe this exact native mode, not merely
+    // another mode with the same pixel extent. Independent CRTCs do not
+    // alter this destination's own timing eligibility.
+    const auto physical = std::ranges::find_if(applied->physicalDisplays,
+            [&destination](const auto &candidate) { return candidate.sessionId == destination; });
+    const auto mapping = displayManager.mappingFor(destination);
+    if (!mapping || physical == applied->physicalDisplays.end() || !physical->currentMode
+        || !matchesNativeMode(*physical->currentMode, output.mode()))
+        return std::nullopt;
+    return DesiredVrrDestination {destination, applied->compositorInstanceId,
+                                  applied->topologyGeneration, backend->topologyEpoch(),
+                                  *physical->currentMode, mapping->logicalBounds,
+                                  mapping->nativeContent, mapping->renderScale, mapping->rotation};
+}
+
+std::optional<DisplayRuntime::VrrRouteAuthority>
+DisplayRuntime::vrrRouteAuthority(const backend::DrmOutput &output,
+                                  const compositor::Output &model) const
+{
+    if (!output.isEnabled() || output.isBlanked()
+        || !displayManager.allowsDirectScanout(DisplayId(model.displayId), output.size()))
+        return std::nullopt;
+    auto desired = desiredVrrDestination(output, model);
+    if (!desired)
+        return std::nullopt;
+    return VrrRouteAuthority {*desired, output.nativeEpoch()};
+}
+
+void DisplayRuntime::refreshVrrRouteAuthorities()
+{
+    // A configuration preview or TEST_ONLY on another output does not
+    // revoke an existing, unchanged live CRTC. Never grant a new authority
+    // during that preview: match the last confirmed mode/placement/native
+    // epoch until the controller declares the layout stable again.
+    if (!hasAuthoritativePowerLayout() || !backend)
+        return;
+    const auto outputs = backend->allOutputs();
+    if (outputs.size() != outputModels.size())
+        return;
+    for (size_t index = 0; index < outputs.size(); ++index) {
+        const auto binding = boundOutputs.find(outputs[index]);
+        if (binding == boundOutputs.end())
+            continue;
+        binding->second.trustedVrrRoute =
+                vrrRouteAuthority(*outputs[index], *outputModels.at(index));
+        // The desired recovery route excludes nativeEpoch: its verified
+        // blocking Off necessarily creates a new native epoch. Unchanged
+        // peer-only publications do not revoke its fixed-resume grant.
+        auto desired = desiredVrrDestination(*outputs[index], *outputModels.at(index));
+        if (desired != binding->second.confirmedVrrDestination) {
+            const auto &previous = binding->second.confirmedVrrDestination;
+            // A fault may have established verified Off while a geometry
+            // preview was unsettled. On confirmation, a still-mapped,
+            // powered-On destination with the exact same native route and
+            // mode has fresh authority to render in its new viewport.
+            // A disabled/unmapped or replaced route must never be revived.
+            const bool sameNativeDestination = previous && desired
+                    && previous->destination == desired->destination
+                    && previous->compositorInstanceId == desired->compositorInstanceId
+                    && previous->topologyGeneration == desired->topologyGeneration
+                    && previous->topologyEpoch == desired->topologyEpoch
+                    && previous->mode == desired->mode;
+            const auto previousGeneration = binding->second.resumeGeneration;
+            const auto confirmedGeneration = ++nextResumeGeneration;
+            binding->second.resumeGeneration = confirmedGeneration;
+            binding->second.confirmedVrrDestination = std::move(desired);
+            // Do not create a new recovery attempt or reuse the old
+            // generation. Native ownership validates the existing pending
+            // ticket, then rechecks the new desired authority before its
+            // one bounded fixed modeset.
+            if (sameNativeDestination && outputs[index]->hasPendingVrrLocalResume())
+                outputs[index]->retargetVrrLocalResume(previousGeneration, confirmedGeneration);
+        }
+    }
+}
+
+void DisplayRuntime::invalidateVrrResumeAuthorities()
+{
+    for (auto &[output, binding] : boundOutputs) {
+        binding.resumeGeneration = ++nextResumeGeneration;
+        binding.confirmedVrrDestination.reset();
+    }
+}
+
+void DisplayRuntime::reevaluateVrrLocalResumes()
+{
+    if (!backend || nativeTransactionDepth || !hasAuthoritativePowerLayout())
+        return;
+    // The native route keeps its own guarded one-shot ticket. This only
+    // posts reevaluation; no modeset is performed inside publication.
+    for (auto *output : backend->allOutputs())
+        if (output->hasPendingVrrLocalResume())
+            output->reevaluateVrrLocalResume();
+}
+
 void DisplayRuntime::bindFrames()
 {
     if (!backend)
@@ -723,6 +898,7 @@ void DisplayRuntime::bindFrames()
         if (boundOutputs.contains(output))
             continue;
         auto &binding = boundOutputs[output];
+        binding.resumeGeneration = ++nextResumeGeneration;
         fifoPacing.bind(*output);
         binding.subscriptions.push_back(output->destroyed.connect([this, output] {
             boundOutputs.at(output).repaint.reset();
@@ -745,29 +921,40 @@ void DisplayRuntime::bindFrames()
             return capturePending && capturePending(model->name);
         });
         output->setVrrRouteQuery([this, model, output] {
-            const auto &applied = displayManager.applied();
-            const auto &hardware = displayManager.hardware();
-            const DisplayId destination(model->displayId);
-            if (!backend || !applied || !hardware || !hasAuthoritativePowerLayout()
-                || applied->topologyGeneration != hardware->topologyGeneration
-                || applied->compositorInstanceId != hardware->compositorInstanceId
-                || !backend->allOutputs(true).empty())
-                return false;
-            const auto outputs = backend->allOutputs();
-            const auto current = std::ranges::find(outputs, output);
-            if (current == outputs.end() || outputs.size() != outputModels.size()
-                || outputModels.at(current - outputs.begin()) != model)
-                return false;
-            return output->isEnabled() && !output->isBlanked()
-                    && std::ranges::count_if(outputs, [](const auto *native) {
-                           return native->isEnabled();
-                       }) == 1
-                    && noMirrors(*applied)
-                    && displayManager.allowsDirectScanout(destination, output->size())
-                    && !isPoweredOff(destination) && !secureScanout && !isStartupCoverShowing()
-                    && !(screenTransition && screenTransition->isActive())
+            const auto binding = boundOutputs.find(output);
+            const auto authority = vrrRouteAuthority(*output, *model);
+            return authority && binding != boundOutputs.end()
+                    && authority == binding->second.trustedVrrRoute
+                    && !(startupCover && (startupCoverPending
+                                         || startupCover->hasFrameFor(model->name)))
+                    && !(screenTransition && screenTransition->hasFrameFor(model->name))
                     && !(capturePending && capturePending(model->name));
         }, false); // Binding a route query is not a native modeset or reservation.
+        output->setVrrLocalResumeQuery([this, model, output]()
+                -> std::optional<backend::DrmOutput::VrrLocalResumeAuthority> {
+            const auto binding = boundOutputs.find(output);
+            if (!backend || binding == boundOutputs.end() || secureScanout
+                || isPoweredOff(DisplayId(model->displayId))
+                || !binding->second.confirmedVrrDestination)
+                return std::nullopt;
+            const auto &confirmed = *binding->second.confirmedVrrDestination;
+            if (confirmed.topologyEpoch != backend->topologyEpoch()
+                || confirmed.destination != DisplayId(model->displayId))
+                return std::nullopt;
+            const auto generation = binding->second.resumeGeneration;
+            if (nativeTransactionDepth || !hasAuthoritativePowerLayout()) {
+                // Do not issue power-changing work inside an unconfirmed
+                // preview or native transaction. Retain exactly this old
+                // confirmed route's ticket until authority settles.
+                return backend::DrmOutput::VrrLocalResumeAuthority {generation, false};
+            }
+            const auto desired = desiredVrrDestination(*output, *model);
+            if (!desired || *desired != confirmed)
+                return std::nullopt;
+            // Fixed private composition can resume under capture, effects,
+            // rotation or mirroring; these only inhibit adaptive timing.
+            return backend::DrmOutput::VrrLocalResumeAuthority {generation, true};
+        });
         output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
             // A mode switch can precede publication of the new logical coordinates.
             if (size != model->pixelSize || (capturePending && capturePending(model->name)))
@@ -776,7 +963,7 @@ void DisplayRuntime::bindFrames()
                                           logicalBounds(*model));
         });
         output->setBeginFrameCallback([this, model](double frameTime) {
-            compositor.frameStarted(frameTime);
+            compositor.beginOutputFrame(frameTime);
             if ((capturePending && capturePending(model->name))
                 || scene.hasDamage(renderContext(*model, 0)))
                 return render::FrameDemand::Draw;
@@ -793,6 +980,8 @@ void DisplayRuntime::bindFrames()
             const auto lease = output->permitsFifoRoute()
                     ? fifoPacing.imageLease(*output, generation) : 0;
             renderer.setOutputContext(renderContext(*model, token));
+            if (renderer.frameTime >= 0)
+                renderer.frameTime = compositor.sharedFrameTime(renderer.frameTime);
             compositor.updateTextures(renderer);
             if (lease)
                 fifoPacing.imagePrepared(*output, generation, lease);
@@ -1238,11 +1427,7 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                 auto selected = output->mode();
                 bool found = !request.enabled;
                 for (const auto &native : output->modes()) {
-                    if (base::Size(native.hdisplay, native.vdisplay) == request.mode.pixelSize
-                        && native.clock == request.mode.pixelClockKHz
-                        && native.htotal == request.mode.horizontalTotal
-                        && native.vtotal == request.mode.verticalTotal
-                        && native.flags == request.mode.flags) {
+                    if (matchesNativeMode(request.mode, native)) {
                         selected = native;
                         found = true;
                         break;
@@ -1289,26 +1474,46 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
             }
         }
         if (mode == NativeDisplayDelegate::ConfigureMode::Commit && !authority
-            && result.normalized.mirrorGroups.empty()) {
-            if (auto *route = freshPrivateRoute(*backend, changes)) {
-                const auto index = std::ranges::find(outputs, route->output) - outputs.begin();
+            && completeNativePlan(*backend, changes)) {
+            for (auto &route : changes) {
+                if (!freshPrivateRoute(route))
+                    continue;
+                const auto index = std::ranges::find(outputs, route.output) - outputs.begin();
                 const DisplayId id(outputModels.at(index)->displayId);
                 const auto bounds = result.logicalBounds.find(id);
                 const auto request = std::ranges::find_if(result.normalized.displays,
                         [&id](const auto &candidate) { return candidate.display == id; });
-                route->reservePrivateVrr = bounds != result.logicalBounds.end()
+                route.reservePrivateVrr = !isMirrorMember(result.normalized, id)
+                        && bounds != result.logicalBounds.end()
                         && request != result.normalized.displays.end()
-                        && directMapping(*request, bounds->second, route->mode);
+                        && directMapping(*request, bounds->second, route.mode);
             }
         }
         requireSoftwarePeers(outputs, changes);
-        changed |= std::ranges::any_of(changes, [](const auto &change) {
-            return change.requireSoftwareCursor && !change.output->ordinarySoftwareCursorReady();
+        const auto losesDirectMapping = [&](const auto &change) {
+            if (!change.output->usesPrivateCursorPolicy() || !change.enabled)
+                return false;
+            const auto index = std::ranges::find(outputs, change.output) - outputs.begin();
+            const DisplayId id(outputModels.at(index)->displayId);
+            if (!displayManager.allowsDirectScanout(id, change.output->size()))
+                return false;
+            const auto request = std::ranges::find_if(result.normalized.displays,
+                    [&id](const auto &candidate) { return candidate.display == id; });
+            const auto bounds = result.logicalBounds.find(id);
+            return isMirrorMember(result.normalized, id) || bounds == result.logicalBounds.end()
+                    || request == result.normalized.displays.end()
+                    || !directMapping(*request, bounds->second, change.mode);
+        };
+        changed |= std::ranges::any_of(changes, [&](const auto &change) {
+            return nativeChangeNeeded(change) || losesDirectMapping(change);
         });
+        filterIndependentNativeChanges(outputs, changes, losesDirectMapping);
+        NativeTransactionScope nativeTransaction(nativeTransactionDepth,
+                [this] { reevaluateVrrLocalResumes(); });
         backend::DrmCommitStatus status = backend::DrmCommitStatus::Success;
         backend::DrmDeviceApi *failedDevice = nullptr;
         std::string diagnostic;
-        if (changed
+        if (changed && !changes.empty()
             && !cutefish::backend::DrmOutput::configure(
                     changes,
                     mode == cutefish::display::NativeDisplayDelegate::ConfigureMode::TestOnly,
@@ -1340,6 +1545,10 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                      diagnostic, affected},
                     std::nullopt};
         }
+        if (mode == NativeDisplayDelegate::ConfigureMode::Commit && changed)
+            for (const auto &change : changes)
+                if (const auto binding = boundOutputs.find(change.output); binding != boundOutputs.end())
+                    binding->second.resumeGeneration = ++nextResumeGeneration;
     }
     return cutefish::display::ConfigurationResult {true, false, {}, std::nullopt};
 }
@@ -1355,13 +1564,16 @@ void DisplayRuntime::setPowerLayoutStable(bool stable)
     if (powerLayoutStable == stable)
         return;
     powerLayoutStable = stable;
-    if (stable)
+    if (stable) {
         pruneAutoWakeDestinations();
+        refreshVrrRouteAuthorities();
+    }
     if (backend)
         for (auto *output : backend->allOutputs())
             output->revalidateVrrRoute();
     if (backend && cursorRouter && displayManager.applied())
         selectCursorSink();
+    reevaluateVrrLocalResumes();
     powerChanged();
 }
 
@@ -1478,10 +1690,7 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
                 bool found = false;
                 for (const auto &native : output->modes()) {
                     const auto &mode = *physical.currentMode;
-                    if (base::Size(native.hdisplay, native.vdisplay) == mode.pixelSize
-                        && native.clock == mode.pixelClockKHz
-                        && native.htotal == mode.horizontalTotal
-                        && native.vtotal == mode.verticalTotal && native.flags == mode.flags) {
+                    if (matchesNativeMode(mode, native)) {
                         selected = native;
                         found = true;
                         break;
@@ -1503,18 +1712,40 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
         // DPMS can change the effective native topology without republishing
         // logical displays (for example a docked laptop's powered-off panel).
         // Never convert a previously used public route into a private owner.
-        if (hasAuthoritativePowerLayout() && noMirrors(*displayManager.applied())) {
-            if (auto *route = freshPrivateRoute(*backend, changes)) {
-                const auto index = std::ranges::find(outputs, route->output) - outputs.begin();
+        if (hasAuthoritativePowerLayout() && displayManager.hardware()
+            && hasCurrentAppliedLayout(*displayManager.applied(), *displayManager.hardware())
+            && completeNativePlan(*backend, changes)) {
+            for (auto &route : changes) {
+                if (!freshPrivateRoute(route))
+                    continue;
+                const auto index = std::ranges::find(outputs, route.output) - outputs.begin();
                 const DisplayId id(outputModels.at(index)->displayId);
-                route->reservePrivateVrr = displayManager.allowsDirectScanout(
-                        id, base::Size(route->mode.hdisplay, route->mode.vdisplay));
+                route.reservePrivateVrr = displayManager.allowsDirectScanout(
+                        id, base::Size(route.mode.hdisplay, route.mode.vdisplay));
             }
         }
         requireSoftwarePeers(outputs, changes);
+        // An explicit power command can cancel a pending private recovery
+        // even if this CRTC has already gone dark. Only unrelated unchanged
+        // routes may be omitted from the native transaction.
+        const auto powerTarget = [&](const auto &change) {
+            const auto index = std::ranges::find(outputs, change.output) - outputs.begin();
+            const DisplayId id(outputModels.at(index)->displayId);
+            return displays.empty() || std::ranges::find(displays, id) != displays.end();
+        };
+        filterIndependentNativeChanges(outputs, changes, powerTarget);
+        // A verified Off during local recovery is not a request to wake
+        // that CRTC as a side effect of another destination's power change.
+        std::erase_if(changes, [&powerTarget](const auto &change) {
+            return !powerTarget(change) && change.enabled && !change.blanked
+                    && (change.output->hasPendingVrrLocalResume()
+                        || change.output->hasFailedVrrLocalResume());
+        });
+        NativeTransactionScope nativeTransaction(nativeTransactionDepth,
+                [this] { reevaluateVrrLocalResumes(); });
         backend::DrmCommitStatus status;
         std::string diagnostic;
-        if (!backend::DrmOutput::configure(changes, false, &status, &diagnostic)) {
+        if (!changes.empty() && !backend::DrmOutput::configure(changes, false, &status, &diagnostic)) {
             if (status == backend::DrmCommitStatus::RollbackFailed)
                 requireNativeRecovery();
             return {false,
@@ -1526,6 +1757,9 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
                      {}},
                     std::nullopt};
         }
+        for (const auto &change : changes)
+            if (const auto binding = boundOutputs.find(change.output); binding != boundOutputs.end())
+                binding->second.resumeGeneration = ++nextResumeGeneration;
     }
     for (const auto &physical : displayManager.applied()->physicalDisplays) {
         if (!displays.empty() && std::ranges::find(displays, physical.sessionId) == displays.end())
@@ -1545,6 +1779,7 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
     }
     powerStates = std::move(next);
     pruneAutoWakeDestinations();
+    refreshVrrRouteAuthorities();
     if (backend)
         for (auto *output : backend->allOutputs())
             output->revalidateVrrRoute();
@@ -1567,6 +1802,7 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
         if (!hasPrivateOwner(outputs) && (!backend || !hasPrivateOwner(backend->allOutputs(true))))
             cursorRouter->refresh(); // Preserve ordinary hardware cursor restoration.
     }
+    reevaluateVrrLocalResumes();
     powerChanged();
     return {true, false, {}, displayManager.applied()};
 }
@@ -1621,6 +1857,9 @@ void DisplayRuntime::publish()
 FifoPacingBridge::Routes DisplayRuntime::publishLayout()
 {
     if (!displayManager.applied()) {
+        invalidateVrrResumeAuthorities();
+        for (auto &[output, binding] : boundOutputs)
+            binding.trustedVrrRoute.reset();
         if (backend) {
             for (auto *output : backend->allOutputs())
                 output->setDirectScanoutEnabled(false);
@@ -1635,11 +1874,16 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
         const bool privateOwner = backend && (hasPrivateOwner(backend->allOutputs())
                 || hasPrivateOwner(backend->allOutputs(true)));
         cursor.setSink(privateOwner ? &suppressedCursor : nullptr);
-        if (cursorRouter)
-            cursorRouter->setTargets({});
+        if (cursorRouter) {
+            if (privateOwner)
+                cursorRouter->setTargetsWhileDetached({});
+            else
+                cursorRouter->setTargets({});
+        }
         return {};
     }
     pruneAutoWakeDestinations();
+    refreshVrrRouteAuthorities();
     captureOutgoingFrames();
     startStartupCover();
     updatingOutput = true;
@@ -1766,11 +2010,13 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
         // Switching a router's targets may immediately upload its cached
         // image. Drop the router as cursor sink first for a private owner;
         // accepted software-peer detach is already part of the native batch.
-        if (privateOwner)
+        if (privateOwner) {
             selectCursorSink();
-        cursorRouter->setTargets(std::move(targets));
-        if (!privateOwner)
+            cursorRouter->setTargetsWhileDetached(std::move(targets));
+        } else {
+            cursorRouter->setTargets(std::move(targets));
             selectCursorSink();
+        }
         const auto *primary = displayManager.primaryDisplay();
         if (primary)
             cursor.setScale(primary->scale.value());
@@ -1778,6 +2024,7 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
     updatingOutput = false;
     for (auto *global : outputGlobals)
         cutefish::wayland::updateOutputMembership(global);
+    reevaluateVrrLocalResumes();
     // Publish pacing only after the actual native mapping and placements are
     // installed. A changed leader, viewport, transform or native target
     // discards old tickets, even if the connector name is unchanged.

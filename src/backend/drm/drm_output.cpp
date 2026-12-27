@@ -326,6 +326,8 @@ void DrmOutput::setSecureScanout(bool secure)
 
 void DrmOutput::withdrawSecurePresentation()
 {
+    const bool canceledLocalResume = hasPendingVrrLocalResume();
+    const auto withdrawnEpoch = privateEpoch();
     m_vrrLocalResume.reset();
     ++m_secureGeneration;
     m_lastPresentedSecure = false;
@@ -340,20 +342,35 @@ void DrmOutput::withdrawSecurePresentation()
         // Lock must never wait for an old private/variable frame. Outside a
         // render/configuration stack this is an intentional, not timing-fault,
         // recovery; a verified dark route can satisfy explicit power Off.
+        m_vrrSecureRecoveryRequested = true;
         if (privateFrameTransactionActive() || m_configuring)
             m_vrrRecoveryRequested = true;
         else
             recoverVrr(false);
+    } else if (canceledLocalResume && withdrawnEpoch == privateEpoch()
+               && !m_enabled && !m_retiring) {
+        // Local fixed recovery is restricted to nonsecure content. Do not
+        // lose the previously wanted-On display merely because a lock or
+        // unlock canceled that token. Use the existing guarded, system-wide
+        // secure reprobe, which revalidates the current layout and power.
+        // Explicit Off/reconfiguration invalidates this old native epoch.
+        scheduleVrrRecoveryReprobe(withdrawnEpoch);
     }
 }
 
 bool DrmOutput::lastPresentedFrameWasSecure() const
 {
     // A DPMS-off or disabled output must not stall a lock waiting for a frame.
-    if (m_vrrPrivatePath && (!m_sessionActive || !m_sessionActive()))
+    if (m_vrrPrivatePath) {
+        if (!m_sessionActive || !m_sessionActive())
+            return false;
+        if (m_vrrRecoveryBlocked || !m_enabled || m_blanked)
+            return verifiedPrivateDark(); // fresh explicit Off can still establish darkness
+        if (*m_vrrDeviceAuthorityFault)
+            return false;
+    }
+    if (m_peerSoftwareCursor && !ordinaryPeerDeviceAuthorityCurrent())
         return false;
-    if (m_vrrPrivatePath && (m_vrrRecoveryBlocked || !m_enabled || m_blanked))
-        return verifiedPrivateDark();
     if (!m_enabled || m_blanked)
         return true;
     return m_lastPresentedSecure;
@@ -610,7 +627,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     std::map<DrmOutput *, uint64_t> secureGenerations;
     std::map<DrmOutput *, uint64_t> authorityGenerations;
     std::map<DrmOutput *, uint64_t> nativeGenerations;
-    std::set<DrmOutput *> privateReservations, softwareCursorPeers;
+    std::set<DrmOutput *> privateReservations, softwareCursorPeers, enabledRoutes;
     struct Settled {
         std::vector<base::WeakPtr<DrmOutput>> outputs;
         void add(DrmOutput *output)
@@ -683,7 +700,18 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             detail = "Private image ownership is still being installed; retry after frame selection";
             return report(DrmCommitStatus::Invalidated);
         }
+        if (change.enabled)
+            enabledRoutes.insert(output);
     }
+    const auto deviceAuthorityCurrent = [&](DrmOutput *output) {
+        if (!enabledRoutes.contains(output))
+            return true; // still allow an explicitly verified native Off
+        if (output->m_vrrPrivatePath || output->m_vrrAdmissionPending)
+            return !*output->m_vrrDeviceAuthorityFault;
+        if (output->m_peerSoftwareCursor || output->m_peerCursorPending)
+            return output->ordinaryPeerDeviceAuthorityCurrent();
+        return true; // ordinary fixed route, not participating in private cursor proof
+    };
     const auto rememberAuthority = [&](DrmOutput *output) {
         settled.add(output);
         secureGenerations.try_emplace(output, output->m_secureGeneration);
@@ -693,7 +721,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     const auto authorityMatches = [&](DrmOutput *output) {
         // This member's witness must not change even if the session toggles
         // away and back during a different route's native property query.
-        return secureGenerations.at(output) == output->m_secureGeneration
+        return deviceAuthorityCurrent(output)
+                && secureGenerations.at(output) == output->m_secureGeneration
                 && authorityGenerations.at(output) == output->m_vrrAuthorityEpoch
                 && nativeGenerations.at(output) == output->m_nativeEpoch
                 && (!output->m_backend || epochs.at(output->m_backend) == output->m_backend->topologyEpoch());
@@ -719,6 +748,10 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     for (const auto &change : configuration) {
         auto *output = change.output;
         device = output->m_device;
+        if (!deviceAuthorityCurrent(output)) {
+            detail = "Native device authority changed before configuration; reprobe required";
+            return report(DrmCommitStatus::Invalidated);
+        }
         if (output->m_vrrPrivatePath && (!output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach)
             || !authorityMatches(output))) {
             detail = "Private route cannot prove assigned native plane ownership";
@@ -769,6 +802,10 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             continue;
         rememberAuthority(output);
         output->m_peerCursorPending = true;
+        if (!deviceAuthorityCurrent(output)) {
+            detail = "The ordinary cursor peer lost device authority; reprobe required";
+            return report(DrmCommitStatus::Invalidated);
+        }
         const bool canDetach = !output->drawingFrame() && (!output->m_cursor || !output->m_cursor->isVisible())
                 && output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach, false);
         const bool sessionActive = output->m_sessionActive && output->m_sessionActive();
@@ -824,20 +861,17 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         // another route or toggle security. Confirm every epoch after all
         // current inventory reads, not merely an equal final policy bit.
         for (const auto &[output, epoch] : authorityGenerations)
-            if (!output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach,
-                                                    !softwareCursorPeers.contains(output)))
+            if (!deviceAuthorityCurrent(output)
+                || !output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach,
+                                                      !softwareCursorPeers.contains(output)))
                 return false;
         for (const auto &[backend, epoch] : epochs)
             if (backend->topologyEpoch() != epoch)
                 return false;
         const auto generationsMatch = [&] {
-            return std::all_of(secureGenerations.begin(), secureGenerations.end(), [](const auto &entry) {
-                       return entry.first->m_secureGeneration == entry.second;
-                   }) && std::all_of(authorityGenerations.begin(), authorityGenerations.end(), [](const auto &entry) {
-                       return entry.first->m_vrrAuthorityEpoch == entry.second;
-                   }) && std::all_of(nativeGenerations.begin(), nativeGenerations.end(), [](const auto &entry) {
-                       return entry.first->m_nativeEpoch == entry.second;
-                   }) && std::all_of(privateReservations.begin(), privateReservations.end(), [](const auto *output) {
+            return std::all_of(authorityGenerations.begin(), authorityGenerations.end(),
+                        [&](const auto &entry) { return authorityMatches(entry.first); })
+                    && std::all_of(privateReservations.begin(), privateReservations.end(), [](const auto *output) {
                        return output->m_vrrAdmissionPending && output->pristinePrivateVrrCandidate(true);
                    }) && std::all_of(softwareCursorPeers.begin(), softwareCursorPeers.end(), [](const auto *output) {
                        return output->m_peerCursorPending && !output->drawingFrame()
@@ -1303,19 +1337,24 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         output->m_wakeup.stop();
         output->m_scheduler.suspend();
         const auto privateAuthorityChanged = [&] {
-            return output->m_vrrPrivatePath
-                    && (secureGenerations.at(output) != output->m_secureGeneration
-                        || authorityGenerations.at(output) != output->m_vrrAuthorityEpoch
-                        || nativeGenerations.at(output) + 1 != output->m_nativeEpoch
-                        || output->m_vrrRecoveryRequested
-                        || !output->m_sessionActive || !output->m_sessionActive());
+            if (!output->m_vrrPrivatePath)
+                return false;
+            const bool active = output->m_sessionActive && output->m_sessionActive();
+            // Session/property callbacks can latch authority loss on a
+            // different CRTC of this device without touching our own epoch.
+            return !active || *output->m_vrrDeviceAuthorityFault || output->m_retiring
+                    || (output->m_backend && epochs.at(output->m_backend) != output->m_backend->topologyEpoch())
+                    || secureGenerations.at(output) != output->m_secureGeneration
+                    || authorityGenerations.at(output) != output->m_vrrAuthorityEpoch
+                    || nativeGenerations.at(output) + 1 != output->m_nativeEpoch
+                    || output->m_vrrRecoveryRequested;
         };
         bool securityChanged = item->enabled && privateAuthorityChanged();
         const auto peerAuthorityChanged = [&] {
             if (!item->requireSoftwareCursor)
                 return false;
             const bool active = output->m_sessionActive && output->m_sessionActive();
-            return !active || output->m_retiring
+            return !active || !output->ordinaryPeerDeviceAuthorityCurrent() || output->m_retiring
                     || (output->m_backend && epochs.at(output->m_backend) != output->m_backend->topologyEpoch())
                     || secureGenerations.at(output) != output->m_secureGeneration
                     || authorityGenerations.at(output) != output->m_vrrAuthorityEpoch
@@ -1331,6 +1370,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                     && output->checkAssignedCursorPlanes(CursorPlaneCheck::CursorDetached, false)
                     && !peerAuthorityChanged();
             output->m_peerCursorCleared = cleared;
+            if (cleared)
+                output->m_peerCursorDeviceFault = *output->m_vrrDeviceAuthorityFault;
             output->m_peerCursorNativeEpoch = output->m_nativeEpoch;
             output->m_peerCursorAuthorityEpoch = output->m_vrrAuthorityEpoch;
             output->m_peerCursorTopologyEpoch = output->m_backend ? output->m_backend->topologyEpoch() : 0;
@@ -1343,10 +1384,15 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             output->retireVrrEvents();
             output->resetVrrEpoch(committed.succeeded);
             output->m_vrrRecoveryRequested = false;
+            if (!securityChanged)
+                output->m_vrrSecureRecoveryRequested = false;
             const auto authority = authorityGenerations.at(output);
-            const bool cleared = output->recordPrivateCursorClear(authority, !item->enabled);
+            const bool darkDeviceFault = *output->m_vrrDeviceAuthorityFault;
+            const bool cleared = output->recordPrivateCursorClear(authority, !item->enabled)
+                    && darkDeviceFault == *output->m_vrrDeviceAuthorityFault;
             output->m_vrrNativeDark = !item->enabled && cleared;
             output->m_vrrDarkEpoch = authority;
+            output->m_vrrDarkDeviceFault = darkDeviceFault;
             if (item->enabled && !cleared) {
                 securityChanged = true; // Do not display an unproved private cursor route.
                 outcome = DrmCommitStatus::RollbackFailed;
@@ -1403,7 +1449,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         output->m_scanoutFrame.planes = {item->buffer->primary};
         output->m_scanoutFrame.composited = std::move(item->buffer);
         output->m_scanoutFrame.nativeConfirmed = committed.succeeded
-                && (!output->m_vrrPrivatePath || (!securityChanged && output->privateCursorClearKnown()))
+                && (!output->m_vrrPrivatePath || (!securityChanged && output->privateCursorClearKnown()
+                                                  && !*output->m_vrrDeviceAuthorityFault))
                 && (!item->requireSoftwareCursor || output->ordinarySoftwareCursorReady());
         // Releasing the previous target/FB can run callbacks. The accepted
         // candidate is now owned; recover it if authority changed even after
@@ -1424,7 +1471,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         output->m_scanoutFrame.secure =
                 output->m_secureScanout && isSecureConfiguration(output->m_scanoutFrame.planes)
                 && (!authority || (committed.succeeded && item->secure))
-                && (!output->m_vrrPrivatePath || (committed.succeeded && item->secure && !securityChanged))
+                && (!output->m_vrrPrivatePath || (committed.succeeded && item->secure && !securityChanged
+                                                  && !*output->m_vrrDeviceAuthorityFault))
                 && (!item->requireSoftwareCursor
                     || (committed.succeeded && item->secure && !peerAuthorityChanged()
                         && output->ordinarySoftwareCursorReady()));
@@ -1434,11 +1482,37 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             && output->m_scheduler.timingMode() != render::OutputScheduler::TimingMode::Fixed)
             output->m_scheduler.establishFixedTiming();
         if (committed.succeeded && !item->blanked && !securityChanged
+            && (!output->m_vrrPrivatePath || !*output->m_vrrDeviceAuthorityFault)
             && (!item->requireSoftwareCursor || output->ordinarySoftwareCursorReady())) {
             output->m_scheduler.resume();
             output->m_forceFrame = true;
             output->scheduleFrame(Reason::Scene);
         }
+    }
+    // Installation of a different route can itself run callbacks and latch
+    // a shared device fault after this route was installed. Recheck all
+    // accepted enabled owners before any observer sees the transaction.
+    for (const auto &item : prepared) {
+        auto *output = item->output;
+        const auto *batch = batchFor(output->m_device);
+        if (!item->enabled || !batch->committed || batch->restored)
+            continue;
+        const bool privateLost = output->m_vrrPrivatePath && *output->m_vrrDeviceAuthorityFault;
+        const bool peerLost = item->requireSoftwareCursor && !output->ordinaryPeerDeviceAuthorityCurrent();
+        if (!privateLost && !peerLost)
+            continue;
+        output->m_scanoutFrame.nativeConfirmed = false;
+        output->m_scanoutFrame.secure = false;
+        output->m_lastPresentedSecure = false;
+        output->m_wakeup.stop();
+        output->m_scheduler.suspend();
+        if (peerLost)
+            output->m_peerCursorCleared = false;
+        if (privateLost && !output->m_vrrRecoveryBlocked
+            && std::find(privateSecurityRecovery.begin(), privateSecurityRecovery.end(), output)
+                    == privateSecurityRecovery.end())
+            privateSecurityRecovery.push_back(output);
+        outcome = DrmCommitStatus::RollbackFailed;
     }
     // All native ownership is now recorded, even for an accepted candidate
     // whose authority was lost. Darken that exact owned route before observers
@@ -1673,6 +1747,7 @@ void DrmOutput::disable()
 {
     m_vrrLocalResume.reset();
     m_vrrLocalResumeFailed = false;
+    m_vrrSecureRecoveryRequested = false;
     if ((m_vrrAdmissionPending || m_peerCursorPending) && !m_vrrPrivatePath) {
         // The blocking commit may be inside the backend. Invalidate
         // its admission witness, without touching a not-yet-installed owner.
@@ -2014,7 +2089,7 @@ void DrmOutput::setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetim
     // Static startup option. Never switch a live output from client scanout
     // into a private domain by changing an option.
     if (!m_enabled && !m_vrrPrivatePath) {
-        if (m_vrrAdmissionPending && (requested != m_vrrRequested
+        if ((m_vrrAdmissionPending || m_peerCursorPending) && (requested != m_vrrRequested
                 || (lifetimeFault && lifetimeFault != m_vrrLifetimeFault)
                 || (timingFault && timingFault != m_vrrTimingFault)
                 || (deviceAuthorityFault && deviceAuthorityFault != m_vrrDeviceAuthorityFault)))
@@ -2024,8 +2099,15 @@ void DrmOutput::setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetim
             m_vrrLifetimeFault = std::move(lifetimeFault);
         if (timingFault)
             m_vrrTimingFault = std::move(timingFault);
-        if (deviceAuthorityFault)
+        if (deviceAuthorityFault && deviceAuthorityFault != m_vrrDeviceAuthorityFault) {
+            // Bind the persistent registry once on a fresh native allocation.
+            // Do not rebase a live or in-progress peer onto a newly latched fault.
+            if (!m_vrrDeviceFaultBindingEstablished && m_nativeEpoch == 0
+                && !m_vrrAdmissionPending && !m_peerCursorPending)
+                m_vrrDeviceFaultAtBinding = *deviceAuthorityFault;
+            m_vrrDeviceFaultBindingEstablished = true;
             m_vrrDeviceAuthorityFault = std::move(deviceAuthorityFault);
+        }
     }
 }
 
@@ -2391,7 +2473,8 @@ bool DrmOutput::ordinarySoftwareCursorReady() const
     // An accepted atomic detach, not the legacy cursor's visibility flag,
     // witnesses that a peer can draw a compositor cursor.
     const auto confirmed = [this] {
-        return m_peerSoftwareCursor && m_peerCursorCleared && !*m_vrrDeviceAuthorityFault
+        return m_peerSoftwareCursor && m_peerCursorCleared && ordinaryPeerDeviceAuthorityCurrent()
+                && m_peerCursorDeviceFault == *m_vrrDeviceAuthorityFault
                 && m_peerCursorNativeEpoch == m_nativeEpoch
                 && m_peerCursorAuthorityEpoch == m_vrrAuthorityEpoch
                 && (!m_backend || m_peerCursorTopologyEpoch == m_backend->topologyEpoch())
@@ -2402,7 +2485,8 @@ bool DrmOutput::ordinarySoftwareCursorReady() const
 
 void DrmOutput::restoreOrdinaryHardwareCursor()
 {
-    if (m_vrrPrivatePath || !m_peerSoftwareCursor || m_configuring || m_peerCursorPending)
+    if (m_vrrPrivatePath || !m_peerSoftwareCursor || m_configuring || m_peerCursorPending
+        || !ordinaryPeerDeviceAuthorityCurrent())
         return;
     m_peerSoftwareCursor = false;
     m_peerCursorCleared = false;
@@ -2413,7 +2497,8 @@ void DrmOutput::restoreOrdinaryHardwareCursor()
 bool DrmOutput::verifiedPrivateDark() const
 {
     const auto dark = [this] {
-        return m_vrrNativeDark && m_vrrDarkEpoch == m_vrrAuthorityEpoch;
+        return m_vrrNativeDark && m_vrrDarkEpoch == m_vrrAuthorityEpoch
+                && m_vrrDarkDeviceFault == *m_vrrDeviceAuthorityFault;
     };
     return dark() && privateCursorClearKnown() && dark();
 }
@@ -2476,11 +2561,14 @@ bool DrmOutput::verifyPrivateOff(bool connectorExists)
     if (!weak)
         return false;
     m_scanout->m_activePlanes.clear();
+    const bool darkDeviceFault = *m_vrrDeviceAuthorityFault;
     const bool clear = recordPrivateCursorClear(epoch, true);
     if (!weak)
         return false;
-    m_vrrNativeDark = clear && epoch == m_vrrAuthorityEpoch && nativeEpoch == m_nativeEpoch;
+    m_vrrNativeDark = clear && epoch == m_vrrAuthorityEpoch && nativeEpoch == m_nativeEpoch
+            && darkDeviceFault == *m_vrrDeviceAuthorityFault;
     m_vrrDarkEpoch = epoch;
+    m_vrrDarkDeviceFault = darkDeviceFault;
     if (m_vrrNativeDark) {
         m_scanout->recordFixedRefresh();
     } else {
@@ -2502,6 +2590,27 @@ void DrmOutput::setVrrLocalResumeQuery(VrrLocalResumeQuery query)
 
 void DrmOutput::reevaluateVrrLocalResume()
 {
+    postVrrLocalResume();
+}
+
+void DrmOutput::retargetVrrLocalResume(uint64_t previousGeneration, uint64_t confirmedGeneration)
+{
+    // The runtime just confirmed a distinct logical publication for the
+    // same native route. Never repurpose a stale, failed, picked-up or
+    // security-canceled request, and never create a replacement allocation.
+    if (!m_vrrLocalResume || previousGeneration == confirmedGeneration
+        || m_vrrLocalResume->desiredGeneration != previousGeneration
+        || m_vrrLocalResume->epoch != privateEpoch()
+        || m_vrrLocalResume->secureGeneration != m_secureGeneration
+        || m_vrrLocalResume->queryGeneration != m_vrrLocalResumeQueryGeneration
+        || m_vrrLocalResumeTried || m_vrrLocalResumeFailed || m_enabled || m_blanked
+        || m_secureScanout || m_retiring || m_vrrRecoveryBlocked || m_vrrRecoveryRequested
+        || *m_vrrDeviceAuthorityFault || !m_vrrNativeDark || m_vrrDarkEpoch != m_vrrAuthorityEpoch)
+        return;
+    // This does not query native state or run a modeset inside publication.
+    // resumeVrrLocally still rechecks all owner, session and cursor proofs
+    // and the exact current desired authority before its one bounded attempt.
+    m_vrrLocalResume->desiredGeneration = confirmedGeneration;
     postVrrLocalResume();
 }
 
@@ -2568,6 +2677,7 @@ void DrmOutput::resumeVrrLocally()
     const auto same = [&] {
         return m_vrrLocalResume && m_vrrLocalResume->epoch == request.epoch
                 && m_vrrLocalResume->queryGeneration == request.queryGeneration
+                && m_vrrLocalResume->desiredGeneration == request.desiredGeneration
                 && privateEpoch() == request.epoch
                 && m_secureGeneration == request.secureGeneration
                 && m_vrrLocalResumeQueryGeneration == request.queryGeneration;
@@ -2610,6 +2720,13 @@ void DrmOutput::resumeVrrLocally()
     }
     if (!weak)
         return;
+    if (!same()) {
+        // A reentrant publication may have confirmed a new geometry-only
+        // token while this attempt was busy. Discard the old observation,
+        // not the newer request, and recheck from the start next turn.
+        postVrrLocalResume();
+        return;
+    }
     if (lostDark) {
         m_vrrLocalResume.reset();
         latchVrrDeviceAuthorityFault();
@@ -2666,7 +2783,9 @@ void DrmOutput::recoverVrr(bool fault)
     const auto secureGeneration = m_secureGeneration;
     const auto queryGeneration = m_vrrLocalResumeQueryGeneration;
     auto query = m_vrrLocalResumeQuery;
-    const bool intendedOn = m_enabled && !m_blanked && !m_secureScanout && !m_retiring;
+    const bool secureRecovery = std::exchange(m_vrrSecureRecoveryRequested, false)
+            || m_secureScanout;
+    const bool intendedOn = m_enabled && !m_blanked && !secureRecovery && !m_retiring;
     m_vrrRecoveryBlocked = true;
     m_vrrRecoveryRequested = false;
     m_vrrInhibited = true;
@@ -2742,7 +2861,9 @@ void DrmOutput::recoverVrr(bool fault)
     }
 
     const auto recoveryEpoch = privateEpoch();
-    const bool localCandidate = query && desired && dark && !*m_vrrDeviceAuthorityFault
+    const bool secureTransition = std::exchange(m_vrrSecureRecoveryRequested, false)
+            || secureRecovery || m_secureScanout || m_secureGeneration != secureGeneration;
+    const bool localCandidate = !secureTransition && query && desired && dark && !*m_vrrDeviceAuthorityFault
             && !m_vrrRecoveryRequested && !m_retiring && !m_secureScanout && !m_blanked
             && m_secureGeneration == secureGeneration
             && m_vrrLocalResumeQueryGeneration == queryGeneration
@@ -2770,7 +2891,11 @@ void DrmOutput::recoverVrr(bool fault)
     // route. Keep the recovery's original epoch; never reopen such a route.
     if (m_vrrLocalResume) {
         postVrrLocalResume();
-    } else if (!query || !dark || *m_vrrDeviceAuthorityFault) {
+    } else if (secureTransition || !query || !dark || *m_vrrDeviceAuthorityFault) {
+        // Secure transitions deliberately use the same authoritative
+        // system-wide reprobe as before local timing recovery existed.
+        // A verified native Off is safe but not an explicit power Off;
+        // the lockscreen must still be drawable and later unlockable.
         scheduleVrrRecoveryReprobe(recoveryEpoch);
     }
     if (weak)

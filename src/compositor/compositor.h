@@ -23,6 +23,7 @@
 
 #include "compositor/fifo_barrier.h"
 #include "compositor/output_scale.h"
+#include "compositor/scene_sample_time.h"
 #include "render/frame_demand.h"
 
 namespace cutefish::render {
@@ -205,6 +206,13 @@ public:
     void frameDiscarded(uint64_t generation);
     void frameDrawn(uint32_t timeMs, uint64_t generation = 0);
 
+    // Shared scene animations must not rewind when independently paced
+    // outputs submit interleaved samples. Keep actual output scheduler and
+    // presentation timestamps independent; only frameStarted and the
+    // renderer's scene-animation sample use this value.
+    double sharedFrameTime(double frameTimeMs) { return m_sceneSampleTime.sample(frameTimeMs); }
+    void beginOutputFrame(double frameTimeMs) { frameStarted(sharedFrameTime(frameTimeMs)); }
+
     void scheduleRepaint(bool decoration = false);
 
     scene::SurfaceNode *createSurfaceNode(Surface *surface);
@@ -248,6 +256,7 @@ private:
     ContentProducer *m_contentProducer = nullptr;
     std::vector<Surface *> m_surfaces;
     std::unordered_map<const scene::Node *, Surface *> m_surfaceByNode;
+    SceneSampleTime m_sceneSampleTime;
     int m_placementIndex = 0;
 };
 

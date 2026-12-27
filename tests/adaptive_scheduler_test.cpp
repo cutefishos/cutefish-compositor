@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include "compositor/scene_sample_time.h"
 #include "render/output_scheduler.h"
 
 namespace {
@@ -312,6 +313,118 @@ TEST_F(AdaptiveSchedulerTest, AcceptedTransitionCannotBeSilentlySkippedOrFailed)
         ASSERT_TRUE(value.establishFixedTiming());
         ASSERT_EQ(value.deadline(), clock);
     }
+}
+
+// Both outputs live in the same monotonic clock domain but own independent
+// frame identifiers, periods, demand, timing proofs and scheduling state.
+struct MixedRefreshSchedulers : testing::Test {
+    static constexpr auto fastPeriod = 4166667ns; // 240 Hz
+    static constexpr auto slowPeriod = 16666667ns; // 60 Hz
+    Scheduler::Time now {1s};
+    Scheduler fast {fastPeriod, [this] { return now; }};
+    Scheduler slow {slowPeriod, [this] { return now; }};
+
+    void startBoth()
+    {
+        fast.resume();
+        slow.resume();
+        const auto fastFrame = fast.begin();
+        const auto slowFrame = slow.begin();
+        ASSERT_NE(fastFrame, 0u);
+        ASSERT_NE(slowFrame, 0u);
+        ASSERT_EQ(fastFrame, slowFrame); // IDs are local, not a global frame counter.
+        ASSERT_TRUE(fast.acceptTimingHint(fastFrame, true));
+        ASSERT_TRUE(fast.submitted(fastFrame));
+        ASSERT_TRUE(slow.submitted(slowFrame));
+        now += fastPeriod;
+        ASSERT_TRUE(fast.complete(fastFrame, now));
+        now += slowPeriod - fastPeriod;
+        ASSERT_TRUE(slow.complete(slowFrame, now));
+        ASSERT_EQ(fast.timingMode(), Timing::Adaptive);
+        ASSERT_EQ(slow.timingMode(), Timing::Fixed);
+        ASSERT_FALSE(fast.deadline());
+        ASSERT_FALSE(slow.deadline());
+    }
+};
+
+TEST_F(MixedRefreshSchedulers, AdaptiveDemandAndBadPhaseDoNotWakeOrFaultFixedPeer)
+{
+    ASSERT_NO_FATAL_FAILURE(startBoth());
+    const auto slowRequests = slow.stats().requests;
+    const auto slowMisses = slow.stats().missed;
+    const auto slowRecoveries = slow.stats().timingRecoveries;
+    fast.request(Reason::Surface);
+    ASSERT_TRUE(fast.deadline());
+    EXPECT_FALSE(slow.deadline());
+    EXPECT_EQ(slow.stats().requests, slowRequests);
+    now = *fast.deadline();
+    const auto frame = fast.begin();
+    ASSERT_NE(frame, 0u);
+    ASSERT_TRUE(fast.submitted(frame));
+    // A future native phase is not trusted by OutputScheduler until it has
+    // reached that absolute time; a bad completion can only fault this head.
+    EXPECT_FALSE(fast.complete(frame, now + 1s));
+    EXPECT_EQ(fast.timingMode(), Timing::RecoveryRequired);
+    EXPECT_EQ(slow.timingMode(), Timing::Fixed);
+    EXPECT_EQ(slow.period(), slowPeriod);
+    EXPECT_EQ(slow.stats().missed, slowMisses);
+    EXPECT_EQ(slow.stats().timingRecoveries, slowRecoveries);
+    EXPECT_FALSE(slow.deadline());
+
+    slow.request(Reason::Surface);
+    ASSERT_TRUE(slow.deadline());
+    now = *slow.deadline();
+    const auto fixed = slow.begin();
+    ASSERT_NE(fixed, 0u);
+    ASSERT_TRUE(slow.submitted(fixed));
+    now = slow.frameTime() + slow.period();
+    EXPECT_TRUE(slow.complete(fixed, now));
+    EXPECT_FALSE(slow.deadline());
+    EXPECT_EQ(slow.stats().missed, slowMisses);
+    EXPECT_EQ(fast.timingMode(), Timing::RecoveryRequired);
+    EXPECT_FALSE(fast.deadline());
+}
+
+TEST_F(MixedRefreshSchedulers, InterleavedFixedAndAdaptiveSamplesCannotRewindSharedScene)
+{
+    ASSERT_NO_FATAL_FAILURE(startBoth());
+    slow.request(Reason::Scene);
+    ASSERT_TRUE(slow.deadline());
+    // Dispatch the slow output slightly after its scheduled draw point, on
+    // the same iteration after a fast adaptive output starts immediately.
+    now = *slow.deadline() + 1ms;
+    fast.request(Reason::Surface);
+    ASSERT_EQ(fast.deadline(), now);
+    const auto variable = fast.begin();
+    ASSERT_NE(variable, 0u);
+    ASSERT_TRUE(fast.submitted(variable));
+    const auto variableSample = fast.sampleTime();
+    const auto fixed = slow.begin();
+    ASSERT_NE(fixed, 0u);
+    const auto fixedSample = slow.sampleTime();
+    ASSERT_LT(fixedSample, variableSample); // Actual pre-fix backwards scene step.
+    ASSERT_TRUE(slow.submitted(fixed));
+
+    const auto ms = [](Scheduler::Time sample) {
+        return std::chrono::duration<double, std::milli>(sample.time_since_epoch()).count();
+    };
+    cutefish::compositor::SceneSampleTime sceneTime;
+    EXPECT_EQ(sceneTime.sample(ms(variableSample)), ms(variableSample));
+    EXPECT_EQ(sceneTime.sample(ms(fixedSample)), ms(variableSample));
+    EXPECT_EQ(sceneTime.sample(-1), -1); // unclocked draw is not an animation sample
+    EXPECT_EQ(sceneTime.sample(ms(fixedSample)), ms(variableSample));
+    EXPECT_EQ(fast.sampleTime(), variableSample); // no scheduler metadata was changed
+    EXPECT_EQ(slow.sampleTime(), fixedSample);
+
+    const auto fixedPresentation = slow.frameTime() + slow.period();
+    now = fixedPresentation;
+    ASSERT_TRUE(fast.complete(variable, variableSample + fastPeriod));
+    ASSERT_TRUE(slow.complete(fixed, fixedPresentation));
+    EXPECT_FALSE(fast.deadline());
+    EXPECT_FALSE(slow.deadline());
+    EXPECT_EQ(fast.timingMode(), Timing::Adaptive);
+    EXPECT_EQ(slow.timingMode(), Timing::Fixed);
+    EXPECT_EQ(sceneTime.sample(ms(now)), ms(now)); // future shared animation proceeds
 }
 
 } // namespace
