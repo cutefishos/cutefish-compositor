@@ -424,6 +424,7 @@ private:
     int m_transferRoute = -1;
     bool m_retiring = false;
     bool m_configuring = false;
+    std::optional<uint64_t> m_configurationRetryEpoch;
     std::function<render::OutputScheduler::Time()> m_now;
     render::OutputScheduler m_scheduler;
     base::Timer m_wakeup {core::mainLoop()};

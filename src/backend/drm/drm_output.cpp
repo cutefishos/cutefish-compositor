@@ -568,7 +568,20 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     };
     std::set<std::pair<DrmDeviceApi *, uint32_t>> connectors, crtcs, primaryPlanes;
     std::map<DrmBackend *, uint64_t> epochs;
-    std::vector<std::unique_ptr<base::AutoReset<bool>>> guards;
+    // A real flip can retire a userspace-queued image while a TEST_ONLY
+    // callback reenters this transaction. Only rearm its repair once the
+    // configuration guard is down and the same native epoch is still live.
+    struct Configuring {
+        explicit Configuring(DrmOutput &o) : output(o) { output.m_configuring = true; }
+        ~Configuring()
+        {
+            output.m_configuring = false;
+            if (auto epoch = std::exchange(output.m_configurationRetryEpoch, std::nullopt))
+                output.requestFailedImageRetry(*epoch);
+        }
+        DrmOutput &output;
+    };
+    std::vector<std::unique_ptr<Configuring>> guards;
     for (const auto &change : configuration) {
         auto *output = change.output;
         if (!output || !output->m_scanout || !output->m_device || output->m_configuring
@@ -591,7 +604,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         primaryPlanes.insert({device, output->m_config.planeId});
         if (output->m_backend)
             epochs[output->m_backend] = output->m_backend->topologyEpoch();
-        guards.push_back(std::make_unique<base::AutoReset<bool>>(output->m_configuring, true));
+        guards.push_back(std::make_unique<Configuring>(*output));
     }
     const auto routesValid = [&] {
         for (const auto &[backend, epoch] : epochs)
@@ -1209,7 +1222,7 @@ bool DrmOutput::canScheduleImages() const
 
 bool DrmOutput::canRetryFailedImage(uint64_t nativeEpoch) const
 {
-    return nativeEpoch == m_nativeEpoch && canScheduleImages() && !m_configuring
+    return nativeEpoch == m_nativeEpoch && canScheduleImages()
             && m_target && m_renderer && m_scanout
             && m_scheduler.state() != render::OutputScheduler::State::Suspended;
 }
@@ -1230,6 +1243,10 @@ void DrmOutput::requestFailedImageRetry(uint64_t nativeEpoch)
 {
     if (!m_forceFrame || !canRetryFailedImage(nativeEpoch))
         return;
+    if (m_configuring) {
+        m_configurationRetryEpoch = nativeEpoch;
+        return;
+    }
     // In particular a userspace-queued image already consumed its demand.
     // Re-request a real full/critical selection after failed() set the
     // backoff; don't rely on a client callback, feedback or new scene damage.
@@ -1246,10 +1263,12 @@ void DrmOutput::commitQueued()
     m_queuedFrame.reset();
     const auto submitStart = m_now();
     const uint64_t nativeEpoch = queued.nativeEpoch;
-    const bool attempted = nativeEpoch == m_nativeEpoch && canScheduleImages()
-            && !m_configuring && m_scheduler.state() != render::OutputScheduler::State::Suspended;
-    if (!attempted || !commit(queued.submitted.planes, false, queued.frame)) {
-        const bool retry = attempted && markFailedImage(nativeEpoch);
+    if (m_configuring || !canRetryFailedImage(nativeEpoch)
+        || !commit(queued.submitted.planes, false, queued.frame)) {
+        // The selected paint consumed scene damage even when configuration
+        // forbade the ioctl altogether. Mark it before discard observers;
+        // when the route is stale or inactive markFailedImage rejects it.
+        const bool retry = markFailedImage(nativeEpoch);
         retire(queued.submitted, render::SyncFence());
         std::erase(m_outstanding, queued.frame);
         frameDiscarded(queued.frame);
