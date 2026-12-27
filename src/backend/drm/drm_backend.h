@@ -9,6 +9,7 @@
 #include "base/signal.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,6 +19,8 @@ struct gbm_device;
 namespace cutefish::render {
 class EglRenderer;
 }
+
+namespace cutefish::testing { struct NativeOutputFixture; }
 
 namespace cutefish::backend {
 
@@ -92,12 +95,22 @@ public:
 
     void expectAnimation();
     void setSleeping(bool sleeping);
+    bool sleepPreparationReady() const;
+    base::Signal<> sleepPreparationChanged;
+    // Applies to this device and any present or future secondary devices.
+    void setFrameRateCap(double hz);
+    // Set before creating outputs (including secondary devices).
+    void setExperimentalVrr(bool enabled);
     void setSessionBlocked(bool blocked);
 
     base::Signal<> outputsInvalidated;
-    void invalidateOutputsLater();
+    // Optional predicate is evaluated on the same posted turn as the actual
+    // invalidation, not before another unguarded post.
+    void invalidateOutputsLater(std::function<bool()> stillValid = {});
 
 private:
+    friend struct testing::NativeOutputFixture; // supplies an owned fake-device output in native binding tests
+    friend class DrmBackendTestAccess;
     void invalidateOutputs();
     void stopWatching();
     void onDrmEvent();
@@ -110,6 +123,11 @@ private:
 
     Session *m_session = nullptr;
     DrmBackend *m_renderBackend = nullptr;
+    double m_frameRateCap = 0;
+    bool m_experimentalVrr = false;
+    // One compositor/seat lifetime. Faults must survive output recreation,
+    // connector reprobe and secondary-device discovery, never auto-retry.
+    std::shared_ptr<bool> m_vrrFaulted = std::make_shared<bool>(false);
     bool m_autoDevices = false;
     int m_routeAlternative = 0;
     bool m_linearAttempt = false;
@@ -124,6 +142,7 @@ private:
 
     std::unique_ptr<DrmDevice> m_device;
     std::unique_ptr<AmdgpuBoost> m_boost;
+    base::Subscription m_boostSleepChanged;
     gbm_device *m_gbm = nullptr;
     uint32_t m_format = 0;
 

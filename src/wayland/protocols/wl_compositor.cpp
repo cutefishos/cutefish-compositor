@@ -163,7 +163,8 @@ void surface_set_input_region(wl_client* client, wl_resource* resource,
 
 void surface_commit(wl_client*, wl_resource* resource)
 {
-    getUserDataAs<compositor::Surface>(resource)->commit();
+    if (!getUserDataAs<compositor::Surface>(resource)->commit())
+        wl_resource_post_no_memory(resource);
 }
 
 void surface_set_buffer_transform(wl_client*, wl_resource* resource, int32_t transform)

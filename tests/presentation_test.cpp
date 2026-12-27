@@ -114,6 +114,23 @@ TEST_F(PresentationTest, PendingMultipleRequestsAndExactKernelResult)
     EXPECT_EQ(results.size(), 2u);
 }
 
+TEST_F(PresentationTest, VariableRefreshIsCapturedPerSubmissionAndDoesNotClaimAPeriod)
+{
+    request();
+    surface->commit();
+    tracker.submitted(1, draw(), true);
+    request();
+    surface->commit();
+    tracker.submitted(2, draw(), false);
+    complete(1);
+    complete(2, 43);
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_EQ(results[0].refresh, 0u);
+    EXPECT_EQ(results[1].refresh, 13333333u);
+    EXPECT_TRUE(results[0].valid());
+    EXPECT_TRUE(results[1].valid());
+}
+
 TEST_F(PresentationTest, SubmittedASurvivesBAndCachedBIsNotReportedWithC)
 {
     request();
@@ -229,6 +246,30 @@ TEST_F(PresentationTest, AnotherOutputsFrameLeavesContentToItsOwnOutput)
     auto second = drawOn(right);
     compositor.abandonUnsubmittedPresentation(right, second);
     tracker.submitted(1, std::move(second));
+    complete(1);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+}
+
+TEST_F(PresentationTest, SpanningContentOnlyParticipatesOnItsUncoveredOutput)
+{
+    const base::Rect left(0, 0, 100, 100), right(100, 0, 100, 100);
+    sideBySide(left, right);
+    surface->setPosition({92, 10}); // The 16px surface straddles both outputs.
+    auto cover = std::make_unique<scene::ColorNode>(render::Color {0, 0, 0, 1});
+    cover->setGeometry({100, 10, 8, 16});
+    scene.root()->addChild(std::move(cover));
+    request();
+    surface->commit();
+    const auto content = surface->node()->presentationContent();
+    ASSERT_NE(content, nullptr);
+    auto hidden = drawOn(right);
+    EXPECT_FALSE(hidden.contains(content));
+    compositor.abandonUnsubmittedPresentation(right, hidden);
+    EXPECT_TRUE(results.empty()); // Left still owes this presentation.
+    auto visible = drawOn(left);
+    EXPECT_TRUE(visible.contains(content));
+    tracker.submitted(1, std::move(visible));
     complete(1);
     ASSERT_EQ(results.size(), 1u);
     EXPECT_TRUE(results[0].valid());

@@ -99,7 +99,7 @@ public:
                            const base::AffineTransform &mapping) override;
     void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points, int columns,
                          int rows, float alpha) override;
-    void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+    void drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                 float alpha) override;
 
     std::unique_ptr<Texture> createTexture(const base::Size &size, const uint8_t *pixels, int stride,
@@ -150,6 +150,11 @@ public:
     const std::string &glesRenderer() const { return m_context->renderer(); }
 
     const std::string &glesVersion() const { return m_context->glVersion(); }
+
+    // Shared by every output on this renderer; also remembered before the
+    // first output creates its GL programs.
+    void setBackdropScratchCacheCap(uint64_t bytes);
+    BackdropFilter::MemoryStats backdropMemoryStats() const;
 
 private:
     friend class EglRendererTestAccess;
@@ -252,6 +257,7 @@ private:
     GlTextureUploader m_upload;
     GlRenderPass m_pass;
     std::unique_ptr<BackdropFilter> m_backdrop;
+    uint64_t m_backdropScratchCacheCap = 0;
     std::unique_ptr<DropShadow> m_dropShadow;
     GlProgram m_colorProgram;
     GlProgram m_textureProgram;

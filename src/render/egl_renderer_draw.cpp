@@ -66,7 +66,11 @@ void EglRenderer::applyRoundedClip(const GlProgram &program)
 {
     ClipUniforms::State state;
     state.count = int(m_roundedClips.size());
-    glGetIntegerv(GL_VIEWPORT, state.viewport);
+    // Without a clip or outline windowCoverage() never reads the viewport.
+    // Still upload count/outline resets and the corner style used by glass.
+    // An active clip always queries GL, including in externally set viewports.
+    if (!m_roundedClips.empty() || m_outlineWidth > 0)
+        glGetIntegerv(GL_VIEWPORT, state.viewport);
     state.transform = outputContext().transform;
     const auto device = [&](const RoundedShape &shape) {
         return base::RectF((shape.bounds.topLeft() - m_pass.offset()) * rasterScale(),
@@ -334,7 +338,7 @@ void EglRenderer::drawTextureMapped(Texture *texture, const base::Rect &target, 
     drawTextureMappedF(texture, aligned, alpha, texelMapping);
 }
 
-void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+void EglRenderer::drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                          float alpha)
 {
     auto *glTexture = dynamic_cast<GlTexture *>(texture);

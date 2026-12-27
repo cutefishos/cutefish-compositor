@@ -307,6 +307,29 @@ DisplayManager::mappingFor(const DisplayId &destination) const
     return DestinationMapping {logical->bounds, native, fit, logical->rotation};
 }
 
+bool DisplayManager::allowsDirectScanout(const DisplayId &destination, const base::Size &modeSize) const
+{
+    const auto mapping = mappingFor(destination);
+    if (!mapping || modeSize.isEmpty() || mapping->rotation != DisplayRotation::Normal
+        || mapping->nativeContent != base::Rect(modeSize))
+        return false;
+    for (const auto &logical : m_applied->logicalDisplays) {
+        if (!logical.hasDestination(destination))
+            continue;
+        if (logical.destinations.size() != 1)
+            return false;
+        // Logical extents are rounded up. Reject a fractional last pixel
+        // instead of stretching a client buffer or depending on panel fitting.
+        const auto exactExtent = [&](int logicalPixels, int nativePixels) {
+            return int64_t(logicalPixels) * logical.scale.numerator()
+                    == int64_t(nativePixels) * compositor::OutputScale::denominator;
+        };
+        return exactExtent(logical.bounds.width(), modeSize.width())
+                && exactExtent(logical.bounds.height(), modeSize.height());
+    }
+    return false;
+}
+
 std::optional<DisplayTransform> DisplayManager::transformFor(const DisplayId &id) const
 {
     const LogicalDisplay *logical = display(id);

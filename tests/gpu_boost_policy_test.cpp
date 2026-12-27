@@ -30,7 +30,7 @@ TEST(GpuBoostPolicyTest, OneOffRedrawsHoldNothing)
     EXPECT_FALSE(policy.releaseTime());
 }
 
-TEST(GpuBoostPolicyTest, ASecondFrameSoonAfterStartsTheHold)
+TEST(GpuBoostPolicyTest, APairOfFramesHoldsNothing)
 {
     GpuBoostPolicy policy;
     const GpuBoostPolicy::Time start {};
@@ -38,8 +38,21 @@ TEST(GpuBoostPolicyTest, ASecondFrameSoonAfterStartsTheHold)
     EXPECT_FALSE(policy.holds(start));
     const auto second = start + GpuBoostPolicy::kStreakGap;
     policy.compositorFrame(second);
-    EXPECT_TRUE(policy.holds(second));
-    EXPECT_EQ(policy.releaseTime(), second + GpuBoostPolicy::kLinger);
+    EXPECT_FALSE(policy.holds(second));
+    EXPECT_FALSE(policy.releaseTime());
+}
+
+TEST(GpuBoostPolicyTest, AThirdFrameSoonAfterStartsTheHold)
+{
+    GpuBoostPolicy policy;
+    const GpuBoostPolicy::Time start {};
+    policy.compositorFrame(start);
+    policy.compositorFrame(start + 20ms);
+    EXPECT_FALSE(policy.holds(start + 20ms));
+    const auto third = start + 40ms;
+    policy.compositorFrame(third);
+    EXPECT_TRUE(policy.holds(third));
+    EXPECT_EQ(policy.releaseTime(), third + GpuBoostPolicy::kLinger);
 }
 
 TEST(GpuBoostPolicyTest, FramesHoldUntilTheyStopForTheLinger)
@@ -50,7 +63,8 @@ TEST(GpuBoostPolicyTest, FramesHoldUntilTheyStopForTheLinger)
     for (int i = 0; i < 40; ++i) {
         now += 50ms;
         policy.compositorFrame(now);
-        EXPECT_TRUE(policy.holds(now));
+        // The first frames of a streak do not hold the clock yet.
+        EXPECT_EQ(policy.holds(now), i + 1 >= int(GpuBoostPolicy::kStreakFrames) - 1);
     }
     EXPECT_EQ(policy.releaseTime(), now + GpuBoostPolicy::kLinger);
     EXPECT_TRUE(policy.holds(now + GpuBoostPolicy::kLinger - 1ms));
@@ -63,7 +77,9 @@ TEST(GpuBoostPolicyTest, OneOffRedrawsDoNotExtendTheHold)
     const GpuBoostPolicy::Time start {};
     policy.compositorFrame(start);
     policy.compositorFrame(start + 20ms);
-    const auto release = start + 20ms + GpuBoostPolicy::kLinger;
+    policy.compositorFrame(start + 40ms);
+    ASSERT_TRUE(policy.holds(start + 40ms));
+    const auto release = start + 40ms + GpuBoostPolicy::kLinger;
     // A blinking caret, whose interval is shorter than the linger.
     policy.compositorFrame(start + 495ms);
     EXPECT_TRUE(policy.holds(start + 495ms));
@@ -80,7 +96,8 @@ TEST(GpuBoostPolicyTest, AnAnimationDuringTheLingerExtendsTheHold)
     policy.compositorFrame(start + 20ms);
     policy.compositorFrame(start + 300ms);
     policy.compositorFrame(start + 316ms);
-    EXPECT_EQ(policy.releaseTime(), start + 316ms + GpuBoostPolicy::kLinger);
+    policy.compositorFrame(start + 332ms);
+    EXPECT_EQ(policy.releaseTime(), start + 332ms + GpuBoostPolicy::kLinger);
 }
 
 TEST(GpuBoostPolicyTest, AnInactiveSessionReleasesAndIgnoresFrames)
@@ -89,18 +106,22 @@ TEST(GpuBoostPolicyTest, AnInactiveSessionReleasesAndIgnoresFrames)
     const GpuBoostPolicy::Time start {};
     policy.compositorFrame(start);
     policy.compositorFrame(start + 10ms);
-    ASSERT_TRUE(policy.holds(start + 10ms));
-    policy.setActive(false);
-    EXPECT_FALSE(policy.holds(start + 10ms));
-    EXPECT_FALSE(policy.releaseTime());
     policy.compositorFrame(start + 20ms);
+    ASSERT_TRUE(policy.holds(start + 20ms));
+    policy.setActive(false);
+    EXPECT_FALSE(policy.holds(start + 20ms));
+    EXPECT_FALSE(policy.releaseTime());
     policy.compositorFrame(start + 30ms);
-    EXPECT_FALSE(policy.holds(start + 30ms));
-    policy.setActive(true);
     policy.compositorFrame(start + 40ms);
-    EXPECT_FALSE(policy.holds(start + 40ms));
     policy.compositorFrame(start + 50ms);
-    EXPECT_TRUE(policy.holds(start + 50ms));
+    EXPECT_FALSE(policy.holds(start + 50ms));
+    policy.setActive(true);
+    policy.compositorFrame(start + 60ms);
+    EXPECT_FALSE(policy.holds(start + 60ms));
+    policy.compositorFrame(start + 70ms);
+    EXPECT_FALSE(policy.holds(start + 70ms));
+    policy.compositorFrame(start + 80ms);
+    EXPECT_TRUE(policy.holds(start + 80ms));
 }
 
 TEST(GpuBoostPolicyTest, AnExpectedAnimationHoldsBeforeItsFirstFrame)
@@ -112,6 +133,7 @@ TEST(GpuBoostPolicyTest, AnExpectedAnimationHoldsBeforeItsFirstFrame)
     EXPECT_EQ(policy.releaseTime(), start + GpuBoostPolicy::kLinger);
     policy.compositorFrame(start + 300ms);
     policy.compositorFrame(start + 316ms);
+    policy.compositorFrame(start + 332ms);
     EXPECT_TRUE(policy.holds(start + GpuBoostPolicy::kLinger));
     policy.setActive(false);
     policy.expectAnimation(start + 400ms);

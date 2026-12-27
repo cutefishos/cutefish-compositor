@@ -27,22 +27,14 @@ DBusMenu::DBusMenu(dbus::Connection *bus, std::string service, std::string path)
     m_items.emplace(0, std::move(root));
 
     m_layoutTimer.setSingleShot(true);
-    m_layoutTimer.onTimeout = [this] {
-        const std::set<int32_t> ids = std::exchange(m_pendingLayoutUpdates, {});
-        for (int32_t id : ids) {
-            invalidate(id);
-            refresh(id);
-        }
-    };
+    m_layoutTimer.onTimeout = [this] { flushLayoutUpdates(); };
 
     m_matches.push_back(m_proxy.onSignal("LayoutUpdated", [this](const dbus::Message &message) {
         uint32_t revision = 0;
         int32_t parent = 0;
         if (!m_sender.accepts(message) || !message.read(revision, parent))
             return;
-        m_pendingLayoutUpdates.insert(parent);
-        if (!m_layoutTimer.isActive())
-            m_layoutTimer.start(std::chrono::nanoseconds(0));
+        scheduleLayoutUpdate(parent);
     }));
     m_matches.push_back(m_proxy.onSignal("ItemsPropertiesUpdated", [this](const dbus::Message &message) {
         std::vector<std::tuple<int32_t, dbus::VariantMap>> updated;
@@ -76,6 +68,29 @@ DBusMenu::DBusMenu(dbus::Connection *bus, std::string service, std::string path)
 }
 
 DBusMenu::~DBusMenu() = default;
+
+void DBusMenu::scheduleLayoutUpdate(int32_t id)
+{
+    // The sender can name arbitrary IDs. Until a parent is discovered through
+    // its own parent, there is nothing here to invalidate or refresh.
+    if (!m_items.count(id))
+        return;
+    m_pendingLayoutUpdates.insert(id);
+    if (!m_layoutTimer.isActive())
+        m_layoutTimer.start(std::chrono::nanoseconds(0));
+}
+
+void DBusMenu::flushLayoutUpdates()
+{
+    const std::set<int32_t> ids = std::exchange(m_pendingLayoutUpdates, {});
+    for (int32_t id : ids) {
+        if (!m_items.count(id))
+            continue;
+        invalidate(id);
+        if (m_items.count(id))
+            refresh(id);
+    }
+}
 
 const compositor::MenuItem *DBusMenu::item(int32_t id) const
 {
@@ -164,6 +179,7 @@ void DBusMenu::removeItem(int32_t id)
         return;
     const std::vector<int32_t> children = it->second.children;
     m_items.erase(it);
+    m_pendingLayoutUpdates.erase(id);
     m_iconJobs.erase(id);
     m_open.erase(id);
     for (int32_t child : children) {

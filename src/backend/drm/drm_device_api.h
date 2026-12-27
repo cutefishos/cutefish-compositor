@@ -9,6 +9,7 @@
 #define CUTEFISH_BACKEND_DRM_DRM_DEVICE_API_H_
 
 #include "base/geometry.h"
+#include "backend/drm/drm_properties.h"
 
 #include <cstdint>
 #include <vector>
@@ -60,6 +61,8 @@ public:
     virtual ~DrmDeviceApi() = default;
 
     virtual int fd() const = 0;
+    // A fresh attachment snapshot, never the plane map cached at discovery.
+    virtual DrmPropertyMap planeProperties(uint32_t id) const = 0;
 
     // The renderer's GBM device when it shares this file, else null. The file's
     // GEM handles are Mesa's then, so client buffers are imported through GBM.

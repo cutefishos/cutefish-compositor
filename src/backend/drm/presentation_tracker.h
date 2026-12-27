@@ -15,9 +15,10 @@ namespace cutefish::backend {
 class PresentationTracker
 {
 public:
-    void submitted(uint64_t token, render::PresentationSubmission submission)
+    void submitted(uint64_t token, render::PresentationSubmission submission,
+                   bool unknownRefresh = false)
     {
-        m_pending.emplace(token, Pending {std::move(submission), m_sequence});
+        m_pending.emplace(token, Pending {std::move(submission), m_sequence, unknownRefresh});
     }
 
     void discontinuity()
@@ -39,7 +40,9 @@ public:
         result.seconds = seconds;
         result.nanoseconds = microseconds < 1000000 ? microseconds * 1000u : 0;
         result.sequence = entry.mapped().sequence->extend(sequence).value_or(sequence);
-        result.refresh = render::refreshInterval(refreshHz);
+        // Presentation-time v1 requires zero for variable refresh. Preserve
+        // the mode of this submission, not the hint in force at delivery.
+        result.refresh = entry.mapped().unknownRefresh ? 0 : render::refreshInterval(refreshHz);
         result.flags = render::PresentationResult::Vsync | render::PresentationResult::HwClock |
             render::PresentationResult::HwCompletion;
         result.output = output;
@@ -81,6 +84,7 @@ private:
     struct Pending {
         render::PresentationSubmission submission;
         std::shared_ptr<SequenceEpoch> sequence;
+        bool unknownRefresh = false;
     };
 
     std::shared_ptr<SequenceEpoch> m_sequence = std::make_shared<SequenceEpoch>();

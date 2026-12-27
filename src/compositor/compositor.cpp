@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <limits>
+#include <new>
 
+#include "compositor/commit_timing.h"
 #include "compositor/dmabuf_buffer.h"
 #include "compositor/shm_pool.h"
 #include "compositor/surface.h"
@@ -29,16 +31,6 @@ base::Point innerCenter(const base::Rect &rect)
 }
 
 // Containment that is never true when either has neither width nor height.
-bool surfaceVisibleOnOutput(const Surface &surface, const base::Rect &viewport)
-{
-    const auto *node = surface.node();
-    // Preserve upstream's logical visibility policy: a mapped surface
-    // intersecting this output can receive frame callbacks, including when
-    // covered by another window. Occlusion and capture policy are separate.
-    return node && node->parent() && surface.isMapped() && node->isEffectivelyVisible()
-            && node->absoluteGeometry().intersects(viewport);
-}
-
 bool containsNonNull(const base::Rect &outer, const base::Rect &inner)
 {
     const auto null = [](const base::Rect &rect) {
@@ -60,6 +52,43 @@ Compositor::Compositor(scene::Node *surfaceContainer)
 }
 
 Compositor::~Compositor() = default;
+
+bool Compositor::initializeCommitTiming()
+{
+    if (m_commitTiming)
+        return m_commitTiming->available();
+    try {
+        return initializeCommitTiming(std::make_unique<CommitTiming>(*this));
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+}
+
+bool Compositor::initializeCommitTiming(std::unique_ptr<CommitTiming> timing)
+{
+    if (m_commitTiming)
+        return m_commitTiming->available();
+    if (!timing || !timing->initialize())
+        return false;
+    m_commitTiming = std::move(timing);
+    return true;
+}
+
+bool Compositor::commitTimingAvailable() const
+{
+    return m_commitTiming && m_commitTiming->available();
+}
+
+void Compositor::reportCommitTimingFailure()
+{
+    commitTimingUnavailable();
+    // The signal may cause resources to be destroyed, so use the existing
+    // lifetime snapshot rather than retaining pointers or iterators.
+    for (const auto &alive : snapshotSurfaces()) {
+        if (*alive && (*alive)->hasCommitTimingConstraints())
+            commitTimingFailed(*alive);
+    }
+}
 
 std::unique_ptr<Surface> Compositor::createSurface()
 {
@@ -101,6 +130,9 @@ Surface *Compositor::surfaceForNode(const scene::Node *node) const
 
 void Compositor::surfaceDestroyed(Surface *surface)
 {
+    m_fifoSurfaces.erase(surface);
+    if (m_commitTiming)
+        m_commitTiming->forget(*surface);
     m_surfaceByNode.erase(surface->node());
     m_surfaces.erase(std::remove(m_surfaces.begin(), m_surfaces.end(), surface), m_surfaces.end());
     CF_DEBUG(cfCompositor) << "Surface destroyed; total" << m_surfaces.size();
@@ -124,7 +156,8 @@ void Compositor::frameSubmitted(uint64_t generation)
 void Compositor::frameSubmittedForOutput(const base::Rect &viewport, uint64_t generation)
 {
     for (Surface *surface : m_surfaces) {
-        if (surface->committedFrameCallbackCount() && surfaceVisibleOnOutput(*surface, viewport))
+        const auto *node = surface->node();
+        if (node && node->absoluteGeometry().intersects(viewport))
             surface->frameSubmitted(generation);
     }
 }
@@ -133,10 +166,7 @@ void Compositor::abandonUnsubmittedPresentation(const base::Rect &viewport,
                                                 const render::PresentationSubmission &submission)
 {
     // Discarding runs client callbacks, which may destroy any surface.
-    std::vector<std::shared_ptr<Surface *>> snapshot;
-    for (Surface *surface : m_surfaces)
-        snapshot.push_back(surface->lifetimeToken());
-    for (const auto &token : snapshot) {
+    for (const auto &token : snapshotSurfaces()) {
         Surface *surface = *token;
         const scene::Node *node = surface ? surface->node() : nullptr;
         if (!node)
@@ -152,20 +182,28 @@ void Compositor::abandonUnsubmittedPresentation(const base::Rect &viewport,
     }
 }
 
+std::vector<std::shared_ptr<Surface *>> Compositor::snapshotSurfaces() const
+{
+    std::vector<std::shared_ptr<Surface *>> snapshot;
+    snapshot.reserve(m_surfaces.size());
+    for (Surface *surface : m_surfaces)
+        snapshot.push_back(surface->lifetimeToken());
+    return snapshot;
+}
+
 void Compositor::frameDiscarded(uint64_t generation)
 {
+    const auto snapshot = snapshotSurfaces();
     outputDiscarded(generation);
-    for (Surface *surface : m_surfaces)
-        surface->frameDiscarded(generation);
+    for (const auto &token : snapshot)
+        if (*token)
+            (*token)->frameDiscarded(generation);
 }
 
 void Compositor::frameDrawn(uint32_t timeMs, uint64_t generation)
 {
     // Completion may destroy any surface or construct a replacement at its address.
-    std::vector<std::shared_ptr<Surface *>> snapshot;
-    for (Surface *surface : m_surfaces)
-        snapshot.push_back(surface->lifetimeToken());
-    for (const auto &token : snapshot)
+    for (const auto &token : snapshotSurfaces())
         if (*token)
             (*token)->frameDrawn(timeMs, generation);
 }
@@ -192,10 +230,7 @@ void Compositor::setOutputViews(std::vector<OutputView> outputs)
 
 void Compositor::refreshOutputScales()
 {
-    std::vector<std::shared_ptr<Surface *>> snapshot;
-    for (auto *surface : m_surfaces)
-        snapshot.push_back(surface->lifetimeToken());
-    for (const auto &token : snapshot) {
+    for (const auto &token : snapshotSurfaces()) {
         if (*token)
             (*token)->notifyOutputScaleChanged();
     }
@@ -211,46 +246,173 @@ std::vector<std::shared_ptr<Surface *>> Compositor::takeMovedSurfaces()
     return moved;
 }
 
-Compositor::FrameWork Compositor::frameWorkForOutput(const base::Rect &viewport,
-                                                       bool renderRequired) const
+void Compositor::setFifoBarrierActive(Surface *surface, bool active)
 {
-    if (renderRequired || (m_contentProducer && m_contentProducer->hasPendingContent(viewport)))
-        return FrameWork::Render;
+    if (active)
+        m_fifoSurfaces.insert(surface);
+    else
+        m_fifoSurfaces.erase(surface);
+}
 
-    bool awaiting = false;
-    bool needsRender = false;
-    for (const Surface *surface : m_surfaces) {
-        if (!surfaceVisibleOnOutput(*surface, viewport))
-            continue;
-        awaiting |= surface->awaitsFrame();
-        needsRender |= surface->requiresFrameRender();
-        if (awaiting && needsRender)
-            return FrameWork::Render;
+std::vector<std::shared_ptr<Surface *>> Compositor::snapshotFifoSurfaces() const
+{
+    std::vector<std::shared_ptr<Surface *>> snapshot;
+    snapshot.reserve(m_fifoSurfaces.size());
+    for (Surface *surface : m_fifoSurfaces)
+        snapshot.push_back(surface->lifetimeToken());
+    return snapshot;
+}
+
+void Compositor::setFifoPacingOutputs(std::vector<FifoPacingOutput> outputs)
+{
+    m_fifoPacingOutputs = std::move(outputs);
+    m_fifoPacingPaused = false;
+    // The production bridge publishes only destinations with a confirmed
+    // fixed native clock. Never infer support from global geometry or a timer.
+    if (!m_fifoPacingProven
+        && std::any_of(m_fifoPacingOutputs.begin(), m_fifoPacingOutputs.end(), [](const auto &out) {
+               return out.active && !out.id.empty() && !out.bounds.isEmpty();
+           })) {
+        m_fifoPacingProven = true;
+        fifoPacingProven();
     }
-    return awaiting ? FrameWork::CallbacksOnly : FrameWork::Idle;
+    for (const auto &token : snapshotFifoSurfaces())
+        if (*token)
+            (*token)->reconcileFifoPacer();
 }
 
-bool Compositor::awaitsFrame(const base::Rect &viewport) const
+std::optional<std::string> Compositor::fifoPacerFor(const Surface *surface) const
 {
-    return frameWorkForOutput(viewport) != FrameWork::Idle;
+    if (m_fifoPacingPaused)
+        return std::nullopt;
+    const auto *node = surface ? surface->node() : nullptr;
+    if (!node || !m_surfaceContainer || !surface->isMapped() || !node->isEffectivelyVisible())
+        return std::nullopt;
+    // A bare wl_surface, detached input-method popup or cursor is not on the
+    // scene just because its node's private geometry happens to intersect it.
+    const auto rootOf = [](const scene::Node *item) {
+        while (item->parent())
+            item = item->parent();
+        return item;
+    };
+    if (rootOf(node) != rootOf(m_surfaceContainer))
+        return std::nullopt;
+    // A failed upload is explicitly exempt as content that will not be
+    // updated. Do not treat an old texture or consumed failed storage as the
+    // selected image of the current commit. A pending upload must first draw.
+    if (!surface->m_textureDirty && (!surface->m_hasPreparedAttachment || !node->texture()))
+        return std::nullopt;
+    const base::Rect bounds = node->absoluteGeometry();
+    std::optional<std::string> selected;
+    int64_t area = 0;
+    for (const auto &output : m_fifoPacingOutputs) {
+        if (!output.active || output.id.empty())
+            continue;
+        const base::Rect part = bounds.intersected(output.bounds);
+        const int64_t overlap = int64_t(part.width()) * part.height();
+        if (part.isEmpty() || overlap <= 0)
+            continue;
+        if (!selected || overlap > area || (overlap == area && output.id < *selected)) {
+            selected = output.id;
+            area = overlap;
+        }
+    }
+    return selected;
 }
 
-Compositor::FrameWork Compositor::beginOutputFrame(const base::Rect &viewport,
-                                                  bool renderRequired, uint32_t timeMs,
-                                                  uint64_t generation)
+bool Compositor::needsFifoOpportunity(const std::string &output) const
 {
-    const auto work = frameWorkForOutput(viewport, renderRequired);
-    if (work != FrameWork::CallbacksOnly)
-        return work;
-    if (!generation)
-        return FrameWork::Render;
+    return !m_fifoPacingPaused && std::any_of(m_fifoSurfaces.begin(), m_fifoSurfaces.end(), [&](const Surface *surface) {
+        return surface->m_fifoBarrier.needsOpportunity(output)
+                && fifoPacerFor(surface) == output;
+    });
+}
 
-    // A wl_surface.frame marks the next rendering opportunity, not a
-    // presentation. Use the same visible callbacks as a normal submission
-    // but do not report presentation feedback or advance KMS.
-    frameSubmittedForOutput(viewport, generation);
-    frameDrawn(timeMs, generation);
-    return FrameWork::CallbacksOnly;
+Compositor::FifoOpportunity Compositor::captureFifoOpportunity(const std::string &output,
+                                                               uint64_t generation,
+                                                               FifoOpportunityKind kind)
+{
+    FifoOpportunity opportunity;
+    opportunity.output = output;
+    opportunity.generation = generation;
+    if (m_fifoPacingPaused)
+        return opportunity;
+    for (const auto &alive : snapshotFifoSurfaces()) {
+        if (!*alive)
+            continue;
+        auto *surface = *alive;
+        surface->reconcileFifoPacer();
+        // An image latch needs preparation to have consumed the attachment.
+        // An idle latch cannot stand in for an upload or pending presentation.
+        // The display adapter must additionally reject idle during capture,
+        // forced modesets or scene damage and certify the actual deadline.
+        if (surface->m_textureDirty
+            || (kind == FifoOpportunityKind::Idle
+                && surface->frameDemand() == render::FrameDemand::Draw))
+            continue;
+        if (auto ticket = surface->m_fifoBarrier.capture(output, generation))
+            opportunity.participants.push_back({alive, std::move(*ticket)});
+    }
+    return opportunity;
+}
+
+void Compositor::completeFifoOpportunity(FifoOpportunity &opportunity,
+                                         const std::string &output, uint64_t generation,
+                                         bool latched)
+{
+    if (opportunity.settled || opportunity.output != output || opportunity.generation != generation)
+        return;
+    opportunity.settled = true;
+    // A discarded generation is terminal, even if a stale success arrives.
+    auto participants = std::exchange(opportunity.participants, {});
+    if (!latched || m_fifoPacingPaused)
+        return;
+    for (const auto &participant : participants) {
+        if (auto *surface = *participant.surface) {
+            surface->reconcileFifoPacer();
+            surface->completeFifoLatch(participant.ticket, output, generation);
+        }
+    }
+}
+
+render::FrameDemand Compositor::frameDemand(const base::Rect &viewport) const
+{
+    if (m_contentProducer && m_contentProducer->hasPendingContent(viewport))
+        return render::FrameDemand::Draw;
+    auto demand = render::FrameDemand::None;
+    for (const Surface *surface : m_surfaces) {
+        const auto *node = surface->node();
+        if (!node || !node->absoluteGeometry().intersects(viewport))
+            continue;
+        switch (surface->frameDemand()) {
+        case render::FrameDemand::Draw:
+            return render::FrameDemand::Draw;
+        case render::FrameDemand::CallbacksOnly:
+            demand = render::FrameDemand::CallbacksOnly;
+            break;
+        case render::FrameDemand::None:
+            break;
+        }
+    }
+    return demand;
+}
+
+void Compositor::finishIdleFrameCallbacks(const base::Rect &viewport, uint32_t timeMs, uint64_t token)
+{
+    // Freeze this slot's batches before invoking anything: a callback may
+    // commit again, destroy a neighbour, or create one at its old address.
+    std::vector<std::shared_ptr<Surface *>> eligible;
+    for (Surface *surface : m_surfaces) {
+        const auto *node = surface->node();
+        if (node && node->absoluteGeometry().intersects(viewport)
+            && surface->frameDemand() == render::FrameDemand::CallbacksOnly) {
+            eligible.push_back(surface->lifetimeToken());
+            surface->frameSubmitted(token);
+        }
+    }
+    for (const auto &alive : eligible)
+        if (*alive)
+            (*alive)->frameDrawn(timeMs, token);
 }
 
 uint32_t Compositor::preferredScaleFor(const Surface *surface) const

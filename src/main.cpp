@@ -17,6 +17,7 @@
 #include "core/main_loop.h"
 #include "core/malloc_policy.h"
 #include "core/scoped_fd.h"
+#include "render/glass.h"
 #include "scene/motion.h"
 
 namespace {
@@ -57,6 +58,7 @@ int main(int argc, char *argv[])
     if (!options->logRules.empty())
         cutefish::core::setLoggingRules(options->logRules);
     cutefish::scene::motion::setDurationScale(options->animationDurationScale);
+    cutefish::render::setAdaptiveGlassQuality(options->adaptiveGlassQuality);
 
     auto shell = std::make_unique<cutefish::core::CompositorShell>(*options);
     if (!shell->init())

@@ -11,10 +11,6 @@
 
 #include "ui/view.h"
 
-namespace cutefish::ui {
-class Animation;
-}
-
 namespace cutefish::shell {
 
 class LevelTrack : public ui::View
@@ -31,7 +27,7 @@ public:
     // An SVG file of the light variant, tinted light in dark mode.
     void setIcon(std::string file);
     const std::string &icon() const { return m_icon; }
-    // Whether a change of position glides (120 ms, OutCubic) rather than snaps.
+    // Whether a change of position glides rather than snaps.
     void setAnimated(bool animated) { m_animated = animated; }
     void setSunken(bool sunken);
     // The colour mode it draws in, for a track on a surface that keeps one
@@ -75,11 +71,12 @@ protected:
     void paint(ui::Painter &painter) override;
 
 private:
+    class Glide;
+
     void paintLine(ui::Painter &painter);
 
     double m_target = 0;
     double m_drawn = 0;
-    double m_from = 0;
     bool m_animated = false;
     bool m_sunken = false;
     std::optional<bool> m_dark;
@@ -89,7 +86,7 @@ private:
     LineColors m_lineColors;
     double m_held = 0;
     std::string m_icon;
-    std::unique_ptr<ui::Animation> m_animation;
+    std::unique_ptr<Glide> m_glide;
 };
 
 } // namespace cutefish::shell

@@ -7,6 +7,7 @@
 //           chromium/src/components/exo/wayland/clients/security_delegate_binding_test.cc
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
 
+#include <fifo-v1-client-protocol.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -233,6 +234,36 @@ protected:
     std::unique_ptr<wayland::ProtocolGlobals> m_globals;
     wl_global *m_outputGlobal = nullptr;
 };
+
+TEST_F(ProtocolBindingTest, FifoAppearsOnlyAfterPacingProofAndItsNameSurvivesLoss)
+{
+    auto early = connect();
+    const std::string interface = wp_fifo_manager_v1_interface.name;
+    EXPECT_FALSE(early->globals.contains(interface));
+    // Headless geometry and inactive, empty or unnamed routes are not proof.
+    m_compositor.setFifoPacingOutputs({{"off", {0, 0, 100, 100}, false}, {"empty", {}, true},
+                                        {"", {0, 0, 100, 100}, true}});
+    ASSERT_GE(roundtrip(*early), 0);
+    EXPECT_FALSE(early->globals.contains(interface));
+
+    // This fixture supplies the typed bridge notification. DrmFifoWireTest
+    // separately drives the very same discovery transition with an injected native
+    // DRM output, measured flip and production FifoPacingBridge.
+    m_compositor.setFifoPacingOutputs({{"panel:1", {0, 0, 100, 100}, true}});
+    ASSERT_GE(roundtrip(*early), 0);
+    ASSERT_TRUE(early->globals.contains(interface));
+    const auto announced = early->globals.at(interface);
+    EXPECT_EQ(announced.version, 1u);
+    m_compositor.setFifoPacingOutputs({});
+    auto late = connect();
+    ASSERT_TRUE(late->globals.contains(interface));
+    EXPECT_EQ(late->globals.at(interface).name, announced.name);
+    auto *manager = static_cast<wp_fifo_manager_v1 *>(wl_registry_bind(
+            late->registry, announced.name, &wp_fifo_manager_v1_interface, 1));
+    ASSERT_TRUE(manager);
+    wp_fifo_manager_v1_destroy(manager);
+    EXPECT_GE(roundtrip(*late), 0);
+}
 
 TEST_F(ProtocolBindingTest, AdvertisedGlobalsAreKnown)
 {

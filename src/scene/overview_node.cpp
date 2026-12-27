@@ -155,10 +155,10 @@ render::GlassParams popupGlass(bool dark)
 {
     render::GlassParams glass;
     glass.enabled = true;
-    glass.blurSigma = 6;
-    glass.displacement = 20;
+    glass.blurSigma = 4;
+    glass.displacement = 36;
     glass.chroma = 0.03f;
-    glass.saturation = 1.2f;
+    glass.saturation = 2.0f;
     glass.tintRed = dark ? 0.17f : 1;
     glass.tintGreen = dark ? 0.17f : 1;
     glass.tintBlue = dark ? 0.19f : 1;

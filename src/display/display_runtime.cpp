@@ -7,6 +7,7 @@
 #include "backend/drm/drm_mode_fallback_planner.h"
 #include "backend/drm/drm_output.h"
 #include "backend/drm/drm_selection.h"
+#include "backend/session/session.h"
 #include "base/strings.h"
 #include "compositor/compositor.h"
 #include "compositor/output.h"
@@ -17,6 +18,7 @@
 #include "display/display_configuration_validator.h"
 #include "display/display_manager.h"
 #include "display/display_preferences.h"
+#include "display/startup_refresh_trial.h"
 #include "display/edid.h"
 #include "display/mirror_transform.h"
 #include "input/input_manager.h"
@@ -50,6 +52,22 @@ cutefish::render::OutputRenderContext renderContext(const cutefish::compositor::
             static_cast<uint32_t>(model.transform), frame, model.nativeContentRect};
 }
 
+DisplayMode displayModeFromNative(const drmModeModeInfo &nativeMode)
+{
+    cutefish::display::DisplayMode mode;
+    mode.pixelSize = base::Size(nativeMode.hdisplay, nativeMode.vdisplay);
+    mode.refreshMilliHz = static_cast<int>(
+            std::lround(cutefish::backend::refreshRate(nativeMode) * 1000.0));
+    mode.pixelClockKHz = nativeMode.clock;
+    mode.horizontalTotal = nativeMode.htotal;
+    mode.verticalTotal = nativeMode.vtotal;
+    mode.flags = nativeMode.flags;
+    mode.name = base::strings::latin1ToUtf8(std::string_view(
+            nativeMode.name, strnlen(nativeMode.name, sizeof(nativeMode.name))));
+    mode.preferred = nativeMode.type & DRM_MODE_TYPE_PREFERRED;
+    return mode;
+}
+
 // How long the outgoing frame may wait for the shell to redraw.
 constexpr std::chrono::milliseconds kScreenTransitionTimeout(1000);
 
@@ -72,6 +90,7 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
     , outputGlobal(primaryGlobal)
     , waylandDisplay(display)
     , compositor(compositor)
+    , fifoPacing(compositor)
     , inputManager(input)
     , windowManager(wm)
     , scene(scene)
@@ -80,10 +99,16 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
     , updatingOutput(updating)
 {
     activityConnection = inputManager.userActivity.connect([this] {
+        if (idleActivityHandler) {
+            idleActivityHandler();
+            return;
+        }
         if (wakeOnInput.empty())
             return;
-        const auto result = setPower({wakeOnInput.begin(), wakeOnInput.end()},
-                                     NativeDisplayDelegate::PowerState::On);
+        const auto targets = autoWakeDestinations();
+        if (targets.empty())
+            return;
+        const auto result = setPower(targets, NativeDisplayDelegate::PowerState::On);
         if (!result.succeeded)
             CF_WARNING(base::LogCategory::defaultCategory())
                     << "Unable to wake displays:" << result.error.message;
@@ -109,7 +134,9 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
 
 DisplayRuntime::~DisplayRuntime()
 {
+    cancelStartupLowRefresh();
     activityConnection.reset();
+    fifoPacing.publish({});
     if (backend) {
         const auto detach = [](const auto &outputs) {
             for (const auto &output : outputs) {
@@ -119,6 +146,8 @@ DisplayRuntime::~DisplayRuntime()
                 output->setPrepareCallback({});
                 output->setRenderCallback({});
                 output->setScanoutPlanner({});
+                output->setModeReuseVeto({});
+                output->setVrrRouteQuery({}, false);
                 output->setFullRepaintQuery({});
             }
         };
@@ -147,27 +176,13 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
         auto *nativeBackend = backend && index < backend->allOutputs().size()
                 ? backend->allOutputs()[index]->backend()
                 : nullptr;
-        const auto displayMode = [](const drmModeModeInfo &nativeMode) {
-            cutefish::display::DisplayMode mode;
-            mode.pixelSize = base::Size(nativeMode.hdisplay, nativeMode.vdisplay);
-            mode.refreshMilliHz = static_cast<int>(
-                    std::lround(cutefish::backend::refreshRate(nativeMode) * 1000.0));
-            mode.pixelClockKHz = nativeMode.clock;
-            mode.horizontalTotal = nativeMode.htotal;
-            mode.verticalTotal = nativeMode.vtotal;
-            mode.flags = nativeMode.flags;
-            mode.name = base::strings::latin1ToUtf8(std::string_view(
-                    nativeMode.name, strnlen(nativeMode.name, sizeof(nativeMode.name))));
-            mode.preferred = nativeMode.type & DRM_MODE_TYPE_PREFERRED;
-            return mode;
-        };
         cutefish::display::DisplayMode mode;
         std::vector<cutefish::display::DisplayMode> modes;
         if (backend && index < backend->allOutputs().size()) {
             const auto *drmOutput = backend->allOutputs()[index];
-            mode = displayMode(drmOutput->mode());
+            mode = displayModeFromNative(drmOutput->mode());
             for (const auto &nativeMode : drmOutput->modes())
-                modes.push_back(displayMode(nativeMode));
+                modes.push_back(displayModeFromNative(nativeMode));
         } else {
             mode.pixelSize = model->pixelSize;
             mode.refreshMilliHz = model->refreshMilliHz;
@@ -306,6 +321,7 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
 
 void DisplayRuntime::replaceOutputs(std::vector<compositor::Output *> models)
 {
+    fifoPacing.publish({});
     cursor.setSink(nullptr);
     if (cursorRouter)
         cursorRouter->setTargets({});
@@ -373,10 +389,14 @@ void DisplayRuntime::setSecureScanout(bool secure)
     if (secureScanout == secure)
         return;
     secureScanout = secure;
+    if (secure)
+        fifoPacing.setBlocked(true);
     if (!backend)
         return;
     for (const auto &output : backend->allOutputs())
         output->setSecureScanout(secure);
+    if (!secure)
+        fifoPacing.setBlocked(false);
 }
 
 void DisplayRuntime::withdrawSecurePresentation()
@@ -608,14 +628,16 @@ void DisplayRuntime::bindFrames()
         if (boundOutputs.contains(output))
             continue;
         auto &binding = boundOutputs[output];
+        fifoPacing.bind(*output);
         binding.subscriptions.push_back(output->destroyed.connect([this, output] {
-            boundOutputs[output].repaint.reset();
+            boundOutputs.at(output).repaint.reset();
             boundOutputs.erase(output);
         }));
         auto *model = outputModels.at(index);
         auto tokens = std::make_shared<std::unordered_map<uint64_t, uint64_t>>();
         output->presentationOutput = model->presentation;
-        output->setDirectScanoutEnabled(true);
+        // publish() enables eligible native destinations after installing their mapping.
+        output->setDirectScanoutEnabled(false);
         output->setSecureScanout(secureScanout);
         output->setSecureContentCheck([this](double frameTime) {
             return !secureContentSettled || secureContentSettled(frameTime);
@@ -624,33 +646,49 @@ void DisplayRuntime::bindFrames()
         output->setCarryOverWhileSecure(carryOverWhileSecure);
         // Before its first modeset, which carries it.
         output->setColorTransform(colorTransform);
-        output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
+        output->setModeReuseVeto([this, model] {
+            return capturePending && capturePending(model->name);
+        });
+        output->setVrrRouteQuery([this, model, output] {
             const auto &applied = displayManager.applied();
-            if (!applied || applied->logicalDisplays.size() != 1
-                || applied->logicalDisplays.front().destinations.size() != 1
-                || (capturePending && capturePending(model->name))
-                || !model->position.isOrigin()
-                || model->transform != compositor::Output::Transform::Normal
-                || !base::fuzzyCompare(model->renderScale, model->scale.value()))
+            const DisplayId destination(model->displayId);
+            return backend && backend->allOutputs().size() == 1 && applied
+                    && hasAuthoritativePowerLayout()
+                    && applied->logicalDisplays.size() == 1
+                    && applied->logicalDisplays.front().destinations.size() == 1
+                    && displayManager.allowsDirectScanout(destination, output->size())
+                    && !isPoweredOff(destination) && !secureScanout && !isStartupCoverShowing()
+                    && !(screenTransition && screenTransition->isActive())
+                    && !(capturePending && capturePending(model->name));
+        }, backend->allOutputs().size() == 1);
+        output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
+            // A mode switch can precede publication of the new logical coordinates.
+            if (size != model->pixelSize || (capturePending && capturePending(model->name)))
                 return scene::OverlayPlan();
-            return scene::proposeOverlays(*scene.root(), size, maxOverlays,
-                                          model->scale.value());
+            return scene::proposeOverlays(*scene.root(), size, maxOverlays, model->renderScale,
+                                          logicalBounds(*model));
         });
-        output->setBeginFrameCallback([this, model](double frameTime, bool forceRender) {
+        output->setBeginFrameCallback([this, model](double frameTime) {
             compositor.frameStarted(frameTime);
-            const base::Rect viewport(model->position, model->logicalSize());
-            const bool renderRequired = forceRender || scene.hasDamage(renderContext(*model, 0))
-                    || (capturePending && capturePending(model->name));
-            return compositor.beginOutputFrame(viewport, renderRequired,
-                         wayland::nowInMilliseconds(), ++nextFrameToken)
-                    == compositor::Compositor::FrameWork::Render;
+            if ((capturePending && capturePending(model->name))
+                || scene.hasDamage(renderContext(*model, 0)))
+                return render::FrameDemand::Draw;
+            return compositor.frameDemand(base::Rect(model->position, model->logicalSize()));
         });
-        output->setPrepareCallback([this, model, tokens](render::Renderer &renderer,
+        binding.subscriptions.push_back(output->frameCallbacksDue.connect([this, model] {
+            compositor.finishIdleFrameCallbacks(base::Rect(model->position, model->logicalSize()),
+                                                wayland::nowInMilliseconds(), ++nextFrameToken);
+        }));
+        output->setPrepareCallback([this, model, tokens, output](render::Renderer &renderer,
                                                          uint64_t generation) {
             const auto token = ++nextFrameToken;
             tokens->insert_or_assign(generation, token);
+            const auto lease = output->permitsFifoRoute()
+                    ? fifoPacing.imageLease(*output, generation) : 0;
             renderer.setOutputContext(renderContext(*model, token));
             compositor.updateTextures(renderer);
+            if (lease)
+                fifoPacing.imagePrepared(*output, generation, lease);
             compositor.frameSubmittedForOutput(base::Rect(model->position, model->logicalSize()),
                                                token);
         });
@@ -699,6 +737,121 @@ void DisplayRuntime::bindFrames()
     }
 }
 
+void DisplayRuntime::cancelStartupLowRefresh()
+{
+    // A nested native TEST_ONLY can call back into topology invalidation while
+    // configure() temporarily holds the trial outside this member.
+    if (startupRefreshAuthority)
+        *startupRefreshAuthority = false;
+    startupRefreshAuthority.reset();
+    startupRefresh.reset();
+}
+
+void DisplayRuntime::prepareStartupLowRefresh(const HardwareSnapshot &hardware,
+                                              const DisplayConfiguration &original,
+                                              const DisplayPreferences &preferences,
+                                              const std::string &proof,
+                                              std::function<bool()> saver)
+{
+    if (std::exchange(startupRefreshConsidered, true))
+        return;
+    // Snapshot actual resolved Saver at selection, not when the CLI was read.
+    if (!saver || !saver() || preferences.pristineStartupProof() != proof
+        || !backend || nativeConfigure || secureScanout || carryOverWhileSecure
+        || !backend->session() || !backend->session()->isActive()
+        || hardware.displays.size() != 1 || original.displays.size() != 1
+        || outputModels.size() != 1 || !original.placements.empty()
+        || !original.mirrorGroups.empty())
+        return;
+    const auto &physical = hardware.displays.front();
+    const auto &request = original.displays.front();
+    const auto outputs = backend->allOutputs();
+    if (outputs.size() != 1 || outputs.front()->backend() != backend
+        || !outputs.front()->permitsStartupLowRefresh()
+        || backend->usesForeignRenderer() || backend->driverName().empty()
+        || physical.connectionType != DisplayConnectionType::Internal
+        || physical.edidKey.empty() || physical.physicalSizeMm.isEmpty()
+        || outputs.front()->hasTiledTopology() || physical.pathTopology.size() != 2 || physical.baseConnectorKey != outputs.front()->portPath()
+        || physical.sessionId != request.display || original.primary != request.display
+        || outputModels.front()->displayId != request.display.value()
+        || !request.enabled || request.rotation != DisplayRotation::Normal
+        || isPoweredOff(request.display) || !physical.nativeMode
+        || request.mode != *physical.nativeMode
+        || outputModels.front()->transform != compositor::Output::Transform::Normal
+        || outputModels.front()->pixelSize != request.mode.pixelSize
+        || (!outputModels.front()->nativeContentRect.isEmpty()
+            && outputModels.front()->nativeContentRect != base::Rect(request.mode.pixelSize)))
+        return;
+
+    auto *output = outputs.front();
+    const drmModeModeInfo originalNative = output->mode();
+    // The exact lookup used by configureExact must identify the same original
+    // enumerated mode. The public signature alone omits vscan and sync fields.
+    if (displayModeFromNative(originalNative) != request.mode)
+        return;
+    const auto lowerNative = backend::startupLowerRefreshMode(output->modes(), originalNative);
+    if (!lowerNative)
+        return;
+    auto lower = original;
+    lower.displays.front().mode = displayModeFromNative(*lowerNative);
+    if (std::ranges::count(physical.modes, lower.displays.front().mode) != 1)
+        return;
+
+    const auto epoch = backend->topologyEpoch();
+    const auto nativeEpoch = output->nativeEpoch();
+    startupRefreshAuthority = std::make_shared<bool>(true);
+    const auto stillCurrent = [this, alive = std::weak_ptr<bool>(startupRefreshAuthority),
+                               saver = std::move(saver), preferences, proof,
+                               weakOutput = output->weakPtr(), epoch,
+                               nativeEpoch, originalNative, lowerNative = *lowerNative,
+                               originalPublic = request.mode,
+                               lowerPublic = lower.displays.front().mode,
+                               base = original.base, id = request.display,
+                               persistentKey = physical.persistentKey] {
+        const auto token = alive.lock();
+        if (!token || !*token || !saver() || !backend || secureScanout || carryOverWhileSecure
+            || !backend->session() || !backend->session()->isActive()
+            || backend->topologyEpoch() != epoch || isPoweredOff(id)
+            || preferences.pristineStartupProof() != proof)
+            return false;
+        const auto &hardwareNow = displayManager.hardware();
+        const auto &applied = displayManager.applied();
+        if (!hardwareNow || hardwareNow->compositorInstanceId != base.compositorInstanceId
+            || hardwareNow->topologyGeneration != base.topologyGeneration
+            || hardwareNow->displays.size() != 1
+            || hardwareNow->displays.front().sessionId != id
+            || hardwareNow->displays.front().persistentKey != persistentKey
+            || hardwareNow->displays.front().nativeMode != originalPublic
+            || !applied || applied->compositorInstanceId != base.compositorInstanceId
+            || applied->topologyGeneration != base.topologyGeneration
+            || applied->revision != base.appliedRevision || !applied->logicalDisplays.empty()
+            || outputModels.size() != 1 || outputModels.front()->displayId != id.value())
+            return false;
+
+        const auto current = backend->allOutputs();
+        auto *output = weakOutput.get();
+        if (!output || current.size() != 1 || current.front() != output
+            || output->backend() != backend || backend->usesForeignRenderer()
+            || !output->permitsStartupLowRefresh()
+            || output->hasTiledTopology() || output->nativeEpoch() != nativeEpoch
+            || !backend::sameNativeTiming(output->mode(), originalNative)
+            || displayModeFromNative(output->mode()) != originalPublic)
+            return false;
+        // Match both exact timings again: a stale candidate or changed list
+        // is never a license to commit an alternative native mode.
+        const auto selected = backend::startupLowerRefreshMode(output->modes(), originalNative);
+        return selected && backend::sameNativeTiming(*selected, lowerNative)
+                && displayModeFromNative(*selected) == lowerPublic;
+    };
+
+    if (!stillCurrent()) {
+        cancelStartupLowRefresh();
+        return;
+    }
+    startupRefresh = std::make_unique<StartupRefreshTrial>(
+            original, std::move(lower), std::move(stillCurrent));
+}
+
 ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &configuration,
                                               NativeDisplayDelegate::ConfigureMode mode)
 {
@@ -711,6 +864,46 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
             requireNativeRecovery();
         return result;
     };
+    int startupRounds = 0;
+    if (startupRefresh) {
+        auto trial = std::move(startupRefresh);
+        if (mode == NativeDisplayDelegate::ConfigureMode::TestOnly
+            && trial->matchesOriginal(configuration)) {
+            auto outcome = trial->test(configuration, [&](const auto &lower) {
+                bool definitive = false;
+                auto result = configureExact(lower, mode, &definitive, trial->nativeAuthority());
+                return StartupRefreshTrial::NativeTest {std::move(result), definitive};
+            });
+            if (outcome.decision == StartupRefreshTrial::Decision::Selected) {
+                startupRefresh = std::move(trial);
+                CF_INFO(cfCompositor) << "Startup refresh selected an enumerated lower mode";
+                return std::move(outcome.result);
+            }
+            cancelStartupLowRefresh();
+            if (outcome.decision != StartupRefreshTrial::Decision::TryOriginal)
+                return std::move(outcome.result);
+            // Only a definitive rejected native TEST_ONLY of the low mode
+            // authorizes the original request; reserve its spent budget round.
+            startupRounds = 1;
+            CF_INFO(cfCompositor) << "Startup lower refresh rejected; testing original mode";
+        } else if (trial->tested()) {
+            const bool authorized = mode == NativeDisplayDelegate::ConfigureMode::Commit
+                    && trial->authorizesCommit(configuration);
+            if (!authorized) {
+                cancelStartupLowRefresh();
+                return StartupRefreshTrial::stale();
+            }
+            // The replay grant was consumed by authorizesCommit, but the
+            // authority has to remain live during native preparation and the
+            // commit's own TEST_ONLY. Native route checks alone cannot detect
+            // an intervening preference/profile change.
+            auto committed = configureExact(configuration, mode, nullptr, trial->nativeAuthority());
+            cancelStartupLowRefresh();
+            return committed; // Never offer an alternative actual mode.
+        } else {
+            cancelStartupLowRefresh();
+        }
+    }
     if (!configuration.allowModeFallback || mode != NativeDisplayDelegate::ConfigureMode::TestOnly)
         return exact(configuration, mode);
     if (!displayManager.hardware())
@@ -756,7 +949,7 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
     ConfigurationResult last;
     DisplayConfiguration selected;
     const uint64_t epoch = backend ? backend->topologyEpoch() : 0;
-    int testRounds = 0;
+    int testRounds = startupRounds;
     std::vector<std::string> diagnostics;
     auto plan = backend::DrmModeFallbackPlanner::choose(
             heads,
@@ -906,8 +1099,12 @@ ConfigurationResult DisplayRuntime::configure(const DisplayConfiguration &config
 }
 
 ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &configuration,
-                                                   NativeDisplayDelegate::ConfigureMode mode)
+                                                   NativeDisplayDelegate::ConfigureMode mode,
+                                                   bool *definitiveTestRejection,
+                                                   const std::function<bool()> &authority)
 {
+    if (definitiveTestRejection)
+        *definitiveTestRejection = false;
     const uint64_t revision = displayManager.applied() ? displayManager.applied()->revision : 0;
     const auto result = cutefish::display::DisplayConfigurationValidator::validateExtended(
             *displayManager.hardware(), revision, configuration);
@@ -962,12 +1159,15 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
             && !cutefish::backend::DrmOutput::configure(
                     changes,
                     mode == cutefish::display::NativeDisplayDelegate::ConfigureMode::TestOnly,
-                    &status, &diagnostic, &failedDevice)) {
+                    &status, &diagnostic, &failedDevice, authority)) {
             std::vector<DisplayId> affected;
             const auto outputs = backend->allOutputs();
             for (size_t i = 0; i < outputs.size(); ++i)
                 if (outputs[i]->backend()->device() == failedDevice)
                     affected.push_back(DisplayId(outputModels[i]->displayId));
+            if (definitiveTestRejection)
+                *definitiveTestRejection = mode == NativeDisplayDelegate::ConfigureMode::TestOnly
+                        && status == backend::DrmCommitStatus::TestFailed && failedDevice;
             if (status == backend::DrmCommitStatus::RollbackFailed)
                 requireNativeRecovery();
             return cutefish::display::ConfigurationResult {
@@ -990,14 +1190,87 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
     return cutefish::display::ConfigurationResult {true, false, {}, std::nullopt};
 }
 
+bool DisplayRuntime::hasAuthoritativePowerLayout() const
+{
+    return powerLayoutStable && displayManager.applied()
+            && !displayManager.applied()->logicalDisplays.empty();
+}
+
+void DisplayRuntime::setPowerLayoutStable(bool stable)
+{
+    if (powerLayoutStable == stable)
+        return;
+    powerLayoutStable = stable;
+    if (stable)
+        pruneAutoWakeDestinations();
+    if (backend)
+        for (auto *output : backend->allOutputs())
+            output->revalidateVrrRoute();
+    powerChanged();
+}
+
+std::vector<DisplayId> DisplayRuntime::poweredOnDestinations() const
+{
+    std::vector<DisplayId> result;
+    if (hasAuthoritativePowerLayout())
+        for (const auto &logical : displayManager.applied()->logicalDisplays)
+            for (const auto &id : logical.destinations)
+                if (!isPoweredOff(id))
+                    result.push_back(id);
+    return result;
+}
+
+std::vector<DisplayId> DisplayRuntime::autoWakeDestinations() const
+{
+    std::vector<DisplayId> result;
+    if (hasAuthoritativePowerLayout())
+        for (const auto &logical : displayManager.applied()->logicalDisplays)
+            for (const auto &id : logical.destinations)
+                if (wakeOnInput.contains(id) && isPoweredOff(id))
+                    result.push_back(id);
+    return result;
+}
+
+void DisplayRuntime::pruneAutoWakeDestinations()
+{
+    // A recovery placeholder or an unconfirmed preview is not a committed
+    // logical disable. Keep existing power state and wake ownership until
+    // the actual configuration is authoritative.
+    // Physical disappearance is separately proved and pruned by reprobe().
+    if (!hasAuthoritativePowerLayout())
+        return;
+    // A disabled logical destination must not retain an idle-owned Off
+    // state forever. Manual Off states are intentionally not touched here.
+    const auto active = autoWakeDestinations();
+    for (auto it = wakeOnInput.begin(); it != wakeOnInput.end();) {
+        if (std::find(active.begin(), active.end(), *it) != active.end()) {
+            ++it;
+            continue;
+        }
+        powerStates.erase(*it);
+        it = wakeOnInput.erase(it);
+    }
+}
+
 ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displays,
-                                             NativeDisplayDelegate::PowerState state)
+                                             NativeDisplayDelegate::PowerState state,
+                                             PowerOrigin origin)
 {
     if (!displayManager.applied())
         return {false,
                 false,
                 {DisplayErrorCode::Unavailable, "No applied display state", {}},
                 std::nullopt};
+    if (origin == PowerOrigin::Idle) {
+        const auto eligible = poweredOnDestinations();
+        if (displays.empty() || state != NativeDisplayDelegate::PowerState::Off
+            || std::any_of(displays.begin(), displays.end(), [&](const auto &id) {
+                   return std::find(eligible.begin(), eligible.end(), id) == eligible.end();
+               }))
+            return {false, false,
+                    {DisplayErrorCode::InvalidLayout, "Invalid idle power destinations", {}},
+                    std::nullopt};
+    }
     auto next = powerStates;
     const auto nextState = [&next](const DisplayId &id) {
         const auto found = next.find(id);
@@ -1086,11 +1359,22 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
             continue;
         if (state == NativeDisplayDelegate::PowerState::On)
             wakeOnInput.erase(physical.sessionId);
-        // Explicit per-display power-off also serves the closed-lid policy.
-        else if (displays.empty() && !isPoweredOff(physical.sessionId))
-            wakeOnInput.insert(physical.sessionId);
+        else if (origin == PowerOrigin::Idle || displays.empty()) {
+            // External all-off and the internal idle policy own only the
+            // displays they actually turned off.
+            if (!isPoweredOff(physical.sessionId))
+                wakeOnInput.insert(physical.sessionId);
+        } else {
+            // Explicit targeted Off/Standby/Suspend takes precedence even
+            // if this destination was already idle-off (e.g. the closed lid).
+            wakeOnInput.erase(physical.sessionId);
+        }
     }
     powerStates = std::move(next);
+    pruneAutoWakeDestinations();
+    if (backend)
+        for (auto *output : backend->allOutputs())
+            output->revalidateVrrRoute();
     // With every display off nothing draws, so closing windows finish now.
     if (std::all_of(displayManager.applied()->physicalDisplays.begin(),
                     displayManager.applied()->physicalDisplays.end(),
@@ -1103,9 +1387,38 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
         }
     }
 
-    if (cursorRouter)
-        cursorRouter->refresh();
+    if (cursorRouter) {
+        const auto outputs = backend ? backend->allOutputs() : std::vector<backend::DrmOutput *>{};
+        if (outputs.size() == 1 && outputs.front()->usesPrivateCursorPolicy())
+            selectCursorSink(); // The actual power commit may have established cursor clear.
+        else
+            cursorRouter->refresh(); // Preserve ordinary hardware cursor restoration.
+    }
+    powerChanged();
     return {true, false, {}, displayManager.applied()};
+}
+
+void DisplayRuntime::selectCursorSink()
+{
+    // This decision is about native ownership, not whether a panel is lit.
+    // Keep the scene cursor selected through Off, logical publication and On.
+    // Before verified native detach the private sink consumes cursor uploads
+    // without programming a legacy plane or drawing a second cursor.
+    const auto outputs = backend->allOutputs();
+    if (outputs.size() == 1 && outputs.front()->usesPrivateCursorPolicy()) {
+        const bool ready = outputs.front()->privateSoftwareCursorReady();
+        cursor.setSink(ready ? nullptr : cursorRouter);
+        if (ready && privateCursorReady)
+            privateCursorReady();
+        return;
+    }
+    const auto *primary = displayManager.primaryDisplay();
+    bool uniform = primary != nullptr;
+    for (const auto &logical : displayManager.applied()->logicalDisplays) {
+        uniform &= primary && logical.scale == primary->scale
+                && logical.rotation == DisplayRotation::Normal && logical.destinations.size() == 1;
+    }
+    cursor.setSink(uniform ? cursorRouter : nullptr);
 }
 
 void DisplayRuntime::requireNativeRecovery()
@@ -1117,7 +1430,16 @@ void DisplayRuntime::requireNativeRecovery()
 
 void DisplayRuntime::publish()
 {
+    fifoPacing.publishAfter([this] { return publishLayout(); });
+}
+
+FifoPacingBridge::Routes DisplayRuntime::publishLayout()
+{
     if (!displayManager.applied()) {
+        if (backend) {
+            for (auto *output : backend->allOutputs())
+                output->setDirectScanoutEnabled(false);
+        }
         // Unpublished, not gone: the wl_output globals stay announced until a
         // reprobe finds them missing.
         outputGlobal = nullptr;
@@ -1128,8 +1450,9 @@ void DisplayRuntime::publish()
         cursor.setSink(nullptr);
         if (cursorRouter)
             cursorRouter->setTargets({});
-        return;
+        return {};
     }
+    pruneAutoWakeDestinations();
     captureOutgoingFrames();
     startStartupCover();
     updatingOutput = true;
@@ -1147,6 +1470,7 @@ void DisplayRuntime::publish()
     std::vector<cutefish::compositor::Compositor::OutputView> views;
     std::vector<base::Rect> topology;
     std::set<std::string> logicalViews;
+    FifoPacingBridge::Routes fifoRoutes;
     base::Rect desktop;
     base::Rect rotating;
     base::Rect carried;
@@ -1168,19 +1492,19 @@ void DisplayRuntime::publish()
             }
         }
         const bool published = logical && logical->destinations.front() == destination;
-        if (backend && index < int(backend->allOutputs().size()))
-            backend->allOutputs()[index]->setDirectScanoutEnabled(
-                    published && logical->primary
-                    && displayManager.applied()->logicalDisplays.size() == 1
-                    && logical->destinations.size() == 1);
+        auto *output = backend && index < int(backend->allOutputs().size())
+                ? backend->allOutputs()[index] : nullptr;
         if (!published && !baseline && index < int(outputGlobals.size()) && outputGlobals[index]) {
             if (outputGlobal == outputGlobals[index])
                 outputGlobal = nullptr;
             cutefish::wayland::removeOutputGlobal(outputGlobals[index]);
             outputGlobals[index] = nullptr;
         }
-        if (!logical)
+        if (!logical) {
+            if (output)
+                output->setDirectScanoutEnabled(false);
             continue;
+        }
         model->logicalExtent = logical->bounds.size();
         model->position = logical->bounds.topLeft();
         model->scale = logical->scale;
@@ -1189,7 +1513,14 @@ void DisplayRuntime::publish()
         assert(mapping);
         model->renderScale = mapping->renderScale;
         model->nativeContentRect = mapping->nativeContent;
+        if (output)
+            output->setDirectScanoutEnabled(published
+                    && displayManager.allowsDirectScanout(destination, output->size()));
         const base::Rect bounds = logical->bounds;
+        if (published && output && output->permitsFifoRoute())
+            fifoRoutes.emplace(output, FifoPacingBridge::Route {
+                    destination.value(), bounds, model->pixelSize, model->nativeContentRect,
+                    model->renderScale, static_cast<uint32_t>(model->transform)});
         if (logicalViews.insert(logical->id.value()).second) {
             views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name});
             topology.push_back(bounds);
@@ -1211,6 +1542,9 @@ void DisplayRuntime::publish()
         }
     }
     compositor.setOutputViews(std::move(views));
+    if (backend)
+        for (auto *output : backend->allOutputs())
+            output->revalidateVrrRoute();
     base::Rect primary;
     for (const auto &logical : displayManager.applied()->logicalDisplays) {
         if (logical.primary)
@@ -1241,19 +1575,17 @@ void DisplayRuntime::publish()
                                displayManager.mappingFor(destination)->transform()});
         }
         cursorRouter->setTargets(std::move(targets));
+        selectCursorSink();
         const auto *primary = displayManager.primaryDisplay();
-        bool uniform = primary != nullptr;
-        for (const auto &logical : displayManager.applied()->logicalDisplays) {
-            uniform &= primary && logical.scale == primary->scale
-                    && logical.rotation == cutefish::display::DisplayRotation::Normal
-                    && logical.destinations.size() == 1;
-        }
-        cursor.setSink(uniform ? cursorRouter : nullptr);
         if (primary)
             cursor.setScale(primary->scale.value());
     }
     updatingOutput = false;
     for (auto *global : outputGlobals)
         cutefish::wayland::updateOutputMembership(global);
+    // Publish pacing only after the actual native mapping and placements are
+    // installed. A changed leader, viewport, transform or native target
+    // discards old tickets, even if the connector name is unchanged.
+    return fifoRoutes;
 }
 } // namespace cutefish::display

@@ -11,14 +11,12 @@
 #include <amdgpu_drm.h>
 #include <xf86drm.h>
 
+#include "base/event_loop.h"
 #include "core/logging.h"
 
 namespace cutefish::backend {
 
 namespace {
-
-// Bounds the wait for the driver, so a stuck ioctl does not freeze the session.
-constexpr auto kReleaseTimeout = std::chrono::seconds(1);
 
 int contextOp(int fd, uint32_t op, uint32_t context, uint32_t flags, uint32_t *allocated = nullptr)
 {
@@ -61,21 +59,22 @@ std::unique_ptr<AmdgpuBoost> AmdgpuBoost::create(int fd)
     return std::make_unique<AmdgpuBoost>([fd, context, owner](bool peak) {
         // Fails with EBUSY while another context holds a pstate; frames then
         // run at the clock they get.
-        contextOp(fd, AMDGPU_CTX_OP_SET_STABLE_PSTATE, context,
-                  peak ? AMDGPU_CTX_STABLE_PSTATE_PEAK : AMDGPU_CTX_STABLE_PSTATE_NONE);
+        return contextOp(fd, AMDGPU_CTX_OP_SET_STABLE_PSTATE, context,
+                         peak ? AMDGPU_CTX_STABLE_PSTATE_PEAK : AMDGPU_CTX_STABLE_PSTATE_NONE) == 0;
     });
 }
 
-AmdgpuBoost::AmdgpuBoost(std::function<void(bool)> setPeak)
+AmdgpuBoost::AmdgpuBoost(std::function<bool(bool)> setPeak)
     : m_setPeak(std::move(setPeak))
 {
     m_release.setSingleShot(true);
     m_release.onTimeout = [this] { onReleaseTimeout(); };
-    m_thread = std::thread([this] { run(); });
+    m_thread = std::thread([this, alive = std::weak_ptr<bool>(m_alive)] { run(alive); });
 }
 
 AmdgpuBoost::~AmdgpuBoost()
 {
+    m_alive.reset();
     {
         std::lock_guard lock(m_mutex);
         m_quit = true;
@@ -121,14 +120,33 @@ void AmdgpuBoost::setSessionBlocked(bool blocked)
 
 void AmdgpuBoost::setSleeping(bool sleeping)
 {
+    const bool newSleep = sleeping && !m_sleeping;
     m_sleeping = sleeping;
+    bool retry = false;
+    {
+        std::lock_guard lock(m_mutex);
+        m_sleepAwaiting = sleeping;
+        // A prior lock/seat release could have attempted NONE unsuccessfully
+        // while the desired value already stayed false. Try it once for this
+        // new sleep request, not in a worker retry loop. An in-flight/pending
+        // command is enough; do not duplicate it.
+        if (newSleep && !m_peak && !m_attemptedPeak && !m_applying
+            && m_acceptedPeak != false && !m_retryRelease) {
+            m_retryRelease = true;
+            retry = true;
+        }
+        if (!sleeping)
+            m_retryRelease = false;
+    }
     updateActive();
-    if (!sleeping)
-        return;
+    if (retry)
+        m_changed.notify_one();
+}
 
-    std::unique_lock lock(m_mutex);
-    if (!m_settled.wait_for(lock, kReleaseTimeout, [this] { return !m_applying && !m_applied; }))
-        CF_WARNING(cfDrm) << "The GPU still holds its peak clock while going to sleep";
+bool AmdgpuBoost::sleepReleaseConfirmed() const
+{
+    std::lock_guard lock(m_mutex);
+    return !m_peak && !m_applying && !m_retryRelease && m_acceptedPeak == false;
 }
 
 void AmdgpuBoost::updateActive()
@@ -158,25 +176,39 @@ void AmdgpuBoost::want(bool peak)
     {
         std::lock_guard lock(m_mutex);
         m_peak = peak;
+        if (peak)
+            m_retryRelease = false;
     }
     m_changed.notify_one();
 }
 
-void AmdgpuBoost::run()
+void AmdgpuBoost::run(std::weak_ptr<bool> alive)
 {
     std::unique_lock lock(m_mutex);
     while (true) {
-        m_changed.wait(lock, [this] { return m_quit || m_peak != m_applied; });
+        m_changed.wait(lock, [this] { return m_quit || m_peak != m_attemptedPeak || m_retryRelease; });
         if (m_quit)
             return;
         const bool peak = m_peak;
+        m_retryRelease = false;
         m_applying = true;
         lock.unlock();
-        m_setPeak(peak);
+        const bool accepted = m_setPeak(peak);
         lock.lock();
         m_applying = false;
-        m_applied = peak;
-        m_settled.notify_all();
+        m_attemptedPeak = peak;
+        m_acceptedPeak = accepted ? std::optional(peak) : std::nullopt;
+        const bool notify = m_sleepAwaiting;
+        lock.unlock();
+        if (notify) {
+            m_loop->post([this, alive] {
+                // The main-loop consumer re-reads current readiness; a
+                // completion from a previous sleep cannot release a new one.
+                if (!alive.expired())
+                    sleepReleaseChanged();
+            });
+        }
+        lock.lock();
     }
 }
 

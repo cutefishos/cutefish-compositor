@@ -9,6 +9,9 @@
 #ifndef CUTEFISH_DECORATION_SHADOW_NODE_H_
 #define CUTEFISH_DECORATION_SHADOW_NODE_H_
 
+#include <array>
+#include <memory>
+
 #include "base/geometry.h"
 #include "decoration/raster.h"
 #include "scene/node.h"
@@ -28,6 +31,9 @@ class ShadowNode : public scene::Node
 {
 public:
     explicit ShadowNode(const Theme *theme);
+    ~ShadowNode() override;
+
+    void releaseRenderResources() override;
 
     // `content` is in the window node's coordinates; a non-empty `silhouette`,
     // relative to `content`, replaces the corners and radius.
@@ -75,6 +81,10 @@ private:
     wm::ShadowElevation m_requested = wm::ShadowElevation::None;
     wm::ShadowElevation m_elevation = wm::ShadowElevation::None;
     base::Insets m_margins;
+    // CPU-only geometry for the two most recently used rounded-shadow
+    // raster scales. Dormant nodes do not allocate a slot.
+    struct CachedGeometry;
+    mutable std::array<std::unique_ptr<CachedGeometry>, 2> m_geometryCache;
 };
 
 // The node lives under the window's own node, so stacking, hiding and the close

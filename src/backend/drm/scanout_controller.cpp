@@ -72,6 +72,19 @@ ScanoutController::~ScanoutController()
     destroyBlobs(m_color);
 }
 
+bool ScanoutController::vrrKmsCapable() const
+{
+    return m_config.connectorProperties.id("vrr_capable")
+            && m_config.connectorProperties.value("vrr_capable") == 1
+            && m_config.crtcProperties.id("VRR_ENABLED");
+}
+
+void ScanoutController::recordFixedRefresh()
+{
+    m_acceptedVrrHint = m_config.crtcProperties.id("VRR_ENABLED")
+            ? std::optional<bool>(false) : std::nullopt;
+}
+
 bool ScanoutController::supportsColorTransform() const
 {
     const DrmPropertyMap &properties = m_config.crtcProperties;
@@ -306,7 +319,9 @@ std::vector<const DrmPlane *> ScanoutController::allPlanes() const
 }
 
 AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                                              uint32_t modeBlobId, bool off, bool secure) const
+                                              uint32_t modeBlobId, bool off, bool secure,
+                                              bool previousVrrHint,
+                                              std::optional<bool> timingHint) const
 {
     AtomicRequest request;
 
@@ -315,6 +330,13 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
                     off ? 0 : m_config.crtcId);
         request.add(m_config.crtcId, m_config.crtcProperties.id("MODE_ID"), off ? 0 : modeBlobId);
         request.add(m_config.crtcId, m_config.crtcProperties.id("ACTIVE"), off ? 0 : 1);
+        // A former DRM master may have enabled VRR. Our scheduler still uses
+        // a fixed refresh grid, so every owned modeset establishes fixed
+        // refresh. Only compensation can request the prior accepted hint.
+        request.add(m_config.crtcId, m_config.crtcProperties.id("VRR_ENABLED"),
+                    !off && previousVrrHint ? 1 : 0);
+    } else if (timingHint) {
+        request.add(m_config.crtcId, m_config.crtcProperties.id("VRR_ENABLED"), *timingHint);
     }
     // A modeset replaces the colour pipeline a previous DRM master left; a flip
     // carries ours only when it changed.
@@ -359,8 +381,18 @@ AtomicRequest ScanoutController::buildRequest(const std::vector<PlaneContent> &p
 
 bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool modeset,
                                void *userData, uint32_t modeBlobId, render::SyncFence *releaseFence,
-                               bool secure)
+                               bool secure, std::optional<bool> timingHint,
+                               const std::function<bool()> &stillValid,
+                               const std::function<void()> &aboutToCommit)
 {
+    // Transitions are only ordinary single-image commits, never a guessed
+    // property's state or a standalone property write.
+    if (timingHint && (modeset || !userData || planes.size() != 1
+                      || planes.front().isDirectScanout()
+                      || !m_config.crtcProperties.id("VRR_ENABLED") || !m_acceptedVrrHint
+                      || *m_acceptedVrrHint == *timingHint || (*timingHint && !vrrKmsCapable())
+                      || !stillValid || !stillValid()))
+        return false;
     const uint32_t outFenceProperty =
             releaseFence ? m_config.crtcProperties.id("OUT_FENCE_PTR") : 0;
 
@@ -372,7 +404,17 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
     }
 
     const auto attempt = [&] {
-        AtomicRequest request = buildRequest(planes, modeset, modeBlobId, false, secure);
+        AtomicRequest request = buildRequest(planes, modeset, modeBlobId, false, secure,
+                                             false, timingHint);
+        if (timingHint) {
+            // Same image and hint, without an output fence pointer/event.
+            if (!m_device->atomicCommit(request, DRM_MODE_ATOMIC_TEST_ONLY, nullptr)) {
+                ++m_testFailures;
+                return false;
+            }
+            if (!stillValid())
+                return false;
+        }
         // OUT_FENCE_PTR writes the fd straight into this variable during the
         // commit, so it has to outlive the ioctl.
         int outFenceFd = -1;
@@ -380,6 +422,12 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
             request.add(m_config.crtcId, outFenceProperty,
                         reinterpret_cast<uint64_t>(&outFenceFd));
         }
+        // Revalidate every private-image request, including fixed images and
+        // colour-fallback retries. Never reuse a stale policy snapshot.
+        if (stillValid && !stillValid())
+            return false;
+        if (aboutToCommit)
+            aboutToCommit();
         if (!m_device->atomicCommit(request, flags, userData)) {
             const ScopedFd failedFence(outFenceFd);
             return false;
@@ -392,7 +440,7 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
     if (!attempt()) {
         // A driver can still refuse a value for a colour property it lists;
         // losing the tint beats losing every frame.
-        if (!(modeset || m_colorPending) || m_color.transform.isIdentity())
+        if (timingHint || !(modeset || m_colorPending) || m_color.transform.isIdentity())
             return false;
         const ColorPipeline color = std::exchange(m_color, ColorPipeline());
         const bool pending = std::exchange(m_colorPending, true);
@@ -408,6 +456,10 @@ bool ScanoutController::commit(const std::vector<PlaneContent> &planes, bool mod
         m_colorRejected = true;
     }
     m_colorPending = false;
+    if (modeset)
+        recordFixedRefresh();
+    else if (timingHint)
+        m_acceptedVrrHint = *timingHint;
 
     m_activePlanes.clear();
     for (const PlaneContent &content : planes) {
@@ -429,6 +481,7 @@ bool ScanoutController::disable()
     const AtomicRequest request = buildRequest(planes, true, 0, true);
     if (!m_device->atomicCommit(request, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr))
         return false;
+    recordFixedRefresh();
     m_activePlanes.clear();
     return true;
 }

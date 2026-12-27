@@ -82,6 +82,30 @@ TEST_F(SubSurfaceTest, SynchronizedCommitRemainsCachedAndParentAppliesIt)
     EXPECT_EQ(base::Region(base::Rect(1, 2, 3, 4)), child->damageRegion());
 }
 
+TEST_F(SubSurfaceTest, DamageIsPublishedOnlyOnceWhenTheParentAppliesTheCache)
+{
+    map();
+    const auto first = base::Region(base::Rect(1, 2, 3, 4));
+    const auto second = base::Region(base::Rect(9, 10, 2, 3));
+    auto *node = child->node();
+    const auto before = node->contentRevision();
+    child->damage({1, 2, 3, 4});
+    child->commit();
+    child->damage({9, 10, 2, 3});
+    child->commit();
+    EXPECT_TRUE(child->damageRegion().isEmpty());
+    EXPECT_EQ(node->contentRevision(), before);
+    parent->commit();
+    ASSERT_EQ(node->contentRevision(), before + 1);
+    EXPECT_EQ(node->damageSince(before), first + second);
+    EXPECT_EQ(child->damageRegion(), first + second);
+
+    child->commit();
+    parent->commit();
+    EXPECT_EQ(node->contentRevision(), before + 1);
+    EXPECT_EQ(child->damageRegion(), first + second);
+}
+
 TEST_F(SubSurfaceTest, ParentDoesNotApplyUncommittedPendingState)
 {
     child->attach(b, {});
@@ -335,6 +359,30 @@ TEST_F(SubSurfaceTest, CachedBufferReplacementAndDestructionReleaseStorage)
     child.reset();
     EXPECT_EQ(0u, b->attachCount());
     a->setReleaseCallback({});
+}
+
+TEST_F(SubSurfaceTest, CachedStorageOutlivesItsResourceAndDropsOnReplacementOrDestruction)
+{
+    auto cached = pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
+    ASSERT_TRUE(cached);
+    auto weak = std::weak_ptr<Buffer>(cached);
+    child->attach(cached, {});
+    child->commit();
+    cached.reset();
+    EXPECT_FALSE(weak.expired());
+    child->attach(nullptr, {});
+    child->commit();
+    EXPECT_TRUE(weak.expired());
+
+    cached = pool->createBuffer({16, 16}, 0, 64, render::PixelFormat::Bgrx8888, nullptr);
+    ASSERT_TRUE(cached);
+    weak = cached;
+    child->attach(cached, {});
+    child->commit();
+    cached.reset();
+    EXPECT_FALSE(weak.expired());
+    child.reset();
+    EXPECT_TRUE(weak.expired());
 }
 
 TEST_F(SubSurfaceTest, AttachOffsetSynchronizedSubsurface)

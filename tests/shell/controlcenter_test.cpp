@@ -742,7 +742,7 @@ TEST_F(ControlCenterTest, TheControlCenterAndTheBarsPanelsTakeTheirOwnStyles)
     const compositor::Surface *centre = center->popupWindow(Panel::ControlCenter)->surface();
     EXPECT_EQ(22, centre->backgroundBlurRadius());
     EXPECT_FLOAT_EQ(shell::glassFixed(1.6), centre->glass().saturation);
-    EXPECT_FLOAT_EQ(shell::glassFixed(6), centre->glass().blurSigma);
+    EXPECT_FLOAT_EQ(shell::glassFixed(4), centre->glass().blurSigma);
     center->closePanels();
     test::runFor(std::chrono::milliseconds(5));
 
@@ -751,7 +751,7 @@ TEST_F(ControlCenterTest, TheControlCenterAndTheBarsPanelsTakeTheirOwnStyles)
     const compositor::Surface *network = center->popupWindow(Panel::Network)->surface();
     EXPECT_EQ(12, network->backgroundBlurRadius());
     EXPECT_FLOAT_EQ(shell::glassFixed(3), network->glass().blurSigma);
-    EXPECT_FLOAT_EQ(shell::glassFixed(1.2), network->glass().saturation);
+    EXPECT_FLOAT_EQ(shell::glassFixed(2.0), network->glass().saturation);
     // The rows keep one gap to the panel's corner.
     EXPECT_EQ(12 - shell::status_panel::kBackgroundMargin, center->statusPanel(Panel::Network)->rowRadius());
 }

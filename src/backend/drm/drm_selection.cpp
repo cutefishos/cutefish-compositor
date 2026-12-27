@@ -5,6 +5,8 @@
 #include "backend/drm/drm_selection.h"
 
 #include <algorithm>
+#include <limits>
+#include <tuple>
 #include <utility>
 
 #include <xf86drm.h>
@@ -77,6 +79,71 @@ std::optional<drmModeModeInfo> selectMode(const drmModeModeInfo* modes, int coun
     }
 
     return *best;
+}
+
+bool sameNativeLookupMode(const drmModeModeInfo &a, const drmModeModeInfo &b)
+{
+    return std::tie(a.hdisplay, a.vdisplay, a.clock, a.htotal, a.vtotal, a.flags)
+            == std::tie(b.hdisplay, b.vdisplay, b.clock, b.htotal, b.vtotal, b.flags);
+}
+
+bool sameNativeTiming(const drmModeModeInfo &a, const drmModeModeInfo &b)
+{
+    return sameNativeLookupMode(a, b)
+            && std::tie(a.hsync_start, a.hsync_end, a.hskew, a.vsync_start, a.vsync_end, a.vscan)
+            == std::tie(b.hsync_start, b.hsync_end, b.hskew, b.vsync_start, b.vsync_end, b.vscan);
+}
+
+std::optional<drmModeModeInfo> startupLowerRefreshMode(
+        const std::vector<drmModeModeInfo> &modes, const drmModeModeInfo &original)
+{
+    // Compare exact rational clock-derived mHz: the rounded public mode rate
+    // must not accidentally admit a mode just below the lower bound.
+    const auto total = [](const auto &mode) {
+        return uint64_t(mode.htotal) * mode.vtotal;
+    };
+    const auto ordinary = [&](const auto &mode) {
+        // vscan zero and one are the kernel's ordinary unmultiplied modes.
+        // Special clock/scanning/3D timings cannot use this refresh formula.
+        constexpr uint32_t excluded = DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN
+                | DRM_MODE_FLAG_DBLCLK | DRM_MODE_FLAG_CLKDIV2 | DRM_MODE_FLAG_3D_MASK;
+        return mode.clock > 0 && mode.hdisplay > 0 && mode.vdisplay > 0
+                && mode.hdisplay <= mode.hsync_start && mode.hsync_start < mode.hsync_end
+                && mode.hsync_end <= mode.htotal && mode.vdisplay <= mode.vsync_start
+                && mode.vsync_start < mode.vsync_end && mode.vsync_end <= mode.vtotal
+                && mode.vscan <= 1 && !(mode.flags & excluded)
+                && uint64_t(mode.clock) * 1000000 <=
+                        uint64_t(std::numeric_limits<int>::max()) * total(mode);
+    };
+    const auto unique = [&](const auto &mode) {
+        return std::count_if(modes.begin(), modes.end(), [&](const auto &other) {
+            return sameNativeLookupMode(mode, other);
+        }) == 1;
+    };
+    if (!ordinary(original) || !unique(original)
+        || !std::any_of(modes.begin(), modes.end(), [&](const auto &mode) {
+            return sameNativeTiming(mode, original);
+        }) || uint64_t(original.clock) * 1000000 <= 60000ull * total(original))
+        return std::nullopt;
+
+    const drmModeModeInfo *best = nullptr;
+    // All operands are uint32_t pixel clocks or products of two uint16_t
+    // totals; the rational cross products fit in uint64_t.
+    for (const auto &mode : modes) {
+        if (!ordinary(mode) || !unique(mode)
+            || mode.hdisplay != original.hdisplay || mode.vdisplay != original.vdisplay
+            || mode.flags != original.flags || mode.hskew != original.hskew
+            || uint64_t(mode.clock) * 1000000 < 59900ull * total(mode)
+            || uint64_t(mode.clock) * total(original) >= uint64_t(original.clock) * total(mode))
+            continue;
+        const uint64_t left = best ? uint64_t(mode.clock) * total(*best) : 0;
+        const uint64_t right = best ? uint64_t(best->clock) * total(mode) : 0;
+        if (!best || left < right || (left == right
+                && std::tie(mode.clock, mode.htotal, mode.vtotal, mode.vscan)
+                   < std::tie(best->clock, best->htotal, best->vtotal, best->vscan)))
+            best = &mode;
+    }
+    return best ? std::optional(*best) : std::nullopt;
 }
 
 std::vector<drmModeModeInfo> distinctModes(const drmModeModeInfo* modes, int count)

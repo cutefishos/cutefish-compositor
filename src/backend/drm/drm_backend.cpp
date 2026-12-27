@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "backend/drm/drm_backend.h"
+#include "render/frame_rate_cap.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -88,10 +89,10 @@ void DrmBackend::invalidateOutputs()
     outputsInvalidated();
 }
 
-void DrmBackend::invalidateOutputsLater()
+void DrmBackend::invalidateOutputsLater(std::function<bool()> stillValid)
 {
-    core::mainLoop()->post([this, alive = std::weak_ptr<bool>(m_alive)] {
-        if (!alive.expired())
+    core::mainLoop()->post([this, alive = std::weak_ptr<bool>(m_alive), valid = std::move(stillValid)] {
+        if (!alive.expired() && (!valid || valid()))
             invalidateOutputs();
     });
 }
@@ -107,12 +108,37 @@ DrmBackend::~DrmBackend()
     m_devices.clear();
     m_retiredDevices.clear();
     stopWatching();
+    bool privateRecoveryFailed = false;
     for (const auto &output : m_outputs)
-        output->retireForReprobe(true);
+        privateRecoveryFailed |= !output->retireForReprobe(true)
+                && output->hasUnconfirmedPrivateScanout();
     for (const auto &output : m_retiringOutputs)
-        output->retireForReprobe(false);
-    // Outputs go before the device closes: framebuffers the kernel frees on
-    // close would have their planes turned off.
+        privateRecoveryFailed |= !output->retireForReprobe(false)
+                && output->hasUnconfirmedPrivateScanout();
+    if (privateRecoveryFailed) {
+        // As in retireDevice(), revoke/close this native device before any
+        // uncertain private GBM locks or framebuffer handles are destroyed.
+        // The boost worker and captured output callbacks must not outlive
+        // revocation of the FD it could still access.
+        for (const auto &output : m_outputs) {
+            output->compositorFrameDrawn = {};
+            output->invalidateVrrNativeAuthority();
+        }
+        for (const auto &output : m_retiringOutputs) {
+            output->compositorFrameDrawn = {};
+            output->invalidateVrrNativeAuthority();
+        }
+        m_boostSleepChanged.reset();
+        m_boost.reset();
+        if (m_deviceId >= 0) {
+            m_session->closeDevice(m_deviceId);
+            m_deviceId = -1;
+        }
+        m_fd = -1;
+        if (m_device)
+            m_device->invalidate();
+    }
+    // Normally every owned route has been retired before its buffers go.
     m_outputs.clear();
     m_retiringOutputs.clear();
     m_renderer.reset();
@@ -121,6 +147,7 @@ DrmBackend::~DrmBackend()
 
 void DrmBackend::closeDevice()
 {
+    m_boostSleepChanged.reset();
     m_boost.reset();
     stopWatching();
 
@@ -230,8 +257,13 @@ bool DrmBackend::open(const std::string &devicePath)
     }
 
     m_device = std::make_unique<DrmDevice>(m_fd, m_gbm);
-    if (!m_renderBackend && m_driverName == "amdgpu")
+    if (!m_renderBackend && m_driverName == "amdgpu") {
         m_boost = AmdgpuBoost::create(m_fd);
+        if (m_boost)
+            m_boostSleepChanged = m_boost->sleepReleaseChanged.connect([this] {
+                sleepPreparationChanged();
+            });
+    }
 
     m_watch = core::mainLoop()->watch(m_fd, EPOLLIN, [this](uint32_t) { onDrmEvent(); });
 
@@ -356,6 +388,10 @@ std::vector<DrmPlane> enumeratePlanes(int fd)
 
 bool DrmBackend::createOutputs()
 {
+    if (std::any_of(m_outputs.begin(), m_outputs.end(), [](const auto &output) {
+            return output->privateFrameTransactionActive();
+        }))
+        return false;
     drmModeRes *resources = drmModeGetResources(m_fd);
     if (!resources) {
         CF_CRITICAL(cfDrm) << "Failed to read DRM resources";
@@ -535,6 +571,8 @@ bool DrmBackend::createOutputs()
                     CF_INFO(cfDrm).printf("Mode: %dx%d@%.0f", connector.mode.hdisplay,
                                           connector.mode.vdisplay, refreshRate(connector.mode));
                     auto output = std::make_unique<DrmOutput>(this, std::move(config));
+                    output->setFrameRateCap(m_frameRateCap);
+                    output->setExperimentalVrr(m_experimentalVrr, m_vrrFaulted);
                     const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
                     if (AmdgpuBoost *boost = rendering->m_boost.get())
                         output->compositorFrameDrawn = [boost] { boost->compositorFrame(); };
@@ -560,6 +598,15 @@ void DrmBackend::retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event)
 
 bool DrmBackend::reprobe()
 {
+    // The compositor's topology coordinator retries a failed probe. Do not
+    // move outputs into retirement or create a replacement while a private
+    // accepted candidate is still in its rendering/owner-install stack.
+    for (const auto *output : allOutputs())
+        if (output->privateFrameTransactionActive())
+            return false;
+    for (const auto *output : allOutputs(true))
+        if (output->privateFrameTransactionActive())
+            return false;
     if (!m_session->isActive())
         return false;
     m_routeAlternative = 0;
@@ -690,6 +737,16 @@ std::vector<DrmOutput *> DrmBackend::allOutputs(bool retiring) const
 void DrmBackend::retireDevice()
 {
     stopWatching();
+    for (const auto &output : m_outputs) {
+        output->compositorFrameDrawn = {};
+        output->invalidateVrrNativeAuthority();
+    }
+    for (const auto &output : m_retiringOutputs) {
+        output->compositorFrameDrawn = {};
+        output->invalidateVrrNativeAuthority();
+    }
+    m_boostSleepChanged.reset();
+    m_boost.reset();
     m_hotplugSubscriptions.clear();
     m_hotplugMonitor.reset();
     m_sessionActive.reset();
@@ -739,6 +796,9 @@ bool DrmBackend::refreshDevices()
             continue;
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
+        device->m_vrrFaulted = m_vrrFaulted;
+        device->setFrameRateCap(m_frameRateCap);
+        device->setExperimentalVrr(m_experimentalVrr);
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
             CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path;
             continue;
@@ -790,10 +850,35 @@ void DrmBackend::setSessionBlocked(bool blocked)
         m_boost->setSessionBlocked(blocked);
 }
 
+void DrmBackend::setFrameRateCap(double hz)
+{
+    if (!render::validFrameRateCap(hz))
+        return;
+    m_frameRateCap = hz;
+    for (const auto &output : m_outputs)
+        output->setFrameRateCap(hz);
+    for (const auto &device : m_devices)
+        device->setFrameRateCap(hz);
+}
+
+void DrmBackend::setExperimentalVrr(bool enabled)
+{
+    m_experimentalVrr = enabled;
+    for (const auto &output : m_outputs)
+        output->setExperimentalVrr(enabled, m_vrrFaulted);
+    for (const auto &device : m_devices)
+        device->setExperimentalVrr(enabled);
+}
+
 void DrmBackend::setSleeping(bool sleeping)
 {
     if (m_boost)
         m_boost->setSleeping(sleeping);
+}
+
+bool DrmBackend::sleepPreparationReady() const
+{
+    return !m_boost || m_boost->sleepReleaseConfirmed();
 }
 
 void DrmBackend::onSessionActiveChanged(bool active)
@@ -804,6 +889,8 @@ void DrmBackend::onSessionActiveChanged(bool active)
         // The seat is about to go away; stop touching KMS before acknowledging.
         for (const auto &output : m_outputs)
             output->disable();
+        for (const auto &output : m_retiringOutputs)
+            output->invalidateVrrNativeAuthority();
         return;
     }
 

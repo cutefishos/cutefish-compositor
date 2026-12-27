@@ -15,7 +15,9 @@
 #define CUTEFISH_BACKEND_DRM_SCANOUT_CONTROLLER_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "backend/drm/drm_device_api.h"
@@ -80,11 +82,21 @@ public:
 
     // A modeset commits blocking without an event, since drivers reject
     // ALLOW_MODESET with a non-blocking flip; `releaseFence` may be null;
-    // `secure` turns off every plane not in `planes`.
+    // `secure` turns off every plane not in `planes`; aboutToCommit
+    // runs just before each real ioctl, including a colour fallback, never
+    // for TEST_ONLY validation.
     bool commit(const std::vector<PlaneContent> &planes, bool modeset, void *userData,
-                uint32_t modeBlobId, render::SyncFence *releaseFence, bool secure = false);
+                uint32_t modeBlobId, render::SyncFence *releaseFence, bool secure = false,
+                std::optional<bool> timingHint = std::nullopt,
+                const std::function<bool()> &stillValid = {},
+                const std::function<void()> &aboutToCommit = {});
 
     bool disable();
+
+    // Native KMS property availability, not a selectable adaptive refresh
+    // mode or proof of what the panel actually does.
+    bool vrrKmsCapable() const;
+    std::optional<bool> acceptedVrrHint() const { return m_acceptedVrrHint; }
 
     // Our hardware cursor uses the legacy cursor calls, so a modeset leaves
     // that plane alone.
@@ -116,7 +128,12 @@ private:
     };
 
     AtomicRequest buildRequest(const std::vector<PlaneContent> &planes, bool modeset,
-                               uint32_t modeBlobId, bool off, bool secure = false) const;
+                               uint32_t modeBlobId, bool off, bool secure = false,
+                               bool previousVrrHint = false,
+                               std::optional<bool> timingHint = std::nullopt) const;
+    // Blocking modesets establish fixed refresh. Remember the hint for
+    // compensation of an already-owned route, never a probed former master.
+    void recordFixedRefresh();
     void destroyBlobs(const ColorPipeline &color);
     std::vector<const DrmPlane *> allPlanes() const;
     void addPlaneProperties(AtomicRequest &request, const DrmPlane &plane,
@@ -134,6 +151,7 @@ private:
     ColorPipeline m_color;
     bool m_colorPending = false;
     bool m_colorRejected = false;
+    std::optional<bool> m_acceptedVrrHint;
     uint64_t m_testFailures = 0;
     uint64_t m_importFailures = 0;
 };

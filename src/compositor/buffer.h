@@ -104,6 +104,7 @@ public:
     // back while KMS still shows it.
     void onScanoutAcquired();
     void onScanoutReleased(render::SyncFence fence);
+    bool heldForScanout() const { return m_scanoutCount != 0; }
 
     uint32_t attachCount() const { return m_attachCount; }
 

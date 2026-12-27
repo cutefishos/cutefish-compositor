@@ -23,7 +23,10 @@
 #include "base/transform.h"
 
 #include "compositor/buffer.h"
+#include "compositor/commit_timing.h"
+#include "compositor/fifo_barrier.h"
 #include "compositor/menu_model.h"
+#include "render/frame_demand.h"
 #include "render/glass.h"
 #include "render/presentation.h"
 #include "ui/path.h"
@@ -258,6 +261,22 @@ public:
     uint32_t preferredScale() const;
     void notifyOutputScaleChanged();
 
+    // Client metadata, not an instruction to change visual effects. Like
+    // other surface properties, the type is applied only by commit.
+    enum class ContentType { None, Photo, Video, Game };
+    ContentType contentType() const { return m_state.basicState.contentType; }
+    void setContentType(ContentType type) { m_pending.basicState.contentType = type; }
+    bool hasFifoObject() const { return m_hasFifoObject; }
+    void setHasFifoObject(bool present) { m_hasFifoObject = present; }
+
+    bool hasCommitTimer() const { return m_hasCommitTimer; }
+    void setHasCommitTimer(bool present) { m_hasCommitTimer = present; }
+    enum class TimestampResult { Accepted, Invalid, Exists, Unavailable };
+    TimestampResult requestCommitTimestamp(CommitTimestamp timestamp);
+
+    bool hasContentTypeObject() const { return m_hasContentTypeObject; }
+    void setHasContentTypeObject(bool hasObject) { m_hasContentTypeObject = hasObject; }
+
     bool hasFractionalScale() const { return m_hasFractionalScale; }
 
     void setHasFractionalScale(bool value) { m_hasFractionalScale = value; }
@@ -295,7 +314,18 @@ public:
     // What it shows was drawn for where it used to be.
     bool isMovedAheadOfContent() const { return m_movedAheadOfContent; }
 
-    void commit();
+    // False means the constrained root queue's resource budget is exhausted.
+    // A Wayland caller must terminate the client with the ordinary no_memory
+    // error, never apply the out-of-order request.
+    bool commit();
+    void requestFifoBarrier() { m_pending.fifo.set = true; }
+    void requestFifoWait() { m_pending.fifo.wait = true; }
+    // This budget applies when a root's oldest held request is actively
+    // blocked by FIFO. Earlier fence-only queues retain their old behavior.
+    static constexpr size_t kMaxFifoHeldCommits = 128;
+    // Includes every queued request of a hierarchy with a timed commit, even
+    // if a fence or a FIFO wait precedes that commit in the queue.
+    static constexpr size_t kMaxTimedHeldCommits = 128;
 
     size_t heldCommitCount() const { return m_heldCommits.size(); }
 
@@ -371,9 +401,7 @@ public:
 
     size_t inFlightFrameCallbackCount() const { return m_inFlightFrameCallbacks.size(); }
 
-    bool awaitsFrame() const;
-    // Buffer ownership and presentation feedback require a real render.
-    bool requiresFrameRender() const;
+    render::FrameDemand frameDemand() const;
 
     // Returns whether that changed since the last call.
     bool updatePlacement();
@@ -408,12 +436,29 @@ public:
 
 private:
     friend class SubSurface;
+    friend class Compositor;
+    friend class CommitTiming;
     struct CommitRequest;
 
     void addSubSurface(Surface *child);
     void removeSubSurface(Surface *child);
     // False when none is held and the mode can change now.
-    bool holdCommitBehavior(bool synchronized);
+    enum class HeldBehavior { Immediate, Deferred, Exhausted };
+    HeldBehavior holdCommitBehavior(bool synchronized);
+    bool fifoBlocks(const CommitRequest &request) const;
+    bool canHoldCommit(bool timed = false);
+    bool hasTimedHeldInTree() const;
+    bool hasCommitTimingConstraints() const;
+    bool canMergeTimedQueues(Surface *other);
+    bool commitReady(CommitRequest &request);
+    void cancelTimingInTree();
+    void commitTimingDue(uint64_t sequence);
+    void postReadyDrain();
+    size_t heldCountInTree(size_t limit) const;
+    void reconcileFifoPacer();
+    void postFifoWork(bool drain);
+    void completeFifoLatch(const FifoBarrier::Ticket &ticket, const std::string &output,
+                           uint64_t generation);
     void applyCommit(CommitRequest &request);
     void holdCommit(std::unique_ptr<CommitRequest> request);
     void applyReadyCommits();
@@ -424,7 +469,7 @@ private:
     void applyCachedState();
     void updateSubSurfaceStacking();
     void applyBackgroundBlurRegion();
-    void updateMapping();
+    void updateMapping(bool reconcileFifo = true);
     void updateHitTestRegion();
     void notifyWindowHintsChanged();
 
@@ -442,11 +487,15 @@ private:
     bool m_hadSubSurfaceRole = false;
     bool m_hasRole = false;
     bool m_hasFractionalScale = false;
+    bool m_hasContentTypeObject = false;
+    bool m_hasFifoObject = false;
+    bool m_hasCommitTimer = false;
     bool m_hasViewport = false;
     std::unique_ptr<scene::Node> m_detachedNode;
     bool m_needsCommitSurface = false;
 
     struct State {
+        ContentType contentType = ContentType::None;
         std::optional<base::RectF> crop;
         std::optional<base::Size> viewport;
         base::Rect blurRect;
@@ -482,6 +531,9 @@ private:
 
     struct ExtendedState {
         State basicState;
+        FifoBarrier::Commit fifo;
+        // Nonpersistent; checked before the commit can enter the cache.
+        std::optional<CommitTimestamp> timestamp;
         // Unset in the pending state means attach() was not called since the
         // last commit.
         std::optional<BufferAttachment> buffer;
@@ -516,8 +568,17 @@ private:
     ExtendedState m_cached;
     ExtendedState m_state;
 
+    // A committed synchronized attachment must outlive its wl_buffer until
+    // its parent applies it, even if there was no readiness fence to hold it.
+    std::shared_ptr<Buffer> m_cachedBuffer;
     std::shared_ptr<Buffer> m_uploadBuffer;
+    FifoBarrier m_fifoBarrier;
+    bool m_fifoWorkPosted = false;
+    bool m_fifoDrainRequested = false;
     bool m_textureDirty = false;
+    // Whether the current applied attachment actually prepared its pixels.
+    // The previous texture is not evidence of a new, failed attachment.
+    bool m_hasPreparedAttachment = false;
     // In buffer pixels.
     base::Region m_uploadDamage;
     bool m_uploadAll = true;
@@ -570,6 +631,9 @@ private:
     std::vector<SurfaceObserver *> m_observers;
 
     std::deque<std::unique_ptr<CommitRequest>> m_heldCommits;
+    // Do not walk an unrelated legacy fence queue merely because some other
+    // hierarchy has an unreachable timestamp.
+    size_t m_timedHeldCommits = 0;
 };
 
 } // namespace cutefish::compositor

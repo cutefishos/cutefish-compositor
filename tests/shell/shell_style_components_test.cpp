@@ -451,7 +451,7 @@ TEST_F(ShellStyleComponentsTest, TheDockTooltipTakesTheLooksRadiusAndMaterial)
     move(3, centre.x(), centre.y());
     ASSERT_TRUE(dock->tooltip()->isShown());
     EXPECT_EQ(10, tooltipWindow(dock)->surface()->backgroundBlurRadius());
-    EXPECT_FLOAT_EQ(shell::glassFixed(1.2), tooltipWindow(dock)->surface()->glass().saturation);
+    EXPECT_FLOAT_EQ(shell::glassFixed(2.0), tooltipWindow(dock)->surface()->glass().saturation);
 }
 
 TEST_F(ShellStyleComponentsTest, TheOsdTakesTheLooksRadiusAndMaterialLive)
@@ -485,7 +485,7 @@ TEST_F(ShellStyleComponentsTest, WithoutAPresenceTheOsdShowsAndHidesAtOnce)
     ASSERT_TRUE(osd->isShown());
     const render::GlassParams builtIn = surface->glass();
     EXPECT_TRUE(builtIn.enabled);
-    EXPECT_FLOAT_EQ(shell::glassFixed(6), builtIn.blurSigma);
+    EXPECT_FLOAT_EQ(shell::glassFixed(4), builtIn.blurSigma);
     EXPECT_EQ(1, builtIn.opacity);
     EXPECT_EQ(1, content->opacity());
     EXPECT_TRUE(content->transform().isIdentity());

@@ -74,16 +74,16 @@ TEST_F(ShellStyleTest, NoStyleKeepsTheBuiltInGlassAndRadius)
 TEST_F(ShellStyleTest, ThePopupsClassicValuesChangeNoGlass)
 {
     const ShellStyle classic = read(R"({
-        "dock_tooltip": {"material": {"blur": 6, "refraction": 20, "chroma": 0.03, "saturation": 1.2, "rim": 0,
-                                      "rim_style": "line", "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [1, 1, 1, 0.6], "tint_dark": [0.17, 0.17, 0.19, 0.6]}},
-        "osd": {"material": {"blur": 6, "refraction": 20, "chroma": 0.03, "saturation": 1.2, "rim": 0,
+        "dock_tooltip": {"material": {"blur": 4, "refraction": 12, "chroma": 0.03, "saturation": 2.0, "rim": 0,
+                                      "rim_style": "line", "bevel": 8, "depth": 9, "profile": 2.5, "tint_light": [1, 1, 1, 0.6], "tint_dark": [0.17, 0.17, 0.19, 0.6]}},
+        "osd": {"material": {"blur": 4, "refraction": 36, "chroma": 0.03, "saturation": 2.0, "rim": 0,
                              "rim_style": "line", "bevel": 14, "depth": 16, "profile": 2.5, "tint_light": [0.9, 0.9, 0.92, 0.72], "tint_dark": [0.1, 0.1, 0.11, 0.75]}}
     })");
     shell::setShellStyle(classic);
-    expectSameGlass(shell::popupGlass(1, 1, 1, 0.6),
-                    shell::componentGlass(ShellComponent::DockTooltip, shell::popupGlass(1, 1, 1, 0.6), false));
-    expectSameGlass(shell::popupGlass(0.17, 0.17, 0.19, 0.6),
-                    shell::componentGlass(ShellComponent::DockTooltip, shell::popupGlass(0.17, 0.17, 0.19, 0.6), true));
+    expectSameGlass(shell::tooltipGlass(false),
+                    shell::componentGlass(ShellComponent::DockTooltip, shell::tooltipGlass(false), false));
+    expectSameGlass(shell::tooltipGlass(true),
+                    shell::componentGlass(ShellComponent::DockTooltip, shell::tooltipGlass(true), true));
     expectSameGlass(shell::popupGlass(0.9, 0.9, 0.92, 0.72),
                     shell::componentGlass(ShellComponent::Osd, shell::popupGlass(0.9, 0.9, 0.92, 0.72), false));
     expectSameGlass(shell::popupGlass(0.1, 0.1, 0.11, 0.75),

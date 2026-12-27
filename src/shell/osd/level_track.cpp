@@ -7,13 +7,65 @@
 #include <algorithm>
 #include <cmath>
 
-#include "ui/animation.h"
+#include "ui/frame_client.h"
 #include "ui/painter.h"
 #include "ui/theme.h"
 #include "ui/window.h"
 #include "toolkit/compositor_colors.h"
 
 namespace cutefish::shell {
+
+namespace {
+
+// A glide covers all but 1/e of what is left in this long.
+constexpr double kGlideTimeConstantNs = 40e6;
+// The first frame of a glide has none before it to measure from.
+constexpr double kFirstStepNs = 1e9 / 60;
+// Closer than this it is there: a tenth of a point on the widest track.
+constexpr double kGlideEnd = 0.0004;
+
+} // namespace
+
+// Closes in on the target by a share of what is left on every frame, so a
+// target moved every few frames, as by a held key, keeps it moving evenly.
+class LevelTrack::Glide final : public ui::FrameClient
+{
+public:
+    explicit Glide(LevelTrack *track)
+        : ui::FrameClient(track->window())
+        , m_track(track)
+    {
+    }
+
+    void start()
+    {
+        if (isTicking())
+            return;
+        m_lastNs = 0;
+        startTicking();
+    }
+
+    void stop() { stopTicking(); }
+
+protected:
+    void tick(uint64_t frameTimeNs) override
+    {
+        const double elapsed = m_lastNs ? double(frameTimeNs - m_lastNs) : kFirstStepNs;
+        m_lastNs = frameTimeNs;
+        const double left = (m_track->m_target - m_track->m_drawn) * std::exp(-elapsed / kGlideTimeConstantNs);
+        if (std::abs(left) < kGlideEnd) {
+            m_track->m_drawn = m_track->m_target;
+            stopTicking();
+        } else {
+            m_track->m_drawn = m_track->m_target - left;
+        }
+        m_track->requestPaint();
+    }
+
+private:
+    LevelTrack *m_track;
+    uint64_t m_lastNs = 0;
+};
 
 LevelTrack::LevelTrack() = default;
 
@@ -26,25 +78,15 @@ void LevelTrack::setPosition(double position)
         return;
     m_target = position;
     if (!m_animated || !window()) {
-        if (m_animation)
-            m_animation->stop();
+        if (m_glide)
+            m_glide->stop();
         m_drawn = position;
         requestPaint();
         return;
     }
-    if (!m_animation) {
-        m_animation = std::make_unique<ui::Animation>(window());
-        m_animation->setDuration(std::chrono::milliseconds(120));
-        m_animation->setEasing(ui::Animation::Easing::OutCubic);
-        m_animation->onUpdate = [this](double value) {
-            m_drawn = m_from + (m_target - m_from) * value;
-            requestPaint();
-        };
-    }
-    // A retarget restarts from what is drawn.
-    m_animation->stop();
-    m_from = m_drawn;
-    m_animation->start();
+    if (!m_glide)
+        m_glide = std::make_unique<Glide>(this);
+    m_glide->start();
 }
 
 void LevelTrack::setSunken(bool sunken)

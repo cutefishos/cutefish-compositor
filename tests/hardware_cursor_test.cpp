@@ -146,6 +146,83 @@ TEST_F(DrmCursorTest, TheHotspotIsSubtractedFromThePointerPosition)
     EXPECT_EQ(m_device->cursorPosition, base::Point(95, 87));
 }
 
+TEST_F(DrmCursorTest, DuplicateAcceptedNativePositionsDoNotIssueIoctls)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    ASSERT_TRUE(cursor->setImage(pixels.data(), size, size.width() * 4, base::Point(5, 3)));
+    const base::Point first(100, 90);
+    cursor->move(first);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+    for (int i = 0; i < 100; ++i)
+        cursor->move(first);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(95, 87));
+    cursor->move({101, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 2);
+    cursor->move(first);
+    EXPECT_EQ(m_device->moveCursorCalls, 3); // Last accepted position, not a history of seen positions.
+}
+
+TEST_F(DrmCursorTest, AFailedNativeMoveIsNotADuplicateOfTheNextAttempt)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    ASSERT_TRUE(cursor->setImage(pixels.data(), size, size.width() * 4, base::Point()));
+    cursor->move({90, 80});
+    ASSERT_EQ(m_device->cursorPosition, base::Point(90, 80));
+    m_device->moveCursorFails = true;
+    cursor->move({100, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 2);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(90, 80));
+    m_device->moveCursorFails = false;
+    cursor->move({100, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(100, 90));
+    cursor->move({100, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+}
+
+TEST_F(DrmCursorTest, ImageHotspotTintHideAndModesetInvalidateNativePosition)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    const auto setImage = [&](const auto &image, const base::Point &hotspot) {
+        return cursor->setImage(image.data(), size, size.width() * 4, hotspot);
+    };
+    ASSERT_TRUE(setImage(pixels, {5, 3}));
+    const base::Point position(100, 90);
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+
+    auto changed = pixels;
+    changed[0] ^= 1;
+    ASSERT_TRUE(setImage(changed, {5, 3}));
+    EXPECT_EQ(m_device->moveCursorCalls, 2); // Same coordinates, replaced native image.
+    ASSERT_TRUE(setImage(changed, {6, 4}));
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(94, 86));
+    cursor->setTint({1.0f, 0.5f, 0.25f});
+    EXPECT_EQ(m_device->moveCursorCalls, 4);
+
+    cursor->hide();
+    ASSERT_TRUE(setImage(changed, {6, 4}));
+    EXPECT_EQ(m_device->moveCursorCalls, 5);
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 5);
+    cursor->invalidatePosition();
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 6);
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 6);
+}
+
 TEST_F(DrmCursorTest, AnImageChangeRepositionsForTheNewHotspot)
 {
     auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
@@ -314,6 +391,36 @@ TEST_F(DrmCursorTest, AWaitingDriverTakesOnlyTheNewestPositionOnceTheFlipLands)
 
     cursor->move(base::Point(120, 100));
     EXPECT_EQ(m_device->moveCursorCalls, 2);
+}
+
+TEST_F(DrmCursorTest, DeferredMovesDeduplicateOnlyAgainstTheLastAcceptedPosition)
+{
+    m_device->cursorWaits = true;
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    ASSERT_TRUE(cursor->setImage(pixels.data(), size, size.width() * 4, base::Point(5, 3)));
+    cursor->move({100, 90});
+    ASSERT_EQ(m_device->moveCursorCalls, 1);
+    cursor->setFlipPending(true);
+    cursor->move({110, 95});
+    cursor->move({100, 90}); // Last deferred request returns to the accepted position.
+    cursor->setFlipPending(false);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+
+    cursor->setFlipPending(true);
+    cursor->move({110, 95});
+    m_device->moveCursorFails = true;
+    cursor->setFlipPending(false);
+    EXPECT_EQ(m_device->moveCursorCalls, 2);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(95, 87));
+    m_device->moveCursorFails = false;
+    cursor->setFlipPending(true);
+    cursor->move({110, 95}); // Same desired position as the failed ioctl, not accepted.
+    cursor->setFlipPending(false);
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(105, 92));
 }
 
 TEST_F(DrmCursorTest, AWaitingDriverTakesOnlyTheNewestImageOnceTheFlipLands)

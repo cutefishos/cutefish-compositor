@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "backend/drm/drm_device_api.h"
 #include "render/color_transform.h"
@@ -49,6 +50,10 @@ public:
     // `position` is where the hotspot should land, in output pixels.
     void move(const base::Point& position);
 
+    // A modeset (even a compensated one) can change the plane independently
+    // of our last successful legacy cursor move.
+    void invalidatePosition() { m_appliedPosition.reset(); }
+
     // On a device whose cursor ioctls wait for flips, a visible cursor keeps
     // only the newest image and position until the flip lands.
     void setFlipPending(bool pending);
@@ -65,6 +70,7 @@ private:
               std::array<Buffer, 2> buffers);
     bool holdsForFlip() const;
     bool upload();
+    void moveNative();
 
     DrmDeviceApi* m_device = nullptr;
     uint32_t m_crtcId = 0;
@@ -77,6 +83,9 @@ private:
     render::ColorTransform m_tint;
     base::Point m_hotspot;
     base::Point m_position;
+    // Buffer top-left actually accepted by the last native move. Never
+    // deduplicate against the requested position alone.
+    std::optional<base::Point> m_appliedPosition;
     // Until the first move the plane stays where the previous DRM master left it.
     bool m_positioned = false;
     bool m_visible = false;

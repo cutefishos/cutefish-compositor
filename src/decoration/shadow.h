@@ -12,6 +12,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/geometry.h"
@@ -52,6 +53,9 @@ public:
     base::Insets margins() const { return m_margins; }
 
     std::string key() const;
+    // Exactly key(), retained for repeated paints of this geometry. The
+    // global corner shape may change even while an object is retained.
+    const std::string &cachedKey() const;
     // Null where it cannot draw one.
     std::unique_ptr<render::Texture> render(render::Renderer &renderer) const;
 
@@ -70,6 +74,8 @@ private:
     base::Insets m_margins;
     std::array<base::Rect, 9> m_targets;
     std::array<base::Rect, 9> m_sources;
+    mutable std::optional<bool> m_keyContinuousCorners;
+    mutable std::string m_cachedKey;
 };
 
 void paintShadow(render::Renderer &renderer, const ShadowGeometry &geometry,

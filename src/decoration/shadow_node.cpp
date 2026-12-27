@@ -9,7 +9,11 @@
 #include "decoration/shadow_node.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstddef>
+#include <optional>
+#include <utility>
 
 #include "compositor/surface.h"
 #include "ui/geometry_conversions.h"
@@ -28,12 +32,53 @@ bool operator==(const Corners &a, const Corners &b)
             && a.bottomRight == b.bottomRight;
 }
 
+bool sameShadowStyle(const ShadowStyle &a, const ShadowStyle &b)
+{
+    // A fuzzy (or formatted) comparison here could retain the wrong input
+    // geometry. Keep raw numeric identity; the asset key still uses its
+    // original formatting and canonicalization.
+    const auto bits = [](float value) {
+        return std::bit_cast<std::array<std::byte, sizeof(float)>>(value);
+    };
+    return std::equal(a.begin(), a.end(), b.begin(), [&](const ShadowLayer &x, const ShadowLayer &y) {
+        return bits(x.sigma) == bits(y.sigma) && x.offset == y.offset
+                && bits(x.opacity) == bits(y.opacity);
+    });
+}
+
 } // namespace
+
+struct ShadowNode::CachedGeometry {
+    base::Size size;
+    int radius = 0;
+    Corners corners;
+    ShadowStyle style;
+    int scale = 0;
+    bool continuous = false;
+    std::optional<ShadowGeometry> geometry;
+
+    bool matches(const base::Size &size, int radius, const Corners &corners,
+                 const ShadowStyle &style, int scale, bool continuous) const
+    {
+        return geometry && this->size == size && this->radius == radius
+                && this->corners == corners && sameShadowStyle(this->style, style)
+                && this->scale == scale && this->continuous == continuous;
+    }
+};
 
 ShadowNode::ShadowNode(const Theme *theme)
     : scene::Node("shadow")
     , m_theme(theme)
 {
+}
+
+ShadowNode::~ShadowNode() = default;
+
+void ShadowNode::releaseRenderResources()
+{
+    for (auto &slot : m_geometryCache)
+        slot.reset();
+    scene::Node::releaseRenderResources();
 }
 
 void ShadowNode::update(const base::Rect &content, wm::ShadowElevation elevation,
@@ -42,6 +87,12 @@ void ShadowNode::update(const base::Rect &content, wm::ShadowElevation elevation
     if (content == m_content && elevation == m_requested && corners == m_corners
         && radius == m_radius && silhouette == m_silhouette)
         return;
+
+    // Retain the lazy slot storage, not stale input geometry or its key.
+    // This is deliberately conservative for every accepted update.
+    for (auto &slot : m_geometryCache)
+        if (slot)
+            slot->geometry.reset();
 
     const ShadowGeometry geometry(content.size(), radius, m_theme->metrics().shadowFor(elevation),
                                   1, corners, silhouette);
@@ -87,14 +138,52 @@ void ShadowNode::paint(render::Renderer &renderer, const base::Rect &bounds) con
 {
     if (m_elevation == wm::ShadowElevation::None || m_content.isEmpty())
         return;
-    const ShadowGeometry geometry(m_content.size(), m_radius,
-                                  m_theme->metrics().shadowFor(m_elevation),
-                                  int(std::ceil(renderer.rasterScale())), m_corners, m_silhouette);
-    // paintShadow's target rects are already offset by the margins.
+    const auto style = m_theme->metrics().shadowFor(m_elevation);
+    const int scale = int(std::ceil(renderer.rasterScale()));
+    // paintShadow's target rects are already offset by the margins. These
+    // placement and opacity values are live even when geometry is retained.
     const base::PointF surface(bounds.origin() + m_surfaceOrigin);
-    paintShadow(renderer, geometry,
-                bounds.origin() + base::Point(m_margins.left(), m_margins.top()), m_opacity,
-                renderer.pixelAligned(surface) - surface);
+    const auto paint = [&](const ShadowGeometry &geometry) {
+        paintShadow(renderer, geometry,
+                    bounds.origin() + base::Point(m_margins.left(), m_margins.top()), m_opacity,
+                    renderer.pixelAligned(surface) - surface);
+    };
+
+    // Do not retain client path data or its flattened geometry in this
+    // cache. Nonempty silhouettes keep their existing transient path.
+    if (!m_silhouette.isEmpty()) {
+        paint(ShadowGeometry(m_content.size(), m_radius, style, scale, m_corners, m_silhouette));
+        return;
+    }
+
+    const bool continuous = render::continuousCorners();
+    // Theme style and global corners may change without an accepted update.
+    for (auto &slot : m_geometryCache) {
+        if (slot && slot->matches(m_content.size(), m_radius, m_corners, style, scale, continuous)) {
+            std::swap(m_geometryCache.front(), slot);
+            paint(*m_geometryCache.front()->geometry);
+            return;
+        }
+    }
+
+    ShadowGeometry geometry(m_content.size(), m_radius, style, scale, m_corners);
+    if (geometry.paintBounds().isEmpty())
+        return; // Invalid/empty inputs retain their original no-draw behavior.
+    // Most recently used slot first. On a miss reuse an invalid front slot
+    // or replace the older slot. Only the first two entries allocate storage.
+    if (m_geometryCache.front() && m_geometryCache.front()->geometry)
+        std::swap(m_geometryCache.front(), m_geometryCache.back());
+    auto &slot = m_geometryCache.front();
+    if (!slot)
+        slot = std::make_unique<CachedGeometry>();
+    slot->size = m_content.size();
+    slot->radius = m_radius;
+    slot->corners = m_corners;
+    slot->style = style;
+    slot->scale = scale;
+    slot->continuous = continuous;
+    slot->geometry.emplace(std::move(geometry));
+    paint(*slot->geometry);
 }
 
 Shadow::Shadow(wm::Window *window, Theme *theme)

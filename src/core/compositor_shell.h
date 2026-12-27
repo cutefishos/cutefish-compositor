@@ -18,6 +18,7 @@
 #include "compositor/output.h"
 #include "core/compositor_options.h"
 #include "core/main_loop.h"
+#include "core/power_quality.h"
 #include "cursor/cursor.h"
 #include "cursor/output_cursor_router.h"
 #include "cursor/preferences.h"
@@ -126,6 +127,8 @@ class XwaylandServer;
 
 namespace core {
 
+class IdleDisplayController;
+
 // Members are constructed in declaration order and destroyed in reverse, so the
 // order is the lifetime contract.
 class CompositorShell : private decoration::ThemeObserver, private input::SeatObserver
@@ -167,6 +170,7 @@ private:
     void probeCursor();
     void releaseCursor();
     void applyScale();
+    void applyPowerQuality();
 
     // Recomputed once per event-loop turn, after every pending scene mutation.
     void scheduleSceneSync();
@@ -220,6 +224,8 @@ private:
     };
 
     const CompositorOptions m_options;
+    PowerQualityController m_powerQuality;
+    base::Subscription m_powerQualityChanged;
 
     // Declared first so they outlive everything holding GL resources.
     std::unique_ptr<backend::LibseatSession> m_session;
@@ -333,6 +339,7 @@ private:
     bool m_cursorHeld = false;
     base::Timer m_cursorRelease {mainLoop()};
     base::Timer m_sceneSync {mainLoop()};
+    base::Timer m_statsTimer {mainLoop()};
     std::string m_compositorInstanceId;
 
     std::unique_ptr<wayland::ExecutableSecurityDelegate> m_security;
@@ -354,6 +361,7 @@ private:
 
     std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
     std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;
+    std::unique_ptr<IdleDisplayController> m_idleDisplayController;
     // On the backends' and the topology coordinator's signals; they go first.
     std::vector<base::Subscription> m_backendSubscriptions;
 

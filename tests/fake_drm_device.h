@@ -31,6 +31,17 @@ public:
 
     int fd() const override { return -1; }
 
+    std::map<uint32_t, backend::DrmPropertyMap> currentPlanes;
+    std::function<void(uint32_t, backend::DrmPropertyMap &)> onPlaneRead;
+    backend::DrmPropertyMap planeProperties(uint32_t id) const override
+    {
+        const auto found = currentPlanes.find(id);
+        auto properties = found != currentPlanes.end() ? found->second : backend::DrmPropertyMap{};
+        if (onPlaneRead)
+            onPlaneRead(id, properties);
+        return properties;
+    }
+
     gbm_device *gbmDevice() const override { return gbm; }
 
     bool addFramebuffer(const backend::FramebufferParams &params, uint32_t *framebufferId) override
@@ -113,13 +124,7 @@ public:
     std::vector<uint32_t> destroyedBlobs;
 
     bool atomicCommit(const backend::AtomicRequest &request, uint32_t flags,
-                      void *userData) override
-    {
-        commits.push_back(Commit {request, flags, userData != nullptr, userData});
-        if (commitFilter)
-            return commitFilter(commits.back());
-        return true;
-    }
+                      void *userData) override;
 
     bool setCursor(uint32_t crtcId, uint32_t handle, const base::Size &size,
                    const base::Point &hotspot) override
@@ -136,8 +141,10 @@ public:
 
     bool moveCursor(uint32_t, const base::Point &position) override
     {
-        cursorPosition = position;
         ++moveCursorCalls;
+        if (moveCursorFails)
+            return false;
+        cursorPosition = position;
         return true;
     }
 
@@ -190,6 +197,7 @@ public:
     std::function<void(const void *)> beforeUnmap;
     bool primeFails = false;
     bool setCursorFails = false;
+    bool moveCursorFails = false;
     bool dumbBufferFails = false;
     bool cursorWaits = false;
     bool flipTimesMark = false;

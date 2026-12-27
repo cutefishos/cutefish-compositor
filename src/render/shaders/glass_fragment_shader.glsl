@@ -99,6 +99,14 @@ vec3 refractedAt(vec2 p, vec2 offset, vec2 halfSize, float r, float band,
     return color;
 }
 
+vec3 flatBackdrop(vec2 uv, vec2 texel, vec2 margin) {
+    return 0.25 * (
+        backdrop(clamp(uv + vec2(0.375, -0.125) * texel, margin, uSampleLimit - margin)) +
+        backdrop(clamp(uv + vec2(0.125, 0.375) * texel, margin, uSampleLimit - margin)) +
+        backdrop(clamp(uv + vec2(-0.375, 0.125) * texel, margin, uSampleLimit - margin)) +
+        backdrop(clamp(uv + vec2(-0.125, -0.375) * texel, margin, uSampleLimit - margin)));
+}
+
 void shade() {
     vec2 halfSize = uLens.zw * 0.5;
     vec2 p = vTexCoord * uSize - uLens.xy - halfSize;
@@ -117,12 +125,14 @@ void shade() {
             refracted = backdrop(clamp(uv, margin, uSampleLimit - margin));
         } else {
             vec2 texel = mix(0.75, 2.5, clamp(1.0 + sd / band, 0.0, 1.0)) / uCoverage;
-            refracted = 0.25 * (
-                backdrop(clamp(uv + vec2(0.375, -0.125) * texel, margin, uSampleLimit - margin)) +
-                backdrop(clamp(uv + vec2(0.125, 0.375) * texel, margin, uSampleLimit - margin)) +
-                backdrop(clamp(uv + vec2(-0.375, 0.125) * texel, margin, uSampleLimit - margin)) +
-                backdrop(clamp(uv + vec2(-0.125, -0.375) * texel, margin, uSampleLimit - margin)));
+            refracted = flatBackdrop(uv, texel, margin);
         }
+    } else if (all(lessThan(abs(p) + max(cornerExtent(vec2(r), halfSize), vec2(band))
+                                  + vec2(2.0), halfSize))) {
+        // Each subpixel offset (< 0.4 px) plus normalAt's one-pixel forward
+        // step stays both outside the corner field and inside the flat top.
+        // Here every ray has zero XY displacement, even with chroma enabled.
+        refracted = flatBackdrop(uv, vec2(0.75) / uCoverage, margin);
     } else {
         // Over the lip the offset changes so fast that neighbouring pixels read far
         // apart in the backdrop, so widen the sampling footprint there.

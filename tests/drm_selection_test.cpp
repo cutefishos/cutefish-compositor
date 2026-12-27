@@ -205,3 +205,82 @@ TEST(DrmSelection, NamesConnectors)
     EXPECT_EQ(connectorName(DRM_MODE_CONNECTOR_VIRTUAL, 1), std::string("Virtual-1"));
     EXPECT_EQ(connectorName(DRM_MODE_CONNECTOR_HDMIA, 2), std::string("HDMI-A-2"));
 }
+
+namespace {
+drmModeModeInfo panelMode(int clock, uint32_t type = 0)
+{
+    // Totals of precisely 2,000,000, so 119880 kHz is 59.940 Hz,
+    // 119799 kHz lies just below the 59.900 Hz floor.
+    auto mode = makeMode(1800, 900, type, clock);
+    mode.htotal = 2000;
+    mode.vtotal = 1000;
+    mode.hsync_start = 1850;
+    mode.hsync_end = 1900;
+    mode.vsync_start = 925;
+    mode.vsync_end = 950;
+    mode.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC;
+    return mode;
+}
+} // namespace
+
+TEST(DrmSelection, StartupLowerRefreshUsesEnumeratedLowestCompatibleRate)
+{
+    const auto high = panelMode(288000, DRM_MODE_TYPE_PREFERRED);
+    const auto lower = panelMode(119880);
+    const std::vector modes {panelMode(119799), high, panelMode(150000), panelMode(120000), lower};
+    ASSERT_TRUE(selectMode(modes.data(), int(modes.size())));
+    EXPECT_TRUE(sameNativeTiming(*selectMode(modes.data(), int(modes.size())), high));
+    const auto selected = startupLowerRefreshMode(modes, high);
+    ASSERT_TRUE(selected);
+    EXPECT_TRUE(sameNativeTiming(*selected, lower));
+    EXPECT_EQ(selected->type, lower.type);
+    EXPECT_EQ(high.type, uint32_t(DRM_MODE_TYPE_PREFERRED));
+}
+
+TEST(DrmSelection, StartupLowerRefreshIsOnlyForStrictlyHigherNativeModes)
+{
+    const auto sixty = panelMode(120000);
+    EXPECT_FALSE(startupLowerRefreshMode({sixty, panelMode(119880)}, sixty));
+    const auto high = panelMode(288000);
+    const auto lower = panelMode(150000);
+    const auto selected = startupLowerRefreshMode({high, lower}, high);
+    ASSERT_TRUE(selected);
+    EXPECT_TRUE(sameNativeTiming(*selected, lower));
+    EXPECT_FALSE(startupLowerRefreshMode({high, panelMode(100000)}, high));
+}
+
+TEST(DrmSelection, StartupLowerRefreshRejectsAmbiguousLookupAndUnknownTimings)
+{
+    const auto high = panelMode(288000);
+    auto low = panelMode(120000);
+    auto ambiguous = low;
+    ambiguous.vscan = 2; // Same public/native lookup signature, not same timing.
+    EXPECT_TRUE(sameNativeLookupMode(low, ambiguous));
+    EXPECT_FALSE(sameNativeTiming(low, ambiguous));
+    EXPECT_FALSE(startupLowerRefreshMode({high, low, ambiguous}, high));
+    auto highAlias = high;
+    highAlias.hsync_start += 1;
+    EXPECT_FALSE(startupLowerRefreshMode({high, highAlias, low}, high));
+    low.vscan = 2;
+    EXPECT_FALSE(startupLowerRefreshMode({high, low}, high));
+    low = panelMode(120000);
+    low.hsync_end = low.hsync_start;
+    EXPECT_FALSE(startupLowerRefreshMode({high, low}, high));
+    EXPECT_FALSE(startupLowerRefreshMode({panelMode(120000)}, high));
+}
+
+TEST(DrmSelection, StartupLowerRefreshRetainsDimensionsAndProgressiveFlags)
+{
+    const auto high = panelMode(288000);
+    auto interlaced = panelMode(120000);
+    interlaced.flags |= DRM_MODE_FLAG_INTERLACE;
+    auto doublescan = panelMode(120000);
+    doublescan.flags |= DRM_MODE_FLAG_DBLSCAN;
+    auto other = panelMode(120000);
+    other.hdisplay = 1700;
+    auto flags = panelMode(120000);
+    flags.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_PVSYNC;
+    EXPECT_FALSE(startupLowerRefreshMode({high, interlaced, doublescan, other, flags}, high));
+    const auto lower = panelMode(120000);
+    EXPECT_FALSE(startupLowerRefreshMode({interlaced, lower}, interlaced));
+}

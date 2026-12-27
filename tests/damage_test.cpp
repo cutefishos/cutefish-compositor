@@ -17,6 +17,23 @@
 
 using namespace cutefish;
 
+TEST(Damage, ChangingSiblingRangeInvalidatesAnUnconsumedProbe)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 160, 100);
+    auto *a = root.addChild(std::make_unique<scene::Node>());
+    auto *b = root.addChild(std::make_unique<scene::Node>());
+    a->setGeometry({5, 5, 10, 10});
+    b->setGeometry({40, 20, 10, 10});
+    scene::DamageTracker tracker(true);
+    tracker.setChildRange(0, 1);
+    tracker.update(root, viewport);
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    tracker.setChildRange(1, 2);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(a->geometry()) + b->geometry());
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+}
+
 TEST(Damage, OldNewRemovedAndRestoredCoverage)
 {
     scene::Scene scene;
@@ -332,6 +349,31 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     const base::Region exemptDamage = tracker.update(root, viewport);
     EXPECT_TRUE(exemptDamage.intersects(base::Rect(300, 0, 100, 100)));
     EXPECT_FALSE(tracker.samples(kept).empty());
+    render::setOpaqueBackdrop(std::nullopt);
+}
+
+TEST(Damage, ChangingBackdropPrecedenceInvalidatesACachedEmptyFrame)
+{
+    scene::Node root;
+    auto *surface = static_cast<scene::SurfaceNode *>(
+            root.addChild(std::make_unique<scene::SurfaceNode>()));
+    const base::Rect viewport(0, 0, 80, 80);
+    surface->setGeometry(viewport);
+    render::GlassParams exempt;
+    exempt.ignoresOpaqueBackdrop = true;
+    surface->setBackgroundBlur(viewport, 8, exempt);
+    const render::Color color {0.9f, 0.9f, 0.9f, 1};
+    render::setOpaqueBackdrop(color);
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    render::setOpaqueBackdrop(color, true);
+    EXPECT_TRUE(tracker.hasDamage(root, viewport));
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    EXPECT_TRUE(tracker.samples().empty());
+    render::setOpaqueBackdrop(color);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    EXPECT_FALSE(tracker.samples().empty());
     render::setOpaqueBackdrop(std::nullopt);
 }
 

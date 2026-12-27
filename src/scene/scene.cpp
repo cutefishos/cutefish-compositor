@@ -78,7 +78,7 @@ void Scene::render(render::Renderer &renderer) const
         renderer.clear(m_background);
     m_root->render(renderer);
     if (renderer.presentationSubmission)
-        removeOccludedPresentation(*m_root, m_root->geometry().size(),
+        removeOccludedPresentation(*m_root, viewportFor(renderer.outputContext()),
                                    *renderer.presentationSubmission);
     if (!renderer.capturing)
         m_root->collectRetired();
