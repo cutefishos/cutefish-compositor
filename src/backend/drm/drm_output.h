@@ -301,7 +301,7 @@ public:
     // Cap only explicitly identified decorative work; unknown callers may need
     // the next refresh for input, a lock, or the first frame of new content.
     void scheduleFrame(Reason reason = Reason::Scene, bool critical = true);
-    void setFrameRateCap(double hz);
+    void setFrameRateCap(double hz, std::optional<double> interactiveHz = std::nullopt);
     // Domain eligibility only, not a native timing proof. A private VRR
     // output never supplies a public FIFO route, even internally Fixed.
     bool permitsFifoRoute() const { return !m_vrrPrivatePath; }

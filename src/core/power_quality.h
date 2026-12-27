@@ -51,6 +51,7 @@ public:
     // The rate decorative frames are drawn at; zero follows the display. A
     // client's own frames, input and forced frames are never held back by it.
     double frameRateCapHz() const;
+    double interactiveFrameRateCapHz() const;
 
     // What the sources say now.
     void refresh();

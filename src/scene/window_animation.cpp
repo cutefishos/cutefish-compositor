@@ -195,11 +195,19 @@ void WindowAnimation::skip(Type type)
     finish();
 }
 
-void WindowAnimation::changed() const
+void WindowAnimation::changed(bool animationStep) const
 {
-    notifyChanged();
-    if (!isVisible() && parent())
-        parent()->requestFrame();
+    const bool interactive = animationStep && (m_style == Style::Window || m_style == Style::Launchpad);
+    if (interactive)
+        notifyInteractiveChanged();
+    else
+        notifyChanged();
+    if (!isVisible() && parent()) {
+        if (interactive)
+            parent()->requestInteractiveFrame();
+        else
+            parent()->requestFrame();
+    }
 }
 
 void WindowAnimation::releaseRenderResources()

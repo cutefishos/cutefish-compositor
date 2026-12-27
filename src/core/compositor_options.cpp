@@ -78,7 +78,7 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
                       "Log DRM output scheduling stats every 1000–60000 milliseconds; 0 is off.",
                       "ms", "0"});
     parser.addOption({"frame-rate-cap-hz",
-                      "Target decorative frame rate (1–1000 Hz); 0 follows the display, "
+                      "Target animation frame rate (1–1000 Hz); 0 follows the display, "
                       "omitting the option follows automatic policy.", "hz"});
     parser.addOption({"experimental-vrr",
                       "Experimental adaptive pacing for an eligible fullscreen composition on "

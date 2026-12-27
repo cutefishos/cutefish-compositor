@@ -2542,15 +2542,20 @@ void DrmOutput::recheckFifoIdleAfterRetirement()
     requestFifoOpportunity();
 }
 
-void DrmOutput::setFrameRateCap(double hz)
+void DrmOutput::setFrameRateCap(double hz, std::optional<double> interactiveHz)
 {
     // Validate before the reciprocal and floating-point to integer conversion.
-    if (!render::validFrameRateCap(hz))
+    const double interactive = interactiveHz.value_or(hz);
+    if (!render::validFrameRateCap(hz) || !render::validFrameRateCap(interactive))
         return;
-    const auto interval = hz == 0 ? render::OutputScheduler::Duration::zero() : framePeriod(hz);
-    if (interval == m_scheduler.frameIntervalCap())
+    const auto period = [](double rate) {
+        return rate == 0 ? render::OutputScheduler::Duration::zero() : framePeriod(rate);
+    };
+    const auto interval = period(hz), interactiveInterval = period(interactive);
+    if (interval == m_scheduler.frameIntervalCap()
+        && interactiveInterval == m_scheduler.interactiveFrameIntervalCap())
         return;
-    m_scheduler.setFrameIntervalCap(interval);
+    m_scheduler.setFrameIntervalCap(interval, interactiveInterval);
     // Unlike ordinary damage, changing policy can move a deadline either way.
     m_wakeup.stop();
     armWakeup();
@@ -5925,8 +5930,10 @@ std::string DrmOutput::statsLine() const
     else
         add("unavailable");
     add("reasons startup/resume/scene/surface/decoration");
-    for (int i = 0; i < 5; ++i)
+    for (size_t i = 0; i < static_cast<size_t>(Reason::InteractiveAnimation); ++i)
         add(s.reasons[i]);
+    add("interactive-animation-requests");
+    add(s.reasons[static_cast<size_t>(Reason::InteractiveAnimation)]);
     return line;
 }
 

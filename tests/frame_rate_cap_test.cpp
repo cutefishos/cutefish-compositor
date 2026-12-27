@@ -183,4 +183,163 @@ TEST(FrameRateCap, PriorityCannotBypassPendingLimitOrLostRefresh)
     EXPECT_EQ(*scheduler.deadline(), run.now);
 }
 
+TEST(FrameRateCap, SaverSeparatesInteractiveAndDecorativeCadences)
+{
+    constexpr auto period = 8333333ns; // 120 Hz
+    Cadence run(period);
+    auto &scheduler = run.scheduler;
+    scheduler.setFrameIntervalCap(33333333ns, 16666667ns);
+    scheduler.resume();
+    run.beginAndPresent();
+    for (int i = 0; i < 30; ++i) {
+        const auto previous = scheduler.frameTime();
+        scheduler.request(Reason::Decoration);
+        run.beginAndPresent();
+        EXPECT_EQ(scheduler.frameTime() - previous, 4 * period);
+    }
+    const auto origin = scheduler.frameTime();
+    scheduler.request(Reason::Decoration);
+    const auto slow = *scheduler.deadline();
+    scheduler.request(Reason::InteractiveAnimation);
+    EXPECT_LT(*scheduler.deadline(), slow); // An armed 30 Hz wait is upgraded.
+    scheduler.request(Reason::Decoration); // Cannot downgrade coalesced continuation.
+    run.beginAndPresent();
+    EXPECT_EQ(scheduler.frameTime() - origin, 2 * period);
+    for (int i = 0; i < 30; ++i) {
+        const auto previous = scheduler.frameTime();
+        scheduler.request(Reason::InteractiveAnimation);
+        run.beginAndPresent();
+        EXPECT_EQ(scheduler.frameTime() - previous, 2 * period);
+    }
+    const auto end = scheduler.frameTime();
+    scheduler.request(Reason::Decoration);
+    run.beginAndPresent();
+    EXPECT_EQ(scheduler.frameTime() - end, 4 * period); // No sticky higher cadence.
+    EXPECT_FALSE(scheduler.deadline());
+}
+
+TEST(FrameRateCap, SaverInteractiveTargetDoesNotExceedNativeRefresh)
+{
+    constexpr auto period = 20ms; // display remains at its configured 50 Hz
+    Cadence run(period);
+    auto &scheduler = run.scheduler;
+    scheduler.setFrameIntervalCap(33333333ns, 16666667ns);
+    scheduler.resume();
+    run.beginAndPresent();
+    for (int i = 0; i < 12; ++i) {
+        const auto previous = scheduler.frameTime();
+        scheduler.request(Reason::InteractiveAnimation);
+        run.beginAndPresent();
+        EXPECT_EQ(scheduler.frameTime() - previous, period);
+        EXPECT_EQ(scheduler.period(), period);
+    }
+    EXPECT_FALSE(scheduler.deadline());
+}
+
+TEST(FrameRateCap, InteractiveCadenceOn144HzDoesNotDriftAcrossPolicyClasses)
+{
+    constexpr auto period = 6944444ns;
+    constexpr auto fast = 16666667ns;
+    constexpr auto slow = 33333333ns;
+    Cadence run(period);
+    auto &scheduler = run.scheduler;
+    scheduler.setFrameIntervalCap(slow, fast);
+    scheduler.resume();
+    run.beginAndPresent();
+    for (int block = 0; block < 4; ++block) {
+        const auto origin = scheduler.frameTime();
+        const bool interactive = block % 2 == 0;
+        const auto cap = interactive ? fast : slow;
+        for (int i = 1; i <= 90; ++i) {
+            scheduler.request(interactive ? Reason::InteractiveAnimation : Reason::Decoration);
+            run.beginAndPresent();
+            EXPECT_LE(std::chrono::abs((scheduler.frameTime() - origin) - i * cap), period / 2);
+        }
+    }
+    EXPECT_FALSE(scheduler.deadline());
+}
+
+TEST(FrameRateCap, InteractiveCannotDelayCriticalWorkOrLeakIntoManualCap)
+{
+    Cadence run(5ms); // 200 Hz
+    auto &scheduler = run.scheduler;
+    scheduler.setFrameIntervalCap(50ms, 20ms);
+    scheduler.resume();
+    run.beginAndPresent();
+    scheduler.request(Reason::InteractiveAnimation);
+    ASSERT_TRUE(scheduler.deadline());
+    const auto animated = *scheduler.deadline();
+    scheduler.request(Reason::Surface);
+    EXPECT_LT(*scheduler.deadline(), animated);
+    run.beginAndPresent();
+    EXPECT_EQ(scheduler.frameTime(), Scheduler::Time {} + 5ms);
+
+    // The one-argument cap is the explicit/full/balanced policy: both classes agree.
+    scheduler.setFrameIntervalCap(50ms);
+    const auto last = scheduler.frameTime();
+    scheduler.request(Reason::InteractiveAnimation);
+    run.beginAndPresent();
+    EXPECT_EQ(scheduler.frameTime() - last, 50ms);
+    scheduler.setFrameIntervalCap(0ns);
+    scheduler.request(Reason::InteractiveAnimation);
+    const auto next = scheduler.frameTime();
+    run.beginAndPresent();
+    EXPECT_EQ(scheduler.frameTime() - next, 5ms);
+    EXPECT_FALSE(scheduler.deadline());
+}
+
+TEST(FrameRateCap, AdaptiveInteractiveUsesSelectedCadenceAndRealReceipt)
+{
+    Cadence run(5ms);
+    auto &scheduler = run.scheduler;
+    scheduler.setFrameIntervalCap(50ms, 20ms);
+    scheduler.resume();
+    auto frame = scheduler.begin();
+    ASSERT_NE(frame, 0u);
+    ASSERT_TRUE(scheduler.acceptTimingHint(frame, true));
+    ASSERT_TRUE(scheduler.submitted(frame));
+    scheduler.request(Reason::Decoration);
+    EXPECT_FALSE(scheduler.deadline()); // Kernel receipt still required.
+    scheduler.request(Reason::InteractiveAnimation);
+    run.now += 5ms;
+    ASSERT_TRUE(scheduler.complete(frame, run.now));
+    EXPECT_EQ(*scheduler.deadline(), Scheduler::Time {} + 20ms);
+    run.now = *scheduler.deadline();
+    frame = scheduler.begin();
+    ASSERT_NE(frame, 0u);
+    ASSERT_TRUE(scheduler.submitted(frame));
+    run.now += 5ms;
+    ASSERT_TRUE(scheduler.complete(frame, run.now));
+    scheduler.request(Reason::Decoration);
+    EXPECT_EQ(*scheduler.deadline(), Scheduler::Time {} + 70ms);
+    scheduler.request(Reason::InteractiveAnimation);
+    EXPECT_EQ(*scheduler.deadline(), Scheduler::Time {} + 40ms);
+    scheduler.request(Reason::Surface);
+    EXPECT_EQ(*scheduler.deadline(), run.now);
+}
+
+TEST(FrameRateCap, RejectedInteractiveDrawRetainsItsClassButNotABurst)
+{
+    Cadence run(5ms);
+    auto &scheduler = run.scheduler;
+    scheduler.setFrameIntervalCap(1s, 20ms);
+    scheduler.resume();
+    run.beginAndPresent();
+    scheduler.request(Reason::InteractiveAnimation);
+    run.now = *scheduler.deadline();
+    auto frame = scheduler.begin();
+    ASSERT_NE(frame, 0u);
+    scheduler.request(Reason::Decoration); // queued while drawing
+    scheduler.failed(frame);
+    EXPECT_GE(*scheduler.deadline(), run.now + 50ms); // existing failure backoff wins
+    EXPECT_LT(*scheduler.deadline(), run.now + 55ms); // still interactive, not the 1 s decorative wait
+    run.now = *scheduler.deadline();
+    frame = scheduler.begin();
+    ASSERT_NE(frame, 0u);
+    scheduler.skipped(frame);
+    EXPECT_FALSE(scheduler.deadline());
+    scheduler.request(Reason::Decoration);
+    EXPECT_EQ(*scheduler.deadline(), scheduler.frameTime() + 1s + 5ms - scheduler.drawBudget());
+}
+
 } // namespace

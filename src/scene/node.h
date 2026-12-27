@@ -27,6 +27,7 @@ struct WakeHint
     bool bounded = false;
     base::Rect before;
     base::Rect after;
+    bool interactiveAnimation = false;
 
     bool intersects(const base::Rect &viewport) const
     {
@@ -94,6 +95,7 @@ public:
     void notifyDamage(const base::Region &damage);
 
     void requestFrame() const;
+    void requestInteractiveFrame() const;
 
     uint64_t damageId() const { return m_damageId; }
 
@@ -187,6 +189,7 @@ protected:
     // ancestry is ordinary and above every sibling before using this hint.
     virtual std::optional<base::Rect> localWakeBounds() const { return std::nullopt; }
     void notifyBoundedChanged() const;
+    void notifyInteractiveChanged() const;
 
     static uint64_t nextDamageId();
 

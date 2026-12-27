@@ -107,6 +107,11 @@ double PowerQualityController::frameRateCapHz() const
     return 0;
 }
 
+double PowerQualityController::interactiveFrameRateCapHz() const
+{
+    return m_level == PowerQuality::Saver ? 60 : frameRateCapHz();
+}
+
 PowerQuality PowerQualityController::resolve() const
 {
     if (m_override == "full")

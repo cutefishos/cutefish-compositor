@@ -65,9 +65,12 @@ void OutputScheduler::request(Reason reason, bool fullRepaint, bool critical)
     ++m_requested;
     critical = critical || reason == Reason::Surface || reason == Reason::Startup
             || reason == Reason::Resume;
-    const bool upgraded = (fullRepaint && !m_fullDemand) || (critical && !m_criticalDemand);
+    const bool interactive = reason == Reason::InteractiveAnimation;
+    const bool upgraded = (fullRepaint && !m_fullDemand) || (critical && !m_criticalDemand)
+            || (interactive && !m_interactiveDemand && m_interactiveCap < m_cap);
     m_fullDemand = m_fullDemand || fullRepaint;
     m_criticalDemand = m_criticalDemand || critical;
+    m_interactiveDemand = m_interactiveDemand || interactive;
     if (upgraded)
         reschedule();
     schedule();
@@ -85,7 +88,7 @@ void OutputScheduler::schedule()
         // image is pending and the kernel owns the physical refresh bounds.
         m_deadline = std::max(now, m_next);
         if (!m_criticalDemand && m_variableBegan)
-            m_deadline = std::max(m_deadline, *m_variableBegan + m_cap);
+            m_deadline = std::max(m_deadline, *m_variableBegan + demandInterval());
         m_state = State::Scheduled;
         return;
     }
@@ -108,28 +111,33 @@ void OutputScheduler::reschedule()
     }
 }
 
-void OutputScheduler::setFrameIntervalCap(Duration interval)
+void OutputScheduler::setFrameIntervalCap(Duration interval, std::optional<Duration> interactive)
 {
     interval = std::max(Duration::zero(), interval);
-    if (m_cap == interval)
+    const auto interactiveInterval = std::min(interval, std::max(Duration::zero(), interactive.value_or(interval)));
+    if (m_cap == interval && m_interactiveCap == interactiveInterval)
         return;
     m_cap = interval;
+    m_interactiveCap = interactiveInterval;
     m_ideal.reset();
-    if (m_timingMode == TimingMode::Fixed && m_hasCapAnchor && m_cap > m_period)
-        m_ideal = m_frameTime + m_cap;
+    m_idealInterval = demandInterval();
+    if (m_timingMode == TimingMode::Fixed && m_hasCapAnchor && m_idealInterval > m_period)
+        m_ideal = m_frameTime + m_idealInterval;
     reschedule();
 }
 
 OutputScheduler::Time OutputScheduler::cappedDeadline(Time deadline) const
 {
-    if (m_criticalDemand || !m_ideal || m_cap <= m_period)
+    const auto interval = demandInterval();
+    if (m_criticalDemand || !m_hasCapAnchor || interval <= m_period)
         return deadline;
+    const Time ideal = m_ideal && m_idealInterval == interval ? *m_ideal : m_frameTime + interval;
     // Without measured vblanks, the timer itself supplies the cadence.
     if (!m_vblank)
-        return std::max(deadline, *m_ideal);
+        return std::max(deadline, ideal);
     // Nearest refresh, not ceil: two rounded 60 Hz periods may be a few
     // nanoseconds longer than a rounded 30 Hz period, or vice versa.
-    const Time slot = slotAt(*m_ideal + m_period / 2);
+    const Time slot = slotAt(ideal + m_period / 2);
     return std::max(deadline, drawPoint(slot));
 }
 
@@ -269,6 +277,7 @@ void OutputScheduler::suspend()
     m_hintAcceptedForFrame = false;
     m_fullDemand = m_fullFrame = false;
     m_criticalDemand = m_criticalFrame = false;
+    m_interactiveDemand = m_interactiveFrame = false;
 }
 
 std::optional<OutputScheduler::Time> OutputScheduler::deadline() const
@@ -291,6 +300,13 @@ uint64_t OutputScheduler::begin()
         m_state = State::FlipPending;
         return 0;
     }
+    // Save the ideal target chosen with the previous frame's anchor before
+    // replacing m_frameTime below. A class change must carry its first
+    // rounded-slot residual into the new cadence just like a steady one.
+    const auto interval = demandInterval();
+    const auto ideal = m_hasCapAnchor && interval > m_period
+            ? std::optional(m_ideal && m_idealInterval == interval ? *m_ideal : m_frameTime + interval)
+            : std::nullopt;
     m_snapshot = m_requested;
     m_began = now;
     m_frame = ++m_serial;
@@ -313,14 +329,18 @@ uint64_t OutputScheduler::begin()
     m_frameBudget = budget();
     m_hasCapAnchor = fixed;
     m_criticalFrame = m_criticalDemand;
-    m_criticalDemand = false;
-    if (fixed && m_cap > m_period) {
-        // Critical work and missed cadences start fresh. A long idle does not
-        // accumulate a debt of decorative frames that must be caught up.
-        const bool onCadence = !m_criticalFrame && m_ideal
-                && *m_ideal >= m_frameTime - m_period && *m_ideal <= m_frameTime + m_period;
-        m_ideal = (onCadence ? *m_ideal : m_frameTime) + m_cap;
+    m_interactiveFrame = m_interactiveDemand;
+    m_criticalDemand = m_interactiveDemand = false;
+    if (fixed && interval > m_period) {
+        // Critical work and missed cadences start fresh. A long idle does
+        // not accumulate a debt of frames to catch up.
+        const bool onCadence = !m_criticalFrame && ideal
+                && *ideal >= m_frameTime - m_period && *ideal <= m_frameTime + m_period;
+        m_ideal = (onCadence ? *ideal : m_frameTime) + interval;
+    } else {
+        m_ideal.reset();
     }
+    m_idealInterval = interval;
     m_fullFrame = m_fullDemand;
     m_fullDemand = false;
     m_next = m_frameTime + m_period;
@@ -436,8 +456,9 @@ bool OutputScheduler::completeVariable(std::optional<Time> presented)
         m_next = std::max(*presented, slotAt(now));
         m_frameTime = *presented - m_period;
         m_hasCapAnchor = true;
-        if (m_cap > m_period)
-            m_ideal = m_frameTime + m_cap;
+        m_idealInterval = demandInterval();
+        if (m_idealInterval > m_period)
+            m_ideal = m_frameTime + m_idealInterval;
         m_variableBegan.reset();
         m_verifiedPresentation.reset();
     }
@@ -522,6 +543,7 @@ void OutputScheduler::failed(uint64_t frame)
         // This snapshot was never consumed. Its retry (still subject to the
         // existing failure backoff) retains its priority and repaint budget.
         m_criticalDemand = m_criticalDemand || m_criticalFrame;
+        m_interactiveDemand = m_interactiveDemand || m_interactiveFrame;
         m_fullDemand = m_fullDemand || m_fullFrame;
         m_frame = 0;
         m_state = State::Idle;

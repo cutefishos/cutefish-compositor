@@ -174,10 +174,21 @@ void Node::notifyBoundedChanged() const
     notifyChanged(footprint(bounds, bounds));
 }
 
+void Node::notifyInteractiveChanged() const
+{
+    notifyChanged(WakeHint{.interactiveAnimation = true});
+}
+
 void Node::requestFrame() const
 {
     if (isEffectivelyVisible())
         dispatchChange({});
+}
+
+void Node::requestInteractiveFrame() const
+{
+    if (isEffectivelyVisible())
+        dispatchChange(WakeHint{.interactiveAnimation = true});
 }
 
 void Node::notifyDamage(const base::Region &damage)

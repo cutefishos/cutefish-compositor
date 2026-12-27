@@ -940,7 +940,8 @@ void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool criti
             continue;
         if (compositorChange)
             outputs[index]->noteCompositorChange();
-        outputs[index]->scheduleFrame(backend::DrmOutput::Reason::Scene, critical);
+        outputs[index]->scheduleFrame(hint.interactiveAnimation ? backend::DrmOutput::Reason::InteractiveAnimation
+                                                                 : backend::DrmOutput::Reason::Scene, critical);
     }
 }
 

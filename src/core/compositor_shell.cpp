@@ -1207,7 +1207,8 @@ void CompositorShell::applyPowerQuality()
     // repaint on every output. Never persist profile choices as appearance preferences.
     m_decorationTheme.setPowerSaver(m_powerQuality.level() == PowerQuality::Saver);
     if (m_backend)
-        m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
+        m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()),
+                                   m_options.frameRateCapHz.value_or(m_powerQuality.interactiveFrameRateCapHz()));
 }
 
 void CompositorShell::applyScale()
@@ -1300,7 +1301,8 @@ bool CompositorShell::initDrm()
         m_sleepLock.displayPreparationChanged();
     }));
     m_backend->setSleeping(m_sessionController.isSleeping());
-    m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
+    m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()),
+                                   m_options.frameRateCapHz.value_or(m_powerQuality.interactiveFrameRateCapHz()));
     m_backend->setExperimentalVrr(m_options.experimentalVrr && !m_options.login);
     if (!m_backend->createOutputs())
         return false;
@@ -1380,7 +1382,9 @@ bool CompositorShell::initDrm()
             for (const auto &output : outputs) {
                 if (!client || drag)
                     output->noteCompositorChange();
-                output->scheduleFrame(backend::DrmOutput::Reason::Scene, critical);
+                output->scheduleFrame(hint.interactiveAnimation && !client && !drag
+                                              ? backend::DrmOutput::Reason::InteractiveAnimation
+                                              : backend::DrmOutput::Reason::Scene, critical);
             }
         }
     });

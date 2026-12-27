@@ -195,7 +195,7 @@ public:
 private:
     bool animating() const { return m_running || m_holding || m_firstFrame || m_closing; }
     bool presentedScaled() const { return m_scaleFrom != 1 || m_scaleTo != 1; }
-    void changed() const;
+    void changed(bool animationStep = false) const;
     Sample current() const;
     double now() const { return m_frameTime >= 0 ? m_frameTime : m_now(); }
     void readSnapshot(render::Renderer &renderer, bool landing = false) const;

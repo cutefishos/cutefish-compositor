@@ -71,7 +71,7 @@ void SlideOutNode::render(render::Renderer &renderer) const
     std::erase_if(m_slides, [now, duration](const Slide &slide) {
         return now - slide.start >= duration;
     });
-    notifyChanged();
+    notifyInteractiveChanged();
 }
 
 void SlideOutNode::finishRetiring()

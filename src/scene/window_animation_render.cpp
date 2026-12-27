@@ -671,7 +671,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
     if (m_scaleFrom != m_scaleTo) {
         if (presentationScale() == m_scaleTo)
             m_scaleFrom = m_scaleTo;
-        changed();
+        changed(true);
     }
     if (m_running) {
         if (value.progress >= 1) {
@@ -681,7 +681,7 @@ void WindowAnimation::render(render::Renderer &renderer) const
             if (m_finished)
                 m_finished();
         }
-        changed();
+        changed(true);
     }
 }
 

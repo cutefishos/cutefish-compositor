@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,7 +103,7 @@ public:
     bool sleepPreparationReady() const;
     base::Signal<> sleepPreparationChanged;
     // Applies to this device and any present or future secondary devices.
-    void setFrameRateCap(double hz);
+    void setFrameRateCap(double hz, std::optional<double> interactiveHz = std::nullopt);
     // Set before creating outputs (including secondary devices).
     void setExperimentalVrr(bool enabled);
     void setSessionBlocked(bool blocked);
@@ -135,6 +136,7 @@ private:
     Session *m_session = nullptr;
     DrmBackend *m_renderBackend = nullptr;
     double m_frameRateCap = 0;
+    double m_interactiveFrameRateCap = 0;
     bool m_experimentalVrr = false;
     // All native backends in this compositor share the persistent registry,
     // not their individual route fault flags. Capture physical device

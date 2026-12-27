@@ -647,7 +647,7 @@ bool DrmBackend::createOutputsImpl()
                     CF_INFO(cfDrm).printf("Mode: %dx%d@%.0f", connector.mode.hdisplay,
                                           connector.mode.vdisplay, refreshRate(connector.mode));
                     auto output = std::make_unique<DrmOutput>(this, std::move(config));
-                    output->setFrameRateCap(m_frameRateCap);
+                    output->setFrameRateCap(m_frameRateCap, m_interactiveFrameRateCap);
                     bindVrrFaultRoute(*output);
                     const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
                     if (AmdgpuBoost *boost = rendering->m_boost.get())
@@ -917,7 +917,7 @@ bool DrmBackend::refreshDevicesImpl()
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
         device->m_vrrFaults = m_vrrFaults;
-        device->setFrameRateCap(m_frameRateCap);
+        device->setFrameRateCap(m_frameRateCap, m_interactiveFrameRateCap);
         device->setExperimentalVrr(m_experimentalVrr);
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
             CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path;
@@ -968,15 +968,17 @@ void DrmBackend::setSessionBlocked(bool blocked)
         m_boost->setSessionBlocked(blocked);
 }
 
-void DrmBackend::setFrameRateCap(double hz)
+void DrmBackend::setFrameRateCap(double hz, std::optional<double> interactiveHz)
 {
-    if (!render::validFrameRateCap(hz))
+    const double interactive = interactiveHz.value_or(hz);
+    if (!render::validFrameRateCap(hz) || !render::validFrameRateCap(interactive))
         return;
     m_frameRateCap = hz;
+    m_interactiveFrameRateCap = interactive;
     for (const auto &output : m_outputs)
-        output->setFrameRateCap(hz);
+        output->setFrameRateCap(hz, interactive);
     for (const auto &device : m_devices)
-        device->setFrameRateCap(hz);
+        device->setFrameRateCap(hz, interactive);
 }
 
 void DrmBackend::setExperimentalVrr(bool enabled)

@@ -250,6 +250,32 @@ TEST(WindowAnimation, OpenScalesFromCenterAndEndsWithoutFurtherFrames)
     EXPECT_EQ(requests, 0);
 }
 
+TEST(WindowAnimation, OnlyInteractiveWindowStylesTagAnimationContinuations)
+{
+    for (const auto style : {Animation::Style::Window, Animation::Style::Launchpad,
+                             Animation::Style::Popup, Animation::Style::Fade}) {
+        int64_t now = 0;
+        scene::Scene scene;
+        SnapshotRenderer renderer;
+        auto *node = static_cast<Animation *>(scene.root()->addChild(std::make_unique<Animation>([&] {
+            return now;
+        })));
+        const base::Rect bounds(100, 100, 400, 300);
+        node->setStyle(style);
+        node->setGeometry(bounds);
+        node->start(Type::Open, bounds, bounds);
+        bool woke = false, interactive = false;
+        scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
+            woke = true;
+            interactive |= hint.interactiveAnimation;
+        });
+        scene.render(renderer);
+        EXPECT_TRUE(woke);
+        EXPECT_EQ(interactive, style == Animation::Style::Window || style == Animation::Style::Launchpad);
+        scene.root()->setChangeCallback({});
+    }
+}
+
 TEST(WindowAnimation, APresentationScaleShrinksAboutItsAnchorAndGrowsBack)
 {
     int64_t now = 0;

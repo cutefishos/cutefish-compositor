@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "compositor/compositor.h"
+#include "scene/node.h"
 #include "wm/overview/overview_controller.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -122,10 +123,17 @@ void ShowDesktopController::advance(double frameTimeMs)
         m_sliding = false;
     }
     present();
-    if (m_sliding)
-        requestFrame();
-    else if (m_progress == 0)
+    if (m_sliding) {
+        // The first input-driven frame was already requested. Only its
+        // continuation chooses the animation cadence, not a client frame.
+        auto *compositor = m_manager->compositor();
+        if (auto *root = compositor ? compositor->surfaceContainer() : nullptr)
+            root->requestInteractiveFrame();
+        else
+            requestFrame();
+    } else if (m_progress == 0) {
         releaseAll();
+    }
 }
 
 void ShowDesktopController::onWindowActivated(Window *gainedActive, Window *)

@@ -54,6 +54,7 @@ public:
         Scene,
         Surface,
         Decoration,
+        InteractiveAnimation,
         Count
     };
 
@@ -100,9 +101,11 @@ public:
     void setMaxPendingFrames(unsigned count);
 
     // Target average cadence on the refresh grid, not a hard inter-frame limit.
+    // The optional interactive interval may only raise the cadence.
     // Zero disables the cap. Changing the cap never creates demand.
-    void setFrameIntervalCap(Duration interval);
+    void setFrameIntervalCap(Duration interval, std::optional<Duration> interactive = std::nullopt);
     Duration frameIntervalCap() const { return m_cap; }
+    Duration interactiveFrameIntervalCap() const { return m_interactiveCap; }
 
     TimingMode timingMode() const { return m_timingMode; }
 
@@ -185,6 +188,7 @@ private:
     void settle();
     void reschedule();
     Time cappedDeadline(Time deadline) const;
+    Duration demandInterval() const { return m_interactiveDemand ? m_interactiveCap : m_cap; }
     Time drawPoint(Time slot) const;
     Duration budget() const;
     Time slotAt(Time time) const;
@@ -217,11 +221,16 @@ private:
     std::deque<std::pair<Time, Duration>> m_fullDrawTimes;
     // The next ideal decor slot, before rounding to a physical refresh. Carry
     // this phase to alternate e.g. two and three slots on a 144 Hz panel.
-    Duration m_cap {};
+    Duration m_cap {}, m_interactiveCap {};
+    // The ideal phase belongs to one cadence. Rebase at the last actual
+    // frame when a different class is requested, not at an unrelated timer.
+    Duration m_idealInterval {};
     std::optional<Time> m_ideal;
     bool m_hasCapAnchor = false;
     bool m_criticalDemand = false;
     bool m_criticalFrame = false;
+    bool m_interactiveDemand = false;
+    bool m_interactiveFrame = false;
     bool m_fullDemand = false;
     bool m_fullFrame = false;
     uint64_t m_requested = 0, m_consumed = 0, m_snapshot = 0;
