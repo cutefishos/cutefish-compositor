@@ -122,6 +122,7 @@ DrmBackend::~DrmBackend()
 
 void DrmBackend::closeDevice()
 {
+    m_boostSleepChanged.reset();
     m_boost.reset();
     stopWatching();
 
@@ -231,8 +232,13 @@ bool DrmBackend::open(const std::string &devicePath)
     }
 
     m_device = std::make_unique<DrmDevice>(m_fd, m_gbm);
-    if (!m_renderBackend && m_driverName == "amdgpu")
+    if (!m_renderBackend && m_driverName == "amdgpu") {
         m_boost = AmdgpuBoost::create(m_fd);
+        if (m_boost)
+            m_boostSleepChanged = m_boost->sleepReleaseChanged.connect([this] {
+                sleepPreparationChanged();
+            });
+    }
 
     m_watch = core::mainLoop()->watch(m_fd, EPOLLIN, [this](uint32_t) { onDrmEvent(); });
 
@@ -808,6 +814,11 @@ void DrmBackend::setSleeping(bool sleeping)
 {
     if (m_boost)
         m_boost->setSleeping(sleeping);
+}
+
+bool DrmBackend::sleepPreparationReady() const
+{
+    return !m_boost || m_boost->sleepReleaseConfirmed();
 }
 
 void DrmBackend::onSessionActiveChanged(bool active)

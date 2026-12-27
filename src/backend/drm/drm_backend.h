@@ -92,6 +92,8 @@ public:
 
     void expectAnimation();
     void setSleeping(bool sleeping);
+    bool sleepPreparationReady() const;
+    base::Signal<> sleepPreparationChanged;
     // Applies to this device and any present or future secondary devices.
     void setFrameRateCap(double hz);
     void setSessionBlocked(bool blocked);
@@ -127,6 +129,7 @@ private:
 
     std::unique_ptr<DrmDevice> m_device;
     std::unique_ptr<AmdgpuBoost> m_boost;
+    base::Subscription m_boostSleepChanged;
     gbm_device *m_gbm = nullptr;
     uint32_t m_format = 0;
 

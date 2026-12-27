@@ -633,8 +633,12 @@ bool CompositorShell::init()
         return m_seat.cursorPosition();
     });
     m_screenSaver.registerService();
-    if (!m_options.noDrm)
+    if (!m_options.noDrm) {
+        m_sleepLock.setDisplayPreparationReady([this] {
+            return !m_backend || m_backend->sleepPreparationReady();
+        });
         m_sleepLock.start(!m_options.login);
+    }
     m_seat.setSessionGate(&m_sessionController);
     m_windowManager.setSessionGate(&m_sessionController);
     m_secureOutputsUpdate = m_displayManager.displaysChanged.connect([this](uint64_t, uint64_t) {
@@ -1277,6 +1281,10 @@ bool CompositorShell::initDrm()
     m_backend = std::make_unique<backend::DrmBackend>(m_session.get());
     if (!m_backend->open(m_options.drmDevice))
         return false;
+    m_backendSubscriptions.push_back(m_backend->sleepPreparationChanged.connect([this] {
+        m_sleepLock.displayPreparationChanged();
+    }));
+    m_backend->setSleeping(m_sessionController.isSleeping());
     m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()));
     if (!m_backend->createOutputs())
         return false;

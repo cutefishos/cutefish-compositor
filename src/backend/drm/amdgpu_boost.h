@@ -9,9 +9,11 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include "backend/drm/gpu_boost_policy.h"
+#include "base/signal.h"
 #include "base/timer.h"
 #include "core/main_loop.h"
 
@@ -25,9 +27,9 @@ public:
     // Null when the device refuses a context, or the peak pstate would run
     // its fan at full speed.
     static std::unique_ptr<AmdgpuBoost> create(int fd);
-    // Calls setPeak on a thread of its own, since the pstate ioctl blocks for
-    // milliseconds.
-    explicit AmdgpuBoost(std::function<void(bool)> setPeak);
+    // Calls setPeak on a worker; true means the driver accepted that state.
+    // A failed command never certifies the clock as released.
+    explicit AmdgpuBoost(std::function<bool(bool)> setPeak);
     ~AmdgpuBoost();
 
     AmdgpuBoost(const AmdgpuBoost &) = delete;
@@ -36,9 +38,13 @@ public:
     void compositorFrame();
     void expectAnimation();
     void setActive(bool active);
-    // Returns with the peak pstate given back when sleeping: holding it keeps
-    // the GPU out of GFXOFF, which suspend-to-idle relies on.
+    // Requests release without blocking the display/event loop. SleepLock
+    // keeps its existing delay inhibitor until this is confirmed or its
+    // bounded preparation deadline expires.
     void setSleeping(bool sleeping);
+    bool sleepReleaseConfirmed() const;
+    // Main-loop readiness notification, only while a sleep request is active.
+    base::Signal<> sleepReleaseChanged;
     void setSessionBlocked(bool blocked);
 
 private:
@@ -46,9 +52,13 @@ private:
     void update(GpuBoostPolicy::Time now);
     void onReleaseTimeout();
     void want(bool peak);
-    void run();
+    void run(std::weak_ptr<bool> alive);
 
-    const std::function<void(bool)> m_setPeak;
+    const std::function<bool(bool)> m_setPeak;
+    base::EventLoop *const m_loop = core::mainLoop();
+    // The worker only sees a copy of the weak pointer. Invalidate before
+    // joining; posted tasks never use an already-destroyed boost.
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
     GpuBoostPolicy m_policy;
     bool m_active = true;
     bool m_sleeping = false;
@@ -56,12 +66,16 @@ private:
     bool m_wanted = false;
     base::Timer m_release {core::mainLoop()};
 
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::condition_variable m_changed;
-    std::condition_variable m_settled;
     bool m_peak = false;
-    bool m_applied = false;
+    // The last attempted command coalesces demand even on failure; the
+    // driver's accepted state (new context starts at NONE) is separate.
+    bool m_attemptedPeak = false;
+    std::optional<bool> m_acceptedPeak = false;
     bool m_applying = false;
+    bool m_retryRelease = false;
+    bool m_sleepAwaiting = false;
     bool m_quit = false;
     std::thread m_thread;
 };

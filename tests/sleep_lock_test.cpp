@@ -282,3 +282,85 @@ TEST_F(SleepLockTest, ObserversPrepareBeforeSleepIsAllowed)
         controller.removeObserver(&recorder);
     }
 }
+
+
+TEST_F(SleepLockTest, InhibitorWaitsForBothSecureLockAndDisplayPreparation)
+{
+    ASSERT_TRUE(logind.isValid());
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+    session::SleepLock lock(&controller, bus);
+    bool ready = false;
+    lock.setDisplayPreparationReady([&] { return ready; });
+    ASSERT_TRUE(lock.start());
+    ASSERT_TRUE(waitFor([&] { return lock.holdsInhibitor(); }));
+    logind.prepareForSleep(true);
+    ASSERT_TRUE(waitFor([&] { return controller.state() == session::SessionState::Locking; }));
+    controller.notifyOutputPresented("one");
+    EXPECT_EQ(controller.state(), session::SessionState::Locked);
+    EXPECT_TRUE(lock.holdsInhibitor());
+    EXPECT_TRUE(logind.held());
+    ready = true;
+    lock.displayPreparationChanged();
+    EXPECT_FALSE(lock.holdsInhibitor());
+    EXPECT_TRUE(waitFor([&] { return !logind.held(); }));
+}
+
+TEST_F(SleepLockTest, DisplayPreparationDeadlineNeverBypassesSecureLock)
+{
+    ASSERT_TRUE(logind.isValid());
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    controller.setOutputs({{"one", base::Rect(0, 0, 800, 600)}});
+    session::SleepLock lock(&controller, bus);
+    lock.setDisplayPreparationReady([] { return false; });
+    ASSERT_TRUE(lock.start());
+    ASSERT_TRUE(waitFor([&] { return lock.holdsInhibitor(); }));
+    logind.prepareForSleep(true);
+    ASSERT_TRUE(waitFor([&] { return controller.state() == session::SessionState::Locking; }));
+    test::runFor(std::chrono::milliseconds(1100));
+    EXPECT_TRUE(lock.holdsInhibitor());
+    EXPECT_TRUE(logind.held());
+    controller.notifyOutputPresented("one");
+    EXPECT_EQ(controller.state(), session::SessionState::Locked);
+    EXPECT_FALSE(lock.holdsInhibitor());
+    EXPECT_TRUE(waitFor([&] { return !logind.held(); }));
+}
+
+TEST_F(SleepLockTest, ReadinessNotificationFromOldSleepCannotReleaseNewInhibitor)
+{
+    ASSERT_TRUE(logind.isValid());
+    scene::Node root;
+    session::SecureContainer secure(&root);
+    session::SessionController controller(&secure);
+    session::SleepLock lock(&controller, bus);
+    bool ready = false;
+    lock.setDisplayPreparationReady([&] { return ready; });
+    ASSERT_TRUE(lock.start(false)); // Login: no lock gate, still prepare display.
+    ASSERT_TRUE(waitFor([&] { return lock.holdsInhibitor(); }));
+
+    logind.prepareForSleep(true);
+    ASSERT_TRUE(waitFor([&] { return controller.isSleeping(); }));
+    EXPECT_TRUE(lock.holdsInhibitor());
+    logind.prepareForSleep(false);
+    ASSERT_TRUE(waitFor([&] { return !controller.isSleeping(); }));
+    // A late notification while awake cannot release our inhibitor.
+    ready = true;
+    lock.displayPreparationChanged();
+    EXPECT_TRUE(lock.holdsInhibitor());
+
+    ready = false;
+    logind.prepareForSleep(true);
+    ASSERT_TRUE(waitFor([&] { return controller.isSleeping(); }));
+    // A completion signal carries no stale boolean proof; the current
+    // preparation condition is still false.
+    lock.displayPreparationChanged();
+    EXPECT_TRUE(lock.holdsInhibitor());
+    ready = true;
+    lock.displayPreparationChanged();
+    EXPECT_FALSE(lock.holdsInhibitor());
+    EXPECT_TRUE(waitFor([&] { return !logind.held(); }));
+}
