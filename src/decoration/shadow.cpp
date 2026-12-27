@@ -211,6 +211,16 @@ std::string ShadowGeometry::key() const
     return result;
 }
 
+const std::string &ShadowGeometry::cachedKey() const
+{
+    const bool continuous = render::continuousCorners();
+    if (!m_keyContinuousCorners || *m_keyContinuousCorners != continuous) {
+        m_cachedKey = key();
+        m_keyContinuousCorners = continuous;
+    }
+    return m_cachedKey;
+}
+
 std::unique_ptr<render::Texture> ShadowGeometry::render(render::Renderer &renderer) const
 {
     if (m_rasterSize.isEmpty())
@@ -278,7 +288,7 @@ namespace {
 
 render::Texture *shadowTexture(render::Renderer &renderer, const ShadowGeometry &geometry)
 {
-    const auto &textures = renderer.cachedTextureSet(geometry.key(), [&] {
+    const auto &textures = renderer.cachedTextureSet(geometry.cachedKey(), [&] {
         render::Renderer::TextureSet set;
         set.push_back(render::labelled(geometry.render(renderer), "shadow"));
         return set;

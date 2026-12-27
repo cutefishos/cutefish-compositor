@@ -16,7 +16,9 @@
 
 #include "decoration/decoration_theme.h"
 #include "decoration/shadow.h"
+#include "decoration/shadow_node.h"
 #include "fake_renderer.h"
+#include "render/rounded_shape.h"
 #include "ui/path.h"
 #include "wm/shadow_types.h"
 
@@ -271,6 +273,187 @@ TEST(ShadowTest, SingleSliceBatchRetainsFractionalPlacementMappingAndAlpha)
         }
     }
     EXPECT_EQ(renderer.textureCacheMisses(), 1u);
+}
+
+struct RestoreCornerStyle {
+    bool previous = render::continuousCorners();
+    ~RestoreCornerStyle() { render::setContinuousCorners(previous); }
+};
+
+TEST(ShadowTest, RetainedKeyIsTheLegacyStringAndTracksGlobalCorners)
+{
+    RestoreCornerStyle restore;
+    const ShadowStyle style {{{2.5f, {1, -2}, 0.4f}, {0.0f, {}, -0.0f}, {1, {}, 0.1f}}};
+    for (const auto &size : {base::Size(60, 40), base::Size(700, 500)}) {
+        for (int scale : {1, 2, 4}) {
+            for (const auto &corners : {Corners::all(), Corners::top()}) {
+                const ShadowGeometry geometry(size, 11, style, scale, corners);
+                render::setContinuousCorners(true);
+                const std::string continuous = geometry.key();
+                EXPECT_EQ(geometry.cachedKey(), continuous);
+                EXPECT_EQ(geometry.cachedKey(), continuous);
+                render::setContinuousCorners(false);
+                const std::string circular = geometry.key();
+                EXPECT_NE(continuous, circular);
+                EXPECT_EQ(geometry.cachedKey(), circular);
+                EXPECT_EQ(geometry.cachedKey(), circular);
+                render::setContinuousCorners(true);
+                EXPECT_EQ(geometry.cachedKey(), continuous);
+            }
+        }
+    }
+    // Canonical asset identity does not become the window size.
+    const ShadowGeometry a({700, 500}, 11, style), b({800, 600}, 11, style);
+    EXPECT_EQ(a.key(), b.key());
+    EXPECT_EQ(a.cachedKey(), b.cachedKey());
+}
+
+void compareShadowNodeWithFreshGeometry(ShadowNode &node, const Theme &theme,
+                                        const base::Size &content, const base::Point &surfaceOrigin,
+                                        SliceRenderer &actual, SliceRenderer &expected)
+{
+    actual.calls.clear();
+    expected.calls.clear();
+    actual.mapped.clear();
+    expected.mapped.clear();
+    node.render(actual);
+    const auto bounds = node.absoluteGeometry();
+    if (node.isVisible() && node.elevation() != wm::ShadowElevation::None) {
+        const ShadowGeometry fresh(content, node.radius(), theme.metrics().shadowFor(node.elevation()),
+                                   int(std::ceil(expected.rasterScale())), node.corners(), node.silhouette());
+        const base::PointF surface(bounds.origin() + surfaceOrigin);
+        paintShadow(expected, fresh, bounds.origin() + base::Point(node.margins().left(), node.margins().top()),
+                    node.opacity(), expected.pixelAligned(surface) - surface);
+    }
+    ASSERT_EQ(actual.mapped.size(), expected.mapped.size());
+    ASSERT_EQ(actual.calls.size(), expected.calls.size());
+    for (size_t i = 0; i < expected.mapped.size(); ++i) {
+        EXPECT_EQ(actual.mapped[i].target, expected.mapped[i].target);
+        EXPECT_EQ(actual.mapped[i].mapping, expected.mapped[i].mapping);
+        EXPECT_EQ(actual.calls[i].alpha, expected.calls[i].alpha);
+    }
+    EXPECT_EQ(actual.textureCacheMisses(), expected.textureCacheMisses());
+    EXPECT_EQ(actual.textureCacheSize(), expected.textureCacheSize());
+    EXPECT_EQ(actual.renderedShadows, expected.renderedShadows);
+    ASSERT_EQ(actual.lastShadowLobes.size(), expected.lastShadowLobes.size());
+    for (size_t i = 0; i < expected.lastShadowLobes.size(); ++i) {
+        EXPECT_EQ(actual.lastShadowLobes[i].sigma, expected.lastShadowLobes[i].sigma);
+        EXPECT_EQ(actual.lastShadowLobes[i].offset, expected.lastShadowLobes[i].offset);
+        EXPECT_EQ(actual.lastShadowLobes[i].opacity, expected.lastShadowLobes[i].opacity);
+    }
+}
+
+TEST(ShadowTest, RoundedNodeMatchesFreshGeometryAcrossScaleStyleAndInputChanges)
+{
+    RestoreCornerStyle restore;
+    render::setContinuousCorners(true);
+    Theme theme;
+    ShadowNode node(&theme);
+    SliceRenderer actual, expected;
+    base::Rect content(51, 73, 360, 270);
+    base::Point surfaceOrigin(17, -3);
+    node.setSurfaceOrigin(surfaceOrigin);
+    node.setOpacity(0.37f);
+    node.update(content, wm::ShadowElevation::Dock, Corners::all(), 11);
+
+    const auto check = [&](double scale) {
+        actual.setRasterScale(scale);
+        expected.setRasterScale(scale);
+        compareShadowNodeWithFreshGeometry(node, theme, content.size(), surfaceOrigin, actual, expected);
+    };
+    // Two scales, repeated hits and a third integer scale displacing one.
+    // Fractional scales that share the same integer asset scale still have
+    // different live pixel placement.
+    for (double scale : {1.0, 1.25, 1.5, 1.0, 2.75, 1.25, 1.0, 1.0})
+        check(scale);
+    ASSERT_EQ(actual.renderedShadows, 3);
+
+    surfaceOrigin = base::Point(-31, 26);
+    node.setSurfaceOrigin(surfaceOrigin);
+    node.setOpacity(0.81f);
+    node.setPosition(base::Point(132, 94));
+    check(1.25);
+    check(1.25);
+    // Live theme change without node update must invalidate the style stamp.
+    Look look;
+    look.style.dock.shadow = 0.75;
+    theme.setLook(look);
+    const auto beforeStyle = actual.textureCacheMisses();
+    check(1.25);
+    EXPECT_EQ(actual.textureCacheMisses(), beforeStyle + 1);
+    check(1.25);
+    theme.setContinuousCorners(false);
+    const auto beforeCornerMode = actual.textureCacheMisses();
+    check(1.25);
+    EXPECT_EQ(actual.textureCacheMisses(), beforeCornerMode + 1);
+    theme.setContinuousCorners(true);
+    check(1.25);
+
+    // Move/resize, corner flags, elevation and raw radius. None may
+    // accidentally retain prior source/target geometry or a stale key.
+    content = base::Rect(83, 105, 391, 255);
+    node.update(content, wm::ShadowElevation::Active, Corners::top(), 18);
+    check(1.25);
+    check(1.25);
+    content = base::Rect(105, 80, 58, 49);
+    node.update(content, wm::ShadowElevation::Inactive, Corners::all(), 6);
+    check(2.0);
+    check(2.0);
+
+    // A non-round silhouette takes the existing transient path. Returning
+    // to rounded geometry may not adopt the silhouette's asset identity.
+    content = base::Rect(150, 120, 160, 280);
+    node.update(content, wm::ShadowElevation::MenuOrTooltip, Corners::all(), 0,
+                arrowedPopup(content.size()));
+    check(1.0);
+    check(1.0);
+    node.update(content, wm::ShadowElevation::MenuOrTooltip, Corners::all(), 9);
+    check(1.0);
+    check(1.0);
+    node.update(content, wm::ShadowElevation::None, Corners::all(), 9);
+    check(1.0);
+    EXPECT_TRUE(actual.calls.empty());
+    node.update(content, wm::ShadowElevation::Active, Corners::all(), 9);
+    check(1.0);
+}
+
+TEST(ShadowTest, RoundedNodeAlwaysConsultsRendererAfterAssetEvictionAndResourceRelease)
+{
+    Theme theme;
+    ShadowNode node(&theme);
+    const base::Rect content(30, 45, 220, 130);
+    node.update(content, wm::ShadowElevation::Active, Corners::all(), 10);
+    SliceRenderer actual, expected;
+    const auto check = [&] {
+        compareShadowNodeWithFreshGeometry(node, theme, content.size(), {}, actual, expected);
+    };
+    check();
+    check();
+    ASSERT_EQ(actual.renderedShadows, 1);
+    // Evict the renderer-owned texture while the node's CPU geometry still
+    // hits. The next draw must ask that renderer to create a new asset.
+    for (unsigned i = 0; i <= render::Renderer::textureCacheLimit; ++i) {
+        const std::string key = "unrelated-test-asset:" + std::to_string(i);
+        for (SliceRenderer *renderer : {&actual, &expected}) {
+            renderer->cachedTextureSet(key, [] {
+                render::Renderer::TextureSet set;
+                set.push_back(nullptr);
+                return set;
+            });
+        }
+    }
+    check();
+    EXPECT_EQ(actual.renderedShadows, 2);
+    const auto assets = actual.textureCacheSize();
+    const int alive = testsupport::FakeTexture::alive;
+    node.releaseRenderResources();
+    EXPECT_EQ(actual.textureCacheSize(), assets);
+    EXPECT_EQ(testsupport::FakeTexture::alive, alive);
+    check();
+    EXPECT_EQ(actual.renderedShadows, 2);
+    SliceRenderer replacement, reference;
+    compareShadowNodeWithFreshGeometry(node, theme, content.size(), {}, replacement, reference);
+    EXPECT_EQ(replacement.renderedShadows, 1);
 }
 
 TEST(ShadowTest, MovesAndOrdinaryResizesReuseAndSmallVariantsRetire)
