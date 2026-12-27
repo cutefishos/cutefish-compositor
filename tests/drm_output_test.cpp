@@ -1942,6 +1942,285 @@ protected:
     }
 };
 
+// The old experiment fixtures use a deliberately node-less fullscreen
+// classifier to exercise the clocks. Direct scanout needs a live exact
+// surface witness; use the actual scene planner and its real surface here.
+class DirectVrrOutputTest : public ExperimentalVrrOutputTest
+{
+protected:
+    void configureDirect()
+    {
+        configureExperiment();
+        ASSERT_TRUE(drm->enable());
+        actual(0);
+        update();
+        compositor.updateTextures(*egl);
+        ASSERT_FALSE(compositor.surfaces().empty());
+        auto *node = compositor.surfaces().front()->node();
+        ASSERT_TRUE(node);
+        node->setScanoutBuffer(storage);
+        drm->setScanoutPlannerWithCursor([this](const base::Size &size, size_t count, uint64_t cursor) {
+            return fullscreen ? scene::proposeOverlays(*scene.root(), size, count, scale, {}, cursor)
+                              : scene::OverlayPlan();
+        });
+        ASSERT_TRUE(scene::proposeOverlays(*scene.root(), drm->size(), 0).hasDirectScanout());
+    }
+
+    void activateDirect()
+    {
+        ASSERT_NO_FATAL_FAILURE(configureDirect());
+        for (int i = 0; i < 4; ++i) {
+            drawNext();
+            actual(events.size() - 1);
+        }
+        ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+        ASSERT_EQ(drm->directScanoutFrames(), 4u);
+        ASSERT_EQ(storage->references, 1);
+    }
+
+    uint64_t primaryFb(const cutefish::testing::FakeDrmDevice::Commit &commit) const
+    {
+        return propertyValue(commit.request, initialConfig.planeId,
+                             initialConfig.planes.front().properties.id("FB_ID"));
+    }
+};
+
+TEST_F(DirectVrrOutputTest, ExactFullscreenClientAndVrrHintShareNativeTransaction)
+{
+    ASSERT_NO_FATAL_FAILURE(configureDirect());
+    const auto before = acquired;
+    const auto directEvents = statCounter(*drm, "kernel-direct-events");
+    for (int i = 0; i < 4; ++i) {
+        const auto writes = device.commits.size();
+        drawNext();
+        ASSERT_GE(device.commits.size(), writes + 2);
+        const auto &test = device.commits[device.commits.size() - 2];
+        const auto &real = device.commits.back();
+        EXPECT_TRUE(test.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        EXPECT_FALSE(real.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        EXPECT_EQ(primaryFb(test), primaryFb(real));
+        EXPECT_NE(primaryFb(real), 0u);
+        if (i == 3) {
+            EXPECT_TRUE(hint(test, true));
+            EXPECT_TRUE(hint(real, true));
+        }
+        EXPECT_EQ(storage->references, i == 0 ? 1 : 2);
+        actual(events.size() - 1);
+        EXPECT_EQ(storage->references, 1);
+    }
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(acquired, before); // no GPU primary allocated
+    EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directEvents + 4);
+    EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(DirectVrrOutputTest, RejectedDirectPlanFallsBackToGpuWithoutInhibitingVrr)
+{
+    ASSERT_NO_FATAL_FAILURE(activateDirect());
+    const auto clientFb = primaryFb(device.commits.back());
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && primaryFb(commit) == clientFb) {
+            ++rejected;
+            EXPECT_EQ(storage->references, 2); // old owner and selected candidate
+            return false;
+        }
+        return true;
+    };
+    const auto before = acquired;
+    drawNext();
+    EXPECT_EQ(rejected, 1);
+    EXPECT_GT(acquired, before);
+    EXPECT_NE(primaryFb(device.commits.back()), clientFb);
+    EXPECT_EQ(storage->references, 1); // old visible client remains leased
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_FALSE(*timingFault);
+    accept = {};
+}
+
+TEST_F(DirectVrrOutputTest, CapturePolicyWithdrawsDirectAndKeepsLeaseUntilReplacement)
+{
+    ASSERT_NO_FATAL_FAILURE(activateDirect());
+    route = false; // same runtime route predicate as pending output capture
+    drm->revalidateVrrRoute();
+    drawNext();
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(storage->references, 1);
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(*lifetimeFault);
+    route = true;
+    drawNext();
+    EXPECT_EQ(storage->references, 1);
+    actual(events.size() - 1);
+    EXPECT_EQ(drm->directScanoutFrames(), 5u);
+}
+
+TEST_F(DirectVrrOutputTest, ChangedSceneDuringExactDirectTestReplansWithFreshPreparation)
+{
+    ASSERT_NO_FATAL_FAILURE(activateDirect());
+    const auto clientFb = primaryFb(device.commits.back());
+    const int beforePrepare = prepared;
+    bool changed = false;
+    accept = [&](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && primaryFb(commit) == clientFb
+            && !std::exchange(changed, true)) {
+            compositor.surfaces().front()->setPosition({1, 0});
+            EXPECT_EQ(storage->references, 2);
+        }
+        return true;
+    };
+    drawNext();
+    ASSERT_TRUE(changed);
+    EXPECT_GT(prepared, beforePrepare + 1);
+    EXPECT_EQ(drm->directScanoutFrames(), 4u);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(storage->references, 1);
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(*lifetimeFault);
+    accept = {};
+}
+
+TEST_F(DirectVrrOutputTest, FailedOffAfterLostDirectFlipRetainsBothAndDoesNotAcknowledgeLock)
+{
+    ASSERT_NO_FATAL_FAILURE(activateDirect());
+    drm->setFlipTimeout(std::chrono::milliseconds(80));
+    drawNext();
+    ASSERT_EQ(storage->references, 2);
+    accept = [&](const auto &commit) {
+        bool found = false;
+        const auto active = propertyValue(commit.request, drm->crtcId(), 21, &found);
+        return !(found && active == 0);
+    };
+    ASSERT_TRUE(test::runUntil([&] {
+        return statCounter(*drm, "flip-timeouts") != 0;
+    }));
+    EXPECT_EQ(storage->references, 2);
+    EXPECT_TRUE(drm->hasUnconfirmedPrivateScanout());
+    drm->setSecureScanout(true);
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    EXPECT_EQ(storage->references, 2);
+    accept = {};
+    drm->disable(); // actual blocking Off establishes the two retirements
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DirectVrrOutputTest, RejectedSecurePrimaryTestForcesProvenBlockingOff)
+{
+    ASSERT_NO_FATAL_FAILURE(configureDirect());
+    drawNext();
+    actual(events.size() - 1);
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    ASSERT_EQ(drm->directScanoutFrames(), 1u);
+    ASSERT_EQ(storage->references, 1);
+    const auto clientFb = device.currentPlanes.at(initialConfig.planeId).value("FB_ID");
+    const auto oldEvents = events.size();
+    const auto oldPacing = pacing;
+    int rejected = 0;
+    bool offAccepted = false;
+    accept = [&](const auto &commit) {
+        const auto fb = primaryFb(commit);
+        EXPECT_EQ(device.currentPlanes.at(initialConfig.planeId).value("FB_ID"), clientFb);
+        EXPECT_EQ(storage->references, 1);
+        EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+        if (fb) {
+            EXPECT_NE(fb, clientFb);
+            EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+            ++rejected;
+            return false;
+        }
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+        EXPECT_FALSE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        offAccepted = true;
+        return true;
+    };
+    drm->setSecureScanout(true);
+    ASSERT_FALSE(drm->lastPresentedFrameWasSecure());
+    ASSERT_TRUE(test::runUntil([&] { return offAccepted && !drm->isEnabled(); },
+                               std::chrono::seconds(2)));
+    EXPECT_GE(rejected, 1);
+    EXPECT_EQ(device.currentPlanes.at(initialConfig.planeId).value("FB_ID"), 0u);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_EQ(events.size(), oldEvents);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // Only the proven dark route.
+    EXPECT_FALSE(*lifetimeFault);
+    accept = {};
+}
+
+TEST_F(DirectVrrOutputTest, RejectedSecurePrimaryCommitAndOffRetainClientUntilProof)
+{
+    ASSERT_NO_FATAL_FAILURE(configureDirect());
+    drawNext();
+    actual(events.size() - 1);
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    ASSERT_EQ(drm->directScanoutFrames(), 1u);
+    ASSERT_EQ(storage->references, 1);
+    const auto clientFb = device.currentPlanes.at(initialConfig.planeId).value("FB_ID");
+    const auto oldEvents = events.size();
+    const auto oldPacing = pacing;
+    int rejected = 0;
+    bool offRejected = false;
+    accept = [&](const auto &commit) {
+        const auto fb = primaryFb(commit);
+        EXPECT_EQ(device.currentPlanes.at(initialConfig.planeId).value("FB_ID"), clientFb);
+        EXPECT_EQ(storage->references, 1);
+        EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+        if (fb) {
+            EXPECT_NE(fb, clientFb);
+            if (commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+                return true;
+            ++rejected;
+            return false;
+        }
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+        EXPECT_FALSE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        offRejected = true;
+        return false;
+    };
+    drm->setSecureScanout(true);
+    ASSERT_TRUE(test::runUntil([&] { return offRejected; }, std::chrono::seconds(2)));
+    EXPECT_GE(rejected, 1);
+    EXPECT_EQ(device.currentPlanes.at(initialConfig.planeId).value("FB_ID"), clientFb);
+    EXPECT_EQ(storage->references, 1);
+    EXPECT_TRUE(drm->hasUnconfirmedPrivateScanout());
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    EXPECT_EQ(events.size(), oldEvents);
+    EXPECT_EQ(pacing, oldPacing);
+    accept = {};
+    drm->disable(); // Fresh blocking Off finally retires the exact client lease.
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(DirectVrrOutputTest, PeerKeepsAdaptiveOwnerWhenDirectPrimaryReturnsToComposition)
+{
+    ASSERT_NO_FATAL_FAILURE(activateDirect());
+    auto peerLifetime = std::make_shared<bool>(false);
+    auto peerTiming = std::make_shared<bool>(false);
+    auto peer = sameDevicePrivatePeer(peerLifetime, peerTiming);
+    ASSERT_TRUE(peer);
+    ASSERT_NO_FATAL_FAILURE(activatePeer(*peer));
+    const auto peerEpoch = peer->nativeEpoch();
+    const auto peerFb = device.currentPlanes.at(initialConfig.planeId + 10).value("FB_ID");
+    ASSERT_NE(peerFb, 0u);
+    route = false;
+    drm->revalidateVrrRoute();
+    drawNext();
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_EQ(peer->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(peer->nativeEpoch(), peerEpoch);
+    EXPECT_EQ(device.currentPlanes.at(initialConfig.planeId + 10).value("FB_ID"), peerFb);
+    EXPECT_FALSE(*peerLifetime);
+    EXPECT_FALSE(*peerTiming);
+}
+
 class AtomicCursorVrrOutputTest : public ExperimentalVrrOutputTest
 {
 protected:
@@ -2055,6 +2334,35 @@ TEST_F(AtomicCursorVrrOutputTest, CompositedImagesAndCursorShareExactAtomicVrrTr
     EXPECT_EQ(drm->directScanoutFrames(), 0u);
     EXPECT_EQ(drm->overlayFrames(), 0u);
     EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(AtomicCursorVrrOutputTest, DirectClientPrimaryAndTrustedCursorUseSameExactTransaction)
+{
+    ASSERT_NO_FATAL_FAILURE(configureAtomicCursor());
+    update();
+    compositor.updateTextures(*egl);
+    ASSERT_FALSE(compositor.surfaces().empty());
+    compositor.surfaces().front()->node()->setScanoutBuffer(storage);
+    drm->setScanoutPlannerWithCursor([this](const base::Size &size, size_t count, uint64_t cursor) {
+        return scene::proposeOverlays(*scene.root(), size, count, scale, {}, cursor);
+    });
+    const auto before = acquired;
+    drawNext();
+    ASSERT_EQ(drm->directScanoutFrames(), 1u);
+    ASSERT_NE(nativeCursorFb(), 0u);
+    const auto &test = device.commits[device.commits.size() - 2];
+    const auto &real = device.commits.back();
+    EXPECT_TRUE(test.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    EXPECT_EQ(cursorFbIn(test), cursorFbIn(real));
+    EXPECT_EQ(propertyValue(test.request, initialConfig.planeId,
+                            initialConfig.planes.front().properties.id("FB_ID")),
+              propertyValue(real.request, initialConfig.planeId,
+                            initialConfig.planes.front().properties.id("FB_ID")));
+    EXPECT_EQ(storage->references, 1);
+    EXPECT_EQ(acquired, before);
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 1);
     EXPECT_FALSE(*lifetimeFault);
 }
 

@@ -120,6 +120,11 @@ public:
     std::vector<PlaneContent> validate(const scene::OverlayPlan &plan,
                                        const PlaneContent &composited, uint32_t modeBlobId);
 
+    // Resolve a strictly fullscreen primary candidate without a preliminary
+    // KMS test. The exact complete plane set (including cursor/timing) is
+    // validated by commitFrame, not by a materially different request.
+    std::optional<PlaneContent> preparePrimaryScanout(const scene::OverlayCandidate &candidate);
+
     // Resolve an existing vector by its real, assigned DRM plane identities.
     std::optional<PlaneSet> planeSet(const std::vector<PlaneContent> &planes) const;
 
@@ -197,6 +202,8 @@ private:
                             const PlaneContent &content, bool off) const;
     const DrmPlane *planeById(uint32_t id) const;
     bool validPlaneSet(const PlaneSet &set) const;
+    std::optional<PlaneContent> resolveCandidate(const scene::OverlayCandidate &candidate, PlaneRole role);
+
     CommitResult commitPlanes(const std::vector<PlaneContent> &planes, bool modeset,
                               void *userData, uint32_t modeBlobId, render::SyncFence *releaseFence,
                               bool secure, std::optional<bool> timingHint,

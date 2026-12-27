@@ -239,6 +239,53 @@ uint32_t ScanoutController::framebufferFor(render::ScanoutBuffer &buffer, uint32
     return framebuffer->id();
 }
 
+std::optional<PlaneContent> ScanoutController::resolveCandidate(
+        const scene::OverlayCandidate &candidate, PlaneRole role)
+{
+    if (!candidate.buffer || !candidate.opaque || !candidate.nodeCurrent())
+        return std::nullopt;
+    // YUV and higher-depth formats need an explicit color-conversion contract.
+    switch (candidate.buffer->scanoutAttributes().format) {
+    case DRM_FORMAT_XRGB8888:
+    case DRM_FORMAT_ARGB8888:
+    case DRM_FORMAT_XBGR8888:
+    case DRM_FORMAT_ABGR8888:
+        break;
+    default:
+        return std::nullopt;
+    }
+    PlaneContent content;
+    content.framebufferId = framebufferFor(*candidate.buffer, &content.format, &content.modifier);
+    if (!content.framebufferId)
+        return std::nullopt;
+    content.displayRect = candidate.displayRect;
+    content.sourceRect = candidate.sourceRect;
+    if (candidate.acquireFence.isValid()) {
+        content.acquireFence = std::make_shared<render::SyncFence>(candidate.acquireFence.duplicate());
+        if (!content.acquireFence->isValid())
+            return std::nullopt;
+    }
+    content.buffer = candidate.buffer;
+    content.node = candidate.node;
+    content.nodeWitness = candidate.nodeWitness;
+    content.presentation = candidate.presentation;
+    content.role = role;
+    return candidate.nodeCurrent() ? std::optional<PlaneContent>(std::move(content)) : std::nullopt;
+}
+
+std::optional<PlaneContent> ScanoutController::preparePrimaryScanout(
+        const scene::OverlayCandidate &candidate)
+{
+    const base::Rect whole(m_config.modeSize);
+    if (!m_primaryPlane || candidate.displayRect != whole || candidate.sourceRect != whole)
+        return std::nullopt;
+    auto content = resolveCandidate(candidate, PlaneRole::Primary);
+    if (!content)
+        return std::nullopt;
+    content->planeId = m_primaryPlane->id;
+    return content;
+}
+
 std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &plan,
                                                       const PlaneContent &composited,
                                                       uint32_t modeBlobId)
@@ -255,39 +302,10 @@ std::vector<PlaneContent> ScanoutController::validate(const scene::OverlayPlan &
     std::vector<PlaneContent> contents;
 
     const auto resolve = [&](const scene::OverlayCandidate &candidate, PlaneRole role) {
-        if (!candidate.buffer || !candidate.opaque)
+        auto content = resolveCandidate(candidate, role);
+        if (!content)
             return false;
-        // YUV and higher-depth formats need an explicit color-conversion contract.
-        switch (candidate.buffer->scanoutAttributes().format) {
-        case DRM_FORMAT_XRGB8888:
-        case DRM_FORMAT_ARGB8888:
-        case DRM_FORMAT_XBGR8888:
-        case DRM_FORMAT_ABGR8888:
-            break;
-        default:
-            return false;
-        }
-        PlaneContent content;
-        uint32_t format = 0;
-        uint64_t modifier = 0;
-        content.framebufferId = framebufferFor(*candidate.buffer, &format, &modifier);
-        if (!content.framebufferId)
-            return false;
-        content.format = format;
-        content.modifier = modifier;
-        content.displayRect = candidate.displayRect;
-        content.sourceRect = candidate.sourceRect;
-        if (candidate.acquireFence.isValid()) {
-            content.acquireFence = std::make_shared<render::SyncFence>(candidate.acquireFence.duplicate());
-            if (!content.acquireFence->isValid())
-                return false;
-        }
-        content.buffer = candidate.buffer;
-        content.node = candidate.node;
-        content.nodeWitness = candidate.nodeWitness;
-        content.presentation = candidate.presentation;
-        content.role = role;
-        contents.push_back(std::move(content));
+        contents.push_back(std::move(*content));
         return true;
     };
 

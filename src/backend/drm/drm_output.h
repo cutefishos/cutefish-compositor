@@ -494,6 +494,26 @@ private:
         bool fifoCaptured = false;
     };
 
+    // Exact accepted native image identity. Scene-node lifetimes are
+    // deliberately absent; the accepted slot holds every native lease.
+    struct NativeImageWitness {
+        struct Plane {
+            uint32_t planeId, framebufferId, format;
+            uint64_t modifier;
+            base::Rect displayRect, sourceRect;
+            PlaneRole role;
+            const render::ScanoutBuffer *client;
+            const DrmFramebuffer *cursor;
+            bool operator==(const Plane &) const = default;
+        };
+        uint64_t frame, nativeEpoch, authorityEpoch, secureGeneration;
+        const CompositedBuffer *composited;
+        bool leasesAcquired;
+        std::vector<Plane> planes;
+        static NativeImageWitness capture(const SubmittedFrame &frame);
+        bool matches(const SubmittedFrame &frame) const;
+    };
+
     // KMS holds one flip per CRTC, so this is committed the moment the pending
     // flip lands.
     struct QueuedFrame {
@@ -560,6 +580,7 @@ private:
     bool vrrTimingActive() const;
     bool vrrPrivateImage(const std::vector<PlaneContent> &planes) const;
     bool vrrNativeFramesPrivate() const;
+    bool vrrFrameOwned(const SubmittedFrame &frame) const;
     void resetVrrEpoch(bool clearInhibition);
     void latchVrrFault();
     void latchVrrDeviceAuthorityFault();
@@ -602,7 +623,8 @@ private:
     std::vector<uint64_t> dropOutstandingFrames();
     bool renderFrame(uint64_t frame, bool modeset);
     bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                       uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr);
+                       uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr,
+                       bool *retryDirect = nullptr, bool allowAtomicCursor = true);
     void wakeup();
     void armWakeup();
     // The refresh the frame begun last is drawn for, in monotonic nanoseconds.
@@ -623,7 +645,7 @@ private:
                                          uint64_t frame, bool qualifying, uint64_t secureGeneration,
                                          uint64_t topologyEpoch, const CursorSelection *cursorSelection = nullptr,
                                          std::optional<uint64_t> cursorReadyMutation = std::nullopt,
-                                         bool *retryCursor = nullptr);
+                                         bool *retryCursor = nullptr, bool *retryDirect = nullptr);
     static void acquireLeases(SubmittedFrame &frame);
     void installAccepted(SubmittedFrame &frame, AcceptedCommit accepted);
     void recordAcceptedImage(const std::vector<PlaneContent> &planes, bool cursorOnly = false);
@@ -849,8 +871,7 @@ private:
         FlipEvent event;
         render::OutputScheduler::Time stamp;
         render::OutputScheduler::TimingMode timing;
-        CompositedBuffer *owner;
-        uint32_t framebuffer;
+        NativeImageWitness owner;
     };
     std::optional<PendingVrrPresentation> m_vrrPresentation;
     bool m_vrrContinuationPosted = false;

@@ -2653,7 +2653,7 @@ bool DrmOutput::vrrQualifyingScene(uint64_t nativeCursorNode) const
     if (!vrrRouteEligible() || !m_scanoutPlanner)
         return false;
     const auto plan = m_scanoutPlanner(size(), m_scanout->maxOverlays(), nativeCursorNode);
-    return plan.hasDirectScanout() && plan.overlays.empty();
+    return plan.current() && plan.hasDirectScanout() && plan.overlays.empty();
 }
 
 bool DrmOutput::canPresentAtomicCursor() const
@@ -2776,20 +2776,61 @@ void DrmOutput::revalidateVrrRoute()
     }
 }
 
+DrmOutput::NativeImageWitness DrmOutput::NativeImageWitness::capture(const SubmittedFrame &frame)
+{
+    NativeImageWitness witness {frame.acceptedFrame, frame.acceptedNativeEpoch,
+            frame.authorityEpoch, frame.secureGeneration, frame.composited.get(), frame.leasesAcquired, {}};
+    witness.planes.reserve(frame.planes.size());
+    for (const auto &plane : frame.planes)
+        witness.planes.push_back({plane.planeId, plane.framebufferId, plane.format, plane.modifier,
+                plane.displayRect, plane.sourceRect, plane.role, plane.buffer.get(),
+                plane.cursorFramebuffer.get()});
+    return witness;
+}
+
+bool DrmOutput::NativeImageWitness::matches(const SubmittedFrame &current) const
+{
+    if (frame != current.acceptedFrame || nativeEpoch != current.acceptedNativeEpoch
+        || authorityEpoch != current.authorityEpoch || secureGeneration != current.secureGeneration
+        || composited != current.composited.get() || leasesAcquired != current.leasesAcquired
+        || planes.size() != current.planes.size())
+        return false;
+    for (size_t i = 0; i < planes.size(); ++i) {
+        const auto &plane = current.planes[i];
+        if (planes[i] != Plane {plane.planeId, plane.framebufferId, plane.format, plane.modifier,
+                               plane.displayRect, plane.sourceRect, plane.role, plane.buffer.get(),
+                               plane.cursorFramebuffer.get()})
+            return false;
+    }
+    return true;
+}
+
 bool DrmOutput::vrrPrivateImage(const std::vector<PlaneContent> &planes) const
 {
     const base::Rect whole(size());
-    if (planes.empty() || planes.size() > 2 || planes.front().isDirectScanout()
-        || planes.front().node || planes.front().cursorFramebuffer
-        || planes.front().role == PlaneRole::Overlay || planes.front().role == PlaneRole::Cursor
-        || planes.front().planeId != m_config.planeId || !planes.front().framebufferId
-        || planes.front().sourceRect != whole || planes.front().displayRect != whole)
+    if (planes.empty() || planes.size() > 2)
         return false;
+    const auto &primary = planes.front();
+    if (primary.cursorFramebuffer || primary.role == PlaneRole::Overlay || primary.role == PlaneRole::Cursor
+        || primary.planeId != m_config.planeId || !primary.framebufferId
+        || primary.sourceRect != whole || primary.displayRect != whole)
+        return false;
+    if (primary.isDirectScanout()) {
+        // A client plane must own the very DRM import that was validated for
+        // this device, not merely a numerical framebuffer ID. Its scene
+        // identity is necessary for selection, but not for native retention.
+        const auto *import = dynamic_cast<DrmFramebuffer *>(primary.buffer->scanoutImport(m_device));
+        if (!import || !import->belongsTo(m_device) || import->id() != primary.framebufferId
+            || import->format() != primary.format || import->modifier() != primary.modifier
+            || import->size() != size())
+            return false;
+    } else if (primary.node) {
+        return false;
+    }
     if (planes.size() == 1)
         return true;
-    // The only additional native content allowed in this incremental path
-    // is the exact, immutable compositor-owned cursor FB. Client primary
-    // and overlay promotion remain prohibited on the private route.
+    // No adaptive overlays yet. The only other image is the immutable
+    // trusted compositor cursor on its assigned native plane.
     const auto &cursor = planes.back();
     const auto set = m_scanout ? m_scanout->planeSet(planes) : std::nullopt;
     return set && set->cursor && set->overlays.empty()
@@ -2800,14 +2841,23 @@ bool DrmOutput::vrrPrivateImage(const std::vector<PlaneContent> &planes) const
             && cursor.cursorFramebuffer->modifier() == cursor.modifier;
 }
 
+bool DrmOutput::vrrFrameOwned(const SubmittedFrame &submitted) const
+{
+    if (!vrrPrivateImage(submitted.planes)
+        || (submitted.planes.size() == 2) != submitted.cursorSelection.has_value())
+        return false;
+    const auto &primary = submitted.planes.front();
+    if (primary.isDirectScanout())
+        return !submitted.composited && submitted.leasesAcquired;
+    return submitted.composited && primary.framebufferId == submitted.composited->primary.framebufferId;
+}
+
 bool DrmOutput::vrrNativeFramesPrivate() const
 {
-    const auto privateFrame = [this](const SubmittedFrame &submitted) {
-        return (submitted.planes.empty() && !submitted.composited)
-                || (submitted.composited && vrrPrivateImage(submitted.planes)
-                    && submitted.planes.front().framebufferId == submitted.composited->primary.framebufferId);
+    const auto owned = [this](const SubmittedFrame &submitted) {
+        return (submitted.planes.empty() && !submitted.composited) || vrrFrameOwned(submitted);
     };
-    return privateFrame(m_scanoutFrame) && privateFrame(m_pendingFrame) && !m_queuedFrame;
+    return owned(m_scanoutFrame) && owned(m_pendingFrame) && !m_queuedFrame;
 }
 
 void DrmOutput::resetVrrEpoch(bool clearInhibition)
@@ -3836,27 +3886,41 @@ void DrmOutput::wakeup()
 bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 {
     bool prepared = false;
-    // No private paint can lease a public FIFO image selection, even while
-    // its internal scheduler is Fixed. The private attempt never falls back
-    // to a second/potentially client-owned image.
+    // Private timing uses the same exact native ownership for direct and
+    // composited images, but never acquires a public FIFO selection lease.
     if (m_vrrPrivatePath) {
         const uint64_t nativeEpoch = m_nativeEpoch;
         const uint64_t authorityEpoch = m_vrrAuthorityEpoch;
         const uint64_t secureGeneration = m_secureGeneration;
         const uint64_t topologyEpoch = m_backend ? m_backend->topologyEpoch() : 0;
-        bool retryCursor = false;
-        if (renderAttempt(frame, modeset, false, prepared, 0, false, &retryCursor))
+        const auto current = [&] {
+            return !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked && canScheduleImages()
+                    && nativeEpoch == m_nativeEpoch && authorityEpoch == m_vrrAuthorityEpoch
+                    && secureGeneration == m_secureGeneration && m_scheduler.isRendering(frame)
+                    && (!m_backend || m_backend->topologyEpoch() == topologyEpoch);
+        };
+        bool retryCursor = false, retryDirect = false;
+        if (renderAttempt(frame, modeset, true, prepared, 0, false, &retryCursor, &retryDirect))
             return true;
-        if (!retryCursor || m_vrrRecoveryRequested || m_vrrRecoveryBlocked || !canScheduleImages()
-            || nativeEpoch != m_nativeEpoch || authorityEpoch != m_vrrAuthorityEpoch
-            || secureGeneration != m_secureGeneration || !m_scheduler.isRendering(frame)
-            || (m_backend && m_backend->topologyEpoch() != topologyEpoch))
+        if (!current())
             return false;
-        // A rejected exact cursor request never installed an owner. Repaint
-        // the real primary with the cursor included; the first GPU attempt
-        // already consumed its damage and possibly advanced EGL buffer age.
+        if (retryDirect) {
+            // Direct rejection never installed a native owner. Try the GPU
+            // primary with its separately validated hardware cursor, if
+            // still eligible. A stale selection forces fresh preparation.
+            m_target->invalidate();
+            retryCursor = false;
+            if (renderAttempt(frame, modeset, false, prepared, 0, true, &retryCursor,
+                              nullptr, true))
+                return true;
+        }
+        if (!retryCursor || !current())
+            return false;
+        // A cursor rejection never installed the proposed cursor. Repaint
+        // the real GPU image including the software cursor. This is the
+        // final bounded retry, not a loop of alternate native commits.
         m_target->invalidate();
-        return renderAttempt(frame, modeset, false, prepared, 0, true);
+        return renderAttempt(frame, modeset, false, prepared, 0, true, nullptr, nullptr, false);
     }
     const uint64_t nativeEpoch = m_nativeEpoch;
     const uint64_t fifoSelectionEpoch = m_fifoClockEpoch;
@@ -3878,7 +3942,8 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset)
 }
 
 bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                              uint64_t fifoSelectionEpoch, bool retry, bool *retryCursor)
+                              uint64_t fifoSelectionEpoch, bool retry, bool *retryCursor,
+                              bool *retryDirect, bool allowAtomicCursor)
 {
     const uint64_t secureGeneration = m_secureGeneration;
     const uint64_t topologyEpoch = m_backend ? m_backend->topologyEpoch() : 0;
@@ -3981,37 +4046,51 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     const bool blended = blendsColorTransform();
     if (m_cursor)
         m_cursor->setTint(blended ? m_colorTransform : render::ColorTransform());
-    auto nativeCursor = !modeset && !retry && !blended ? prepareAtomicCursor() : std::nullopt;
+    auto nativeCursor = !modeset && !blended && allowAtomicCursor
+            && (!retry || m_vrrPrivatePath) ? prepareAtomicCursor() : std::nullopt;
     const uint64_t nativeCursorNode = nativeCursor ? nativeCursor->selection.nodeId : 0;
     if (nativeCursor)
         m_renderer->setNativeCursorNode(nativeCursorNode);
     if ((allowPromotion || m_vrrPrivatePath) && !blended && !m_secureScanout && !modeset
         && m_scanout && m_scanoutPlanner) {
         plan = m_scanoutPlanner(size(), m_scanout->maxOverlays(), nativeCursorNode);
-        // In the actual experiment *all* frames stay compositor-owned.
-        // Fullscreen scanout eligibility only classifies suitable content.
-        if (!m_vrrPrivatePath && allowPromotion) {
+        // A private candidate needs an exact live client source; a
+        // planner's node-less classifier can qualify timing but cannot
+        // authorize direct scanout. The published route remains the
+        // existing experimental VRR eligibility gate.
+        const bool privateDirect = m_vrrPrivatePath && allowPromotion && vrrRouteEligible()
+                && plan.hasDirectScanout() && plan.overlays.empty()
+                && plan.primary.nodeWitness.nodeId && plan.primary.nodeCurrent();
+        if ((!m_vrrPrivatePath && allowPromotion) || privateDirect) {
             plannedMutation = scene::Node::mutations();
             const auto context = m_renderer->outputContext();
             candidateLeases.acquire(plan.primary);
             for (const auto &candidate : plan.overlays)
                 candidateLeases.acquire(candidate);
-            // Capture the actual selected scene before TEST_ONLY can run
-            // a nested surface commit. Never certify later scene pixels
-            // merely because the previous buffer was accepted by KMS.
+            // Capture the selected pixels before any native import or
+            // TEST_ONLY callback can reenter the compositor.
             if (plan.hasDirectScanout() && m_acceptedSceneFactory)
                 directSnapshot = m_acceptedSceneFactory(context, true);
-            planes = m_scanout->validate(plan, composited, m_modeBlobId);
+            if (privateDirect) {
+                if (auto primary = m_scanout->preparePrimaryScanout(plan.primary))
+                    planes.push_back(std::move(*primary));
+                // Exact complete primary+cursor+timing TEST_ONLY is in
+                // commitFrame. No provisional incomplete native request.
+            } else {
+                planes = m_scanout->validate(plan, composited, m_modeBlobId);
+            }
             if (!plan.current() || plannedMutation != scene::Node::mutations()
                 || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); })) {
                 m_renderer->cancelFrame();
                 prepared = false; // Retry with fresh preparation, not stale textures.
+                if (privateDirect && retryDirect)
+                    *retryDirect = true;
                 return false;
             }
         }
     }
     bool qualifying = m_vrrPrivatePath && !modeset && vrrRouteEligible()
-            && plan.hasDirectScanout() && plan.overlays.empty();
+            && plan.current() && plan.hasDirectScanout() && plan.overlays.empty();
     if (m_vrrPrivatePath && !qualifying)
         m_vrrQualifyingFlips = 0;
 
@@ -4034,6 +4113,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
                     || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); }))) {
         m_renderer->cancelFrame();
         prepared = false;
+        if (m_vrrPrivatePath && retryDirect)
+            *retryDirect = true;
         return false;
     }
     for (PlaneContent &content : planes) {
@@ -4107,6 +4188,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
                     || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); }))) {
         clearPromotions();
         prepared = false;
+        if (m_vrrPrivatePath && retryDirect)
+            *retryDirect = true;
         return false;
     }
     if (nativeCursor)
@@ -4133,9 +4216,17 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         qualifying = qualifying && vrrQualifyingScene(nativeCursorNode);
         if (!qualifying)
             m_vrrQualifyingFlips = 0;
+        if (direct && !qualifying) {
+            clearPromotions();
+            prepared = false;
+            if (retryDirect)
+                *retryDirect = true;
+            return false;
+        }
     }
     const bool queue = !modeset && m_bufferFrame != 0;
-    if (m_vrrPrivatePath && (queue || !vrrNativeFramesPrivate() || !compositedBuffer
+    if (m_vrrPrivatePath && (queue || !vrrNativeFramesPrivate()
+                             || bool(compositedBuffer) == direct
                              || !vrrPrivateImage(planes) || m_vrrRecoveryRequested)) {
         m_vrrRecoveryRequested = true;
         clearPromotions();
@@ -4176,15 +4267,21 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             prepared = false;
         return false;
     }
+    if (m_vrrPrivatePath && !vrrFrameOwned(submitted)) {
+        m_vrrRecoveryRequested = true;
+        return false;
+    }
     if (!queue) {
         auto accepted = commit(submitted.planes, modeset, frame, qualifying, secureGeneration,
                                topologyEpoch, submitted.cursorSelection ? &*submitted.cursorSelection : nullptr,
-                               nativeCursorNode ? std::optional<uint64_t>(readyMutation) : std::nullopt,
-                               retryCursor);
+                               nativeCursorNode || promoted ? std::optional<uint64_t>(readyMutation) : std::nullopt,
+                               retryCursor, retryDirect);
         if (!accepted) {
-            retire(submitted, {});
-            if (promoted || (nativeCursorNode && readyMutation != scene::Node::mutations()))
+            if ((promoted && (readyMutation != scene::Node::mutations()
+                              || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); })))
+                || (nativeCursorNode && readyMutation != scene::Node::mutations()))
                 prepared = false;
+            retire(submitted, {});
             return false;
         }
         installAccepted(submitted, std::move(*accepted));
@@ -4279,21 +4376,19 @@ bool DrmOutput::notifyVrrSubmission(uint64_t frame, bool modeset)
     const auto hint = acceptedVrrHint();
     const auto timeouts = m_flipTimeouts;
     const auto &installed = modeset ? m_scanoutFrame : m_pendingFrame;
-    auto *const owner = installed.composited.get();
-    const uint32_t framebuffer = owner ? owner->primary.framebufferId : 0;
+    const auto owner = NativeImageWitness::capture(installed);
     const auto event = m_events.find(frame);
     const auto *const token = event == m_events.end() ? nullptr : event->second.get();
     const auto ownsImage = [&] {
         const auto &current = modeset ? m_scanoutFrame : m_pendingFrame;
         const auto found = m_events.find(frame);
-        return owner && framebuffer && token && found != m_events.end() && found->second.get() == token
+        return token && found != m_events.end() && found->second.get() == token
                 && token->nativeEpoch == std::get<0>(epoch) && token->vrrEpoch == std::get<1>(epoch)
                 && token->authorityEpoch == std::get<2>(epoch)
                 && token->secureGeneration == secureGeneration && token->modeset == modeset
                 && current.acceptedFrame == frame && current.acceptedNativeEpoch == std::get<0>(epoch)
                 && current.authorityEpoch == std::get<2>(epoch) && current.secureGeneration == secureGeneration
-                && current.composited.get() == owner && vrrPrivateImage(current.planes)
-                && current.planes.front().framebufferId == framebuffer
+                && owner.matches(current) && vrrFrameOwned(current)
                 && vrrNativeFramesPrivate() && (modeset ? m_bufferFrame == 0 : m_bufferFrame == frame)
                 && timing && m_scheduler.frameTiming(frame) == timing
                 && m_scheduler.timingMode() == timingMode && hint && acceptedVrrHint() == hint
@@ -4869,15 +4964,12 @@ void DrmOutput::finishVrrFlip(FlipEvent event)
     };
 
     const auto &initialOwner = event.modeset ? m_scanoutFrame : m_pendingFrame;
-    auto *const owner = initialOwner.composited.get();
-    const uint32_t framebuffer = owner ? owner->primary.framebufferId : 0;
+    const auto owner = NativeImageWitness::capture(initialOwner);
     const auto exactOwner = [&] {
         const auto &current = event.modeset ? m_scanoutFrame : m_pendingFrame;
-        return owner && framebuffer && current.acceptedFrame == frame
-                && current.acceptedNativeEpoch == event.nativeEpoch
+        return current.acceptedFrame == frame && current.acceptedNativeEpoch == event.nativeEpoch
                 && current.authorityEpoch == event.authorityEpoch
-                && current.composited.get() == owner && vrrPrivateImage(current.planes)
-                && current.planes.front().framebufferId == framebuffer
+                && owner.matches(current) && vrrFrameOwned(current)
                 && (event.modeset ? m_bufferFrame == 0 : m_bufferFrame == frame)
                 && vrrNativeFramesPrivate();
     };
@@ -4920,7 +5012,7 @@ void DrmOutput::finishVrrFlip(FlipEvent event)
     const auto phase = classifyNativeFlipTimestamp(m_monotonicClock, receipt.seconds,
             receipt.microseconds, event.submitStart, receipt.receivedAt,
             m_vrrLastPresentation, m_config.mode, *timing != render::OutputScheduler::TimingMode::Fixed);
-    if (!event.modeset) {
+    if (!event.modeset && m_pendingFrame.composited) {
         if (const auto done = m_renderer ? m_renderer->drawnAt(m_pendingFrame.drawnMark)
                                          : std::nullopt)
             m_scheduler.drawn(frame, *done);
@@ -4971,8 +5063,7 @@ void DrmOutput::finishVrrFlip(FlipEvent event)
         return;
     const bool landedOwnerCurrent = m_scanoutFrame.acceptedFrame == frame
             && m_scanoutFrame.acceptedNativeEpoch == event.nativeEpoch
-            && m_scanoutFrame.composited.get() == owner && vrrPrivateImage(m_scanoutFrame.planes)
-            && m_scanoutFrame.planes.front().framebufferId == framebuffer
+            && owner.matches(m_scanoutFrame) && vrrFrameOwned(m_scanoutFrame)
             && m_scanoutFrame.nativeConfirmed && !m_bufferFrame && m_pendingFrame.planes.empty()
             && m_events.empty() && m_scheduler.frameTiming(frame) == timing;
     if (!cursorKnown || !authorityMatches() || !landedOwnerCurrent) {
@@ -4994,11 +5085,12 @@ void DrmOutput::finishVrrFlip(FlipEvent event)
     }
     if (!event.modeset) {
         --m_kernelUnclassified;
-        ++m_kernelComposited;
+        if (m_scanoutFrame.composited)
+            ++m_kernelComposited;
+        else
+            ++m_kernelDirect;
     }
-    m_vrrPresentation = PendingVrrPresentation {
-            event, *phase.stamp, *timing, m_scanoutFrame.composited.get(),
-            m_scanoutFrame.planes.front().framebufferId};
+    m_vrrPresentation = PendingVrrPresentation {event, *phase.stamp, *timing, owner};
     if (*phase.stamp <= m_now()) {
         finishVrrPresentation(frame);
         return;
@@ -5079,9 +5171,7 @@ void DrmOutput::finishVrrPresentation(uint64_t frame)
         return !m_bufferFrame && m_scanoutFrame.nativeConfirmed
                 && m_scanoutFrame.acceptedFrame == frame
                 && m_scanoutFrame.acceptedNativeEpoch == event.nativeEpoch
-                && m_scanoutFrame.composited.get() == pending.owner
-                && vrrPrivateImage(m_scanoutFrame.planes)
-                && m_scanoutFrame.planes.front().framebufferId == pending.framebuffer
+                && pending.owner.matches(m_scanoutFrame) && vrrFrameOwned(m_scanoutFrame)
                 && m_pendingFrame.planes.empty() && vrrNativeFramesPrivate() && m_events.empty()
                 && std::find(m_outstanding.begin(), m_outstanding.end(), frame) != m_outstanding.end();
     };
@@ -5565,9 +5655,14 @@ std::string DrmOutput::statsLine() const
 std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, uint64_t frame,
                        bool qualifying, uint64_t secureGeneration, uint64_t topologyEpoch,
                        const CursorSelection *cursorSelection,
-                       std::optional<uint64_t> cursorReadyMutation, bool *retryCursor)
+                       std::optional<uint64_t> cursorReadyMutation, bool *retryCursor, bool *retryDirect)
 {
     const uint64_t nativeCursorNode = cursorSelection ? cursorSelection->nodeId : 0;
+    const bool directPrimary = !planes.empty() && planes.front().isDirectScanout();
+    const auto selectionCurrent = [&] {
+        return (!cursorReadyMutation || *cursorReadyMutation == scene::Node::mutations())
+                && std::ranges::all_of(planes, [](const auto &plane) { return plane.nodeCurrent(); });
+    };
     if (!m_scanout)
         return std::nullopt;
     if (m_vrrPrivatePath && *m_vrrDeviceAuthorityFault) {
@@ -5603,7 +5698,9 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
         // Classifier/query code may run callbacks. Finish by checking exact
         // security generation and authority immediately before the ioctl.
         const bool sceneAllowed = (!qualifying || vrrQualifyingScene(nativeCursorNode))
-                && cursorSelectionStillAllowed(cursorSelection);
+                && cursorSelectionStillAllowed(cursorSelection)
+                && (!directPrimary || (qualifying && vrrRouteEligible()
+                        && planes.front().nodeWitness.nodeId && planes.front().nodeCurrent()));
         return sceneAllowed && !*m_vrrDeviceAuthorityFault && m_enabled && !m_blanked && !m_retiring
                 && !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked
                 && m_sessionActive && m_sessionActive()
@@ -5614,7 +5711,7 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
                 && authorityAtCommit == m_vrrAuthorityEpoch && nativeAtCommit == m_nativeEpoch
                 && (!m_backend || topologyEpoch == m_backend->topologyEpoch())
                 && !*m_vrrDeviceAuthorityFault && m_scheduler.isRendering(frame)
-                && (!cursorReadyMutation || *cursorReadyMutation == scene::Node::mutations());
+                && selectionCurrent();
     };
 
     FlipEvent *token = nullptr;
@@ -5635,8 +5732,11 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
 
     render::SyncFence releaseFence;
     auto ioctlStart = m_now();
+    const auto validOrdinarySelection = [&] {
+        return validOrdinaryImage() && selectionCurrent();
+    };
     const std::function<bool()> stillValid = m_vrrPrivatePath
-            ? std::function<bool()>(validPrivateImage) : std::function<bool()>(validOrdinaryImage);
+            ? std::function<bool()>(validPrivateImage) : std::function<bool()>(validOrdinarySelection);
     const auto aboutToCommit = [&] {
         ioctlStart = m_now();
         // Both clocks bind their submission floor to the real ioctl, never
@@ -5655,8 +5755,14 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
             m_scanoutFrame.planes, [](const auto &content) {
                 return content.role == PlaneRole::Cursor;
             });
+    // A private direct replacement, including transition back to GPU
+    // after a client primary, uses the exact typed TEST/real contract just
+    // like a cursor transition. Ordinary established legacy behavior stays.
+    const bool directTransaction = m_vrrPrivatePath
+            && (directPrimary || (!m_scanoutFrame.planes.empty()
+                                 && m_scanoutFrame.planes.front().isDirectScanout()));
     auto result = ScanoutController::CommitResult::CommitRejected;
-    if (cursorTransaction) {
+    if (cursorTransaction || directTransaction) {
         const auto set = m_scanout->planeSet(planes);
         if (set)
             result = m_scanout->commitFrame(*set, modeset, token, m_modeBlobId,
@@ -5688,6 +5794,15 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
                     && nativeAtCommit == m_nativeEpoch && authorityAtCommit == m_vrrAuthorityEpoch
                     && secureGeneration == m_secureGeneration;
         };
+        if (m_vrrPrivatePath && directPrimary && retryDirect && retryAuthority()) {
+            // Native TEST/real rejection installed no image. A policy or
+            // scene veto is also safe to replan while exact native authority
+            // remains current. Do not fault VRR just because direct scanout
+            // was rejected, and do not blame the hardware cursor until its
+            // own GPU-primary transaction actually fails.
+            *retryDirect = true;
+            return std::nullopt;
+        }
         if (nativeCursorNode && retryCursor && retryAuthority()) {
             // A capture or cursor-policy change can veto TEST_ONLY without
             // invalidating the native route. Only retry a veto as software if
@@ -5707,13 +5822,14 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
                 return std::nullopt;
             }
         }
-        if (m_vrrPrivatePath && cursorTransaction && !nativeCursorNode && secureAtCommit
+        if (m_vrrPrivatePath && (cursorTransaction || directTransaction)
+            && !nativeCursorNode && secureAtCommit
             && m_secureScanout && secureGeneration == m_secureGeneration
             && nativeAtCommit == m_nativeEpoch && authorityAtCommit == m_vrrAuthorityEpoch) {
-            // The required secure image would detach the old atomic cursor.
-            // A known rejection cannot leave that old, unsecure image lit
-            // indefinitely on a fixed-timing private output. Retain its
-            // exact owner and prove blocking Off before secure recovery.
+            // The required secure image would detach the old client primary
+            // or atomic cursor. A known rejection cannot leave that unsecure
+            // image lit indefinitely on a fixed-timing private output. Retain
+            // its exact owner and prove blocking Off before secure recovery.
             m_vrrSecureRecoveryRequested = true;
             m_vrrRecoveryRequested = true;
             return std::nullopt;
@@ -5744,18 +5860,29 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
         // Actual acceptance happened. Keep the new owner even on invalidation;
         // the outer frame path will establish verified darkness, never report it.
         const bool stillQualifying = qualifying && vrrQualifyingScene(nativeCursorNode);
-        if ((acceptedVrrHint() == true && !stillQualifying)
-            || !m_sessionActive || !m_sessionActive() || *m_vrrDeviceAuthorityFault
+        const bool sceneChanged = !selectionCurrent() || !cursorSelectionStillAllowed(cursorSelection)
+                || (acceptedVrrHint() == true && !stillQualifying);
+        if (!m_sessionActive || !m_sessionActive() || *m_vrrDeviceAuthorityFault
             || secureGeneration != m_secureGeneration || secureAtCommit != m_secureScanout
-            || nativeAtCommit != m_nativeEpoch || authorityAtCommit != m_vrrAuthorityEpoch)
+            || nativeAtCommit != m_nativeEpoch || authorityAtCommit != m_vrrAuthorityEpoch
+            || (m_backend && topologyEpoch != m_backend->topologyEpoch()))
             m_vrrRecoveryRequested = true;
+        else if (sceneChanged) {
+            // A successful ioctl owns this exact earlier image. Its real
+            // receipt can retire the previous lease, then the next actual
+            // image repairs the scene/policy using the normal scheduler.
+            // A benign new surface/damage/capture is not an authority fault.
+            m_scheduler.request(Reason::Scene, true, true);
+        }
         if (token)
-            token->qualifying = stillQualifying;
+            token->qualifying = stillQualifying && !sceneChanged;
     }
     if (!m_vrrPrivatePath && !validOrdinaryImage()) {
         // The ioctl succeeded; the returned owner must be installed even
         // after reentrant invalidation. Recovery will retire it with proof.
         requestOrdinaryRecovery(m_enabled || modeset);
+    } else if (!m_vrrPrivatePath && !selectionCurrent()) {
+        m_scheduler.request(Reason::Scene, true, true);
     }
     if (modeset)
         resetVrrEpoch(true);
