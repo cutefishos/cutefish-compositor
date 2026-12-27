@@ -711,6 +711,53 @@ TEST(CommitTimestampTest, WireClockRangeAndKernelRangeAreDistinct)
     EXPECT_TRUE((CommitTimestamp{0, 0} < CommitTimestamp::now().value()));
 }
 
+TEST_F(CommitReadinessTest, TimedDamageAndQueuedEmptyCommitPublishOnlyUponAdmission)
+{
+    fifoOutputs();
+    ASSERT_TRUE(m_compositor.initializeCommitTiming());
+    auto pixels = mapFifo(m_surface.get());
+    testsupport::FakeRenderer renderer;
+    ASSERT_TRUE(m_surface->updateTexture(renderer));
+    auto *node = m_surface->node();
+    const base::Region first(base::Rect(1, 2, 3, 4));
+    const base::Region second(base::Rect(11, 12, 3, 4));
+    m_surface->damage({1, 2, 3, 4});
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->damageRegion(), first);
+    const render::OutputRenderContext left {"left", {0, 0, 100, 100}, {100, 100}};
+    renderer.setOutputContext(left);
+    m_scene.render(renderer);
+    ASSERT_FALSE(m_scene.hasDamage(left));
+    const auto before = node->contentRevision();
+
+    // Real monotonic timer admission, not a predicted frame or fabricated
+    // presentation. The later untimed empty commit is queued behind it.
+    const auto target = futureTime(300);
+    ASSERT_EQ(m_surface->requestCommitTimestamp(target), Surface::TimestampResult::Accepted);
+    m_surface->damage({11, 12, 3, 4});
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_TRUE(m_surface->commit());
+    ASSERT_EQ(m_surface->heldCommitCount(), 2u);
+    test::runFor(std::chrono::milliseconds(20));
+    ASSERT_LT(CommitTimestamp::now().value(), target);
+    EXPECT_EQ(m_surface->heldCommitCount(), 2u);
+    EXPECT_EQ(node->contentRevision(), before);
+    EXPECT_EQ(m_surface->damageRegion(), first);
+    EXPECT_FALSE(m_scene.hasDamage(left));
+
+    ASSERT_TRUE(waitFor([&] { return m_surface->heldCommitCount() == 0; }));
+    EXPECT_GE(CommitTimestamp::now().value(), target);
+    EXPECT_EQ(node->contentRevision(), before + 1);
+    EXPECT_EQ(node->damageSince(before), second);
+    EXPECT_EQ(m_surface->damageRegion(), first + second);
+    EXPECT_TRUE(m_scene.hasDamage(left));
+    m_scene.render(renderer);
+    ASSERT_FALSE(m_scene.hasDamage(left));
+    ASSERT_TRUE(m_surface->commit());
+    EXPECT_EQ(node->contentRevision(), before + 1);
+    EXPECT_FALSE(m_scene.hasDamage(left));
+}
+
 TEST_F(CommitReadinessTest, TimestampFenceAndFifoAreConjunctiveInEitherOrder)
 {
     fifoOutputs();
