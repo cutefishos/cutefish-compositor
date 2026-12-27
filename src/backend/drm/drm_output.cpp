@@ -592,11 +592,26 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     };
     std::set<std::pair<DrmDeviceApi *, uint32_t>> connectors, crtcs, primaryPlanes;
     std::map<DrmBackend *, uint64_t> epochs;
+    // Capture all backend topology epochs before the first property/session
+    // query: a callback on one device may invalidate a different device.
+    for (const auto &change : configuration)
+        if (change.output && change.output->m_backend)
+            epochs.try_emplace(change.output->m_backend, change.output->m_backend->topologyEpoch());
     std::map<DrmOutput *, uint64_t> secureGenerations;
     std::map<DrmOutput *, uint64_t> authorityGenerations;
     std::map<DrmOutput *, uint64_t> nativeGenerations;
+    std::set<DrmOutput *> privateReservations, softwareCursorPeers;
+    const bool prospectiveSingleton = std::count_if(configuration.begin(), configuration.end(),
+            [](const auto &change) { return change.enabled; }) == 1;
     struct Settled {
         std::vector<base::WeakPtr<DrmOutput>> outputs;
+        void add(DrmOutput *output)
+        {
+            if (std::none_of(outputs.begin(), outputs.end(), [&](const auto &weak) {
+                    return weak.get() == output;
+                }))
+                outputs.push_back(output->weakPtr());
+        }
         ~Settled()
         {
             for (const auto &output : outputs)
@@ -622,6 +637,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         explicit Configuring(DrmOutput &o) : output(o) { output.m_configuring = true; }
         ~Configuring()
         {
+            output.m_vrrAdmissionPending = false;
+            output.m_peerCursorPending = false;
             output.m_configuring = false;
             if (auto epoch = std::exchange(output.m_configurationRetryEpoch, std::nullopt))
                 output.requestFailedImageRetry(*epoch);
@@ -666,8 +683,52 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                     + " has no confirmed refresh hint; reprobe required";
             return report(DrmCommitStatus::Invalidated);
         }
-        if (output->m_vrrPrivatePath) {
-            settled.outputs.push_back(output->weakPtr());
+        guards.push_back(std::make_unique<Configuring>(*output));
+        // The prospective layout decides reservation, not connector inventory
+        // or the old published route. Keep the cursor and public-route state
+        // untouched until the actual blocking candidate is accepted.
+        if (change.reservePrivateVrr && prospectiveSingleton && change.enabled && !change.blanked
+            && output->pristinePrivateVrrCandidate(true)) {
+            settled.add(output);
+            output->m_vrrAdmissionPending = true;
+            const auto authorityEpoch = output->m_vrrAuthorityEpoch;
+            const auto secureGeneration = output->m_secureGeneration;
+            const bool canDetach = output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach);
+            const bool sessionActive = output->m_sessionActive && output->m_sessionActive();
+            if (!sessionActive || authorityEpoch != output->m_vrrAuthorityEpoch
+                || secureGeneration != output->m_secureGeneration)
+                return report(DrmCommitStatus::Invalidated);
+            if (canDetach && output->pristinePrivateVrrCandidate(true))
+                privateReservations.insert(output);
+            else
+                output->m_vrrAdmissionPending = false; // unsupported: retain ordinary fixed route
+        }
+        if (change.enabled && !output->m_vrrPrivatePath && !privateReservations.contains(output)
+            && (change.requireSoftwareCursor || output->m_peerSoftwareCursor)) {
+            // A live public hardware cursor is not silently transferred into
+            // the global software policy. The expected peer is either dark
+            // or has already been using software; require native inventory
+            // proof even when our legacy cursor reports invisible.
+            // The following property/session callbacks can dispatch a wake
+            // even if proof later rejects. Register the settle before them.
+            settled.add(output);
+            output->m_peerCursorPending = true;
+            const auto authorityEpoch = output->m_vrrAuthorityEpoch;
+            const auto secureGeneration = output->m_secureGeneration;
+            if (output->drawingFrame() || (output->m_cursor && output->m_cursor->isVisible())
+                || !output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach, false)
+                || !output->m_sessionActive || !output->m_sessionActive()
+                || (output->m_cursor && output->m_cursor->isVisible())
+                || authorityEpoch != output->m_vrrAuthorityEpoch
+                || secureGeneration != output->m_secureGeneration) {
+                detail = "Cannot prove native cursor detachment for a private route's ordinary peer";
+                return report(DrmCommitStatus::Invalidated);
+            }
+            softwareCursorPeers.insert(output);
+        }
+        if (output->m_vrrPrivatePath || privateReservations.contains(output)
+            || softwareCursorPeers.contains(output)) {
+            settled.add(output);
             secureGenerations.emplace(output, output->m_secureGeneration);
             authorityGenerations.emplace(output, output->m_vrrAuthorityEpoch);
             nativeGenerations.emplace(output, output->m_nativeEpoch);
@@ -675,13 +736,10 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         connectors.insert({device, output->m_config.connectorId});
         crtcs.insert({device, output->m_config.crtcId});
         primaryPlanes.insert({device, output->m_config.planeId});
-        if (output->m_backend)
-            epochs[output->m_backend] = output->m_backend->topologyEpoch();
         if (authority)
             startupRoutes.push_back({output->weakPtr(), output->m_backend,
                     output->m_backend ? output->m_backend->topologyEpoch() : 0,
                     output->m_nativeEpoch, output->m_secureGeneration});
-        guards.push_back(std::make_unique<Configuring>(*output));
     }
     const auto startupRoutesMatch = [&] {
         return std::all_of(startupRoutes.begin(), startupRoutes.end(), [](const auto &route) {
@@ -700,20 +758,27 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         // another route or toggle security. Confirm every epoch after all
         // current inventory reads, not merely an equal final policy bit.
         for (const auto &[output, epoch] : authorityGenerations)
-            if (!output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach))
+            if (!output->checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach,
+                                                    !softwareCursorPeers.contains(output)))
                 return false;
         for (const auto &[backend, epoch] : epochs)
             if (backend->topologyEpoch() != epoch)
                 return false;
-        if (!std::all_of(secureGenerations.begin(), secureGenerations.end(), [](const auto &entry) {
-                return entry.first->m_secureGeneration == entry.second;
-            })
-            || !std::all_of(authorityGenerations.begin(), authorityGenerations.end(), [](const auto &entry) {
-                return entry.first->m_vrrAuthorityEpoch == entry.second;
-            })
-            || !std::all_of(nativeGenerations.begin(), nativeGenerations.end(), [](const auto &entry) {
-                return entry.first->m_nativeEpoch == entry.second;
-            }))
+        const auto generationsMatch = [&] {
+            return std::all_of(secureGenerations.begin(), secureGenerations.end(), [](const auto &entry) {
+                       return entry.first->m_secureGeneration == entry.second;
+                   }) && std::all_of(authorityGenerations.begin(), authorityGenerations.end(), [](const auto &entry) {
+                       return entry.first->m_vrrAuthorityEpoch == entry.second;
+                   }) && std::all_of(nativeGenerations.begin(), nativeGenerations.end(), [](const auto &entry) {
+                       return entry.first->m_nativeEpoch == entry.second;
+                   }) && std::all_of(privateReservations.begin(), privateReservations.end(), [](const auto *output) {
+                       return output->m_vrrAdmissionPending && output->pristinePrivateVrrCandidate(true);
+                   }) && std::all_of(softwareCursorPeers.begin(), softwareCursorPeers.end(), [](const auto *output) {
+                       return output->m_peerCursorPending && !output->drawingFrame()
+                               && (!output->m_cursor || !output->m_cursor->isVisible());
+                   });
+        };
+        if (!generationsMatch())
             return false;
         if (authority) {
             for (const auto &route : startupRoutes) {
@@ -727,7 +792,10 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         return std::all_of(configuration.begin(), configuration.end(), [](const auto &change) {
             return !change.output->m_retiring && !change.output->m_vrrRecoveryRequested
                     && change.output->m_sessionActive && change.output->m_sessionActive();
-        });
+        }) && generationsMatch()
+                && std::all_of(epochs.begin(), epochs.end(), [](const auto &entry) {
+                    return entry.first->topologyEpoch() == entry.second;
+                });
     };
     const auto startupPolicyValid = [&] {
         if (!authority)
@@ -766,6 +834,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         drmModeModeInfo mode = {};
         bool enabled = false;
         bool blanked = false;
+        bool reservePrivateVrr = false;
+        bool requireSoftwareCursor = false;
         bool reuse = false;
         std::optional<ReuseIdentity> retained;
         bool secure = false;
@@ -797,6 +867,7 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         bool committed = false;
         bool restored = false;
         bool privateExperiment = false;
+        bool fixedBeforeOtherDevices = false;
     };
 
     std::vector<std::unique_ptr<DeviceBatch>> batches;
@@ -814,12 +885,19 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         device = output->m_device;
         report(DrmCommitStatus::PreparationFailed);
         auto *batch = batchFor(device);
-        batch->privateExperiment |= output->m_vrrPrivatePath;
+        const bool reservePrivate = privateReservations.contains(output);
+        const bool softwarePeer = softwareCursorPeers.contains(output);
+        batch->privateExperiment |= output->m_vrrPrivatePath || reservePrivate || softwarePeer;
+        // When separate devices cannot commit atomically, establish fixed
+        // refresh on the old adaptive route before enabling another CRTC.
+        batch->fixedBeforeOtherDevices |= output->m_enabled && output->vrrTimingActive();
         auto item = std::make_unique<Prepared>();
         item->output = output;
         item->mode = change.mode;
         item->enabled = change.enabled;
         item->blanked = change.enabled && change.blanked;
+        item->reservePrivateVrr = reservePrivate;
+        item->requireSoftwareCursor = softwarePeer;
         item->secure = output->m_secureScanout;
         std::vector<PlaneContent> planes;
         if (change.enabled) {
@@ -854,7 +932,9 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                 if (!item->target
                     || !output->fillModesetBuffer(item->target.get(), size,
                                                   !item->blanked && !testOnly
-                                                          && !(output->m_vrrPrivatePath && item->secure)))
+                                                          && (!softwarePeer || output->ordinarySoftwareCursorReady())
+                                                          && !((output->m_vrrPrivatePath || reservePrivate)
+                                                               && item->secure)))
                     return false;
                 if (output->m_createTarget) {
                     item->buffer = output->m_acquireBuffer();
@@ -881,8 +961,16 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                 planes.push_back(std::move(disabled));
             }
         }
-        const auto request = output->m_scanout->buildRequest(
+        auto request = output->m_scanout->buildRequest(
                 planes, true, item->blob, !change.enabled, output->m_secureScanout);
+        if ((reservePrivate || softwarePeer) && output->m_scanout->m_hardwareCursor) {
+            // Normal modesets leave our legacy cursor alone. This first
+            // private modeset explicitly detaches inherited cursor planes,
+            // without changing the controller or dropping its cursor during
+            // TEST_ONLY. With no hardware cursor they are already cleared.
+            for (const auto *plane : output->m_scanout->m_cursorPlanes)
+                output->m_scanout->addPlaneProperties(request, *plane, PlaneContent(), true);
+        }
         batch->candidate.properties.insert(batch->candidate.properties.end(),
                                            request.properties.begin(), request.properties.end());
         auto oldPlanes = output->m_pendingFrame.planes.empty() ? output->m_scanoutFrame.planes
@@ -944,8 +1032,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
     // the experimental output after its policy changed.
     const auto preparedValid = [&] {
         return valid() && std::all_of(prepared.begin(), prepared.end(), [](const auto &item) {
-            return !item->output->m_vrrPrivatePath
-                    || item->secure == item->output->m_secureScanout;
+            return (!item->output->m_vrrPrivatePath && !item->reservePrivateVrr
+                    && !item->requireSoftwareCursor) || item->secure == item->output->m_secureScanout;
         });
     };
     DrmCommitStatus outcome = DrmCommitStatus::Success;
@@ -970,6 +1058,9 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         allowFreshRetry();
         return report(outcome);
     }
+    std::stable_sort(batches.begin(), batches.end(), [](const auto &a, const auto &b) {
+        return a->fixedBeforeOtherDevices && !b->fixedBeforeOtherDevices;
+    });
     std::vector<DrmDeviceTransaction> transactions;
     for (const auto &owned : batches) {
         auto *batch = owned.get();
@@ -1113,6 +1204,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         auto *batch = batchFor(output->m_device);
         if (!committed.succeeded && (!batch->committed || batch->restored))
             continue;
+        if (item->reservePrivateVrr)
+            output->adoptPrivateVrrReservation(); // a native private image now belongs to us
         if (item->reuse) {
             // All devices accepted, or this one kept its candidate after
             // failed compensation. Never retire the retained compositor FB.
@@ -1152,6 +1245,32 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                         || !output->m_sessionActive || !output->m_sessionActive());
         };
         bool securityChanged = item->enabled && privateAuthorityChanged();
+        const auto peerAuthorityChanged = [&] {
+            if (!item->requireSoftwareCursor)
+                return false;
+            const bool active = output->m_sessionActive && output->m_sessionActive();
+            return !active || output->m_retiring
+                    || (output->m_backend && epochs.at(output->m_backend) != output->m_backend->topologyEpoch())
+                    || secureGenerations.at(output) != output->m_secureGeneration
+                    || authorityGenerations.at(output) != output->m_vrrAuthorityEpoch
+                    || nativeGenerations.at(output) + 1 != output->m_nativeEpoch;
+        };
+        if (item->requireSoftwareCursor) {
+            output->m_peerSoftwareCursor = true;
+            output->m_peerCursorCleared = false;
+            output->m_scanout->setHardwareCursor(false);
+            // The blocking modeset was accepted. Read back the complete
+            // assigned cursor inventory before any scene cursor is used.
+            const bool cleared = committed.succeeded && !peerAuthorityChanged()
+                    && output->checkAssignedCursorPlanes(CursorPlaneCheck::CursorDetached, false)
+                    && !peerAuthorityChanged();
+            output->m_peerCursorCleared = cleared;
+            output->m_peerCursorNativeEpoch = output->m_nativeEpoch;
+            output->m_peerCursorAuthorityEpoch = output->m_vrrAuthorityEpoch;
+            output->m_peerCursorTopologyEpoch = output->m_backend ? output->m_backend->topologyEpoch() : 0;
+            if (!cleared)
+                outcome = DrmCommitStatus::RollbackFailed;
+        }
         if (output->m_vrrPrivatePath) {
             // The candidate was accepted blocking. Only now retire older
             // events and native locks, and reset the timing epoch.
@@ -1218,7 +1337,8 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
         output->m_scanoutFrame.planes = {item->buffer->primary};
         output->m_scanoutFrame.composited = std::move(item->buffer);
         output->m_scanoutFrame.nativeConfirmed = committed.succeeded
-                && (!output->m_vrrPrivatePath || (!securityChanged && output->privateCursorClearKnown()));
+                && (!output->m_vrrPrivatePath || (!securityChanged && output->privateCursorClearKnown()))
+                && (!item->requireSoftwareCursor || output->ordinarySoftwareCursorReady());
         // Releasing the previous target/FB can run callbacks. The accepted
         // candidate is now owned; recover it if authority changed even after
         // the coordinator's last validation.
@@ -1230,16 +1350,25 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
             privateSecurityRecovery.push_back(output);
             outcome = DrmCommitStatus::RollbackFailed;
         }
+        if (item->requireSoftwareCursor && peerAuthorityChanged()) {
+            output->m_peerCursorCleared = false;
+            output->m_scanoutFrame.nativeConfirmed = false;
+            outcome = DrmCommitStatus::RollbackFailed;
+        }
         output->m_scanoutFrame.secure =
                 output->m_secureScanout && isSecureConfiguration(output->m_scanoutFrame.planes)
                 && (!authority || (committed.succeeded && item->secure))
-                && (!output->m_vrrPrivatePath || (committed.succeeded && item->secure && !securityChanged));
+                && (!output->m_vrrPrivatePath || (committed.succeeded && item->secure && !securityChanged))
+                && (!item->requireSoftwareCursor
+                    || (committed.succeeded && item->secure && !peerAuthorityChanged()
+                        && output->ordinarySoftwareCursorReady()));
         output->m_lastPresentedSecure = output->m_scanoutFrame.secure;
         output->m_scheduler.setPeriod(framePeriod(output->pacingRate()));
         if (output->m_vrrPrivatePath && committed.succeeded && !securityChanged
             && output->m_scheduler.timingMode() != render::OutputScheduler::TimingMode::Fixed)
             output->m_scheduler.establishFixedTiming();
-        if (committed.succeeded && !item->blanked && !securityChanged) {
+        if (committed.succeeded && !item->blanked && !securityChanged
+            && (!item->requireSoftwareCursor || output->ordinarySoftwareCursorReady())) {
             output->m_scheduler.resume();
             output->m_forceFrame = true;
             output->scheduleFrame(Reason::Scene);
@@ -1417,7 +1546,8 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
     // modeset, as before. For our own route do not carry an uncertain hint.
     const bool knownFixed = (!m_enabled || !m_config.crtcProperties.id("VRR_ENABLED")
                              || acceptedVrrHint() == false)
-            && (!m_vrrPrivatePath || (!m_vrrRecoveryBlocked && !vrrTimingActive()));
+            && (!m_vrrPrivatePath || (!m_vrrRecoveryBlocked && !vrrTimingActive()))
+            && (!m_peerSoftwareCursor || ordinarySoftwareCursorReady());
     if (m_vrrPrivatePath) {
         if (!verifyPrivateOff(connectorExists)) {
             m_vrrRecoveryBlocked = true;
@@ -1465,6 +1595,12 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
 
 void DrmOutput::disable()
 {
+    if ((m_vrrAdmissionPending || m_peerCursorPending) && !m_vrrPrivatePath) {
+        // The blocking commit may be inside the backend. Invalidate
+        // its admission witness, without touching a not-yet-installed owner.
+        invalidateVrrNativeAuthority();
+        return;
+    }
     if (m_vrrPrivatePath) {
         if (!m_sessionActive || !m_sessionActive())
             invalidateVrrNativeAuthority();
@@ -1576,7 +1712,8 @@ std::vector<uint64_t> DrmOutput::dropOutstandingFrames()
 
 bool DrmOutput::canScheduleImages() const
 {
-    return m_enabled && !m_blanked && !m_retiring && m_sessionActive && m_sessionActive();
+    return m_enabled && !m_blanked && !m_retiring && m_sessionActive && m_sessionActive()
+            && (!m_peerSoftwareCursor || ordinarySoftwareCursorReady());
 }
 
 bool DrmOutput::canRetryFailedImage(uint64_t nativeEpoch) const
@@ -1671,6 +1808,7 @@ bool DrmOutput::fixedFifoRoute() const
     // deliberately not a FIFO clock; its ownership and timing are separate.
     return permitsFifoRoute() && m_scheduler.timingMode() == render::OutputScheduler::TimingMode::Fixed
             && m_enabled && !m_blanked && !m_retiring && !m_secureScanout
+            && (!m_peerSoftwareCursor || ordinarySoftwareCursorReady())
             && m_sessionActive && m_sessionActive() && m_monotonicClock && !m_unsynced
             && m_scanout && (!m_config.crtcProperties.id("VRR_ENABLED")
                              || acceptedVrrHint() == false);
@@ -1801,6 +1939,9 @@ void DrmOutput::setExperimentalVrr(bool requested, std::shared_ptr<bool> lifetim
     // Static startup option. Never switch a live output from client scanout
     // into a private domain by changing an option.
     if (!m_enabled && !m_vrrPrivatePath) {
+        if (m_vrrAdmissionPending && (requested != m_vrrRequested
+                || (lifetimeFault && lifetimeFault != m_vrrLifetimeFault)))
+            invalidateVrrNativeAuthority();
         m_vrrRequested = requested;
         if (lifetimeFault)
             m_vrrLifetimeFault = std::move(lifetimeFault);
@@ -1820,37 +1961,47 @@ bool DrmOutput::vrrPlatformSupported() const
     return driver == "i915" || driver == "xe" || driver == "amdgpu" || driver == "nvidia-drm";
 }
 
+bool DrmOutput::pristinePrivateVrrCandidate(bool configuring) const
+{
+    return !m_vrrPrivatePath && !m_peerSoftwareCursor && !m_peerCursorPending
+            && m_configuring == configuring && !m_vrrFrameBusy && !drawingFrame()
+            && !m_retiring && m_vrrRouteQuery && vrrPlatformSupported()
+            && (!m_cursor || !m_cursor->isVisible())
+            && !m_enabled && m_nativeEpoch == 0 && m_events.empty() && m_outstanding.empty()
+            && m_scanoutFrame.planes.empty() && !m_scanoutFrame.composited
+            && m_pendingFrame.planes.empty() && !m_pendingFrame.composited && !m_queuedFrame
+            && m_scheduler.state() == render::OutputScheduler::State::Suspended;
+}
+
+void DrmOutput::adoptPrivateVrrReservation()
+{
+    // This allocation never displayed an owned native cursor. The previous
+    // master's inherited cursor is not ours to hide via a legacy ioctl.
+    // For a layout transaction the accepted modeset has already detached it.
+    m_vrrPrivatePath = true;
+    m_vrrCursorCleared = false;
+    m_scanout->setHardwareCursor(false);
+    m_cursor.reset();
+    m_scheduler.setMaxPendingFrames(1);
+    // Even initial Fixed and any later failed adaptive admission stay in
+    // this private composition domain; no public FIFO ticket can be issued.
+    setFifoRouteSerial(0);
+    invalidateFifoPacing();
+}
+
 void DrmOutput::setVrrRouteQuery(std::function<bool()> query, bool singlePhysicalOutput)
 {
+    if (m_vrrAdmissionPending && !m_vrrPrivatePath)
+        invalidateVrrNativeAuthority();
     m_vrrRouteQuery = std::move(query);
-    if (!m_vrrPrivatePath && !m_configuring && !m_vrrFrameBusy && !drawingFrame()
-        && singlePhysicalOutput && m_vrrRouteQuery
-        && vrrPlatformSupported() && checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach)
+    // Direct-enable path, where the caller already owns the singleton
+    // allocation. DisplayRuntime instead binds the predicate with false and
+    // reserves from the validated prospective configuration.
+    if (singlePhysicalOutput && pristinePrivateVrrCandidate(false)
+        && checkAssignedCursorPlanes(CursorPlaneCheck::CanDetach)
         && m_sessionActive && m_sessionActive()
-        // Native property and session reads can reenter. Only a still-fresh,
-        // unguarded route may become private, never an in-flight startup trial.
-        && !m_vrrPrivatePath && m_vrrRequested && !*m_vrrLifetimeFault && m_vrrRouteQuery
-        && !m_configuring && !m_vrrFrameBusy && !drawingFrame()
-        && (!m_cursor || !m_cursor->isVisible())
-        && !m_enabled && m_nativeEpoch == 0 && m_events.empty() && m_outstanding.empty()
-        && m_scanoutFrame.planes.empty() && !m_scanoutFrame.composited
-        && m_pendingFrame.planes.empty() && !m_pendingFrame.composited && !m_queuedFrame
-        && m_scheduler.state() == render::OutputScheduler::State::Suspended) {
-        // This allocation never displayed an owned native cursor. Drop it
-        // before native enable; the previous master's inherited cursor is
-        // not ours to hide via a legacy ioctl. The first accepted modeset
-        // will explicitly detach every assigned cursor plane.
-        m_cursor.reset();
-        m_scanout->setHardwareCursor(false);
-        m_vrrPrivatePath = true;
-        m_vrrCursorCleared = false;
-        m_scheduler.setMaxPendingFrames(1);
-        // This output can never be a public fixed FIFO route, including its
-        // initial Fixed and any later reanchor/failed adaptive admission.
-        // Withdraw any unissued selection before the first private image.
-        setFifoRouteSerial(0);
-        invalidateFifoPacing();
-    }
+        && pristinePrivateVrrCandidate(false))
+        adoptPrivateVrrReservation();
 }
 
 bool DrmOutput::vrrTimingActive() const
@@ -1936,16 +2087,17 @@ void DrmOutput::latchVrrFault()
 
 void DrmOutput::invalidateVrrNativeAuthority()
 {
-    if (!m_vrrPrivatePath)
+    if (!m_vrrPrivatePath && !m_vrrAdmissionPending && !m_peerCursorPending && !m_peerSoftwareCursor)
         return;
     ++m_vrrAuthorityEpoch;
+    m_peerCursorCleared = false;
     ++m_secureGeneration;
     m_vrrNativeDark = false;
     m_vrrCursorCleared = false;
     m_lastPresentedSecure = false;
 }
 
-bool DrmOutput::checkAssignedCursorPlanes(CursorPlaneCheck check) const
+bool DrmOutput::checkAssignedCursorPlanes(CursorPlaneCheck check, bool requireCursor) const
 {
     // An old master's plane can have migrated during a mastership gap.
     // Check the *current* native plane identity and attachment whenever
@@ -1970,8 +2122,8 @@ bool DrmOutput::checkAssignedCursorPlanes(CursorPlaneCheck check) const
             return false;
         foundCursor |= cursor;
     }
-    if (!foundCursor)
-        return false; // Cannot promise inherited cursor detachment.
+    if (requireCursor && !foundCursor)
+        return false; // Private admission requires its assigned cursor inventory.
     if (!m_backend)
         return true; // Injected fake uses an explicit plane inventory.
 
@@ -2037,15 +2189,41 @@ bool DrmOutput::recordPrivateCursorClear(uint64_t authority, bool off)
 
 bool DrmOutput::privateCursorClearKnown() const
 {
-    return m_vrrPrivatePath && m_vrrCursorCleared
-            && m_vrrCursorClearEpoch == m_vrrAuthorityEpoch
-            && m_sessionActive && m_sessionActive();
+    const auto confirmed = [this] {
+        return m_vrrPrivatePath && m_vrrCursorCleared
+                && m_vrrCursorClearEpoch == m_vrrAuthorityEpoch;
+    };
+    return confirmed() && m_sessionActive && m_sessionActive() && confirmed();
 }
 
 bool DrmOutput::privateSoftwareCursorReady() const
 {
     return privateCursorClearKnown() && !m_retiring
             && !m_vrrRecoveryBlocked && !m_vrrRecoveryRequested;
+}
+
+bool DrmOutput::ordinarySoftwareCursorReady() const
+{
+    // An accepted atomic detach, not the legacy cursor's visibility flag,
+    // witnesses that a peer can draw a compositor cursor.
+    const auto confirmed = [this] {
+        return m_peerSoftwareCursor && m_peerCursorCleared
+                && m_peerCursorNativeEpoch == m_nativeEpoch
+                && m_peerCursorAuthorityEpoch == m_vrrAuthorityEpoch
+                && (!m_backend || m_peerCursorTopologyEpoch == m_backend->topologyEpoch())
+                && (!m_cursor || !m_cursor->isVisible()) && !m_retiring;
+    };
+    return confirmed() && m_sessionActive && m_sessionActive() && confirmed();
+}
+
+void DrmOutput::restoreOrdinaryHardwareCursor()
+{
+    if (m_vrrPrivatePath || !m_peerSoftwareCursor || m_configuring || m_peerCursorPending)
+        return;
+    m_peerSoftwareCursor = false;
+    m_peerCursorCleared = false;
+    if (m_scanout)
+        m_scanout->setHardwareCursor(m_cursor != nullptr);
 }
 
 bool DrmOutput::verifiedPrivateDark() const
@@ -3345,6 +3523,8 @@ std::optional<base::Point> DrmOutput::probedCursor() const
 
 bool DrmOutput::setCursorImage(const render::CursorImage &image)
 {
+    if (m_peerCursorPending || m_peerSoftwareCursor)
+        return true; // The layout selects software globally, never legacy on a peer.
     if (m_vrrPrivatePath)
         // Before accepted cursor-plane clear, consume the image to avoid a
         // second scene cursor beside the inherited one; never issue legacy IO.

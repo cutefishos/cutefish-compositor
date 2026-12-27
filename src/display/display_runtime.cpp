@@ -23,6 +23,7 @@
 #include "display/mirror_transform.h"
 #include "input/input_manager.h"
 #include "render/egl_renderer.h"
+#include "render/cursor_sink.h"
 #include "render/renderer.h"
 #include "scene/scene.h"
 #include "scene/screen_transition_node.h"
@@ -67,6 +68,96 @@ DisplayMode displayModeFromNative(const drmModeModeInfo &nativeMode)
     mode.preferred = nativeMode.type & DRM_MODE_TYPE_PREFERRED;
     return mode;
 }
+
+// A connected but disabled connector is not an active KMS route. A
+// software-blanked output, however, still occupies its CRTC. Require a
+// complete native transaction before granting *new* private ownership: an
+// omitted connector, especially a newly discovered inherited route, is
+// not evidence that its CRTC will be disabled by this modeset.
+backend::DrmOutput::Configuration *freshPrivateRoute(
+        backend::DrmBackend &nativeBackend, std::vector<backend::DrmOutput::Configuration> &changes)
+{
+    const auto outputs = nativeBackend.allOutputs();
+    if (changes.size() != outputs.size() || !nativeBackend.allOutputs(true).empty())
+        return nullptr;
+    backend::DrmOutput::Configuration *only = nullptr;
+    for (auto *output : outputs) {
+        const auto change = std::ranges::find_if(changes, [output](const auto &candidate) {
+            return candidate.output == output;
+        });
+        if (change == changes.end())
+            return nullptr;
+        if (!change->enabled)
+            continue;
+        if (only)
+            return nullptr;
+        only = &*change;
+    }
+    if (!only || only->blanked || only->output->isEnabled()
+        || only->output->nativeEpoch() != 0)
+        return nullptr;
+    // A private owner stays private for its native lifetime, including when
+    // powered off. Do not admit a second owner on another fresh connector.
+    if (std::ranges::any_of(outputs, [only](const auto *output) {
+            return output != only->output && output->usesPrivateCursorPolicy();
+        }))
+        return nullptr;
+    return only;
+}
+
+bool directMapping(const DisplayRequest &request, const base::Rect &logical,
+                   const drmModeModeInfo &native)
+{
+    // Same exact-extent rule as DisplayManager::allowsDirectScanout, but
+    // applied to the validated prospective layout before the first modeset.
+    return request.enabled && request.rotation == DisplayRotation::Normal
+            && !logical.isEmpty() && request.mode.pixelSize == base::Size(native.hdisplay, native.vdisplay)
+            && int64_t(logical.width()) * request.scale.numerator()
+                    == int64_t(native.hdisplay) * compositor::OutputScale::denominator
+            && int64_t(logical.height()) * request.scale.numerator()
+                    == int64_t(native.vdisplay) * compositor::OutputScale::denominator;
+}
+
+bool noMirrors(const AppliedConfiguration &applied)
+{
+    return std::ranges::all_of(applied.logicalDisplays, [](const auto &logical) {
+        return logical.destinations.size() == 1;
+    });
+}
+
+bool hasPrivateOwner(const std::vector<backend::DrmOutput *> &outputs)
+{
+    return std::ranges::any_of(outputs, [](const auto *output) {
+        return output->usesPrivateCursorPolicy();
+    });
+}
+
+void requireSoftwarePeers(const std::vector<backend::DrmOutput *> &outputs,
+                          std::vector<backend::DrmOutput::Configuration> &changes)
+{
+    if (!hasPrivateOwner(outputs))
+        return;
+    // A private allocation retains software-cursor policy through DPMS Off.
+    // Every lit ordinary peer must explicitly detach its inherited/owned
+    // native cursor in the same validated transaction, before publication.
+    for (auto &change : changes)
+        if (change.enabled && !change.output->usesPrivateCursorPolicy())
+            change.requireSoftwareCursor = true;
+}
+
+// During native recovery a mixture of an unchecked peer and a verified
+// private output cannot safely share Cursor's global hardware/software bit.
+// Suppress the scene cursor until *all* live native cursors are proved clear,
+// without issuing any legacy cursor-plane operations.
+class SuppressedCursorSink final : public render::CursorSink
+{
+public:
+    bool setCursorImage(const render::CursorImage &) override { return true; }
+    void hideCursor() override {}
+    void moveCursor(const base::PointF &) override {}
+};
+
+SuppressedCursorSink suppressedCursor;
 
 // How long the outgoing frame may wait for the shell to redraw.
 constexpr std::chrono::milliseconds kScreenTransitionTimeout(1000);
@@ -322,7 +413,9 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
 void DisplayRuntime::replaceOutputs(std::vector<compositor::Output *> models)
 {
     fifoPacing.publish({});
-    cursor.setSink(nullptr);
+    const bool privateOwner = backend && (hasPrivateOwner(backend->allOutputs())
+            || hasPrivateOwner(backend->allOutputs(true)));
+    cursor.setSink(privateOwner ? &suppressedCursor : nullptr);
     if (cursorRouter)
         cursorRouter->setTargets({});
     // A connector that is still there keeps its wl_output global; re-announcing
@@ -353,7 +446,9 @@ std::optional<HardwareSnapshot> DisplayRuntime::reprobe()
 {
     if (!backend)
         return std::nullopt;
-    cursor.setSink(nullptr);
+    const bool privateOwner = hasPrivateOwner(backend->allOutputs())
+            || hasPrivateOwner(backend->allOutputs(true));
+    cursor.setSink(privateOwner ? &suppressedCursor : nullptr);
     if (cursorRouter)
         cursorRouter->setTargets({});
     if (!backend->reprobe())
@@ -651,16 +746,28 @@ void DisplayRuntime::bindFrames()
         });
         output->setVrrRouteQuery([this, model, output] {
             const auto &applied = displayManager.applied();
+            const auto &hardware = displayManager.hardware();
             const DisplayId destination(model->displayId);
-            return backend && backend->allOutputs().size() == 1 && applied
-                    && hasAuthoritativePowerLayout()
-                    && applied->logicalDisplays.size() == 1
-                    && applied->logicalDisplays.front().destinations.size() == 1
+            if (!backend || !applied || !hardware || !hasAuthoritativePowerLayout()
+                || applied->topologyGeneration != hardware->topologyGeneration
+                || applied->compositorInstanceId != hardware->compositorInstanceId
+                || !backend->allOutputs(true).empty())
+                return false;
+            const auto outputs = backend->allOutputs();
+            const auto current = std::ranges::find(outputs, output);
+            if (current == outputs.end() || outputs.size() != outputModels.size()
+                || outputModels.at(current - outputs.begin()) != model)
+                return false;
+            return output->isEnabled() && !output->isBlanked()
+                    && std::ranges::count_if(outputs, [](const auto *native) {
+                           return native->isEnabled();
+                       }) == 1
+                    && noMirrors(*applied)
                     && displayManager.allowsDirectScanout(destination, output->size())
                     && !isPoweredOff(destination) && !secureScanout && !isStartupCoverShowing()
                     && !(screenTransition && screenTransition->isActive())
                     && !(capturePending && capturePending(model->name));
-        }, backend->allOutputs().size() == 1);
+        }, false); // Binding a route query is not a native modeset or reservation.
         output->setScanoutPlanner([this, model](const base::Size &size, size_t maxOverlays) {
             // A mode switch can precede publication of the new logical coordinates.
             if (size != model->pixelSize || (capturePending && capturePending(model->name)))
@@ -735,6 +842,8 @@ void DisplayRuntime::bindFrames()
                                              : backend::DrmOutput::Reason::Surface);
         });
     }
+    for (auto *output : backend->allOutputs())
+        output->revalidateVrrRoute();
 }
 
 void DisplayRuntime::cancelStartupLowRefresh()
@@ -1105,6 +1214,8 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
 {
     if (definitiveTestRejection)
         *definitiveTestRejection = false;
+    if (!displayManager.hardware())
+        return {false, false, {DisplayErrorCode::Unavailable, "No hardware snapshot", {}}, std::nullopt};
     const uint64_t revision = displayManager.applied() ? displayManager.applied()->revision : 0;
     const auto result = cutefish::display::DisplayConfigurationValidator::validateExtended(
             *displayManager.hardware(), revision, configuration);
@@ -1113,10 +1224,15 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
     if (backend) {
         std::vector<cutefish::backend::DrmOutput::Configuration> changes;
         bool changed = false;
-        for (size_t index = 0; index < backend->allOutputs().size(); ++index) {
-            auto *output = backend->allOutputs()[index];
+        const auto outputs = backend->allOutputs();
+        if (outputs.size() != outputModels.size() || hasPrivateOwner(backend->allOutputs(true)))
+            return {false, false,
+                    {DisplayErrorCode::StaleConfiguration, "Native outputs changed during configuration", {}},
+                    std::nullopt};
+        for (size_t index = 0; index < outputs.size(); ++index) {
+            auto *output = outputs[index];
             const cutefish::display::DisplayId id(outputModels.at(index)->displayId);
-            for (const auto &request : configuration.displays) {
+            for (const auto &request : result.normalized.displays) {
                 if (request.display != id)
                     continue;
                 auto selected = output->mode();
@@ -1152,6 +1268,43 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                 changes.push_back({output, selected, enabled, blanked});
             }
         }
+        // The validator permits partial requests, and the ordinary native
+        // configure path leaves omitted connectors alone. But the resulting
+        // logical layout only contains requested enabled destinations. Do
+        // not let such a partial batch hide a still-live private CRTC from
+        // the native fixed-first transaction or from publication.
+        if (hasPrivateOwner(outputs)) {
+            for (size_t index = 0; index < outputs.size(); ++index) {
+                auto *output = outputs[index];
+                if (!(output->isEnabled() || output->hasUnconfirmedPrivateScanout())
+                    || std::ranges::any_of(changes, [output](const auto &change) {
+                           return change.output == output;
+                       }))
+                    continue;
+                return {false, false,
+                        {DisplayErrorCode::InvalidLayout,
+                         "Explicitly configure every live native route while private VRR is owned",
+                         {DisplayId(outputModels.at(index)->displayId)}},
+                        std::nullopt};
+            }
+        }
+        if (mode == NativeDisplayDelegate::ConfigureMode::Commit && !authority
+            && result.normalized.mirrorGroups.empty()) {
+            if (auto *route = freshPrivateRoute(*backend, changes)) {
+                const auto index = std::ranges::find(outputs, route->output) - outputs.begin();
+                const DisplayId id(outputModels.at(index)->displayId);
+                const auto bounds = result.logicalBounds.find(id);
+                const auto request = std::ranges::find_if(result.normalized.displays,
+                        [&id](const auto &candidate) { return candidate.display == id; });
+                route->reservePrivateVrr = bounds != result.logicalBounds.end()
+                        && request != result.normalized.displays.end()
+                        && directMapping(*request, bounds->second, route->mode);
+            }
+        }
+        requireSoftwarePeers(outputs, changes);
+        changed |= std::ranges::any_of(changes, [](const auto &change) {
+            return change.requireSoftwareCursor && !change.output->ordinarySoftwareCursorReady();
+        });
         backend::DrmCommitStatus status = backend::DrmCommitStatus::Success;
         backend::DrmDeviceApi *failedDevice = nullptr;
         std::string diagnostic;
@@ -1161,9 +1314,10 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                     mode == cutefish::display::NativeDisplayDelegate::ConfigureMode::TestOnly,
                     &status, &diagnostic, &failedDevice, authority)) {
             std::vector<DisplayId> affected;
-            const auto outputs = backend->allOutputs();
-            for (size_t i = 0; i < outputs.size(); ++i)
-                if (outputs[i]->backend()->device() == failedDevice)
+            const auto current = backend->allOutputs();
+            for (size_t i = 0; i < current.size() && i < outputModels.size(); ++i)
+                if (failedDevice && current[i]->backend()
+                    && current[i]->backend()->device() == failedDevice)
                     affected.push_back(DisplayId(outputModels[i]->displayId));
             if (definitiveTestRejection)
                 *definitiveTestRejection = mode == NativeDisplayDelegate::ConfigureMode::TestOnly
@@ -1206,6 +1360,8 @@ void DisplayRuntime::setPowerLayoutStable(bool stable)
     if (backend)
         for (auto *output : backend->allOutputs())
             output->revalidateVrrRoute();
+    if (backend && cursorRouter && displayManager.applied())
+        selectCursorSink();
     powerChanged();
 }
 
@@ -1304,9 +1460,14 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
         lockRequested();
     if (backend) {
         std::vector<backend::DrmOutput::Configuration> changes;
-        for (size_t index = 0; index < backend->allOutputs().size(); ++index) {
+        const auto outputs = backend->allOutputs();
+        if (outputs.size() != outputModels.size() || hasPrivateOwner(backend->allOutputs(true)))
+            return {false, false,
+                    {DisplayErrorCode::StaleConfiguration, "Native outputs changed during power configuration", {}},
+                    std::nullopt};
+        for (size_t index = 0; index < outputs.size(); ++index) {
             const DisplayId id(outputModels.at(index)->displayId);
-            auto *output = backend->allOutputs()[index];
+            auto *output = outputs[index];
             bool active = false;
             for (const auto &logical : displayManager.applied()->logicalDisplays)
                 active |= logical.hasDestination(id);
@@ -1339,6 +1500,18 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
             const bool blanked = active && off && output->requiresSoftwareBlanking();
             changes.push_back({output, selected, active && (!off || blanked), blanked});
         }
+        // DPMS can change the effective native topology without republishing
+        // logical displays (for example a docked laptop's powered-off panel).
+        // Never convert a previously used public route into a private owner.
+        if (hasAuthoritativePowerLayout() && noMirrors(*displayManager.applied())) {
+            if (auto *route = freshPrivateRoute(*backend, changes)) {
+                const auto index = std::ranges::find(outputs, route->output) - outputs.begin();
+                const DisplayId id(outputModels.at(index)->displayId);
+                route->reservePrivateVrr = displayManager.allowsDirectScanout(
+                        id, base::Size(route->mode.hdisplay, route->mode.vdisplay));
+            }
+        }
+        requireSoftwarePeers(outputs, changes);
         backend::DrmCommitStatus status;
         std::string diagnostic;
         if (!backend::DrmOutput::configure(changes, false, &status, &diagnostic)) {
@@ -1389,9 +1562,9 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
 
     if (cursorRouter) {
         const auto outputs = backend ? backend->allOutputs() : std::vector<backend::DrmOutput *>{};
-        if (outputs.size() == 1 && outputs.front()->usesPrivateCursorPolicy())
+        if (backend)
             selectCursorSink(); // The actual power commit may have established cursor clear.
-        else
+        if (!hasPrivateOwner(outputs) && (!backend || !hasPrivateOwner(backend->allOutputs(true))))
             cursorRouter->refresh(); // Preserve ordinary hardware cursor restoration.
     }
     powerChanged();
@@ -1402,16 +1575,28 @@ void DisplayRuntime::selectCursorSink()
 {
     // This decision is about native ownership, not whether a panel is lit.
     // Keep the scene cursor selected through Off, logical publication and On.
-    // Before verified native detach the private sink consumes cursor uploads
+    // Without verified native detach, suppress the software cursor globally
     // without programming a legacy plane or drawing a second cursor.
     const auto outputs = backend->allOutputs();
-    if (outputs.size() == 1 && outputs.front()->usesPrivateCursorPolicy()) {
-        const bool ready = outputs.front()->privateSoftwareCursorReady();
-        cursor.setSink(ready ? nullptr : cursorRouter);
+    const auto retiring = backend->allOutputs(true);
+    if (hasPrivateOwner(outputs) || hasPrivateOwner(retiring)) {
+        // Cursor::isHardware is global. Routing to a mixture of ordinary
+        // hardware and private software sinks would lose or duplicate the
+        // cursor when crossing outputs. Once every private owner has proved
+        // its native cursor detached, draw the scene cursor on all outputs.
+        const bool ready = !hasPrivateOwner(retiring)
+                && std::ranges::all_of(outputs, [](const auto *output) {
+                       if (output->usesPrivateCursorPolicy())
+                           return output->privateSoftwareCursorReady();
+                       return !output->isEnabled() || output->ordinarySoftwareCursorReady();
+                   });
+        cursor.setSink(ready ? nullptr : &suppressedCursor);
         if (ready && privateCursorReady)
             privateCursorReady();
         return;
     }
+    for (auto *output : outputs)
+        output->restoreOrdinaryHardwareCursor();
     const auto *primary = displayManager.primaryDisplay();
     bool uniform = primary != nullptr;
     for (const auto &logical : displayManager.applied()->logicalDisplays) {
@@ -1447,7 +1632,9 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
         inputManager.setTopology({});
         windowManager.setOutputBounds({});
         scene.setSize({0, 0});
-        cursor.setSink(nullptr);
+        const bool privateOwner = backend && (hasPrivateOwner(backend->allOutputs())
+                || hasPrivateOwner(backend->allOutputs(true)));
+        cursor.setSink(privateOwner ? &suppressedCursor : nullptr);
         if (cursorRouter)
             cursorRouter->setTargets({});
         return {};
@@ -1574,8 +1761,16 @@ FifoPacingBridge::Routes DisplayRuntime::publishLayout()
             targets.push_back({logical->bounds, backend->allOutputs()[index],
                                displayManager.mappingFor(destination)->transform()});
         }
+        const bool privateOwner = hasPrivateOwner(backend->allOutputs())
+                || hasPrivateOwner(backend->allOutputs(true));
+        // Switching a router's targets may immediately upload its cached
+        // image. Drop the router as cursor sink first for a private owner;
+        // accepted software-peer detach is already part of the native batch.
+        if (privateOwner)
+            selectCursorSink();
         cursorRouter->setTargets(std::move(targets));
-        selectCursorSink();
+        if (!privateOwner)
+            selectCursorSink();
         const auto *primary = displayManager.primaryDisplay();
         if (primary)
             cursor.setScale(primary->scale.value());

@@ -1701,6 +1701,215 @@ TEST_F(ExperimentalVrrOutputTest, NonAdmittedOrdinaryFixedRouteStillProvesFifoAn
     EXPECT_FALSE(drm->waitingForPrivateNativeCursorClear());
 }
 
+TEST_F(ExperimentalVrrOutputTest, ProspectivePrivateReservationPublishesOnlyAcceptedModeset)
+{
+    configureExperiment(false); // binding does not reserve from connector inventory
+    route = false; // old published layout is not yet the prospective singleton
+    const std::vector<Output::Configuration> change {{drm.get(), drm->mode(), true, false, true}};
+    const auto &cursor = initialConfig.planes.back();
+    const auto cursorFb = cursor.properties.id("FB_ID");
+    const auto cursorCrtc = cursor.properties.id("CRTC_ID");
+    const auto expectUnchanged = [&] {
+        EXPECT_TRUE(drm->permitsFifoRoute());
+        EXPECT_FALSE(drm->isEnabled());
+        EXPECT_FALSE(drm->usesPrivateCursorPolicy());
+        EXPECT_EQ(drm->nativeEpoch(), 0u);
+        EXPECT_EQ(device.setCursorCalls, 0);
+        EXPECT_EQ(device.currentPlanes.at(kCursorPlane).value("FB_ID"), 5678u);
+        EXPECT_EQ(acquired, released);
+        EXPECT_FALSE(*lifetimeFault);
+    };
+    const auto expectDetach = [&](const auto &commit) {
+        bool fbFound = false, crtcFound = false;
+        EXPECT_EQ(propertyValue(commit.request, kCursorPlane, cursorFb, &fbFound), 0u);
+        EXPECT_EQ(propertyValue(commit.request, kCursorPlane, cursorCrtc, &crtcFound), 0u);
+        EXPECT_TRUE(fbFound);
+        EXPECT_TRUE(crtcFound);
+        expectFixed(commit.request);
+    };
+
+    ASSERT_TRUE(Output::configure(change, true));
+    ASSERT_EQ(device.commits.size(), 1u);
+    expectDetach(device.commits.back());
+    EXPECT_TRUE(device.commits.back().flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    expectUnchanged();
+
+    accept = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    backend::DrmCommitStatus status;
+    ASSERT_FALSE(Output::configure(change, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    expectDetach(device.commits.back());
+    expectUnchanged();
+
+    accept = [&](const auto &commit) {
+        expectDetach(commit);
+        EXPECT_TRUE(drm->permitsFifoRoute()); // neither test nor entering actual ioctl publishes
+        EXPECT_FALSE(drm->usesPrivateCursorPolicy());
+        return true;
+    };
+    const bool configured = Output::configure(change, false);
+    accept = {};
+    ASSERT_TRUE(configured);
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy());
+    EXPECT_FALSE(drm->permitsFifoRoute());
+    EXPECT_TRUE(drm->privateSoftwareCursorReady());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(device.currentPlanes.at(kCursorPlane).value("FB_ID"), 0u);
+    EXPECT_EQ(device.currentPlanes.at(kCursorPlane).value("CRTC_ID"), 0u);
+    EXPECT_EQ(device.setCursorCalls, 0); // no inherited legacy cursor ioctl
+    EXPECT_EQ(acquired - released, 1);
+}
+
+TEST_F(ExperimentalVrrOutputTest, ProspectiveReservationInvalidatedInsideTestDoesNotBecomePrivate)
+{
+    configureExperiment(false);
+    const std::vector<Output::Configuration> change {{drm.get(), drm->mode(), true, false, true}};
+    accept = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        drm->invalidateVrrNativeAuthority(); // even a loss and reacquire on this turn invalidates
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure(change, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.realCommitCount(), 0u);
+    EXPECT_EQ(drm->nativeEpoch(), 0u);
+    EXPECT_EQ(acquired, released);
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_FALSE(*lifetimeFault);
+
+    accept = {};
+    ASSERT_TRUE(Output::configure(change, false)); // no sticky reservation or destroyed cursor
+    EXPECT_TRUE(drm->privateSoftwareCursorReady());
+}
+
+TEST_F(ExperimentalVrrOutputTest, AcceptedProspectiveReservationRetainsOwnerAcrossAuthorityLoss)
+{
+    configureExperiment(false);
+    const std::vector<Output::Configuration> change {{drm.get(), drm->mode(), true, false, true}};
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            EXPECT_TRUE(drm->permitsFifoRoute());
+            active = false;
+            drm->disable(); // accepted on the old seat, but cannot claim current cursor/scanout proof
+        }
+        return true;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure(change, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_TRUE(drm->usesPrivateCursorPolicy()); // real private owner cannot revert to public
+    EXPECT_FALSE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->privateSoftwareCursorReady());
+    EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+    EXPECT_EQ(acquired - released, 1);
+
+    active = true;
+    accept = {};
+    ASSERT_TRUE(drm->retireForReprobe(true));
+    EXPECT_EQ(acquired, released);
+}
+
+TEST_F(ExperimentalVrrOutputTest, ProspectiveReservationCannotPromoteLivePublicAllocation)
+{
+    configureExperiment(false);
+    ASSERT_TRUE(drm->enable());
+    actual(0);
+    ASSERT_TRUE(drm->fifoPacingAvailable());
+
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true, false, true}}, false));
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->usesPrivateCursorPolicy());
+    EXPECT_FALSE(drm->waitingForPrivateNativeCursorClear());
+}
+
+TEST_F(ExperimentalVrrOutputTest, OrdinaryPeerMustProveAndCommitNativeCursorDetach)
+{
+    configureExperiment(false);
+    const std::vector<Output::Configuration> change {{drm.get(), drm->mode(), true, false, false, true}};
+    const auto &cursor = initialConfig.planes.back();
+    const auto cursorCrtcId = cursor.properties.id("CRTC_ID");
+    const auto cursorFbId = cursor.properties.id("FB_ID");
+    auto &properties = device.currentPlanes.at(kCursorPlane);
+    // Invisible in our legacy object does not mean unused or assigned to us.
+    properties.insert("CRTC_ID", cursorCrtcId, 999);
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure(change, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::Invalidated);
+    EXPECT_EQ(device.commits.size(), 0u);
+    EXPECT_FALSE(drm->ordinarySoftwareCursorReady());
+    EXPECT_EQ(properties.value("CRTC_ID"), 999u);
+
+    properties.insert("CRTC_ID", cursorCrtcId, 7);
+    ASSERT_TRUE(Output::configure(change, true));
+    EXPECT_FALSE(drm->ordinarySoftwareCursorReady());
+    EXPECT_EQ(properties.value("FB_ID"), 5678u);
+    bool found = false;
+    EXPECT_EQ(propertyValue(device.commits.back().request, kCursorPlane, cursorFbId, &found), 0u);
+    EXPECT_TRUE(found);
+    EXPECT_EQ(propertyValue(device.commits.back().request, kCursorPlane, cursorCrtcId, &found), 0u);
+    EXPECT_TRUE(found);
+
+    accept = [](const auto &commit) { return bool(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    EXPECT_FALSE(Output::configure(change, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::CommitFailed);
+    EXPECT_FALSE(drm->ordinarySoftwareCursorReady());
+    EXPECT_EQ(properties.value("FB_ID"), 5678u);
+    EXPECT_EQ(device.setCursorCalls, 0);
+
+    accept = {};
+    ASSERT_TRUE(Output::configure(change, false));
+    ASSERT_TRUE(drm->ordinarySoftwareCursorReady());
+    EXPECT_TRUE(drm->permitsFifoRoute()); // peer cursor policy does not create private ownership
+    EXPECT_EQ(properties.value("FB_ID"), 0u);
+    EXPECT_EQ(properties.value("CRTC_ID"), 0u);
+    const uint8_t pixels[] = {255, 255, 255, 255};
+    render::CursorImage image;
+    image.pixels = pixels;
+    image.size = {1, 1};
+    image.stride = 4;
+    EXPECT_TRUE(drm->setCursorImage(image)); // consume without a legacy write
+    EXPECT_EQ(device.setCursorCalls, 0);
+    drm->restoreOrdinaryHardwareCursor();
+    EXPECT_FALSE(drm->ordinarySoftwareCursorReady());
+    ASSERT_TRUE(drm->setCursorImage(image));
+    EXPECT_EQ(device.setCursorCalls, 1);
+}
+
+TEST_F(ExperimentalVrrOutputTest, OrdinaryPeerUnconfirmedAfterAcceptedModesetDoesNotRenderOrProgramCursor)
+{
+    configureExperiment(false);
+    const std::vector<Output::Configuration> change {{drm.get(), drm->mode(), true, false, false, true}};
+    const auto &cursor = initialConfig.planes.back();
+    const auto cursorFbId = cursor.properties.id("FB_ID");
+    const auto cursorCrtcId = cursor.properties.id("CRTC_ID");
+    device.onPlaneRead = [&](uint32_t id, backend::DrmPropertyMap &properties) {
+        if (id == kCursorPlane && device.realCommitCount()) {
+            // Accepted ioctl, but the actual current plane still cannot
+            // establish detach. Never publish this as safe software cursor.
+            properties.insert("FB_ID", cursorFbId, 5678);
+            properties.insert("CRTC_ID", cursorCrtcId, 7);
+        }
+    };
+    backend::DrmCommitStatus status;
+    const bool configured = Output::configure(change, false, &status);
+    device.onPlaneRead = {};
+    EXPECT_FALSE(configured);
+    EXPECT_EQ(status, backend::DrmCommitStatus::RollbackFailed);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_FALSE(drm->ordinarySoftwareCursorReady());
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_EQ(acquired - released, 1); // the accepted framebuffer is still owned
+    EXPECT_TRUE(drm->setCursorImage({}));
+    EXPECT_EQ(device.setCursorCalls, 0);
+    const auto count = events.size();
+    drm->scheduleFrame(Output::Reason::Surface);
+    test::runFor(std::chrono::milliseconds(40));
+    EXPECT_EQ(events.size(), count);
+}
+
 TEST_F(ExperimentalVrrOutputTest, StartupAuthorityCannotSelectRequestedOrAdmittedPrivateRoute)
 {
     auto lower = drm->mode();
@@ -2038,6 +2247,41 @@ TEST_F(ExperimentalVrrOutputTest, PartialNativeModeChangeDoesNotRestoreOldAdapti
     expectFixed(device.commits.back().request);
     EXPECT_FALSE(drm->acceptedVrrHint()); // Recovery required, not an invented old hint.
     EXPECT_FALSE(drm->lastPresentedFrameWasSecure());
+}
+
+TEST_F(ExperimentalVrrOutputTest, AdaptiveDeviceReturnsFixedBeforeAnotherDeviceIsEnabled)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    route = false;
+    std::vector<std::string> writes;
+    cutefish::testing::FakeDrmDevice other;
+    auto second = secondOutput(false, &other);
+    ASSERT_TRUE(second);
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            expectFixed(commit.request);
+            writes.push_back("fixed");
+        }
+        return true;
+    };
+    other.commitFilter = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+            EXPECT_EQ(writes, (std::vector<std::string> {"fixed"}));
+            writes.push_back("second");
+        }
+        return true;
+    };
+    // Enumeration order is deliberately opposite native timing dependency.
+    const bool configured = Output::configure({{second.get(), second->mode(), true},
+                                               {drm.get(), drm->mode(), true}}, false);
+    accept = {};
+    other.commitFilter = {};
+    ASSERT_TRUE(configured);
+    EXPECT_EQ(writes, (std::vector<std::string> {"fixed", "second"}));
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_TRUE(second->isEnabled());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_FALSE(drm->permitsFifoRoute());
 }
 
 TEST_F(ExperimentalVrrOutputTest, RejectedDisableHintDoesNotContinueAdaptiveFrames)
@@ -2673,14 +2917,19 @@ TEST_F(ExperimentalVrrOutputTest, StationaryRuntimeCursorSurvivesOffPublicationA
     {
         display::DisplayRuntime runtime(manager, &backend, {&model}, globals, primary, server,
                                         compositor, input, wm, scene, cursor, &router, updating);
-        ASSERT_TRUE(route->waitingForPrivateNativeCursorClear());
-        ASSERT_TRUE(cursor.isHardware()); // Private sink currently suppresses a duplicate.
+        ASSERT_FALSE(route->waitingForPrivateNativeCursorClear());
+        ASSERT_FALSE(route->usesPrivateCursorPolicy()); // Binding is not native admission.
+        ASSERT_TRUE(cursor.isHardware()); // The disabled sink consumes the cursor image.
         ASSERT_FALSE(image->isVisible());
         cursor.setHeld(true);
         runtime.privateCursorReady = [&] { cursor.setHeld(false); };
         const auto position = seat.cursorPosition();
         using Power = display::NativeDisplayDelegate::PowerState;
-        // First accepted KMS transaction is Off: there has been no route/shape change to select software.
+        // The first accepted active modeset reserves and verifies the private route.
+        ASSERT_TRUE(runtime.setPower({}, Power::On).succeeded);
+        ASSERT_TRUE(route->privateSoftwareCursorReady());
+        ASSERT_FALSE(cursor.isHardware());
+        // A stationary cursor survives Off and On without a route/shape change.
         ASSERT_TRUE(runtime.setPower({}, Power::Off).succeeded);
         EXPECT_TRUE(route->privateSoftwareCursorReady());
         EXPECT_FALSE(cursor.isHardware());
@@ -2769,6 +3018,261 @@ TEST_F(ExperimentalVrrOutputTest, StationaryRuntimeCursorSurvivesOffPublicationA
     for (auto *global : globals)
         wayland::removeOutputGlobal(global);
     seat.shutdown();
+}
+
+class RuntimeVrrRoutesTest : public ExperimentalVrrOutputTest
+{
+protected:
+    class Session final : public backend::Session {
+    public:
+        std::string seatName() const override { return "test"; }
+        bool isActive() const override { return true; }
+        int openDevice(const std::string &, int *) override { return -1; }
+        void closeDevice(int) override {}
+        void switchSession(int) override {}
+    } session;
+    cutefish::testing::FakeDrmDevice panelDevice;
+    std::unique_ptr<backend::DrmBackend> nativeBackend;
+    compositor::Output panelModel, externalModel;
+    input::Seat runtimeSeat {&compositor};
+    input::InputManager runtimeInput {&runtimeSeat};
+    wm::WindowManager runtimeWm {&compositor, &runtimeSeat};
+    cursor::OutputCursorRouter router;
+    cursor::Cursor runtimeCursor {runtimeSeat, *scene.root(), 24};
+    display::DisplayManager manager;
+    std::vector<wl_global *> globals {nullptr, nullptr};
+    wl_global *primary = nullptr;
+    bool updating = false;
+    std::unique_ptr<display::DisplayRuntime> runtime;
+    Output *panel = nullptr, *external = nullptr;
+
+    display::DisplayId panelId() const { return display::DisplayId(panelModel.displayId); }
+    display::DisplayId externalId() const { return display::DisplayId(externalModel.displayId); }
+
+    void SetUp() override
+    {
+        ExperimentalVrrOutputTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        panelModel.name = panelModel.model = "eDP-1";
+        externalModel.name = externalModel.model = "HDMI-A-1";
+        panelModel.pixelSize = externalModel.pixelSize = {16, 16};
+        panelModel.physicalSizeMm = externalModel.physicalSizeMm = {0, 0};
+        panelModel.refreshMilliHz = externalModel.refreshMilliHz = 60000;
+        externalModel.position = {16, 0};
+        display::DisplayRuntime::initialize(manager, nullptr, {&panelModel, &externalModel},
+                                            "runtime-native-topology", compositor, runtimeInput);
+        ASSERT_TRUE(manager.applied());
+        const auto &mode = *manager.hardware()->displays.front().currentMode;
+        auto nativeMode = initialConfig.mode;
+        nativeMode.htotal = mode.horizontalTotal;
+        nativeMode.vtotal = mode.verticalTotal;
+        nativeMode.clock = mode.pixelClockKHz;
+        initialConfig.modes = {nativeMode};
+
+        // Two independent native devices: the same connector/CRTC numbers on
+        // the second GPU must still count as two distinct routes.
+        for (const auto &plane : initialConfig.planes)
+            panelDevice.currentPlanes.emplace(plane.id, plane.properties);
+        configureTestCursor(panelDevice);
+        auto internal = secondOutput(false, &panelDevice);
+        auto hdmi = secondOutput(false, &device);
+        ASSERT_TRUE(internal && hdmi);
+        internal->setExperimentalVrr(true, lifetimeFault);
+        hdmi->setExperimentalVrr(true, lifetimeFault);
+        panel = internal.get();
+        external = hdmi.get();
+        nativeBackend = std::make_unique<backend::DrmBackend>(&session);
+        backend::DrmBackendTestAccess::adopt(*nativeBackend, std::move(internal));
+        backend::DrmBackendTestAccess::adopt(*nativeBackend, std::move(hdmi));
+        runtime = std::make_unique<display::DisplayRuntime>(
+                manager, nativeBackend.get(),
+                std::vector<compositor::Output *>{&panelModel, &externalModel},
+                globals, primary, server, compositor, runtimeInput, runtimeWm, scene,
+                runtimeCursor, &router, updating);
+        ASSERT_FALSE(external->usesPrivateCursorPolicy());
+        ASSERT_FALSE(panel->usesPrivateCursorPolicy());
+    }
+
+    void TearDown() override
+    {
+        runtime.reset();
+        for (auto *global : globals)
+            wayland::removeOutputGlobal(global);
+        runtimeSeat.shutdown();
+        accept = {};
+        panelDevice.commitFilter = {};
+        nativeBackend.reset(); // native targets must retire before the EGL fixture
+        ExperimentalVrrOutputTest::TearDown();
+    }
+
+    display::DisplayConfiguration request(bool internalEnabled, bool externalEnabled) const
+    {
+        const auto &hardware = *manager.hardware();
+        display::DisplayConfiguration configuration;
+        configuration.base = {hardware.compositorInstanceId, hardware.topologyGeneration,
+                              manager.applied()->revision};
+        configuration.displays = {
+                {panelId(), internalEnabled, *hardware.displays[0].currentMode, {}, display::DisplayRotation::Normal},
+                {externalId(), externalEnabled, *hardware.displays[1].currentMode, {}, display::DisplayRotation::Normal}};
+        configuration.primary = externalEnabled ? externalId() : panelId();
+        if (internalEnabled && externalEnabled)
+            configuration.placements.push_back({panelId(), externalId(), display::LayoutEdge::Left, 0});
+        return configuration;
+    }
+
+    void drawExternal()
+    {
+        const size_t next = events.size();
+        external->scheduleFrame(Output::Reason::Surface);
+        ASSERT_TRUE(waitEvents(next + 1));
+        ASSERT_EQ(events.size(), next + 1);
+        actual(next);
+    }
+};
+
+TEST_F(RuntimeVrrRoutesTest, DisabledConnectedPanelDoesNotPreventFreshExternalPrivateCommit)
+{
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    const auto configuration = request(false, true);
+    // A speculative or rejected native test cannot reserve a private domain.
+    accept = [](const auto &commit) { return !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY); };
+    EXPECT_FALSE(runtime->configure(configuration, Mode::TestOnly).succeeded);
+    EXPECT_TRUE(external->permitsFifoRoute());
+    accept = {};
+    ASSERT_TRUE(runtime->configure(configuration, Mode::TestOnly).succeeded);
+    EXPECT_TRUE(external->permitsFifoRoute());
+    ASSERT_TRUE(runtime->configure(configuration, Mode::Commit).succeeded);
+    EXPECT_TRUE(external->isEnabled());
+    EXPECT_FALSE(panel->isEnabled());
+    EXPECT_TRUE(external->privateSoftwareCursorReady());
+    EXPECT_FALSE(external->permitsFifoRoute());
+    EXPECT_TRUE(panel->permitsFifoRoute());
+
+    auto applied = *manager.applied();
+    ++applied.revision;
+    applied.logicalDisplays.erase(applied.logicalDisplays.begin());
+    applied.logicalDisplays.front().primary = true;
+    applied.logicalDisplays.front().bounds = {0, 0, 16, 16};
+    applied.logicalDisplays.front().workArea = applied.logicalDisplays.front().bounds;
+    applied.physicalDisplays[0].currentMode.reset();
+    applied.placements.clear();
+    ASSERT_TRUE(manager.installApplied(std::move(applied)));
+    EXPECT_FALSE(runtimeCursor.isHardware());
+
+    // An omitted live private route cannot be bypassed by a native batch
+    // which enables only the other connector.
+    auto incomplete = request(true, false);
+    incomplete.displays.pop_back();
+    const auto externalWrites = device.realCommitCount();
+    const auto panelWrites = panelDevice.realCommitCount();
+    EXPECT_EQ(runtime->configure(incomplete, Mode::TestOnly).error.code,
+              display::DisplayErrorCode::InvalidLayout);
+    EXPECT_EQ(runtime->configure(incomplete, Mode::Commit).error.code,
+              display::DisplayErrorCode::InvalidLayout);
+    EXPECT_EQ(device.realCommitCount(), externalWrites);
+    EXPECT_EQ(panelDevice.realCommitCount(), panelWrites);
+    EXPECT_TRUE(external->isEnabled());
+    EXPECT_FALSE(panel->isEnabled());
+}
+
+TEST_F(RuntimeVrrRoutesTest, DockedPowerRouteQualifiesWithLogicalPanelThenStaysPrivateWhenItWakes)
+{
+    using Power = display::NativeDisplayDelegate::PowerState;
+    // Keep both logical destinations in the published layout. The powered
+    // off panel has no native route, unlike a software-blanked CRTC.
+    ASSERT_TRUE(runtime->setPower({panelId()}, Power::Off).succeeded);
+    ASSERT_EQ(manager.applied()->logicalDisplays.size(), 2u);
+    ASSERT_TRUE(external->privateSoftwareCursorReady());
+    ASSERT_FALSE(panel->isEnabled());
+    ASSERT_TRUE(external->isEnabled());
+    EXPECT_FALSE(runtimeCursor.isHardware());
+    storage = std::make_shared<ScanoutStorage>();
+    external->setScanoutPlanner([this](const base::Size &size, size_t) {
+        scene::OverlayPlan plan;
+        plan.primary.buffer = storage;
+        plan.primary.sourceRect = plan.primary.displayRect = base::Rect(size);
+        plan.primary.opaque = true;
+        return plan;
+    });
+    external->setBeginFrameCallback([](double) { return render::FrameDemand::Draw; });
+    for (int frame = 0; frame < 5 && external->acceptedVrrHint() != true; ++frame)
+        ASSERT_NO_FATAL_FAILURE(drawExternal());
+    ASSERT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
+
+    std::vector<char> realOrder;
+    accept = [this, &realOrder](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && hint(commit, false))
+            realOrder.push_back('A'); // establish the existing private CRTC fixed
+        return true;
+    };
+    panelDevice.commitFilter = [&realOrder](const auto &commit) {
+        bool found = false;
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && propertyValue(commit.request, 7, 21, &found) == 1 && found)
+            realOrder.push_back('B'); // the other device becomes active
+        return true;
+    };
+    const auto woke = runtime->setPower({panelId()}, Power::On);
+    accept = {};
+    panelDevice.commitFilter = {};
+    ASSERT_TRUE(woke.succeeded);
+    ASSERT_NE(std::ranges::find(realOrder, 'A'), realOrder.end());
+    ASSERT_NE(std::ranges::find(realOrder, 'B'), realOrder.end());
+    EXPECT_LT(std::ranges::find(realOrder, 'A'), std::ranges::find(realOrder, 'B'));
+    ASSERT_TRUE(panel->isEnabled());
+    ASSERT_TRUE(external->isEnabled());
+    EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_FALSE(external->permitsFifoRoute()); // private owner, now fixed
+    EXPECT_TRUE(panel->permitsFifoRoute());
+    EXPECT_TRUE(panel->ordinarySoftwareCursorReady()); // ordinary peer's explicit native detach
+    EXPECT_FALSE(runtimeCursor.isHardware()); // no mixed hardware/software cursor routing
+    runtimeInput.warpPointer({8.0, 8.0});
+    runtimeInput.warpPointer({24.0, 8.0});
+    EXPECT_FALSE(runtimeCursor.isHardware());
+    EXPECT_EQ(device.setCursorCalls, 0);
+    EXPECT_EQ(device.moveCursorCalls, 0);
+    EXPECT_EQ(panelDevice.setCursorCalls, 0);
+    EXPECT_EQ(panelDevice.moveCursorCalls, 0);
+
+    // Closing the lid again can requalify this same lifetime-private route;
+    // no owner replacement or public-to-private promotion is involved.
+    ASSERT_TRUE(runtime->setPower({panelId()}, Power::Off).succeeded);
+    EXPECT_FALSE(panel->isEnabled());
+    EXPECT_FALSE(external->permitsFifoRoute());
+    for (int frame = 0; frame < 5 && external->acceptedVrrHint() != true; ++frame)
+        ASSERT_NO_FATAL_FAILURE(drawExternal());
+    EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
+}
+
+TEST_F(RuntimeVrrRoutesTest, OmittedNativeRouteNeverProvidesFreshReservation)
+{
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    auto incomplete = request(false, true);
+    incomplete.displays.erase(incomplete.displays.begin());
+    // Even an apparently disabled fresh native object may still be showing
+    // an inherited CRTC; an omitted connector is not a native disable.
+    ASSERT_TRUE(runtime->configure(incomplete, Mode::Commit).succeeded);
+    EXPECT_TRUE(external->isEnabled());
+    EXPECT_TRUE(external->permitsFifoRoute());
+    EXPECT_FALSE(external->usesPrivateCursorPolicy());
+    // A new complete layout cannot promote the now-used public allocation.
+    ASSERT_TRUE(runtime->configure(request(false, true), Mode::Commit).succeeded);
+    EXPECT_TRUE(external->permitsFifoRoute());
+}
+
+TEST_F(RuntimeVrrRoutesTest, PoweredOffMirrorDestinationDoesNotPermitPrivateRoute)
+{
+    using Power = display::NativeDisplayDelegate::PowerState;
+    auto mirrored = *manager.applied();
+    ++mirrored.revision;
+    mirrored.logicalDisplays.front().destinations.push_back(externalId());
+    mirrored.logicalDisplays.pop_back();
+    mirrored.placements.clear();
+    ASSERT_TRUE(manager.installApplied(std::move(mirrored)));
+    ASSERT_TRUE(runtime->setPower({panelId()}, Power::Off).succeeded);
+    EXPECT_FALSE(panel->isEnabled());
+    EXPECT_TRUE(external->isEnabled());
+    EXPECT_TRUE(external->permitsFifoRoute());
 }
 
 TEST_F(DrmVrrOutputTest, PrivateOptInWithoutExplicitAssignedCursorPlaneStaysOrdinary)

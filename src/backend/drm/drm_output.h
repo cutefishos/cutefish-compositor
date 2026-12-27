@@ -169,6 +169,12 @@ public:
         drmModeModeInfo mode;
         bool enabled;
         bool blanked = false;
+        // Validated prospective singleton. A pristine allocation may reserve the
+        // private path only when its first blocking native modeset is accepted.
+        bool reservePrivateVrr = false;
+        // Every enabled peer of a lifetime private owner must first prove
+        // its own native cursor is detached before global software is used.
+        bool requireSoftwareCursor = false;
     };
 
     // Optional extra authority applies to a private startup trial, not to
@@ -280,10 +286,13 @@ public:
     // software cursor. No inherited or private legacy plane is claimed.
     bool usesPrivateCursorPolicy() const { return m_vrrPrivatePath; }
     bool privateSoftwareCursorReady() const;
+    bool ordinarySoftwareCursorReady() const;
+    void restoreOrdinaryHardwareCursor();
     bool waitingForPrivateNativeCursorClear() const { return m_vrrPrivatePath && !privateCursorClearKnown(); }
     bool privateFrameTransactionActive() const
     {
-        return m_vrrPrivatePath && (m_vrrFrameBusy || m_configuring || drawingFrame());
+        return (m_vrrPrivatePath || m_vrrAdmissionPending || m_peerCursorPending)
+                && (m_vrrFrameBusy || m_configuring || drawingFrame());
     }
     void invalidateVrrNativeAuthority();
     // Test adapter can observe the exact predicate consumed on the native
@@ -294,8 +303,9 @@ public:
         if (!m_backend)
             m_vrrRecoverySchedule = std::move(schedule);
     }
-    // Bind before first native enable after complete device discovery. The
-    // private-composition experiment is never entered from a live client plane.
+    // Bind the live route predicate separately from prospective native admission.
+    // The direct single-output enable path may reserve a pristine allocation;
+    // display-layout transactions instead set Configuration::reservePrivateVrr.
     void setVrrRouteQuery(std::function<bool()> query, bool singlePhysicalOutput);
     void revalidateVrrRoute();
     bool drawingFrame() const { return m_scheduler.state() == render::OutputScheduler::State::Rendering; }
@@ -426,6 +436,8 @@ private:
     bool markFailedImage(uint64_t nativeEpoch);
     void requestFailedImageRetry(uint64_t nativeEpoch);
     bool vrrPlatformSupported() const;
+    bool pristinePrivateVrrCandidate(bool configuring) const;
+    void adoptPrivateVrrReservation();
     bool vrrRouteEligible() const;
     bool vrrQualifyingScene() const;
     bool vrrTimingActive() const;
@@ -435,7 +447,7 @@ private:
     void latchVrrFault();
     bool verifiedPrivateDark() const;
     enum class CursorPlaneCheck { CanDetach, CursorDetached, AllDetached };
-    bool checkAssignedCursorPlanes(CursorPlaneCheck check) const;
+    bool checkAssignedCursorPlanes(CursorPlaneCheck check, bool requireCursor = true) const;
     bool recordPrivateCursorClear(uint64_t authority, bool off);
     void settlePrivateConfiguration();
     bool privateCursorClearKnown() const;
@@ -566,11 +578,18 @@ private:
     std::optional<uint32_t> m_fifoLastSequence;
     bool m_fifoOpportunityPending = false;
     bool m_fifoIdleDeferred = false;
-    // The requested flag is static. Only an initially discovered single native
-    // output can enter the private-composition experiment, before it ever
-    // scans a client's buffer out. It stays private for its whole lifetime.
+    // The requested flag is static. A pristine allocation may reserve the
+    // private-composition experiment for a prospective singleton native route.
+    // Once admitted it stays private for its whole lifetime.
     bool m_vrrRequested = false;
     bool m_vrrPrivatePath = false;
+    // Transaction guard only; TEST_ONLY and rejected commits never publish
+    // private ownership or discard the ordinary cursor allocation.
+    bool m_vrrAdmissionPending = false;
+    bool m_peerCursorPending = false;
+    bool m_peerSoftwareCursor = false;
+    bool m_peerCursorCleared = false;
+    uint64_t m_peerCursorNativeEpoch = 0, m_peerCursorAuthorityEpoch = 0, m_peerCursorTopologyEpoch = 0;
     bool m_vrrInhibited = false;
     bool m_vrrRecoveryRequested = false;
     bool m_vrrRecoveryBlocked = false;
