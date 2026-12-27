@@ -358,12 +358,6 @@ TEST_F(MenuBarViewTest, KeyboardLayoutMenuSelectsVariantsAndHidesForOneLayout)
     frame();
     ASSERT_TRUE(icon->isVisible());
     EXPECT_EQ("US", icon->label());
-    using Item = shell::MenuBarLevelItems::Item;
-    ASSERT_TRUE(bar->levelAnchor(Item::KeyboardLayout));
-    bar->showLevel(Item::KeyboardLayout);
-    EXPECT_TRUE(icon->isChecked());
-    bar->showLevel(std::nullopt);
-    EXPECT_FALSE(icon->isChecked());
 
     const ui::RectF bounds = onScreen(icon);
     click(bounds.x + bounds.width / 2, 16);
@@ -382,7 +376,6 @@ TEST_F(MenuBarViewTest, KeyboardLayoutMenuSelectsVariantsAndHidesForOneLayout)
     frame();
     EXPECT_FALSE(bar->controlMenu()->isOpen());
     EXPECT_FALSE(icon->isVisible());
-    EXPECT_FALSE(bar->levelAnchor(Item::KeyboardLayout));
 }
 
 TEST_F(MenuBarViewTest, AppliedKeyboardLayoutChangesHighlightTheIndicatorBriefly)
@@ -410,11 +403,11 @@ TEST_F(MenuBarViewTest, AppliedKeyboardLayoutChangesHighlightTheIndicatorBriefly
     EXPECT_FALSE(icon->isPlateShown());
 
     ASSERT_TRUE(keyboard.setLayout("ru"));
-    bar->showLevel(Item::KeyboardLayout);
+    bar->showLevel(Item::ControlCenter);
     test::runFor(700ms);
-    EXPECT_TRUE(icon->isPlateShown()); // An open OSD may keep the item lit.
-    bar->showLevel(std::nullopt);
     EXPECT_FALSE(icon->isPlateShown());
+    EXPECT_TRUE(bar->controlIcon()->isPlateShown());
+    bar->showLevel(std::nullopt);
 
     ASSERT_TRUE(keyboard.setLayout("us"));
     ASSERT_TRUE(keyboard.setLayouts({"us"}));

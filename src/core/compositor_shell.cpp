@@ -859,7 +859,6 @@ void CompositorShell::initShell()
             std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar), &m_keyboardSettings));
     bar->setWallpaper(wallpaper);
     bar->setLevelPopup(osd);
-    osd->followKeyboardLayout(m_keyboardSettings);
     osd->setBarCovered([this](const base::Rect &output) {
         return m_dockLayout.workspaceStateFor(output) == wm::WorkspaceState::Fullscreen;
     });

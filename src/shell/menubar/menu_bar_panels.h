@@ -47,7 +47,6 @@ public:
     enum class Item {
         Sound,
         ControlCenter,
-        KeyboardLayout,
     };
     // The levels a panel on the bar has controls for.
     enum class Level {

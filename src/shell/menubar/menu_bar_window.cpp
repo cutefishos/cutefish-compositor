@@ -613,8 +613,7 @@ void MenuBarWindow::updateChecked()
                 || (panel == Panel::ControlCenter && m_levelItem == Item::ControlCenter);
         itemFor(panel)->setChecked(level || (panels && panels->isOpen(panel)));
     }
-    m_keyboardLayout->setChecked(m_keyboardLayout->isVisible()
-            && (m_levelItem == Item::KeyboardLayout || m_keyboardLayoutHighlight.isActive()));
+    m_keyboardLayout->setChecked(m_keyboardLayout->isVisible() && m_keyboardLayoutHighlight.isActive());
 }
 
 void MenuBarWindow::setLevelPopup(MenuBarLevelPopup *popup)
@@ -634,7 +633,6 @@ std::optional<base::Rect> MenuBarWindow::levelAnchor(Item item) const
     switch (item) {
     case Item::Sound:          icon = m_volume; break;
     case Item::ControlCenter:  icon = m_control; break;
-    case Item::KeyboardLayout: icon = m_keyboardLayout; break;
     }
     if (!icon || !icon->isVisible() || icon->geometry().width <= 0)
         return std::nullopt;

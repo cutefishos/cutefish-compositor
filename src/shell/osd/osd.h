@@ -22,10 +22,6 @@ namespace cutefish::base::dbus {
 class Object;
 }
 
-namespace cutefish::input {
-class KeyboardSettings;
-}
-
 namespace cutefish::ui {
 class View;
 class Label;
@@ -89,7 +85,6 @@ public:
         Microphone,
         Brightness,
         KeyboardBrightness,
-        KeyboardLayout,
     };
 
     static constexpr int kWidth = 280;
@@ -123,9 +118,6 @@ public:
     void keyboardBrightnessUp();
     void keyboardBrightnessDown();
 
-    // Seed silently from the applied layout; only subsequent changes show an OSD.
-    void followKeyboardLayout(input::KeyboardSettings &settings);
-
     void setBarItems(MenuBarLevelItems *items) override;
     // Whether full-screen content covers the bar on that output; hung from
     // the bar it then centres itself where the bar would be.
@@ -137,7 +129,6 @@ public:
     LevelTrack *track() const { return m_track; }
     // Whether it hangs from the bar as a module.
     bool hangsFromBar() const { return m_hung; }
-    ui::Label *layoutLabel() const { return m_layoutLabel; }
     // The module's name and slider.
     ui::Label *title() const { return m_title; }
     LevelSlider *slider() const { return m_slider; }
@@ -204,8 +195,6 @@ private:
     // The glass coming and going, where the look gives it a presence.
     std::unique_ptr<GlassPresenceAnimator> m_presence;
     Module *m_module = nullptr;
-    ui::Label *m_layoutLabel = nullptr;
-    base::Subscription m_layoutChanged;
     ui::Label *m_title = nullptr;
     LevelSlider *m_slider = nullptr;
     SvgIcon *m_low = nullptr;
