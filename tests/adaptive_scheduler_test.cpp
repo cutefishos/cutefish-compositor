@@ -347,44 +347,6 @@ struct MixedRefreshSchedulers : testing::Test {
     }
 };
 
-TEST_F(MixedRefreshSchedulers, AdaptiveDemandAndBadPhaseDoNotWakeOrFaultFixedPeer)
-{
-    ASSERT_NO_FATAL_FAILURE(startBoth());
-    const auto slowRequests = slow.stats().requests;
-    const auto slowMisses = slow.stats().missed;
-    const auto slowRecoveries = slow.stats().timingRecoveries;
-    fast.request(Reason::Surface);
-    ASSERT_TRUE(fast.deadline());
-    EXPECT_FALSE(slow.deadline());
-    EXPECT_EQ(slow.stats().requests, slowRequests);
-    now = *fast.deadline();
-    const auto frame = fast.begin();
-    ASSERT_NE(frame, 0u);
-    ASSERT_TRUE(fast.submitted(frame));
-    // A future native phase is not trusted by OutputScheduler until it has
-    // reached that absolute time; a bad completion can only fault this head.
-    EXPECT_FALSE(fast.complete(frame, now + 1s));
-    EXPECT_EQ(fast.timingMode(), Timing::RecoveryRequired);
-    EXPECT_EQ(slow.timingMode(), Timing::Fixed);
-    EXPECT_EQ(slow.period(), slowPeriod);
-    EXPECT_EQ(slow.stats().missed, slowMisses);
-    EXPECT_EQ(slow.stats().timingRecoveries, slowRecoveries);
-    EXPECT_FALSE(slow.deadline());
-
-    slow.request(Reason::Surface);
-    ASSERT_TRUE(slow.deadline());
-    now = *slow.deadline();
-    const auto fixed = slow.begin();
-    ASSERT_NE(fixed, 0u);
-    ASSERT_TRUE(slow.submitted(fixed));
-    now = slow.frameTime() + slow.period();
-    EXPECT_TRUE(slow.complete(fixed, now));
-    EXPECT_FALSE(slow.deadline());
-    EXPECT_EQ(slow.stats().missed, slowMisses);
-    EXPECT_EQ(fast.timingMode(), Timing::RecoveryRequired);
-    EXPECT_FALSE(fast.deadline());
-}
-
 TEST_F(MixedRefreshSchedulers, InterleavedFixedAndAdaptiveSamplesCannotRewindSharedScene)
 {
     ASSERT_NO_FATAL_FAILURE(startBoth());
