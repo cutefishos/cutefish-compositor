@@ -573,6 +573,9 @@ private:
     bool invalidateFifoPacing(bool notify = true);
     void recheckFifoIdleAfterRetirement();
     bool canScheduleImages() const;
+    // Hand an unusable EGL allocation to the existing native owner recovery.
+    bool requestTargetRecovery();
+    bool discardedPoolUnresolved() const;
     bool canRetryFailedImage(uint64_t nativeEpoch) const;
     // Scene damage may already have been consumed before an image failed.
     // Mark the actual target invalid before retirement/discard callbacks,
@@ -649,9 +652,10 @@ private:
     // consistent.
     std::vector<uint64_t> takeOutstandingContentFrames();
     std::vector<uint64_t> dropOutstandingFrames();
-    bool renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCursor = false);
+    bool renderFrame(uint64_t frame, bool modeset, bool &targetUnavailable,
+                     bool forceSoftwareCursor = false);
     bool renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                       uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr,
+                       bool &targetUnavailable, uint64_t fifoSelectionEpoch, bool retry = false, bool *retryCursor = nullptr,
                        bool *retryDirect = nullptr, bool allowAtomicCursor = true,
                        bool metadataOnly = false, bool *metadataDirect = nullptr);
     void wakeup();

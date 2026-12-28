@@ -8,6 +8,17 @@
 #include <gtest/gtest.h>
 #include <vector>
 
+namespace cutefish::render {
+class EglRenderTargetTestAccess {
+public:
+    static void expireDiscardedLock(EglRenderTarget &target)
+    {
+        ASSERT_TRUE(target.m_discardedLockDeadline.has_value());
+        target.m_discardedLockDeadline = std::chrono::steady_clock::time_point {};
+    }
+};
+} // namespace cutefish::render
+
 namespace {
 
 using namespace cutefish;
@@ -107,6 +118,8 @@ TEST_F(DiscardedEglFrame, FailedPostRetriesDeclarationButFailedLockNeverReposts)
     EXPECT_EQ(native.locks, 1);
     EXPECT_TRUE(native.released.empty());
 
+    // Even at the deadline, an actually free buffer wins over escalation.
+    render::EglRenderTargetTestAccess::expireDiscardedLock(target);
     native.free = true;
     native.failLock = false;
     ASSERT_TRUE(target.beginFrame());
@@ -118,6 +131,37 @@ TEST_F(DiscardedEglFrame, FailedPostRetriesDeclarationButFailedLockNeverReposts)
     EXPECT_EQ(native.posts, 2);
     EXPECT_EQ(native.locks, 2);
     EXPECT_EQ(native.released.size(), 1u);
+}
+
+TEST_F(DiscardedEglFrame, ExhaustedDiscardedPostBecomesPermanentlyUnusable)
+{
+    render::EglRenderTarget target(EGL_NO_DISPLAY, EGL_NO_SURFACE, native.surface(), size);
+    ASSERT_TRUE(target.beginFrame());
+    target.prepareDamage(small, {}, context);
+    native.free = false;
+    // No discarded-lock failure yet: a normal full pool is not classified
+    // as a poisoned allocation by this path.
+    EXPECT_FALSE(target.requiresRecreation());
+    native.failLock = true;
+    target.cancelFrame();
+    ASSERT_EQ(native.posts, 1);
+    ASSERT_EQ(native.locks, 1);
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_FALSE(target.beginFrame());
+        EXPECT_FALSE(target.requiresRecreation());
+    }
+    render::EglRenderTargetTestAccess::expireDiscardedLock(target);
+    EXPECT_FALSE(target.beginFrame());
+    EXPECT_TRUE(target.requiresRecreation());
+    native.free = true;
+    native.failLock = false;
+    target.invalidate();
+    target.cancelFrame();
+    EXPECT_FALSE(target.beginFrame());
+    EXPECT_TRUE(target.requiresRecreation());
+    EXPECT_EQ(native.posts, 1);
+    EXPECT_EQ(native.locks, 1);
+    EXPECT_TRUE(native.released.empty());
 }
 
 TEST_F(DiscardedEglFrame, PbufferAndUndeclaredCancelDoNotTouchGbm)

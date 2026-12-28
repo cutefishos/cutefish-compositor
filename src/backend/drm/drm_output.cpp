@@ -291,8 +291,13 @@ DrmOutput::renderOffscreen(const render::OutputRenderContext &context,
     if (!m_enabled || m_blanked || m_retiring || !m_renderer || !m_target)
         return {};
     m_renderer->setOutputContext(context);
-    if (!m_renderer->beginFrame(m_target.get()))
+    if (!m_renderer->beginFrame(m_target.get())) {
+        // A capture must not run a blocking native recovery inside the
+        // renderer. Ask for a real frame to settle the same failed target.
+        if (m_target->requiresRecreation())
+            warmUp();
         return {};
+    }
     std::unique_ptr<render::Texture> texture;
     const bool rendered = m_renderer->renderToTexture(texture, context.logicalViewport, [&] {
         base::AutoReset<bool> capturing(m_renderer->capturing, true);
@@ -550,7 +555,7 @@ bool DrmOutput::canReuseForMode(const Configuration &change) const
     if (m_vrrPrivatePath || !change.enabled || change.blanked || !m_enabled || m_blanked || m_retiring
         || m_forceFrame || m_secureScanout || m_lastPresentedSecure
         || m_keepCarriedFrame || m_carryOverWhileSecure || m_carriedFrame
-        || !m_target || !m_modeBlobId || !m_scanout || !m_renderer
+        || !m_target || m_target->requiresRecreation() || !m_modeBlobId || !m_scanout || !m_renderer
         || m_target->size() != size() || m_scheduler.state() != render::OutputScheduler::State::Idle
         || m_scheduler.pendingFrames() || m_bufferFrame || !m_events.empty()
         || !m_outstanding.empty() || !m_pendingFrame.planes.empty() || m_pendingFrame.composited
@@ -1838,7 +1843,8 @@ bool DrmOutput::enable()
         return false;
     if (m_enabled)
         return true;
-    if (!m_target || !m_renderer || !m_scanout || !m_acquireBuffer || !createModeBlob())
+    if (!m_target || m_target->requiresRecreation()
+        || !m_renderer || !m_scanout || !m_acquireBuffer || !createModeBlob())
         return false;
     if (!m_pendingFrame.planes.empty() || !m_scanoutFrame.planes.empty()) {
         if (m_vrrPrivatePath)
@@ -1893,7 +1899,8 @@ bool DrmOutput::enable()
     m_enabled = true;
     m_scheduler.resume();
     const auto frame = m_scheduler.begin();
-    const bool rendered = frame && renderFrame(frame, true);
+    bool targetUnavailable = false;
+    const bool rendered = frame && renderFrame(frame, true, targetUnavailable);
     frameGuard.reset(); // The accepted owner, if any, is now recorded.
     if (!rendered) {
         if (m_ordinaryRecoveryRequested) {
@@ -1902,10 +1909,13 @@ bool DrmOutput::enable()
             return false;
         }
         if (m_vrrRecoveryRequested
-            || (m_vrrPrivatePath && m_scheduler.timingMode() != render::OutputScheduler::TimingMode::Fixed)) {
+            || (m_vrrPrivatePath && ((m_target && m_target->requiresRecreation())
+                    || m_scheduler.timingMode() != render::OutputScheduler::TimingMode::Fixed))) {
             // Even an unsubmitted draw failure may have advanced scene/EGL
             // history. Nonfixed timing cannot use the ordinary fixed retry.
-            recoverVrr();
+            // Target-only failures are not timing faults, but an independent
+            // native recovery request MUST retain its own fault semantics.
+            recoverVrr(m_vrrRecoveryRequested || !targetUnavailable);
             return false;
         }
         if (frame)
@@ -2159,7 +2169,10 @@ void DrmOutput::recoverOrdinary()
     // One local attempt. A changed lock policy, or a rejected fresh modeset
     // that left this same route dark, goes through the topology coordinator:
     // it owns the bounded retry and rechecks current layout, power and lock.
-    if (m_secureGeneration == secure && enable())
+    // A poisoned allocation cannot be repaired by another modeset using
+    // its old pool. The existing coordinator creates the replacement only
+    // after verified native retirement.
+    if (m_target && !m_target->requiresRecreation() && m_secureGeneration == secure && enable())
         return;
     if (stillWanted() && m_scheduleRecoveryReprobe) {
         auto schedule = m_scheduleRecoveryReprobe;
@@ -2360,6 +2373,24 @@ bool DrmOutput::canScheduleImages() const
     return m_enabled && !m_blanked && !m_retiring && !m_ordinaryRecoveryRequested && privateAuthority()
             && m_sessionActive && m_sessionActive()
             && (!m_peerSoftwareCursor || ordinarySoftwareCursorReady()) && privateAuthority();
+}
+
+bool DrmOutput::requestTargetRecovery()
+{
+    if (!m_target || !m_target->requiresRecreation())
+        return false;
+    // The old allocation remains owned until blocking Off (or revocation).
+    // In particular a stale/disabled render cannot create a new On request.
+    if (!m_vrrPrivatePath && m_enabled && !m_blanked && !m_retiring)
+        requestOrdinaryRecovery(true);
+    // The private caller settles its final failure with the exact render
+    // result. Do not overwrite an independent native/timing fault request.
+    return true;
+}
+
+bool DrmOutput::discardedPoolUnresolved() const
+{
+    return m_target && (m_target->requiresRecreation() || m_target->awaitingDiscardedBuffer());
 }
 
 bool DrmOutput::canRetryFailedImage(uint64_t nativeEpoch) const
@@ -3630,6 +3661,11 @@ void DrmOutput::recoverVrr(bool fault)
     const auto secureGeneration = m_secureGeneration;
     const auto queryGeneration = m_vrrLocalResumeQueryGeneration;
     auto query = m_vrrLocalResumeQuery;
+    // A failed EGL allocation is not a VRR clock/timing fault. It cannot
+    // be the source of a new fixed frame, even after a verified Off.
+    // This only selects the replacement allocation; independent faults
+    // retain the caller's native/timing fault classification.
+    const bool targetFailed = discardedPoolUnresolved();
     const bool secureRecovery = std::exchange(m_vrrSecureRecoveryRequested, false)
             || m_secureScanout;
     const bool intendedOn = m_enabled && !m_blanked && !secureRecovery && !m_retiring;
@@ -3716,7 +3752,7 @@ void DrmOutput::recoverVrr(bool fault)
             && m_secureGeneration == secureGeneration
             && m_vrrLocalResumeQueryGeneration == queryGeneration
             && std::get<2>(oldEpoch) == m_vrrAuthorityEpoch;
-    if (localCandidate) {
+    if (localCandidate && !targetFailed) {
         if (!fixed || m_vrrLocalResumeTried)
             markVrrLocalResumeFailed();
         else
@@ -3739,7 +3775,8 @@ void DrmOutput::recoverVrr(bool fault)
     // route. Keep the recovery's original epoch; never reopen such a route.
     if (m_vrrLocalResume) {
         postVrrLocalResume();
-    } else if (secureTransition || !query || !dark || *m_vrrDeviceAuthorityFault) {
+    } else if (secureTransition || !query || !dark || *m_vrrDeviceAuthorityFault
+               || (targetFailed && localCandidate)) {
         // Secure transitions deliberately use the same authoritative
         // system-wide reprobe as before local timing recovery existed.
         // A verified native Off is safe but not an explicit power Off;
@@ -3932,6 +3969,7 @@ void DrmOutput::wakeup()
         const auto started = m_now();
         const bool cursorOnly = cursorResult == CursorSubmitResult::Accepted;
         bool attemptedContent = false;
+        bool targetUnavailable = false;
         bool rendered = cursorOnly;
         if (!cursorOnly && !m_vrrRecoveryRequested && !m_ordinaryRecoveryRequested
             && nativeEpoch == m_nativeEpoch && canScheduleImages() && m_scheduler.isRendering(frame)) {
@@ -3940,7 +3978,7 @@ void DrmOutput::wakeup()
             if (wantedCursorOnly && m_target)
                 m_target->invalidate();
             attemptedContent = true;
-            rendered = renderFrame(frame, false, wantedCursorOnly);
+            rendered = renderFrame(frame, false, targetUnavailable, wantedCursorOnly);
         }
         frameGuard.reset();
         if (!weak)
@@ -4032,13 +4070,15 @@ void DrmOutput::wakeup()
                 return;
             }
             if (m_vrrRecoveryRequested
-                || (m_vrrPrivatePath && m_scheduler.timingMode() != render::OutputScheduler::TimingMode::Fixed)) {
+                || (m_vrrPrivatePath && ((m_target && m_target->requiresRecreation())
+                        || m_scheduler.timingMode() != render::OutputScheduler::TimingMode::Fixed))) {
                 // A final private draw can fail after paint or EGL swap and
                 // before the native ioctl. Scene damage is already consumed;
                 // the fixed-only failure retry cannot repair a variable or
                 // reanchor epoch. Retain the actual native owner and recover
                 // through verified blocking Off, never an idle fake success.
-                recoverVrr(!m_vrrSecureRecoveryRequested);
+                recoverVrr(!m_vrrSecureRecoveryRequested
+                           && (m_vrrRecoveryRequested || !targetUnavailable));
                 return;
             }
             if (wantedCursorOnly && !attemptedContent) {
@@ -4081,7 +4121,8 @@ void DrmOutput::wakeup()
     armWakeup();
 }
 
-bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCursor)
+bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool &targetUnavailable,
+                            bool forceSoftwareCursor)
 {
     bool prepared = false;
     // Metadata admission is useful on a route already proven to scan out.
@@ -4095,26 +4136,26 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
     // composited images, but never acquires a public FIFO selection lease.
     if (m_vrrPrivatePath) {
         if (forceSoftwareCursor)
-            return renderAttempt(frame, modeset, false, prepared, 0, true, nullptr, nullptr, false);
+            return renderAttempt(frame, modeset, false, prepared, targetUnavailable, 0, true, nullptr, nullptr, false);
         const uint64_t nativeEpoch = m_nativeEpoch;
         const uint64_t authorityEpoch = m_vrrAuthorityEpoch;
         const uint64_t secureGeneration = m_secureGeneration;
         const uint64_t topologyEpoch = m_backend ? m_backend->topologyEpoch() : 0;
         const auto current = [&] {
-            return !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked && canScheduleImages()
+            return !targetUnavailable && !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked && canScheduleImages()
                     && nativeEpoch == m_nativeEpoch && authorityEpoch == m_vrrAuthorityEpoch
                     && secureGeneration == m_secureGeneration && m_scheduler.isRendering(frame)
                     && (!m_backend || m_backend->topologyEpoch() == topologyEpoch);
         };
         bool retryCursor = false, retryDirect = false, metadataDirect = false;
         if (metadataEligible) {
-            if (renderAttempt(frame, modeset, true, prepared, 0, false, &retryCursor,
+            if (renderAttempt(frame, modeset, true, prepared, targetUnavailable, 0, false, &retryCursor,
                               &retryDirect, true, true, &metadataDirect))
                 return true;
             if (!current())
                 return false;
         }
-        if (!metadataDirect && renderAttempt(frame, modeset, true, prepared, 0, false,
+        if (!metadataDirect && renderAttempt(frame, modeset, true, prepared, targetUnavailable, 0, false,
                                              &retryCursor, &retryDirect))
             return true;
         if (!current())
@@ -4126,7 +4167,7 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
             // still eligible. A stale selection forces fresh preparation.
             m_target->invalidate();
             retryCursor = false;
-            if (renderAttempt(frame, modeset, false, prepared, 0, true, &retryCursor,
+            if (renderAttempt(frame, modeset, false, prepared, targetUnavailable, 0, true, &retryCursor,
                               nullptr, true))
                 return true;
         }
@@ -4136,7 +4177,7 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
         // the real GPU image including the software cursor. This is the
         // final bounded retry, not a loop of alternate native commits.
         m_target->invalidate();
-        return renderAttempt(frame, modeset, false, prepared, 0, true, nullptr, nullptr, false);
+        return renderAttempt(frame, modeset, false, prepared, targetUnavailable, 0, true, nullptr, nullptr, false);
     }
     const uint64_t nativeEpoch = m_nativeEpoch;
     const uint64_t fifoSelectionEpoch = m_fifoClockEpoch;
@@ -4149,29 +4190,29 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool forceSoftwareCurs
     if (metadataEligible) {
         const auto secureGeneration = m_secureGeneration;
         const auto topology = m_backend ? m_backend->topologyEpoch() : 0;
-        if (renderAttempt(frame, modeset, true, prepared, fifoSelectionEpoch, false,
+        if (renderAttempt(frame, modeset, true, prepared, targetUnavailable, fifoSelectionEpoch, false,
                           nullptr, nullptr, true, true, &metadataDirect))
             return true;
-        if (m_vrrPrivatePath || m_vrrRecoveryRequested || m_ordinaryRecoveryRequested
+        if (targetUnavailable || m_vrrPrivatePath || m_vrrRecoveryRequested || m_ordinaryRecoveryRequested
             || !canScheduleImages() || nativeEpoch != m_nativeEpoch || !m_scheduler.isRendering(frame)
             || ordinaryPhasePending() || secureGeneration != m_secureGeneration
             || (m_backend && m_backend->topologyEpoch() != topology))
             return false;
     }
-    if (!metadataDirect && renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, fifoSelectionEpoch))
+    if (!metadataDirect && renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, targetUnavailable, fifoSelectionEpoch))
         return true;
-    if ((!prepared && !metadataDirect) || m_vrrPrivatePath || m_vrrRecoveryRequested
+    if (targetUnavailable || (!prepared && !metadataDirect) || m_vrrPrivatePath || m_vrrRecoveryRequested
         || (!m_directScanoutEnabled && !metadataDirect) || !canScheduleImages() || nativeEpoch != m_nativeEpoch || !m_scheduler.isRendering(frame))
         return false;
 
     // A configuration that passed TEST_ONLY can still fail the real commit; the
     // frame is then composited.
     CF_WARNING(cfDrm) << "Hardware plane commit failed; compositing this frame instead";
-    return renderAttempt(frame, modeset, false, prepared, fifoSelectionEpoch, true);
+    return renderAttempt(frame, modeset, false, prepared, targetUnavailable, fifoSelectionEpoch, true);
 }
 
 bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion, bool &prepared,
-                              uint64_t fifoSelectionEpoch, bool retry, bool *retryCursor,
+                              bool &targetUnavailable, uint64_t fifoSelectionEpoch, bool retry, bool *retryCursor,
                               bool *retryDirect, bool allowAtomicCursor, bool metadataOnly,
                               bool *metadataDirect)
 {
@@ -4180,6 +4221,10 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     const bool secureAtPrepare = m_secureScanout;
     if (!canScheduleImages())
         return false;
+    if (requestTargetRecovery()) {
+        targetUnavailable = true;
+        return false;
+    }
     const uint64_t nativeEpoch = m_nativeEpoch;
     const uint64_t metadataAuthority = m_vrrAuthorityEpoch;
     const auto metadataCurrent = [&] {
@@ -4224,8 +4269,11 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
     } else {
         ++m_renderAttempts;
         ++m_gpuOutputBegins;
-        if (!m_renderer->beginFrame(m_target.get()))
+        if (!m_renderer->beginFrame(m_target.get())) {
+            targetUnavailable = discardedPoolUnresolved();
+            requestTargetRecovery();
             return false;
+        }
         resetCapture.renderer = m_renderer;
         m_renderer->setNativeCursorNode(0);
         m_renderer->presentationSubmission = &presentation;
@@ -4440,6 +4488,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         else
             drawnFence = m_renderer->createReleaseFence();
         if (!m_enabled || !m_renderer->endFrame()) {
+            targetUnavailable = discardedPoolUnresolved();
+            requestTargetRecovery();
             clearPromotions();
             return false;
         }

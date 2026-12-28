@@ -98,7 +98,9 @@ bool EglRenderTarget::abandonDeclaredUpdate()
         } else {
             // The post already happened. Never repost it, lock it twice or
             // release a guessed BO. Resume with a full repaint on a free buffer.
-            m_waitForFreeBuffer = true;
+            // Give normal BO retirement a grace period matching the DRM
+            // flip watchdog. Count elapsed time, not calls from nested draws.
+            m_discardedLockDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             CF_WARNING(cfRender) << "Failed to lock discarded GBM front buffer";
             return false;
         }
@@ -106,17 +108,34 @@ bool EglRenderTarget::abandonDeclaredUpdate()
     return true;
 }
 
+bool EglRenderTarget::checkDiscardedPool()
+{
+    if (m_requiresRecreation)
+        return false;
+    if (m_discardedLockDeadline) {
+        if (!gbm_surface_has_free_buffers(m_gbmSurface)) {
+            // A few ordinary image retries allow earlier native BO leases
+            // to retire. Only an explicit failed lock of a discarded post
+            // enters this path; normal buffer pressure is not corruption.
+            if (std::chrono::steady_clock::now() >= *m_discardedLockDeadline) {
+                m_requiresRecreation = true;
+                CF_WARNING(cfRender) << "Discarded GBM post exhausted the native buffer pool";
+            }
+            return false;
+        }
+        m_discardedLockDeadline.reset();
+    }
+    return true;
+}
+
 bool EglRenderTarget::beginFrame()
 {
+    if (!checkDiscardedPool())
+        return false;
     if (m_damageDeclared) {
         invalidate();
         if (!abandonDeclaredUpdate())
             return false; // Never draw outside an unresolved declaration.
-    }
-    if (m_waitForFreeBuffer) {
-        if (!gbm_surface_has_free_buffers(m_gbmSurface))
-            return false;
-        m_waitForFreeBuffer = false;
     }
     m_damagePrepared = false;
     return true;

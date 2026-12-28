@@ -46,6 +46,19 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 
+namespace cutefish::render {
+class EglRenderTargetTestAccess {
+public:
+    // The GBM boundary test independently exercises the transition to this
+    // terminal condition. Here inject its verdict, not a fake native Off.
+    static void poison(EglRenderTarget &target) { target.m_requiresRecreation = true; }
+    static void awaitDiscardedLock(EglRenderTarget &target)
+    {
+        target.m_discardedLockDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
+};
+} // namespace cutefish::render
+
 namespace cutefish::testing {
 struct NativeOutputFixture {
     static void adopt(backend::DrmBackend &backend, std::unique_ptr<backend::DrmOutput> output)
@@ -161,6 +174,7 @@ protected:
     base::Size acquiredSize;
     std::unique_ptr<render::EglRenderer> egl;
     std::unique_ptr<Output> drm;
+    render::EglRenderTarget *initialTarget = nullptr;
     std::vector<base::Subscription> outputSubscriptions;
     Output::Config initialConfig;
     std::vector<Output::FlipEvent> events;
@@ -262,6 +276,7 @@ protected:
                 });
         auto target = createTarget({16, 16});
         ASSERT_TRUE(target);
+        initialTarget = target.get();
         ASSERT_TRUE(drm->init(
                 egl.get(), std::move(target),
                 [&] {
@@ -4413,6 +4428,82 @@ TEST_F(ExperimentalVrrOutputTest, FaultDarknessAllowsExplicitOffAndCancelsOldRep
     expectFixed(device.commits.back().request);
 }
 
+TEST_F(ExperimentalVrrOutputTest, AwaitingDiscardedLockDoesNotMaskWrongCrtcReceipt)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drawNext(); // An exact native image is still accepted and pending a receipt.
+    render::EglRenderTargetTestAccess::awaitDiscardedLock(*initialTarget);
+    ASSERT_FALSE(initialTarget->requiresRecreation());
+    std::vector<std::unique_ptr<Output::FlipEvent>> retired;
+    drm->setEventRetirementHandler([&](auto event) { retired.push_back(std::move(event)); });
+    const auto oldReleased = released, oldPacing = pacing;
+    auto *raw = static_cast<Output::FlipEvent *>(device.commits.back().userData);
+    ASSERT_NE(raw, nullptr);
+    bool off = false;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && propertyValue(commit.request, 7, 21, &found) == 0 && found) {
+            off = true;
+            EXPECT_EQ(released, oldReleased);
+        }
+        return true;
+    };
+    const auto stamp = std::chrono::floor<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() + clockOffset);
+    const auto micros = stamp.time_since_epoch().count();
+    Output::dispatchPageFlip(raw, 8, uint32_t(micros / 1000000),
+                             uint32_t(micros % 1000000), ++sequence);
+    accept = {};
+    EXPECT_TRUE(off);
+    EXPECT_TRUE(*lifetimeFault); // Independent native authority fault must survive.
+    EXPECT_EQ(released, oldReleased + 2);
+    EXPECT_EQ(pacing, oldPacing);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    ASSERT_EQ(retired.size(), 1u);
+    EXPECT_EQ(retired.front().get(), raw);
+    EXPECT_FALSE(retired.front()->delivered);
+}
+
+TEST_F(ExperimentalVrrOutputTest, UnusableEglTargetHandsOffWithoutALocalVrrResume)
+{
+    ASSERT_NO_FATAL_FAILURE(activate());
+    drm->setVrrLocalResumeQuery([] () -> std::optional<Output::VrrLocalResumeAuthority> {
+        return Output::VrrLocalResumeAuthority {1, true};
+    });
+    auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
+    const auto writes = device.realCommitCount();
+    const auto formerReleased = released;
+    bool off = false;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && propertyValue(commit.request, 7, 21, &found) == 0 && found) {
+            off = true;
+            EXPECT_EQ(released, formerReleased); // The old native lease still exists.
+        }
+        return true;
+    };
+    render::EglRenderTargetTestAccess::poison(*initialTarget);
+    drm->warmUp();
+    ASSERT_TRUE(test::runUntil([&] { return !scheduled->empty(); }));
+    accept = {};
+    EXPECT_TRUE(off);
+    EXPECT_EQ(released, formerReleased + 1);
+    EXPECT_EQ(device.realCommitCount(), writes + 1);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    EXPECT_FALSE(drm->hasPendingVrrLocalResume());
+    EXPECT_FALSE(*lifetimeFault); // No measured timing failure.
+    EXPECT_FALSE(*deviceAuthorityFault);
+    ASSERT_EQ(scheduled->size(), 1u);
+    EXPECT_TRUE(scheduled->front()());
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), false}}, false));
+    EXPECT_FALSE(scheduled->front()()); // Explicit Off supersedes the handoff.
+}
+
 TEST_F(ExperimentalVrrOutputTest, TimingFaultResumesOnlyItsVerifiedRouteAndLeavesPeerAdaptive)
 {
     ASSERT_NO_FATAL_FAILURE(activate());
@@ -7750,6 +7841,72 @@ TEST_F(DrmOutputTest, ALostFlipEventRecoversThroughVerifiedOffBeforeAnotherImage
     EXPECT_EQ(pacing, 2);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), initial + 1);
     EXPECT_EQ(statCounter(*drm, "flip-timeouts"), initialTimeouts + 1);
+}
+
+TEST_F(DrmOutputTest, UnusableEglTargetDuringCaptureRetiresOnceThroughNativeRecovery)
+{
+    auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    const auto writes = device.realCommitCount();
+    const auto formerReleased = released;
+    bool off = false;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && propertyValue(commit.request, 7, 21, &found) == 0 && found) {
+            off = true;
+            EXPECT_EQ(released, formerReleased); // No guessed release before Off.
+        }
+        return true;
+    };
+    render::EglRenderTargetTestAccess::poison(*initialTarget);
+    EXPECT_FALSE(drm->renderOffscreen({output.name, base::Rect(drm->size()), drm->size(), 1, 0, 0},
+                                     [](auto &) { FAIL() << "Unusable target was painted"; }));
+    EXPECT_EQ(device.realCommitCount(), writes); // No recovery nested in capture.
+    ASSERT_TRUE(test::runUntil([&] { return !scheduled->empty(); }));
+    accept = {};
+    EXPECT_TRUE(off);
+    EXPECT_EQ(released, formerReleased + 1);
+    EXPECT_EQ(device.realCommitCount(), writes + 1); // Only actual native Off.
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    ASSERT_EQ(scheduled->size(), 1u);
+    EXPECT_TRUE(scheduled->front()());
+    drm->warmUp();
+    test::runFor(std::chrono::milliseconds(80));
+    EXPECT_EQ(device.realCommitCount(), writes + 1);
+    EXPECT_EQ(scheduled->size(), 1u);
+    drm->disable();
+    EXPECT_FALSE(scheduled->front()()); // Explicit Off supersedes the handoff.
+}
+
+TEST_F(DrmOutputTest, UnusableEglTargetCannotReleaseOldNativeLeaseOnRejectedOff)
+{
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    const auto formerReleased = released;
+    bool offAttempt = false;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && propertyValue(commit.request, 7, 21, &found) == 0 && found) {
+            offAttempt = true;
+            return false;
+        }
+        return true;
+    };
+    render::EglRenderTargetTestAccess::poison(*initialTarget);
+    drm->warmUp();
+    ASSERT_TRUE(test::runUntil([&] { return offAttempt; }));
+    EXPECT_EQ(released, formerReleased);
+    EXPECT_TRUE(drm->hasUnconfirmedNativeScanout());
+    accept = {};
+    ASSERT_TRUE(drm->retireForReprobe(true, true));
+    EXPECT_EQ(released, formerReleased + 1);
 }
 
 TEST_F(DrmOutputTest, FailedFreshModesetAfterLostOrdinaryFlipHandsOffOnceToTopology)

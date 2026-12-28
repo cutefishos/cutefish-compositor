@@ -15,6 +15,74 @@
 
 using namespace cutefish;
 
+namespace cutefish::render {
+class EglRenderTargetTestAccess {
+public:
+    static void poison(EglRenderTarget &target) { target.m_requiresRecreation = true; }
+};
+} // namespace cutefish::render
+
+namespace {
+EGLSurface rejectedBinding = EGL_NO_SURFACE;
+unsigned rejectedBindCount = 0;
+
+struct RejectBinding {
+    explicit RejectBinding(EGLSurface surface)
+    {
+        rejectedBinding = surface;
+        rejectedBindCount = 0;
+    }
+    ~RejectBinding() { rejectedBinding = EGL_NO_SURFACE; }
+};
+} // namespace
+
+extern "C" EGLBoolean EGLAPIENTRY __real_eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+extern "C" EGLBoolean EGLAPIENTRY __wrap_eglMakeCurrent(EGLDisplay display, EGLSurface draw,
+                                                        EGLSurface read, EGLContext context)
+{
+    if (rejectedBinding != EGL_NO_SURFACE && (draw == rejectedBinding || read == rejectedBinding)) {
+        ++rejectedBindCount;
+        return EGL_FALSE;
+    }
+    return __real_eglMakeCurrent(display, draw, read, context);
+}
+
+TEST(DamagePixels, RetiringAnUnusableTargetDoesNotRebindItsSurface)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size {20, 20};
+    auto old = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(old);
+    renderer->setOutputContext({"test", base::Rect(size), size, 1});
+    ASSERT_TRUE(renderer->beginFrame(old.get()));
+    renderer->cancelFrame();
+    const EGLSurface oldSurface = old->eglSurface();
+    ASSERT_EQ(eglGetCurrentSurface(EGL_DRAW), oldSurface);
+    // Simulate a target whose native pool cannot be bound again; the unit
+    // GBM boundary test separately covers how it becomes unusable.
+    render::EglRenderTargetTestAccess::poison(*old);
+    {
+        RejectBinding reject(oldSurface);
+        EXPECT_FALSE(renderer->beginFrame(old.get()));
+        // Texture upload needs only the context, not the unusable window.
+        const uint8_t pixel[4] = {255, 0, 0, 255};
+        auto texture = renderer->createTexture({1, 1}, pixel);
+        EXPECT_TRUE(texture);
+        renderer->releaseTarget(old.get());
+        EXPECT_NE(eglGetCurrentSurface(EGL_DRAW), oldSurface);
+        EXPECT_NE(eglGetCurrentSurface(EGL_READ), oldSurface);
+        EXPECT_EQ(rejectedBindCount, 0u);
+        old.reset();
+    }
+    auto next = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(next);
+    ASSERT_TRUE(renderer->beginFrame(next.get()));
+    renderer->clear({0.1f, 0.2f, 0.3f, 1});
+    EXPECT_TRUE(renderer->endFrame());
+    renderer->releaseTarget(next.get());
+}
+
 TEST(DamagePixels, PartialFramesMatchCompleteCaptureAcrossScaleAndRotation)
 {
     auto renderer = render::EglRendererTestAccess::create();

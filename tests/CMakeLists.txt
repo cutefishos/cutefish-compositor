@@ -343,6 +343,8 @@ set_tests_properties(output_damage_clip_test PROPERTIES ENVIRONMENT "LIBGL_ALWAY
 cutefish_add_test(adaptive_glass_damage_test cutefish-scene cutefish-render)
 cutefish_add_test(damage_history_test cutefish-scene cutefish-render)
 cutefish_add_test(damage_pixel_test cutefish-scene cutefish-render)
+# Verify retired starved targets never bind the old window surface again.
+target_link_options(damage_pixel_test PRIVATE "LINKER:--wrap=eglMakeCurrent")
 set_tests_properties(damage_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 cutefish_add_test(kept_blur_pixel_test cutefish-scene cutefish-render)
 set_tests_properties(kept_blur_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")

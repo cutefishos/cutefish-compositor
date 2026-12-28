@@ -181,10 +181,11 @@ bool EglRenderer::makeContextCurrent()
 {
     if (m_current)
         return true;
-    if (m_lastTarget)
+    if (m_lastTarget && !m_lastTarget->requiresRecreation()
+        && !m_lastTarget->awaitingDiscardedBuffer())
         return makeCurrent(m_lastTarget);
-    // Uploads go surfaceless between a modeset retiring the target and the next
-    // frame.
+    // Context-only uploads can use the existing retirement binding before
+    // the unusable native target is retired, as between modesets.
     return m_context->makeCurrent();
 }
 
@@ -192,7 +193,12 @@ void EglRenderer::releaseTarget(EglRenderTarget *target)
 {
     if (!target || target != m_lastTarget)
         return;
-    if (!makeCurrent(target))
+    const bool failedPool = target->requiresRecreation() || target->awaitingDiscardedBuffer();
+    // Native retirement is the caller's responsibility. GL caches belong
+    // to the context, not this window surface: do not try to bind an
+    // exhausted GBM pool just to delete them.
+    const bool current = failedPool ? m_context->makeCurrent() : makeCurrent(target);
+    if (!current)
         CF_FATAL(cfRender) << "Cannot make EGL context current for output texture retirement";
     if (m_backdrop)
         m_backdrop->resetTextures();
@@ -201,7 +207,8 @@ void EglRenderer::releaseTarget(EglRenderTarget *target)
     m_lastTarget = nullptr;
     // Left current, the EGLSurface and its GBM buffers would outlive
     // gbm_surface_destroy.
-    m_context->makeCurrent();
+    if (!failedPool)
+        m_context->makeCurrent();
 }
 
 void EglRenderer::waitFence(const SyncFence &fence)
@@ -654,11 +661,16 @@ void EglRenderer::setOutputContext(OutputRenderContext context)
 bool EglRenderer::beginFrame(RenderTarget *target)
 {
     auto *eglTarget = static_cast<EglRenderTarget *>(target);
-    if (!makeCurrent(eglTarget))
+    if (!eglTarget)
         return false;
-
-    if (!eglTarget->beginFrame()) {
-        glDisable(GL_SCISSOR_TEST);
+    // A pool starved by an abandoned post must not require a successful
+    // eglMakeCurrent() just to observe its grace deadline or terminal fault.
+    const bool poolReady = eglTarget->checkDiscardedPool();
+    if (poolReady && !makeCurrent(eglTarget))
+        return false;
+    if (!poolReady || !eglTarget->beginFrame()) {
+        if (poolReady || m_current)
+            glDisable(GL_SCISSOR_TEST);
         m_current = nullptr;
         m_repaint.reset();
         m_logicalRepaint.reset();
