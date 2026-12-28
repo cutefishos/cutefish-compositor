@@ -915,24 +915,65 @@ void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool criti
             && hasCurrentAppliedLayout(*applied, *hardware)
             && backend->allOutputs(true).empty()
             && outputs.size() == outputModels.size();
+    std::vector<const backend::DrmOutput *> inactive;
     if (mapped) {
         for (size_t index = 0; index < outputs.size(); ++index) {
+            const auto *output = outputs[index];
             const auto *model = outputModels[index];
             const auto binding = boundOutputs.find(outputs[index]);
-            const auto mapping = model ? displayManager.mappingFor(DisplayId(model->displayId))
-                                       : std::nullopt;
             if (!model || binding == boundOutputs.end() || !binding->second.sceneAcceptance
-                || binding->second.scanoutOutputId != model->name || !mapping
-                || mapping->logicalBounds != logicalBounds(*model)
-                || mapping->logicalBounds.isEmpty() || model->pixelSize != outputs[index]->size()
-                || !std::isfinite(model->renderScale) || model->renderScale < 1
+                || binding->second.scanoutOutputId != model->name
                 || (capturePending && capturePending(model->name))) {
+                mapped = false;
+                break;
+            }
+            const DisplayId id(model->displayId);
+            const auto mapping = displayManager.mappingFor(id);
+            if (!mapping) {
+                // A connected but explicitly disabled destination owns no
+                // logical viewport. Its absence must not poison the live
+                // routes. Missing/stale publication, DPMS and dark recovery
+                // are not proof of disablement.
+                const auto current = std::ranges::find(hardware->displays, id,
+                                                       &DisplaySnapshot::sessionId);
+                const auto physical = std::ranges::find(applied->physicalDisplays, id,
+                                                        &DisplaySnapshot::sessionId);
+                const bool disabled = current != hardware->displays.end()
+                        && physical != applied->physicalDisplays.end()
+                        && std::ranges::count(applied->physicalDisplays, id,
+                                              &DisplaySnapshot::sessionId) == 1
+                        && current->connectorName == model->name
+                        && physical->connectorName == current->connectorName
+                        && physical->portKey == current->portKey
+                        && physical->persistentKey == current->persistentKey
+                        && !physical->currentMode
+                        && std::ranges::none_of(applied->logicalDisplays, [&id](const auto &logical) {
+                               return logical.hasDestination(id);
+                           })
+                        && !output->isEnabled() && !output->isBlanked()
+                        && !output->nativeFrameTransactionActive()
+                        && !output->hasPendingVrrLocalResume() && !output->hasFailedVrrLocalResume()
+                        && !output->hasUnconfirmedNativeScanout();
+                if (!disabled) {
+                    mapped = false;
+                    break;
+                }
+                inactive.push_back(output);
+                continue;
+            }
+            if (mapping->logicalBounds != logicalBounds(*model)
+                || mapping->logicalBounds.isEmpty() || model->pixelSize != output->size()
+                || !std::isfinite(model->renderScale) || model->renderScale < 1) {
                 mapped = false;
                 break;
             }
         }
     }
     for (size_t index = 0; index < outputs.size(); ++index) {
+        // Inactive routes have no pixels to wake; an eventual enable forces
+        // a fresh image. Preserve the old broadcast if any route was unknown.
+        if (mapped && std::ranges::find(inactive, outputs[index]) != inactive.end())
+            continue;
         // A mirrored destination has its own entry with the shared logical
         // viewport. Both are selected; the move between disjoint outputs
         // likewise queues both old and new footprints without touching a

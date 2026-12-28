@@ -5340,6 +5340,148 @@ TEST_F(RuntimeVrrRoutesTest, AnimationUrgencyIsLocalEvenWhenFrameDemandIsGlobal)
     check(left, 1, 1); // No authoritative mapping during topology changes.
 }
 
+class RuntimeVrrRoutesWithDisabledTest : public RuntimeVrrRoutesTest
+{
+protected:
+    cutefish::testing::FakeDrmDevice thirdDevice;
+    compositor::Output thirdModel;
+    Output *third = nullptr;
+
+    display::DisplayId thirdId() const { return display::DisplayId(thirdModel.displayId); }
+
+    display::DisplayConfiguration threeRoutes(bool thirdEnabled) const
+    {
+        auto configuration = request(true, true);
+        const auto &snapshot = physical(manager.hardware()->displays, thirdId());
+        configuration.displays.push_back({thirdId(), thirdEnabled, *snapshot.currentMode,
+                                          {}, display::DisplayRotation::Normal});
+        if (thirdEnabled)
+            configuration.placements.push_back({thirdId(), externalId(), display::LayoutEdge::Right, 0});
+        return configuration;
+    }
+
+    void SetUp() override
+    {
+        RuntimeVrrRoutesTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        thirdModel.name = thirdModel.model = "DP-1";
+        thirdModel.displayId = "disabled-route";
+        thirdModel.pixelSize = {16, 16};
+        thirdModel.physicalSizeMm = {0, 0};
+        thirdModel.refreshMilliHz = 240000;
+        thirdModel.position = {32, 0};
+        auto hardware = *manager.hardware();
+        auto applied = *manager.applied();
+        auto snapshot = physical(hardware.displays, externalId());
+        snapshot.sessionId = thirdId();
+        snapshot.connectorName = snapshot.model = thirdModel.name;
+        snapshot.portKey = "virtual/" + thirdModel.name;
+        snapshot.persistentKey = "session:" + thirdModel.name;
+        snapshot.baseConnectorKey = thirdModel.name;
+        hardware.displays.push_back(snapshot);
+        snapshot.currentMode.reset();
+        applied.physicalDisplays.push_back(snapshot);
+        ++hardware.topologyGeneration;
+        applied.topologyGeneration = hardware.topologyGeneration;
+        ++applied.revision;
+
+        // A third real DrmOutput (with its own fake native device) remains
+        // connected, but the confirmed layout explicitly leaves it disabled.
+        configureTestCursor(thirdDevice);
+        auto disabled = secondOutput(false, &thirdDevice);
+        ASSERT_TRUE(disabled);
+        third = disabled.get();
+        backend::DrmBackendTestAccess::adopt(*nativeBackend, std::move(disabled));
+        runtime->replaceOutputs({&panelModel, &externalModel, &thirdModel});
+        ASSERT_TRUE(manager.installHardware(std::move(hardware)));
+        ASSERT_TRUE(manager.installApplied(std::move(applied)));
+        panel->setExperimentalVrr(false);
+        external->setExperimentalVrr(false);
+        using Mode = display::NativeDisplayDelegate::ConfigureMode;
+        ASSERT_TRUE(runtime->configure(threeRoutes(false), Mode::Commit).succeeded);
+        ASSERT_NO_FATAL_FAILURE(publishConfirmedLayout());
+        ASSERT_TRUE(panel->isEnabled());
+        ASSERT_TRUE(external->isEnabled());
+        ASSERT_FALSE(third->isEnabled());
+        ASSERT_GT(thirdDevice.realCommitCount(), 0u);
+        ASSERT_FALSE(manager.mappingFor(thirdId()));
+        ASSERT_FALSE(third->hasUnconfirmedNativeScanout());
+    }
+};
+
+TEST_F(RuntimeVrrRoutesWithDisabledTest, ConfirmedDisabledDestinationDoesNotPoisonScopedSceneWake)
+{
+    const base::Rect left(panelModel.position, panelModel.logicalSize());
+    const base::Rect right(externalModel.position, externalModel.logicalSize());
+    ASSERT_FALSE(left.intersects(right));
+    const auto counts = [&](const char *label) {
+        return std::array{statCounter(*panel, label), statCounter(*external, label),
+                          statCounter(*third, label)};
+    };
+    const auto check = [&](scene::WakeHint hint, const std::array<uint64_t, 3> &requests,
+                           const std::array<uint64_t, 3> &interactive) {
+        const auto before = counts("requests");
+        const auto raised = counts("interactive-animation-requests");
+        runtime->scheduleSceneChange(hint, false, true);
+        const auto after = counts("requests");
+        const auto afterRaised = counts("interactive-animation-requests");
+        for (size_t index = 0; index < before.size(); ++index) {
+            SCOPED_TRACE(index);
+            EXPECT_EQ(after[index] - before[index], requests[index]);
+            EXPECT_EQ(afterRaised[index] - raised[index], interactive[index]);
+        }
+    };
+
+    scene::WakeHint bounded;
+    bounded.bounded = true;
+    bounded.before = bounded.after = left;
+    check(bounded, {1, 0, 0}, {0, 0, 0});
+    bounded.after = right; // Moving between both active destinations.
+    check(bounded, {1, 1, 0}, {0, 0, 0});
+
+    scene::WakeHint interactive;
+    interactive.interactiveArea = left;
+    check(interactive, {1, 1, 0}, {1, 0, 0}); // Global debt, only local urgency.
+    interactive.interactiveArea = right;
+    check(interactive, {1, 1, 0}, {0, 1, 0});
+
+    // Unknown capture/topology must still force the conservative broadcast,
+    // even if the capture target itself is the disabled destination.
+    runtime->capturePending = [this](const auto &name) { return name == thirdModel.name; };
+    check(interactive, {1, 1, 1}, {1, 1, 1});
+    runtime->capturePending = {};
+    runtime->setPowerLayoutStable(false);
+    check(interactive, {1, 1, 1}, {1, 1, 1});
+    runtime->setPowerLayoutStable(true);
+
+    const auto confirmed = *manager.applied();
+    auto partial = confirmed;
+    ++partial.revision;
+    std::erase_if(partial.physicalDisplays, [this](const auto &snapshot) {
+        return snapshot.sessionId == thirdId();
+    });
+    ASSERT_TRUE(manager.installApplied(std::move(partial)));
+    check(interactive, {1, 1, 1}, {1, 1, 1}); // Missing physical identity is unknown.
+
+    partial = confirmed;
+    partial.revision = manager.applied()->revision + 1;
+    physical(partial.physicalDisplays, thirdId()).currentMode =
+            physical(manager.hardware()->displays, thirdId()).currentMode;
+    ASSERT_TRUE(manager.installApplied(std::move(partial)));
+    check(interactive, {1, 1, 1}, {1, 1, 1}); // Mode without a viewport is inconsistent.
+
+    partial = confirmed;
+    partial.revision = manager.applied()->revision + 1;
+    ASSERT_TRUE(manager.installApplied(std::move(partial)));
+    check(interactive, {1, 1, 0}, {0, 1, 0});
+
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    ASSERT_TRUE(runtime->configure(threeRoutes(true), Mode::Commit).succeeded);
+    ASSERT_TRUE(third->isEnabled());
+    // Native state contradicts the still-disabled publication.
+    check(interactive, {1, 1, 1}, {1, 1, 1});
+}
+
 TEST_F(RuntimeVrrRoutesTest, DisabledConnectedPanelDoesNotPreventFreshExternalPrivateCommit)
 {
     using Mode = display::NativeDisplayDelegate::ConfigureMode;
