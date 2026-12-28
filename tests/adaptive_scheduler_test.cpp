@@ -128,6 +128,50 @@ TEST_F(AdaptiveSchedulerTest, CallbackOnlyAttemptsUseStrictSoftwareCadenceAndNev
     EXPECT_EQ(scheduler.stats().timingRecoveries, 0u);
 }
 
+TEST_F(AdaptiveSchedulerTest, EmptyPeerWakeDoesNotChargeAnAdaptiveImageInterval)
+{
+    enterAdaptive();
+    scheduler.request(Reason::Surface);
+    const auto firstImage = beginDue();
+    ASSERT_TRUE(scheduler.submitted(firstImage));
+    now += 7ms;
+    ASSERT_TRUE(scheduler.complete(firstImage, now));
+
+    // A client on the other display broadcasts work while our display has
+    // nothing new. It cannot bypass the last actual image's cadence.
+    scheduler.request(Reason::Surface);
+    ASSERT_EQ(scheduler.deadline(), now + 3ms);
+    const auto peerWake = beginDue();
+    scheduler.skipped(peerWake, Scheduler::SkipKind::NoWork);
+    EXPECT_FALSE(scheduler.deadline());
+    EXPECT_EQ(scheduler.pendingFrames(), 0u);
+
+    // Our own client commits 1ms later. An empty selection was not a
+    // presentation or callback, so start immediately instead of 9ms later.
+    now += 1ms;
+    scheduler.request(Reason::Surface);
+    ASSERT_EQ(scheduler.deadline(), now);
+    const auto localImage = beginDue();
+    ASSERT_TRUE(scheduler.submitted(localImage));
+    now += 10ms;
+    ASSERT_TRUE(scheduler.complete(localImage, now));
+
+    // Callback work still consumes an interval, as does an empty selection
+    // that itself requested work: neither may create a zero-delay spin.
+    scheduler.request(Reason::Surface);
+    scheduler.skipped(beginDue());
+    scheduler.request(Reason::Surface);
+    ASSERT_EQ(scheduler.deadline(), now + 10ms);
+    const auto reentrantWake = beginDue();
+    scheduler.request(Reason::Scene);
+    scheduler.skipped(reentrantWake, Scheduler::SkipKind::NoWork);
+    ASSERT_EQ(scheduler.deadline(), now + 10ms);
+    scheduler.skipped(beginDue(), Scheduler::SkipKind::NoWork);
+    EXPECT_FALSE(scheduler.deadline());
+    EXPECT_EQ(scheduler.stats().missed, 0u);
+    EXPECT_EQ(scheduler.stats().timingRecoveries, 0u);
+}
+
 TEST_F(AdaptiveSchedulerTest, DecorationCapRearmsAndCriticalWorkBypassesOnlyDecoration)
 {
     enterAdaptive();

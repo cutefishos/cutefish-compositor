@@ -92,9 +92,10 @@ public:
     // Called before its complete().
     void drawn(uint64_t frame, Time done);
     void failed(uint64_t frame);
-    // It answers the demand it was begun for; the next one waits for the
-    // following slot.
-    void skipped(uint64_t frame);
+    enum class SkipKind { Serviced, NoWork };
+    // Callback-only service keeps the software cadence. A quiet adaptive
+    // demand check with no work did not consume any display time.
+    void skipped(uint64_t frame, SkipKind kind = SkipKind::Serviced);
 
     // With two, the next frame renders during the previous one's flip; one is
     // double buffering.
@@ -197,6 +198,7 @@ private:
     {
         return m_pending.size() >= (m_timingMode == TimingMode::Fixed ? m_maxPending : 1u);
     }
+    void advanceAdaptiveCadence();
     void resetTimingHistory();
     void loseTiming();
     bool completeVariable(std::optional<Time> presented);

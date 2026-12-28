@@ -314,7 +314,8 @@ uint64_t OutputScheduler::begin()
     m_hintAcceptedForFrame = false;
     if (!fixed) {
         m_frameTime = now;
-        m_variableBegan = now;
+        if (m_timingMode != TimingMode::Adaptive)
+            m_variableBegan = now;
     } else if (m_vblank) {
         // A wakeup up to kWakeupSlack early still draws for the slot it was
         // scheduled in.
@@ -343,14 +344,24 @@ uint64_t OutputScheduler::begin()
     m_idealInterval = interval;
     m_fullFrame = m_fullDemand;
     m_fullDemand = false;
-    m_next = m_frameTime + m_period;
+    if (m_timingMode != TimingMode::Adaptive)
+        m_next = m_frameTime + m_period;
     return m_frame;
+}
+
+void OutputScheduler::advanceAdaptiveCadence()
+{
+    if (m_timingMode == TimingMode::Adaptive) {
+        m_variableBegan = m_began;
+        m_next = m_began + m_period;
+    }
 }
 
 bool OutputScheduler::submitted(uint64_t frame, bool budgetSample)
 {
     if (!frame || frame != m_frame || m_state != State::Rendering)
         return false;
+    advanceAdaptiveCadence();
     m_consumed = m_snapshot; // Re-entrant requests after begin remain outstanding.
     m_pending.push_back({frame, m_frameTime + m_period, !m_pending.empty(), m_began, m_punctual,
                          m_fullFrame, m_frameBudget, std::nullopt, m_timingMode, budgetSample});
@@ -516,7 +527,7 @@ void OutputScheduler::drawn(uint64_t frame, Time done)
     m_drawnBudget = std::clamp(slowest + kLatchMargin, m_period / 3, m_period);
 }
 
-void OutputScheduler::skipped(uint64_t frame)
+void OutputScheduler::skipped(uint64_t frame, SkipKind kind)
 {
     if (!frame || frame != m_frame || m_state != State::Rendering)
         return;
@@ -528,6 +539,13 @@ void OutputScheduler::skipped(uint64_t frame)
         loseTiming();
         return;
     }
+    // A peer's broadcast may wake this output without touching any local
+    // pixels or servicing any callback. Charging it a variable interval
+    // delays the next actual local frame without a presentation to pace.
+    // If selection itself requested more work, retain the normal cooldown
+    // to keep a reentrant producer from spinning on empty checks.
+    if (kind == SkipKind::Serviced || m_requested != m_snapshot)
+        advanceAdaptiveCadence();
     m_consumed = m_snapshot;
     m_frame = 0;
     ++m_stats.skips;
@@ -542,6 +560,7 @@ void OutputScheduler::failed(uint64_t frame)
     if (frame == m_frame && m_state == State::Rendering) {
         // This snapshot was never consumed. Its retry (still subject to the
         // existing failure backoff) retains its priority and repaint budget.
+        advanceAdaptiveCadence();
         m_criticalDemand = m_criticalDemand || m_criticalFrame;
         m_interactiveDemand = m_interactiveDemand || m_interactiveFrame;
         m_fullDemand = m_fullDemand || m_fullFrame;

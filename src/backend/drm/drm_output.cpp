@@ -3942,7 +3942,9 @@ void DrmOutput::wakeup()
                 ? render::FrameDemand::CallbacksOnly : render::FrameDemand::None;
     if (frame && demand != render::FrameDemand::Draw
         && (!wantedCursorOnly || cursorResult == CursorSubmitResult::Unchanged)) {
-        m_scheduler.skipped(frame);
+        m_scheduler.skipped(frame, demand == render::FrameDemand::None
+                ? render::OutputScheduler::SkipKind::NoWork
+                : render::OutputScheduler::SkipKind::Serviced);
         frameGuard.reset();
         if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch
             && fifoRequestRoute == m_fifoRouteSerial && fifoPacingAvailable()) {
