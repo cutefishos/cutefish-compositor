@@ -72,6 +72,7 @@ private:
     bool abandonDeclaredUpdate();
     base::Region m_frameDamage;
     bool m_damageDeclared = false;
+    bool m_waitForFreeBuffer = false;
     bool m_damagePrepared = false;
     BufferDamageHistory m_damageHistory;
     OutputRenderContext m_damageContext;

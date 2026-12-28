@@ -6,6 +6,7 @@
 
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <gbm.h>
 
 #include "core/logging.h"
 #include "render/egl_context.h"
@@ -88,6 +89,20 @@ bool EglRenderTarget::abandonDeclaredUpdate()
     if (!eglSwapBuffers(m_display, eglSurface()))
         return false;
     m_damageDeclared = false;
+    if (m_gbmSurface) {
+        // Every successful post on a GBM window needs one front-buffer lock,
+        // even when this image won't be submitted to KMS. Only release the BO
+        // returned by this lock; the previous scanout owner's lease is separate.
+        if (auto *discarded = gbm_surface_lock_front_buffer(m_gbmSurface)) {
+            gbm_surface_release_buffer(m_gbmSurface, discarded);
+        } else {
+            // The post already happened. Never repost it, lock it twice or
+            // release a guessed BO. Resume with a full repaint on a free buffer.
+            m_waitForFreeBuffer = true;
+            CF_WARNING(cfRender) << "Failed to lock discarded GBM front buffer";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -97,6 +112,11 @@ bool EglRenderTarget::beginFrame()
         invalidate();
         if (!abandonDeclaredUpdate())
             return false; // Never draw outside an unresolved declaration.
+    }
+    if (m_waitForFreeBuffer) {
+        if (!gbm_surface_has_free_buffers(m_gbmSurface))
+            return false;
+        m_waitForFreeBuffer = false;
     }
     m_damagePrepared = false;
     return true;

@@ -346,6 +346,13 @@ cutefish_add_test(damage_pixel_test cutefish-scene cutefish-render)
 set_tests_properties(damage_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 cutefish_add_test(kept_blur_pixel_test cutefish-scene cutefish-render)
 set_tests_properties(kept_blur_pixel_test PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+# Exercise the real target with a deterministic native window boundary, without
+# a physical GPU. Wrappers are private to this test binary.
+cutefish_add_test(egl_discarded_frame_test cutefish-render PkgConfig::Gbm)
+foreach(call eglQueryString eglGetProcAddress eglQuerySurface eglSwapBuffers glFlush
+             gbm_surface_lock_front_buffer gbm_surface_release_buffer gbm_surface_has_free_buffers)
+    target_link_options(egl_discarded_frame_test PRIVATE "LINKER:--wrap=${call}")
+endforeach()
 cutefish_add_test(damage_gbm_test cutefish-scene cutefish-render PkgConfig::Gbm)
 cutefish_add_test(dmabuf_format_gbm_test cutefish-render PkgConfig::Gbm)
 cutefish_add_test(capture_dmabuf_gbm_test cutefish-render PkgConfig::Gbm PkgConfig::Libdrm)
