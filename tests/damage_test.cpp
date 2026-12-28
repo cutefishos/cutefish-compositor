@@ -631,7 +631,7 @@ TEST(Damage, ReturningFromScanoutRepaintsGpuTargetUntilAcceptance)
     EXPECT_TRUE(renderer.repaint.isEmpty());
 }
 
-TEST(Damage, AcceptedScanoutAllowsCallbackOnlyButNotNewAttachment)
+TEST(Damage, AcceptedScanoutKeepsSceneDamageSeparateFromSurfaceDemand)
 {
     scene::Scene scene;
     scene.setSize({100, 100});
@@ -647,22 +647,23 @@ TEST(Damage, AcceptedScanoutAllowsCallbackOnlyButNotNewAttachment)
     surface->commit();
     compositor.updateTextures(renderer);
     scene.acceptScanout(scene.snapshotScanout(context));
-    const auto demand = [&] {
-        return scene.hasDamage(context) ? render::FrameDemand::Draw : compositor.frameDemand(viewport);
-    };
-    EXPECT_EQ(demand(), render::FrameDemand::None);
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::None);
     std::vector<std::optional<uint32_t>> fired;
     surface->requestFrameCallback([&](auto timestamp) { fired.push_back(timestamp); });
     surface->commit();
-    EXPECT_EQ(demand(), render::FrameDemand::CallbacksOnly);
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::CallbacksOnly);
     compositor.finishIdleFrameCallbacks(viewport, 12, 1);
     EXPECT_EQ(fired, std::vector<std::optional<uint32_t>> {12});
-    EXPECT_EQ(demand(), render::FrameDemand::None);
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::None);
     // Even an attachment with no damage still needs preparing before it
     // may be accepted. The scanout history must not turn it into an idle slot.
     surface->attach(second, {});
     surface->commit();
-    EXPECT_EQ(demand(), render::FrameDemand::Draw);
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::Draw);
 }
 
 namespace {

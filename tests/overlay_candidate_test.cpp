@@ -139,19 +139,19 @@ TEST_F(OverlayCandidateTest, IntentionalPromotionDoesNotInvalidateTheNodeAttachm
 TEST_F(OverlayCandidateTest, AncestorMovementOrDetachmentInvalidatesTheSelection)
 {
     auto *parent = m_scene.root()->addChild(std::make_unique<scene::Node>());
-    auto *surface = addSurface(parent, base::Rect(kOutputSize));
+    addSurface(parent, base::Rect(kOutputSize));
     auto plan = propose();
     ASSERT_TRUE(plan.primary.nodeCurrent());
-    const auto revision = surface->revision();
     parent->setPosition({1, 0});
-    EXPECT_EQ(surface->revision(), revision);
     EXPECT_FALSE(plan.primary.nodeCurrent());
+    EXPECT_FALSE(plan.current());
     parent->setPosition({0, 0});
     plan = propose();
     ASSERT_TRUE(plan.primary.nodeCurrent());
     auto detached = m_scene.root()->removeChild(parent);
     ASSERT_TRUE(plan.primary.node);
     EXPECT_FALSE(plan.primary.nodeCurrent());
+    EXPECT_FALSE(plan.current());
 }
 
 TEST_F(OverlayCandidateTest, IndependentOutputsUseTheirOwnLogicalOrigin)

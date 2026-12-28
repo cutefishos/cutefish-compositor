@@ -277,7 +277,7 @@ TEST(SceneNode, InvisibleSubtreesAreSkipped)
     EXPECT_EQ(log, std::vector<std::string>({"shown"}));
 }
 
-TEST(SceneNode, NativeCursorExclusionIsScopedToOneOutputAndOneLeaf)
+TEST(SceneNode, NativeCursorExclusionIsScopedToTheOutputPaintAndSystemCursorLeaf)
 {
     std::vector<std::string> log;
     Node root;
@@ -313,20 +313,11 @@ TEST(SceneNode, NativeCursorExclusionIsScopedToOneOutputAndOneLeaf)
     renderer.setNativeCursorNode(drag->damageId());
     root.render(renderer);
     EXPECT_EQ(log, std::vector<std::string>({"cursor", "drag"}));
-}
 
-TEST(SceneNode, NativeCursorScopeDoesNotSuppressCaptureOrFallback)
-{
-    std::vector<std::string> log;
-    Node root;
-    auto cursor = std::make_unique<TestSystemCursorNode>("cursor");
-    cursor->log = &log;
-    auto* system = root.addChild(std::move(cursor));
-    RecordingRenderer renderer;
-    renderer.setNativeCursorNode(system->damageId());
-    root.render(renderer);
-    EXPECT_TRUE(log.empty());
-
+    // Capture and the software fallback must still paint the same artwork.
+    root.removeChild(drag);
+    log.clear();
+    renderer.setOutputContext(hardware);
     renderer.capturing = true;
     EXPECT_EQ(renderer.nativeCursorNode(), 0u);
     root.renderForCapture(renderer);

@@ -338,9 +338,18 @@ TEST_F(ImageCaptureTest, PixelsStrideAndPresentation)
     EXPECT_EQ(bytes[16 + 5 * 64], 56);
 }
 
-TEST_F(ImageCaptureTest, RetryingOneLogicalFrameOnlyDeliversTheLatestReadback)
+class RetriedCaptureTest : public ImageCaptureTest, public testing::WithParamInterface<bool>
 {
-    renderer.readsLater = true;
+protected:
+    void SetUp() override
+    {
+        ImageCaptureTest::SetUp();
+        renderer.readsLater = GetParam();
+    }
+};
+
+TEST_P(RetriedCaptureTest, OnlyFinalAttemptIsReportedAtPresentation)
+{
     renderer.setCaptureAttempt(1);
     makeFrame();
     submit();
@@ -348,8 +357,7 @@ TEST_F(ImageCaptureTest, RetryingOneLogicalFrameOnlyDeliversTheLatestReadback)
     EXPECT_EQ(ready, 0);
     EXPECT_EQ(renderer.taken, 0);
 
-    // The cursor/plane TEST_ONLY rejected this first paint. Its replacement
-    // keeps the same logical output token (17) for surface callbacks.
+    // A rejected plane test retries the same logical output token (17).
     renderer.setCaptureAttempt(2);
     renderer.captureColor = 0xff173859;
     int paints = 0;
@@ -358,14 +366,14 @@ TEST_F(ImageCaptureTest, RetryingOneLogicalFrameOnlyDeliversTheLatestReadback)
     manager->renderPending(renderer, [&](bool) { ++paints; });
     EXPECT_EQ(paints, 1); // Re-entering the same attempt is not another capture.
     EXPECT_EQ(renderer.taken, 0);
-    manager->drawn(17, 1000000123); // The final async readback still awaits presentation.
+    manager->drawn(17, 1000000123);
     ASSERT_TRUE(roundtrip());
     EXPECT_EQ(ready, 0);
 
     manager->presented(17, 1000000456);
     ASSERT_TRUE(roundtrip());
     EXPECT_EQ(ready, 1);
-    EXPECT_EQ(renderer.taken, 1);
+    EXPECT_EQ(renderer.taken, GetParam() ? 1 : 0);
     EXPECT_EQ(timestamp, 1000000456u);
     EXPECT_EQ(failed, -1);
     const auto *bytes = static_cast<const uint8_t *>(pixels);
@@ -375,32 +383,7 @@ TEST_F(ImageCaptureTest, RetryingOneLogicalFrameOnlyDeliversTheLatestReadback)
     EXPECT_EQ(bytes[19], 255);
 }
 
-TEST_F(ImageCaptureTest, RetryingSynchronousCaptureWritesOnlyTheFinalReportedPixels)
-{
-    renderer.setCaptureAttempt(1);
-    makeFrame();
-    submit();
-    ASSERT_TRUE(roundtrip());
-    EXPECT_EQ(ready, 0);
-    renderer.setCaptureAttempt(2);
-    renderer.captureColor = 0xff446688;
-    manager->renderPending(renderer, [](bool) {});
-    manager->drawn(17, 1000000123);
-    ASSERT_TRUE(roundtrip());
-    EXPECT_EQ(ready, 0);
-    manager->presented(17, 1000000456);
-    ASSERT_TRUE(roundtrip());
-    EXPECT_EQ(ready, 1);
-    EXPECT_EQ(timestamp, 1000000456u);
-    EXPECT_EQ(failed, -1);
-    const auto *bytes = static_cast<const uint8_t *>(pixels);
-    EXPECT_EQ(bytes[16], 0x88);
-    EXPECT_EQ(bytes[17], 0x66);
-    EXPECT_EQ(bytes[18], 0x44);
-    EXPECT_EQ(bytes[19], 255);
-}
-
-TEST_F(ImageCaptureTest, DiscardingTheFinalRetryNeverDeliversEitherCaptureAttempt)
+TEST_P(RetriedCaptureTest, DiscardingFinalRetryNeverDeliversEitherAttempt)
 {
     renderer.setCaptureAttempt(1);
     makeFrame();
@@ -418,6 +401,9 @@ TEST_F(ImageCaptureTest, DiscardingTheFinalRetryNeverDeliversEitherCaptureAttemp
     EXPECT_EQ(renderer.taken, 0);
     EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
 }
+
+INSTANTIATE_TEST_SUITE_P(Readback, RetriedCaptureTest, testing::Bool(),
+                         [](const auto &info) { return info.param ? "Async" : "Sync"; });
 
 TEST_F(ImageCaptureTest, NativeCaptureWithoutTrustedPresentationTimeFails)
 {
