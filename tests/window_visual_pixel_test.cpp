@@ -1047,4 +1047,72 @@ TEST_F(WindowVisualPixelTest, ShapedGlassPopupOutlineMeetsSnappedBodyAtFractiona
     }
 }
 
+TEST_F(WindowVisualPixelTest, ServerFrameMeetsNativeDensityClientWithoutSeamAtFractionalScales)
+{
+    for (const bool nativeDensity : {true, false}) {
+        for (double scale : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+            renderer->setRasterScale(scale);
+            const base::Size logical(120, 80);
+            const base::Size bufferSize = nativeDensity
+                    ? base::Size(roundToInt(logical.width() * scale),
+                                 roundToInt(logical.height() * scale))
+                    : logical;
+            WindowScene model;
+            model.theme.setDarkMode(true);
+            auto *root = model.surface();
+            auto shell = std::make_unique<wm::ShellSurface>(&model.manager, root);
+            shell->setToplevel();
+            shell->setHasDecorationObject(true);
+            shell->setRequestedDecorationMode(wm::ShellSurface::DecorationMode::ServerSide);
+            root->setViewport(logical);
+            model.attach(root, bufferSize, {0.1f, 0.2f, 0.9f, 1.0f});
+            auto *window = shell->window();
+            ASSERT_NE(window, nullptr);
+            window->activate();
+            static_cast<scene::WindowAnimation *>(window->node())->finish();
+            model.shells.push_back(std::move(shell));
+
+            for (int offset : {0, 1, 2, 3}) {
+                const base::Point origin(80 + offset, 80 + offset);
+                window->setBounds({origin, window->bounds().size()});
+                for (bool direct : {false, true}) {
+                    model.compositor.updateTextures(*renderer);
+                    renderer->clear({0, 1, 0, 1});
+                    if (direct)
+                        window->visualNode()->render(*renderer);
+                    else
+                        window->node()->render(*renderer);
+                    const auto image = pixels();
+
+                    const auto state = wm::WindowVisualController::evaluate(*window);
+                    const auto bounds = state.shape.bounds.translated(origin);
+                    const int l = roundToInt(bounds.x() * scale);
+                    const int t = roundToInt(bounds.y() * scale);
+                    const int r = roundToInt((bounds.x() + bounds.width()) * scale);
+                    const int b = roundToInt((bounds.y() + bounds.height()) * scale);
+                    const int titleBottom = roundToInt((origin.y() + window->frameInsets().top) * scale);
+                    const int midX = (l + r) / 2;
+                    const int titleMidY = (t + titleBottom) / 2;
+
+                    SCOPED_TRACE(testing::Message()
+                                 << "native=" << nativeDensity << " scale=" << scale
+                                 << " offset=" << offset << " direct=" << direct);
+                    for (int y = t + 1; y < b - 1; ++y) {
+                        EXPECT_LT(pixel(image, midX, y, 1), 65)
+                                << "y=" << y << " titleBottom=" << titleBottom;
+                    }
+                    for (int x = l; x < r; ++x) {
+                        if (x == l || x == r - 1) {
+                            EXPECT_LT(pixel(image, x, titleMidY, 1), 120) << "x=" << x;
+                        } else {
+                            EXPECT_LT(pixel(image, x, titleBottom - 1, 1), 65) << "x=" << x;
+                            EXPECT_LT(pixel(image, x, titleBottom, 1), 65) << "x=" << x;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace

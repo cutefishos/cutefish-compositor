@@ -82,13 +82,32 @@ void DecorationNode::paintFrame(render::Renderer& renderer, const base::Rect& bo
     frameColor.a = 1;
     const int top = std::min(bounds.height(), insets.top);
     const int bottom = std::min(bounds.height() - top, insets.bottom);
-    renderer.fillRect(base::Rect(bounds.x(), bounds.y(), bounds.width(), top), color);
-    renderer.fillRect(base::Rect(bounds.x(), bounds.y() + top, insets.left,
-                                 bounds.height() - top - bottom), frameColor);
-    renderer.fillRect(base::Rect(bounds.x() + bounds.width() - insets.right, bounds.y() + top,
-                                 insets.right, bounds.height() - top - bottom), frameColor);
-    renderer.fillRect(base::Rect(bounds.x(), bounds.y() + bounds.height() - bottom,
-                                 bounds.width(), bottom), frameColor);
+    const int left = std::min(bounds.width(), insets.left);
+    const int right = std::min(bounds.width() - left, insets.right);
+    // Align the frame edges and client seam to physical pixel boundaries so
+    // fractional scales leave no uncovered row between the titlebar and client.
+    const base::PointF outerTopLeft = renderer.pixelAligned(base::PointF(bounds.topLeft()));
+    const base::PointF outerBottomRight = renderer.pixelAligned(
+        base::PointF(bounds.x() + bounds.width(), bounds.y() + bounds.height()));
+    const base::PointF innerTopLeft =
+        renderer.pixelAligned(base::PointF(bounds.x() + left, bounds.y() + top));
+    const base::PointF innerBottomRight = renderer.pixelAligned(
+        base::PointF(bounds.x() + bounds.width() - right, bounds.y() + bounds.height() - bottom));
+    renderer.fillRectF(base::RectF::fromEdges(outerTopLeft.x(), outerTopLeft.y(),
+                                              outerBottomRight.x(), innerTopLeft.y()),
+                       color);
+    if (left > 0)
+        renderer.fillRectF(base::RectF::fromEdges(outerTopLeft.x(), innerTopLeft.y(),
+                                                  innerTopLeft.x(), innerBottomRight.y()),
+                           frameColor);
+    if (right > 0)
+        renderer.fillRectF(base::RectF::fromEdges(innerBottomRight.x(), innerTopLeft.y(),
+                                                  outerBottomRight.x(), innerBottomRight.y()),
+                           frameColor);
+    if (bottom > 0)
+        renderer.fillRectF(base::RectF::fromEdges(outerTopLeft.x(), innerBottomRight.y(),
+                                                  outerBottomRight.x(), outerBottomRight.y()),
+                           frameColor);
 }
 
 void DecorationNode::paintCaption(render::Renderer& renderer, const base::Rect& bounds) const
