@@ -76,6 +76,9 @@ public:
     };
 
     std::optional<DestinationMapping> mappingFor(const DisplayId &destination) const;
+    // The full native target of an independent, unrotated output may use
+    // adaptive timing even when its final logical pixel is clipped.
+    bool allowsVrrMapping(const DisplayId &destination, const base::Size &modeSize) const;
     // Only for an independent output whose whole native mode is a pixel-exact
     // projection of its logical viewport. Mirrors and transforms stay composited.
     bool allowsDirectScanout(const DisplayId &destination, const base::Size &modeSize) const;

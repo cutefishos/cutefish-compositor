@@ -244,6 +244,42 @@ TEST(DisplayManager, ScanoutEligibilityBelongsToTheNativeDestination)
     EXPECT_FALSE(manager.allowsDirectScanout(id("b"), {120, 80}));
 }
 
+TEST(DisplayManager, FractionalLastLogicalPixelAllowsOnlyCompositedVrr)
+{
+    display::DisplayManager manager;
+    const auto panel = physical("panel", {1920, 1200});
+    const auto hdmi = physical("hdmi", {1920, 1080});
+    auto internal = logical("panel", {0, 0, 1098, 686}, true);
+    internal.scale = *compositor::OutputScale::fromNumerator(210);
+    auto external = logical("hdmi", {1098, 0, 1920, 1080}, false);
+    ASSERT_TRUE(manager.installHardware({"instance", "seat0", 1, {panel, hdmi}}));
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 1, {panel, hdmi}, {internal, external}, {}}));
+    EXPECT_TRUE(manager.allowsVrrMapping(id("panel"), {1920, 1200}));
+    EXPECT_FALSE(manager.allowsDirectScanout(id("panel"), {1920, 1200}));
+    EXPECT_TRUE(manager.allowsDirectScanout(id("hdmi"), {1920, 1080}));
+
+    // A noncanonical extent is not authority, even if the native content
+    // rectangle would still fill the mode.
+    internal.bounds = {0, 0, 1097, 686};
+    internal.workArea = internal.bounds;
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 2, {panel, hdmi}, {internal, external}, {}}));
+    EXPECT_FALSE(manager.allowsVrrMapping(id("panel"), {1920, 1200}));
+
+    internal.scale = *compositor::OutputScale::fromNumerator(180);
+    internal.bounds = {0, 0, 1280, 800};
+    internal.workArea = internal.bounds;
+    external.bounds.moveLeft(1280);
+    external.workArea = external.bounds;
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 3, {panel, hdmi}, {internal, external}, {}}));
+    EXPECT_TRUE(manager.allowsVrrMapping(id("panel"), {1920, 1200}));
+    EXPECT_TRUE(manager.allowsDirectScanout(id("panel"), {1920, 1200}));
+
+    internal.rotation = display::DisplayRotation::Rotate180;
+    ASSERT_TRUE(manager.installApplied({"instance", 1, 4, {panel, hdmi}, {internal, external}, {}}));
+    EXPECT_FALSE(manager.allowsVrrMapping(id("panel"), {1920, 1200}));
+    EXPECT_TRUE(manager.allowsVrrMapping(id("hdmi"), {1920, 1080}));
+}
+
 TEST(DisplayManager, MirroringNeverUsesClientPlanesEvenOnTheUnpaddedPrimary)
 {
     display::DisplayManager manager;
@@ -257,4 +293,6 @@ TEST(DisplayManager, MirroringNeverUsesClientPlanesEvenOnTheUnpaddedPrimary)
     ASSERT_NE(manager.mappingFor(id("b"))->nativeContent, base::Rect(0, 0, 100, 100));
     EXPECT_FALSE(manager.allowsDirectScanout(id("a"), {160, 90}));
     EXPECT_FALSE(manager.allowsDirectScanout(id("b"), {100, 100}));
+    EXPECT_FALSE(manager.allowsVrrMapping(id("a"), {160, 90}));
+    EXPECT_FALSE(manager.allowsVrrMapping(id("b"), {100, 100}));
 }

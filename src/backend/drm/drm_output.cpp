@@ -2719,7 +2719,7 @@ bool DrmOutput::vrrRouteEligible() const
 {
     return m_vrrPrivatePath && !m_vrrInhibited && !m_vrrRecoveryBlocked && !m_vrrRecoveryRequested
             && m_enabled && !m_blanked && !m_retiring && m_sessionActive && m_sessionActive()
-            && !m_unsynced && m_directScanoutEnabled && !m_secureScanout
+            && !m_unsynced && !m_secureScanout
             && !m_keepCarriedFrame && !m_carryOverWhileSecure && !m_carriedFrame
             && m_colorTransform.isIdentity() && !m_scanout->m_colorPending
             && vrrPlatformSupported() && acceptedVrrHint().has_value()
@@ -2750,7 +2750,7 @@ bool DrmOutput::canPresentAtomicCursor() const
                 && !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked
                 && !*m_vrrDeviceAuthorityFault
                 && m_enabled && !m_blanked && !m_retiring && !m_secureScanout
-                && !m_unsynced && m_directScanoutEnabled
+                && !m_unsynced
                 && !m_keepCarriedFrame && !m_carryOverWhileSecure && !m_carriedFrame
                 && m_colorTransform.isIdentity() && !m_scanout->m_colorPending;
     };
@@ -3986,11 +3986,13 @@ void DrmOutput::wakeup()
         if (!weak)
             return;
         if (rendered) {
-            m_forceFrame = false;
             const SubmittedFrame *owner = m_bufferFrame == frame ? &m_pendingFrame
                     : m_queuedFrame && m_queuedFrame->frame == frame ? &m_queuedFrame->submitted : nullptr;
             const bool directPrimary = owner && !owner->planes.empty()
                     && owner->planes.front().isDirectScanout();
+            // A policy callback may withdraw client-plane permission inside
+            // an accepted ioctl. Keep its lease but force the replacement.
+            m_forceFrame = directPrimary && !m_directScanoutEnabled;
             const bool submitted = m_scheduler.submitted(frame, !cursorOnly && !directPrimary);
             if (m_vrrPrivatePath && (m_vrrRecoveryRequested || !submitted)) {
                 recoverVrr();
@@ -4157,7 +4159,7 @@ bool DrmOutput::renderFrame(uint64_t frame, bool modeset, bool &targetUnavailabl
             if (!current())
                 return false;
         }
-        if (!metadataDirect && renderAttempt(frame, modeset, true, prepared, targetUnavailable, 0, false,
+        if (!metadataDirect && renderAttempt(frame, modeset, m_directScanoutEnabled, prepared, targetUnavailable, 0, false,
                                              &retryCursor, &retryDirect))
             return true;
         if (!current())
@@ -4375,7 +4377,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         // planner's node-less classifier can qualify timing but cannot
         // authorize direct scanout. The published route remains the
         // existing experimental VRR eligibility gate.
-        const bool privateDirect = m_vrrPrivatePath && allowPromotion && vrrRouteEligible()
+        const bool privateDirect = m_vrrPrivatePath && allowPromotion && m_directScanoutEnabled && vrrRouteEligible()
                 && plan.hasDirectScanout() && plan.overlays.empty()
                 && plan.primary.nodeWitness.nodeId && plan.primary.nodeCurrent();
         if (metadataOnly) {
@@ -4550,7 +4552,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         qualifying = qualifying && vrrQualifyingScene(nativeCursorNode);
         if (!qualifying)
             m_vrrQualifyingFlips = 0;
-        if (direct && !qualifying) {
+        if (direct && (!m_directScanoutEnabled || !qualifying)) {
             clearPromotions();
             prepared = false;
             if (retryDirect)
@@ -6085,7 +6087,7 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
         const bool sceneAllowed = (!qualifying || vrrQualifyingScene(nativeCursorNode))
                 && (!cursorOnly || acceptedVrrHint() != true || vrrQualifyingScene(nativeCursorNode))
                 && cursorSelectionStillAllowed(cursorSelection)
-                && (!directPrimary || (qualifying && vrrRouteEligible()
+                && (!directPrimary || (m_directScanoutEnabled && qualifying && vrrRouteEligible()
                         && planes.front().nodeWitness.nodeId && planes.front().nodeCurrent()));
         return sceneAllowed && !*m_vrrDeviceAuthorityFault && m_enabled && !m_blanked && !m_retiring
                 && !m_vrrRecoveryRequested && !m_vrrRecoveryBlocked
@@ -6097,7 +6099,8 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
                 && authorityAtCommit == m_vrrAuthorityEpoch && nativeAtCommit == m_nativeEpoch
                 && (!m_backend || topologyEpoch == m_backend->topologyEpoch())
                 && !*m_vrrDeviceAuthorityFault && m_scheduler.isRendering(frame)
-                && selectionCurrent() && cursorOnlyOwner();
+                && selectionCurrent() && cursorOnlyOwner()
+                && (!directPrimary || m_directScanoutEnabled);
     };
 
     FlipEvent *token = nullptr;
@@ -6251,7 +6254,8 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
         const bool stillQualifying = (qualifying || (cursorOnly && acceptedVrrHint() == true))
                 && vrrQualifyingScene(nativeCursorNode);
         const bool sceneChanged = !selectionCurrent() || !cursorSelectionStillAllowed(cursorSelection)
-                || (acceptedVrrHint() == true && !stillQualifying);
+                || (acceptedVrrHint() == true && !stillQualifying)
+                || (directPrimary && !m_directScanoutEnabled);
         if (!m_sessionActive || !m_sessionActive() || *m_vrrDeviceAuthorityFault
             || secureGeneration != m_secureGeneration || secureAtCommit != m_secureScanout
             || nativeAtCommit != m_nativeEpoch || authorityAtCommit != m_vrrAuthorityEpoch

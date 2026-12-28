@@ -676,6 +676,17 @@ TEST_F(OverlayCandidateTest, AFullscreenBufferOfTheModeSizeScansOutAtAFractional
     const scene::OverlayPlan partial = scene::proposeOverlays(*m_scene.root(), pixels, 2, 1.5);
     EXPECT_FALSE(partial.hasDirectScanout());
     EXPECT_TRUE(partial.overlays.empty());
+
+    // 1920x1200 at 175% has a clipped final logical pixel. Scene classification
+    // still recognizes the fullscreen native-sized attachment; the display
+    // route separately refuses direct promotion on this non-exact projection.
+    const base::Size clippedPixels(1920, 1200);
+    const base::Rect clippedLogical(0, 0, 1098, 686);
+    m_scene.setSize(clippedLogical.size());
+    surface->setGeometry(clippedLogical);
+    surface->setTexture(std::make_shared<TestTexture>(clippedPixels));
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(clippedPixels));
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), clippedPixels, 2, 1.75).hasDirectScanout());
 }
 
 TEST_F(OverlayCandidateTest, WindowVisualEffectsBlockOnlyTheirSubtreeAndRestoreEligibility)

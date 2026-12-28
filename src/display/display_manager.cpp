@@ -307,17 +307,27 @@ DisplayManager::mappingFor(const DisplayId &destination) const
     return DestinationMapping {logical->bounds, native, fit, logical->rotation};
 }
 
-bool DisplayManager::allowsDirectScanout(const DisplayId &destination, const base::Size &modeSize) const
+bool DisplayManager::allowsVrrMapping(const DisplayId &destination, const base::Size &modeSize) const
 {
     const auto mapping = mappingFor(destination);
     if (!mapping || modeSize.isEmpty() || mapping->rotation != DisplayRotation::Normal
         || mapping->nativeContent != base::Rect(modeSize))
         return false;
     for (const auto &logical : m_applied->logicalDisplays) {
+        if (logical.hasDestination(destination))
+            return logical.destinations.size() == 1
+                    && logical.bounds.size() == logical.scale.logicalSize(modeSize);
+    }
+    return false;
+}
+
+bool DisplayManager::allowsDirectScanout(const DisplayId &destination, const base::Size &modeSize) const
+{
+    if (!allowsVrrMapping(destination, modeSize))
+        return false;
+    for (const auto &logical : m_applied->logicalDisplays) {
         if (!logical.hasDestination(destination))
             continue;
-        if (logical.destinations.size() != 1)
-            return false;
         // Logical extents are rounded up. Reject a fractional last pixel
         // instead of stretching a client buffer or depending on panel fitting.
         const auto exactExtent = [&](int logicalPixels, int nativePixels) {

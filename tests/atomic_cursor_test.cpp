@@ -279,3 +279,22 @@ TEST(AtomicCursorRouting, OutputMappingScalesTheHotspotOnce)
     EXPECT_EQ(plan.disposition, cursor::CursorDisposition::PlaneCandidate);
     EXPECT_EQ(plan.nativeHotspot, base::Point(2, 100));
 }
+
+TEST(AtomicCursorRouting, FractionalViewportKeepsTheNativeHotspotAtTheClippedEdge)
+{
+    auto cursor = sharedEdgeCursor();
+    cursor.scale = 1.75;
+    cursor.logicalPosition = {1196, 684};
+    cursor.logicalBounds = {1194, 682, 4, 4};
+    auto context = outputAt(100);
+    context.scale = 1.75;
+    context.logicalViewport = {100, 0, 1098, 686};
+    context.nativeTargetSize = {1920, 1200};
+    context.nativeContentRect = base::Rect(context.nativeTargetSize);
+    const auto plan = cursor::planOutputCursor(cursor, context, true);
+    ASSERT_EQ(plan.disposition, cursor::CursorDisposition::PlaneCandidate);
+    EXPECT_EQ(plan.nativeHotspot, base::Point(1918, 1197));
+    context.logicalViewport = {100, 0, 1097, 686}; // incomplete native coverage
+    EXPECT_EQ(cursor::planOutputCursor(cursor, context, true).disposition,
+              cursor::CursorDisposition::Software);
+}

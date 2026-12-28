@@ -14,6 +14,7 @@
 #include "display/fifo_pacing_bridge.h"
 #include "display/display_runtime.h"
 #include "display/display_manager.h"
+#include "display/display_configuration_validator.h"
 #include "cursor/cursor.h"
 #include "input/input_manager.h"
 #include "input/seat.h"
@@ -2124,6 +2125,58 @@ TEST_F(DirectVrrOutputTest, ExactFullscreenClientAndVrrHintShareNativeTransactio
     EXPECT_EQ(statCounter(*drm, "kernel-direct-events"), directEvents + 4);
     drm->setScanoutMetadataCallback({});
     EXPECT_FALSE(*lifetimeFault);
+}
+
+TEST_F(DirectVrrOutputTest, CompositionOnlyOutputStillQualifiesWithoutRetainingTheClientBuffer)
+{
+    ASSERT_NO_FATAL_FAILURE(configureDirect());
+    bool revoked = false;
+    accept = [&](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && storage->references
+            && !std::exchange(revoked, true))
+            drm->setDirectScanoutEnabled(false);
+        return true;
+    };
+    const auto before = acquired;
+    for (int i = 0; i < 4; ++i) {
+        drawNext();
+        actual(events.size() - 1);
+    }
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_TRUE(revoked);
+    EXPECT_EQ(drm->directScanoutFrames(), 0u);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_GT(acquired, before);
+    accept = {};
+}
+
+TEST_F(DirectVrrOutputTest, DirectPermissionRevokedDuringAcceptedIoctlForcesGpuReplacement)
+{
+    ASSERT_NO_FATAL_FAILURE(activateDirect());
+    const auto clientFb = primaryFb(device.commits.back());
+    bool revoked = false;
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) && primaryFb(commit) == clientFb
+            && !std::exchange(revoked, true)) {
+            drm->setDirectScanoutEnabled(false);
+            drm->setBeginFrameCallback([](double) { return render::FrameDemand::None; });
+        }
+        return true;
+    };
+    drawNext();
+    ASSERT_TRUE(revoked);
+    EXPECT_EQ(storage->references, 2); // the accepted ioctl still owns both images
+    const auto replacement = events.size() + 1;
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 1);
+    // No new scene work is requested; the revoked plane must retire anyway.
+    ASSERT_TRUE(waitEvents(replacement));
+    EXPECT_NE(primaryFb(device.commits.back()), clientFb);
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    actual(events.size() - 1);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_FALSE(*lifetimeFault);
+    accept = {};
 }
 
 TEST_F(DirectVrrOutputTest, RejectedDirectPlanFallsBackToGpuWithoutInhibitingVrr)
@@ -5770,6 +5823,52 @@ TEST_F(RuntimeVrrRoutesTest, TwoFreshCapableRoutesKeepIndependentNativeOwnership
     EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
     EXPECT_EQ(external->nativeEpoch(), epoch);
     EXPECT_EQ(device.realCommitCount(), writes);
+}
+
+TEST_F(RuntimeVrrRoutesTest, FractionalPanelReservesIndependentCompositedTiming)
+{
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    auto configuration = request(true, true);
+    configuration.displays.front().scale = *compositor::OutputScale::fromNumerator(210);
+    const auto validation = display::DisplayConfigurationValidator::validateExtended(
+            *manager.hardware(), manager.applied()->revision, configuration);
+    ASSERT_TRUE(validation.succeeded);
+    ASSERT_TRUE(runtime->configure(configuration, Mode::TestOnly).succeeded);
+    EXPECT_TRUE(panel->permitsFifoRoute());
+    ASSERT_TRUE(runtime->configure(configuration, Mode::Commit).succeeded);
+    ASSERT_TRUE(panel->privateSoftwareCursorReady());
+    ASSERT_TRUE(external->privateSoftwareCursorReady());
+
+    auto applied = *manager.applied();
+    ++applied.revision;
+    for (auto &logical : applied.logicalDisplays) {
+        const bool isPanel = logical.hasDestination(panelId());
+        logical.bounds = validation.logicalBounds.at(isPanel ? panelId() : externalId());
+        logical.workArea = logical.bounds;
+        logical.primary = !isPanel;
+        if (isPanel)
+            logical.scale = configuration.displays.front().scale;
+    }
+    applied.placements = validation.normalized.placements;
+    ASSERT_TRUE(manager.installApplied(std::move(applied)));
+    EXPECT_EQ(panelModel.logicalSize(), base::Size(10, 10));
+    EXPECT_TRUE(manager.allowsVrrMapping(panelId(), panelModel.pixelSize));
+    EXPECT_FALSE(manager.allowsDirectScanout(panelId(), panelModel.pixelSize));
+    makeFullscreen(*panel);
+    for (int frame = 0; frame < 5 && panel->acceptedVrrHint() != true; ++frame)
+        ASSERT_NO_FATAL_FAILURE(drawPanel());
+    ASSERT_EQ(panel->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(panel->directScanoutFrames(), 0u);
+    EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(false));
+
+    // Withdraw timing authority through a transform without changing the
+    // native mode. The affected route must return to fixed before publication.
+    const auto externalEpoch = external->nativeEpoch();
+    configuration.base.appliedRevision = manager.applied()->revision;
+    configuration.displays.front().rotation = display::DisplayRotation::Rotate180;
+    ASSERT_TRUE(runtime->configure(configuration, Mode::Commit).succeeded);
+    EXPECT_EQ(panel->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_EQ(external->nativeEpoch(), externalEpoch);
 }
 
 TEST_F(RuntimeVrrRoutesTest, LocalFixedResumeDefersUntilUnrelatedPreviewSettles)

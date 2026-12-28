@@ -38,10 +38,16 @@ OutputCursorPlan planOutputCursor(const render::CursorSnapshot &cursor,
         || !std::isfinite(output.scale) || output.scale <= 0 || cursor.scale != output.scale)
         return result;
 
-    // Logical sizes are rounded to whole compositor coordinates. The
-    // physical mapping may differ by a pixel, but not be a different scale.
-    if (std::abs(output.logicalViewport.width() * output.scale - content.width()) > 1
-        || std::abs(output.logicalViewport.height() * output.scale - content.height()) > 1)
+    // Independent output extents cover the native target; the last logical
+    // pixel can be clipped. Cursor coordinates are mapped with the published
+    // scale, not squeezed to the logical extent. Reject any other mapping.
+    const auto coversNative = [&](int logical, int native) {
+        const double extent = logical * output.scale;
+        constexpr double epsilon = 1e-6;
+        return extent + epsilon >= native && extent - output.scale < native - epsilon;
+    };
+    if (!coversNative(output.logicalViewport.width(), content.width())
+        || !coversNative(output.logicalViewport.height(), content.height()))
         return result;
     const auto local = (cursor.logicalPosition - base::PointF(output.logicalViewport.topLeft()))
             * output.scale;

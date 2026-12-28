@@ -103,13 +103,23 @@ bool matchesNativeMode(const DisplayMode &mode, const drmModeModeInfo &native)
             && native.flags == mode.flags;
 }
 
+bool vrrMapping(const DisplayRequest &request, const base::Rect &logical,
+                const drmModeModeInfo &native)
+{
+    // Match allowsVrrMapping for the validated prospective layout, before
+    // any native ownership is installed. The compositor clips the final
+    // logical pixel to this native target; adaptive timing does not stretch it.
+    const base::Size pixels(native.hdisplay, native.vdisplay);
+    return request.enabled && request.rotation == DisplayRotation::Normal
+            && !logical.isEmpty() && request.mode.pixelSize == pixels
+            && logical.size() == request.scale.logicalSize(pixels);
+}
+
 bool directMapping(const DisplayRequest &request, const base::Rect &logical,
                    const drmModeModeInfo &native)
 {
-    // Same exact-extent rule as DisplayManager::allowsDirectScanout, but
-    // applied to the validated prospective layout before the first modeset.
-    return request.enabled && request.rotation == DisplayRotation::Normal
-            && !logical.isEmpty() && request.mode.pixelSize == base::Size(native.hdisplay, native.vdisplay)
+    // Client-plane projection still requires an exact extent.
+    return vrrMapping(request, logical, native)
             && int64_t(logical.width()) * request.scale.numerator()
                     == int64_t(native.hdisplay) * compositor::OutputScale::denominator
             && int64_t(logical.height()) * request.scale.numerator()
@@ -821,7 +831,7 @@ DisplayRuntime::vrrRouteAuthority(const backend::DrmOutput &output,
                                   const compositor::Output &model) const
 {
     if (!output.isEnabled() || output.isBlanked()
-        || !displayManager.allowsDirectScanout(DisplayId(model.displayId), output.size()))
+        || !displayManager.allowsVrrMapping(DisplayId(model.displayId), output.size()))
         return std::nullopt;
     auto desired = desiredVrrDestination(output, model);
     if (!desired)
@@ -1110,7 +1120,7 @@ void DisplayRuntime::bindFrames()
                     && context.outputId == model->name
                     && context.logicalViewport == logicalBounds(*model)
                     && context.nativeTargetSize == model->pixelSize
-                    && displayManager.allowsDirectScanout(DisplayId(model->displayId), model->pixelSize)
+                    && displayManager.allowsVrrMapping(DisplayId(model->displayId), model->pixelSize)
                     && !(capturePending && capturePending(model->name));
             return backend::DrmOutput::CursorSelection {
                     cursor::planOutputCursor(cursor.snapshot(), context, allowHardware),
@@ -1692,7 +1702,7 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                 route.reservePrivateVrr = !isMirrorMember(result.normalized, id)
                         && bounds != result.logicalBounds.end()
                         && request != result.normalized.displays.end()
-                        && directMapping(*request, bounds->second, route.mode);
+                        && vrrMapping(*request, bounds->second, route.mode);
             }
         }
         requireSoftwarePeers(outputs, changes);
@@ -1743,24 +1753,26 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                     && source->scale == current->scale && source->rotation == current->rotation;
         };
         std::erase_if(changes, keepDarkRecovery);
-        const auto losesDirectMapping = [&](const auto &change) {
+        const auto losesNativeMapping = [&](const auto &change) {
             if (!change.output->usesPrivateCursorPolicy() || !change.enabled)
                 return false;
             const auto index = std::ranges::find(outputs, change.output) - outputs.begin();
             const DisplayId id(outputModels.at(index)->displayId);
-            if (!displayManager.allowsDirectScanout(id, change.output->size()))
+            if (!displayManager.allowsVrrMapping(id, change.output->size()))
                 return false;
             const auto request = std::ranges::find_if(result.normalized.displays,
                     [&id](const auto &candidate) { return candidate.display == id; });
             const auto bounds = result.logicalBounds.find(id);
             return isMirrorMember(result.normalized, id) || bounds == result.logicalBounds.end()
                     || request == result.normalized.displays.end()
-                    || !directMapping(*request, bounds->second, change.mode);
+                    || !vrrMapping(*request, bounds->second, change.mode)
+                    || (displayManager.allowsDirectScanout(id, change.output->size())
+                        && !directMapping(*request, bounds->second, change.mode));
         };
         changed |= std::ranges::any_of(changes, [&](const auto &change) {
-            return nativeChangeNeeded(change) || losesDirectMapping(change);
+            return nativeChangeNeeded(change) || losesNativeMapping(change);
         });
-        filterIndependentNativeChanges(outputs, changes, losesDirectMapping);
+        filterIndependentNativeChanges(outputs, changes, losesNativeMapping);
         NativeTransactionScope nativeTransaction(nativeTransactionDepth,
                 [this] { reevaluateVrrLocalResumes(); });
         backend::DrmCommitStatus status = backend::DrmCommitStatus::Success;
@@ -1973,7 +1985,7 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
                     continue;
                 const auto index = std::ranges::find(outputs, route.output) - outputs.begin();
                 const DisplayId id(outputModels.at(index)->displayId);
-                route.reservePrivateVrr = displayManager.allowsDirectScanout(
+                route.reservePrivateVrr = displayManager.allowsVrrMapping(
                         id, base::Size(route.mode.hdisplay, route.mode.vdisplay));
             }
         }
