@@ -1382,7 +1382,7 @@ bool CompositorShell::initDrm()
             for (const auto &output : outputs) {
                 if (!client || drag)
                     output->noteCompositorChange();
-                output->scheduleFrame(hint.interactiveAnimation && !client && !drag
+                output->scheduleFrame(hint.interactiveOn() && !client && !drag
                                               ? backend::DrmOutput::Reason::InteractiveAnimation
                                               : backend::DrmOutput::Reason::Scene, critical);
             }

@@ -488,7 +488,8 @@ TEST_F(DockLayoutTest, PointerRevealContinuationIsInteractiveButTimerHideIsDecor
     bool woke = false, interactive = false;
     scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
         woke = true;
-        interactive |= hint.interactiveAnimation;
+        interactive |= hint.interactiveOn({0, 0, 1000, 800});
+        EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
     });
     layout.advance(1000);
     EXPECT_TRUE(woke);
@@ -502,7 +503,8 @@ TEST_F(DockLayoutTest, PointerRevealContinuationIsInteractiveButTimerHideIsDecor
     woke = interactive = false;
     scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
         woke = true;
-        interactive |= hint.interactiveAnimation;
+        interactive |= hint.interactiveOn({0, 0, 1000, 800});
+        EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
     });
     layout.advance(2000);
     EXPECT_TRUE(woke);

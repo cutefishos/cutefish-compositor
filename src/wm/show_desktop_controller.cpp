@@ -122,15 +122,17 @@ void ShowDesktopController::advance(double frameTimeMs)
         m_progress = m_slideTo;
         m_sliding = false;
     }
-    present();
+    base::Region area;
+    present(m_sliding ? &area : nullptr);
     if (m_sliding) {
         // The first input-driven frame was already requested. Only its
         // continuation chooses the animation cadence, not a client frame.
         auto *compositor = m_manager->compositor();
-        if (auto *root = compositor ? compositor->surfaceContainer() : nullptr)
-            root->requestInteractiveFrame();
-        else
+        if (auto *root = compositor ? compositor->surfaceContainer() : nullptr) {
+            root->requestInteractiveFrame(std::move(area));
+        } else {
             requestFrame();
+        }
     } else if (m_progress == 0) {
         releaseAll();
     }
@@ -205,10 +207,16 @@ void ShowDesktopController::slideTo(double target)
         releaseAll();
 }
 
-void ShowDesktopController::present()
+void ShowDesktopController::present(base::Region *interactiveArea)
 {
-    for (Window *window : m_windows)
-        window->setPresentationOffset((base::PointF(awayOffset(window)) * m_progress).toPoint());
+    for (Window *window : m_windows) {
+        const auto offset = awayOffset(window);
+        if (interactiveArea) {
+            const auto bounds = window->bounds();
+            *interactiveArea += bounds.united(bounds.translated(offset));
+        }
+        window->setPresentationOffset((base::PointF(offset) * m_progress).toPoint());
+    }
 }
 
 void ShowDesktopController::release(Window *window)

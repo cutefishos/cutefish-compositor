@@ -640,17 +640,17 @@ void OverviewNode::advance(double now) const
     case Motion::Tracking: {
         const bool coasting = m_coast && !m_coast->isFinished(now);
         if (coasting || m_fingers.isCatchingUp(now))
-            notifyInteractiveChanged();
+            notifyInteractiveChanged(absoluteGeometry());
         break;
     }
     case Motion::Tween:
         if (m_tween.isFinished(now))
             landed(now);
-        notifyInteractiveChanged();
+        notifyInteractiveChanged(absoluteGeometry());
         break;
     }
     if (m_layout && !m_layout->isFinished(now))
-        notifyInteractiveChanged();
+        notifyInteractiveChanged(absoluteGeometry());
     if (const float chrome = chromeOpacity(now); chrome > 0 && chrome < 1)
         notifyChanged();
 }
@@ -1120,7 +1120,7 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
                       opacity * (placement ? placement->opacity(now) : 1));
     }
     if (moving)
-        notifyInteractiveChanged();
+        notifyInteractiveChanged(bar.output);
 }
 
 void OverviewDeskBarNode::render(render::Renderer &renderer) const

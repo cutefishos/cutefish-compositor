@@ -27,7 +27,17 @@ struct WakeHint
     bool bounded = false;
     base::Rect before;
     base::Rect after;
-    bool interactiveAnimation = false;
+    // Independent from damage/wake culling: a continuation may need to wake
+    // every destination but only accelerate the ones showing its animation.
+    // nullopt = ordinary cadence; an empty region = interactive, location
+    // unknown (or desktop-wide). Otherwise this is in logical scene space.
+    std::optional<base::Region> interactiveArea = std::nullopt;
+
+    bool interactiveOn(const base::Rect &viewport = {}) const
+    {
+        return interactiveArea && (viewport.isEmpty() || interactiveArea->isEmpty()
+                                   || interactiveArea->intersects(viewport));
+    }
 
     bool intersects(const base::Rect &viewport) const
     {
@@ -95,7 +105,7 @@ public:
     void notifyDamage(const base::Region &damage);
 
     void requestFrame() const;
-    void requestInteractiveFrame() const;
+    void requestInteractiveFrame(base::Region area) const;
 
     uint64_t damageId() const { return m_damageId; }
 
@@ -189,7 +199,7 @@ protected:
     // ancestry is ordinary and above every sibling before using this hint.
     virtual std::optional<base::Rect> localWakeBounds() const { return std::nullopt; }
     void notifyBoundedChanged() const;
-    void notifyInteractiveChanged() const;
+    void notifyInteractiveChanged(base::Region area) const;
 
     static uint64_t nextDamageId();
 

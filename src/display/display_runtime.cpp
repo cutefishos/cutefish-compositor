@@ -907,14 +907,15 @@ void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool criti
     // Never scope an unknown request or an unproven output publication.
     // During lock, capture, layout/transition, or retirement the older
     // global scheduling path remains authoritative.
-    bool bounded = hint.bounded && !updatingOutput && !nativeTransactionDepth
+    const bool hasScope = hint.bounded || (hint.interactiveArea && !hint.interactiveArea->isEmpty());
+    bool mapped = hasScope && !updatingOutput && !nativeTransactionDepth
             && !secureScanout && !carryOverWhileSecure && !isStartupCoverShowing()
             && (!screenTransition || !screenTransition->isActive())
             && hasAuthoritativePowerLayout() && applied && hardware
             && hasCurrentAppliedLayout(*applied, *hardware)
             && backend->allOutputs(true).empty()
             && outputs.size() == outputModels.size();
-    if (bounded) {
+    if (mapped) {
         for (size_t index = 0; index < outputs.size(); ++index) {
             const auto *model = outputModels[index];
             const auto binding = boundOutputs.find(outputs[index]);
@@ -926,7 +927,7 @@ void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool criti
                 || mapping->logicalBounds.isEmpty() || model->pixelSize != outputs[index]->size()
                 || !std::isfinite(model->renderScale) || model->renderScale < 1
                 || (capturePending && capturePending(model->name))) {
-                bounded = false;
+                mapped = false;
                 break;
             }
         }
@@ -936,12 +937,16 @@ void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool criti
         // viewport. Both are selected; the move between disjoint outputs
         // likewise queues both old and new footprints without touching a
         // third output in between.
-        if (bounded && !hint.intersects(logicalBounds(*outputModels[index])))
+        // Without an authoritative mapping use the existing conservative
+        // broadcast for both wake and urgency. Never use cadence to skip work.
+        const auto viewport = mapped ? logicalBounds(*outputModels[index]) : base::Rect{};
+        if (!hint.intersects(viewport))
             continue;
         if (compositorChange)
             outputs[index]->noteCompositorChange();
-        outputs[index]->scheduleFrame(hint.interactiveAnimation ? backend::DrmOutput::Reason::InteractiveAnimation
-                                                                 : backend::DrmOutput::Reason::Scene, critical);
+        const auto reason = hint.interactiveOn(viewport) ? backend::DrmOutput::Reason::InteractiveAnimation
+                                                         : backend::DrmOutput::Reason::Scene;
+        outputs[index]->scheduleFrame(reason, critical);
     }
 }
 

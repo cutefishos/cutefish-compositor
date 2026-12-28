@@ -267,7 +267,8 @@ TEST(WindowAnimation, OnlyInteractiveWindowStylesTagAnimationContinuations)
         bool woke = false, interactive = false;
         scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
             woke = true;
-            interactive |= hint.interactiveAnimation;
+            interactive |= hint.interactiveOn(bounds);
+            EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
         });
         scene.render(renderer);
         EXPECT_TRUE(woke);

@@ -5293,6 +5293,43 @@ TEST_F(RuntimeVrrRoutesTest, ScopedSceneWakeQueuesOnlyNativeDestinationsWithOldO
     EXPECT_EQ(counts(), std::pair(before.first, before.second + 1));
 }
 
+TEST_F(RuntimeVrrRoutesTest, AnimationUrgencyIsLocalEvenWhenFrameDemandIsGlobal)
+{
+    panel->setExperimentalVrr(false);
+    ASSERT_TRUE(runtime->configure(request(true, true), display::NativeDisplayDelegate::ConfigureMode::Commit).succeeded);
+    ASSERT_NO_FATAL_FAILURE(publishConfirmedLayout());
+    const base::Rect left(panelModel.position, panelModel.logicalSize());
+    const base::Rect right(externalModel.position, externalModel.logicalSize());
+    ASSERT_FALSE(left.intersects(right));
+    struct ResetCallback {
+        scene::Node *root;
+        ~ResetCallback() { root->setChangeCallback({}); }
+    } reset {scene.root()};
+    scene.root()->setScopedChangeCallback([this](const scene::WakeHint &hint) {
+        runtime->scheduleSceneChange(hint, false, true);
+    });
+    const auto counts = [&](const char *label) {
+        return std::pair(statCounter(*panel, label), statCounter(*external, label));
+    };
+    const auto check = [&](base::Region area, int leftInteractive, int rightInteractive) {
+        const auto all = counts("requests");
+        const auto raised = counts("interactive-animation-requests");
+        scene.root()->requestInteractiveFrame(std::move(area));
+        // Both may owe unrelated paint, callbacks, or presentation. The
+        // urgency hint must never filter that demand.
+        EXPECT_EQ(counts("requests"), std::pair(all.first + 1, all.second + 1));
+        EXPECT_EQ(counts("interactive-animation-requests"),
+                  std::pair(raised.first + leftInteractive, raised.second + rightInteractive));
+    };
+
+    check(left, 1, 0);
+    check(right, 0, 1);
+    check(base::Region(left) | right, 1, 1); // A transition covering both.
+    check({}, 1, 1); // Explicitly unknown location.
+    runtime->setPowerLayoutStable(false);
+    check(left, 1, 1); // No authoritative mapping during topology changes.
+}
+
 TEST_F(RuntimeVrrRoutesTest, DisabledConnectedPanelDoesNotPreventFreshExternalPrivateCommit)
 {
     using Mode = display::NativeDisplayDelegate::ConfigureMode;

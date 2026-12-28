@@ -546,12 +546,17 @@ void DesksController::performWindowMoveToDeskAnimation(Window *window, bool goin
     Window *root = transientRoot(window);
     if (!m_windowMoveNode || !root->node() || !root->isVisible())
         return;
-    auto frames = takeWindowScreenshots([this, root](const Window *candidate) {
-        return transientRoot(candidate) == root;
+    base::Region capturedWindows;
+    auto frames = takeWindowScreenshots([this, root, &capturedWindows](const Window *candidate) {
+        if (transientRoot(candidate) != root)
+            return false;
+        if (auto *node = candidate->node())
+            capturedWindows += node->absolutePaintBounds();
+        return true;
     });
     m_windowMoveNode->setGeometry(m_manager->outputBounds());
     m_windowMoveNode->slideOut(std::move(frames), root->bounds(), m_manager->outputBoundsFor(root),
-                               goingLeft);
+                               goingLeft, std::move(capturedWindows));
 }
 
 void DesksController::performHitTheWallAnimation(bool goingLeft)

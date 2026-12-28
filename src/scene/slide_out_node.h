@@ -26,7 +26,7 @@ public:
 
     // `frames` show the window alone over each output's whole viewport.
     void slideOut(DeskSwitchNode::Frames frames, const base::Rect &window, const base::Rect &output,
-                  bool goingLeft);
+                  bool goingLeft, base::Region capturedWindows = {});
 
     bool isActive() const { return !m_slides.empty(); }
 
@@ -42,6 +42,7 @@ private:
         DeskSwitchNode::Frames frames;
         int distance = 0;
         int64_t start = 0;
+        base::Region capturedWindows;
     };
 
     std::function<int64_t()> m_now;

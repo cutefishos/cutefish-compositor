@@ -174,9 +174,9 @@ void Node::notifyBoundedChanged() const
     notifyChanged(footprint(bounds, bounds));
 }
 
-void Node::notifyInteractiveChanged() const
+void Node::notifyInteractiveChanged(base::Region area) const
 {
-    notifyChanged(WakeHint{.interactiveAnimation = true});
+    notifyChanged(WakeHint{.interactiveArea = std::move(area)});
 }
 
 void Node::requestFrame() const
@@ -185,10 +185,10 @@ void Node::requestFrame() const
         dispatchChange({});
 }
 
-void Node::requestInteractiveFrame() const
+void Node::requestInteractiveFrame(base::Region area) const
 {
     if (isEffectivelyVisible())
-        dispatchChange(WakeHint{.interactiveAnimation = true});
+        dispatchChange(WakeHint{.interactiveArea = std::move(area)});
 }
 
 void Node::notifyDamage(const base::Region &damage)

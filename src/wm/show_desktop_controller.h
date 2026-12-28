@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/geometry.h"
+#include "base/region.h"
 #include "base/signal.h"
 #include "wm/activation.h"
 #include "wm/desks/desks_controller.h"
@@ -57,7 +58,7 @@ public:
 private:
     base::Point awayOffset(const Window *window) const;
     void slideTo(double target);
-    void present();
+    void present(base::Region *interactiveArea = nullptr);
     void release(Window *window);
     void releaseAll();
     void requestFrame();

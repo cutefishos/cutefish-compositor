@@ -120,7 +120,8 @@ TEST_F(ShowDesktopTest, SlidingRequestsInteractiveContinuation)
     showDesktop->enter();
     bool interactive = false;
     scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
-        interactive |= hint.interactiveAnimation;
+        interactive |= hint.interactiveOn(kOutput);
+        EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
     });
     showDesktop->advance(now);
     EXPECT_TRUE(interactive);
