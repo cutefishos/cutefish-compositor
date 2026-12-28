@@ -347,11 +347,11 @@ public:
     void invalidateVrrNativeAuthority();
     // Test adapter can observe the exact predicate consumed on the native
     // invalidation turn. The real backend owns this callback.
-    using VrrRecoverySchedule = std::function<void(std::function<bool()>)>;
-    void setVrrRecoverySchedule(VrrRecoverySchedule schedule)
+    using RecoveryReprobeSchedule = std::function<void(std::function<bool()>)>;
+    void setRecoveryReprobeSchedule(RecoveryReprobeSchedule schedule)
     {
         if (!m_backend)
-            m_vrrRecoverySchedule = std::move(schedule);
+            m_scheduleRecoveryReprobe = std::move(schedule);
     }
     // Optional authoritative desired-route query. It is independent of
     // isEnabled(): a verified dark local recovery is still logically On
@@ -876,7 +876,7 @@ private:
     uint64_t m_vrrCursorClearEpoch = 0;
     bool m_vrrCursorCleared = false;
     uint64_t m_secureGeneration = 0;
-    VrrRecoverySchedule m_vrrRecoverySchedule;
+    RecoveryReprobeSchedule m_scheduleRecoveryReprobe;
     std::shared_ptr<bool> m_vrrLifetimeFault = std::make_shared<bool>(false);
     // Separately inhibit the clock experiment for this physical route
     // after untrustworthy timing or an unavailable phase timer. Reprobe may

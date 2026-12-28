@@ -106,7 +106,7 @@ DrmOutput::DrmOutput(DrmBackend *backend, Config config)
               backend->hasMonotonicPresentationClock())
 {
     m_backend = backend;
-    m_vrrRecoverySchedule = [backend](std::function<bool()> valid) {
+    m_scheduleRecoveryReprobe = [backend](std::function<bool()> valid) {
         backend->invalidateOutputsLater(std::move(valid));
     };
 }
@@ -2087,11 +2087,14 @@ void DrmOutput::recoverOrdinary()
     const bool resume = std::exchange(m_ordinaryRecoveryResume, false) && m_enabled && !m_blanked;
     m_ordinaryRecoveryRequested = false;
     const auto authority = m_vrrAuthorityEpoch;
+    const auto secure = m_secureGeneration;
+    const auto topology = m_backend ? m_backend->topologyEpoch() : 0;
     m_wakeup.stop();
     m_flipTimeout.stop();
     m_scheduler.suspend();
     invalidateFifoPacing();
     resetNativeSequenceEpoch();
+    const auto epoch = m_nativeEpoch;
     auto events = std::exchange(m_events, {});
     for (auto &entry : events)
         retireEvent(std::move(entry.second));
@@ -2128,14 +2131,40 @@ void DrmOutput::recoverOrdinary()
         if (!weak)
             return;
     }
-    const bool canResume = resume && off && m_ordinaryNativeDark
-            && !m_retiring && !m_ordinaryRecoveryRequested
-            && authority == m_vrrAuthorityEpoch && m_sessionActive && m_sessionActive();
     busy.reset();
-    if (canResume)
-        enable(); // one bounded fresh fixed modeset, never an imaginary flip
-    else
-        settleOrdinaryRecovery();
+    if (!resume || !off)
+        return;
+
+    // Only the wanted-On route whose former image was proved Off may ask for
+    // recovery. An explicit Off, replacement modeset or seat/topology change
+    // invalidates the ticket. Recheck after the session query, which can run
+    // observers. No deferred callback owns an output or programs hardware.
+    const auto stillWanted = [weak, epoch, authority, topology] {
+        const auto matches = [&] {
+            const auto *output = weak.get();
+            return output && output->m_nativeEpoch == epoch
+                    && output->m_vrrAuthorityEpoch == authority
+                    && (!output->m_backend || output->m_backend->topologyEpoch() == topology)
+                    && output->m_ordinaryNativeDark && output->m_ordinaryDarkAuthority == authority
+                    && !output->m_enabled && !output->m_blanked && !output->m_retiring
+                    && !output->m_ordinaryRecoveryRequested;
+        };
+        if (!matches())
+            return false;
+        auto sessionActive = weak->m_sessionActive;
+        return sessionActive && sessionActive() && matches();
+    };
+    if (!stillWanted())
+        return;
+    // One local attempt. A changed lock policy, or a rejected fresh modeset
+    // that left this same route dark, goes through the topology coordinator:
+    // it owns the bounded retry and rechecks current layout, power and lock.
+    if (m_secureGeneration == secure && enable())
+        return;
+    if (stillWanted() && m_scheduleRecoveryReprobe) {
+        auto schedule = m_scheduleRecoveryReprobe;
+        schedule(stillWanted);
+    }
 }
 
 void DrmOutput::disable()
@@ -3436,9 +3465,9 @@ void DrmOutput::scheduleVrrRecoveryReprobe(const PrivateEpoch &epoch)
 {
     // A real device-authority fault already posted the shared reprobe once;
     // retain the injectable schedule fallback for fake-device tests.
-    if (!m_vrrRecoverySchedule || m_retiring || (m_backend && *m_vrrDeviceAuthorityFault))
+    if (!m_scheduleRecoveryReprobe || m_retiring || (m_backend && *m_vrrDeviceAuthorityFault))
         return;
-    auto schedule = m_vrrRecoverySchedule;
+    auto schedule = m_scheduleRecoveryReprobe;
     schedule([weak = weakPtr(), epoch] {
         const auto *output = weak.get();
         if (!output || output->privateEpoch() != epoch || output->m_retiring

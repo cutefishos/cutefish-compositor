@@ -4351,7 +4351,7 @@ TEST_F(ExperimentalVrrOutputTest, ReenteredPowerOffDuringDiscardCancelsOnlyOldRe
     ASSERT_NO_FATAL_FAILURE(activate());
     // Exact native invalidation carries the predicate to its execution turn.
     auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
-    drm->setVrrRecoverySchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
     auto content = std::make_shared<render::PresentationContent>();
     auto discarded = std::make_shared<int>(0);
     content->add([weak = drm->weakPtr(), discarded](const auto &r) {
@@ -4377,7 +4377,7 @@ TEST_F(ExperimentalVrrOutputTest, InterposedPowerOffCancelsThePendingNativeInval
 {
     ASSERT_NO_FATAL_FAILURE(activate());
     auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
-    drm->setVrrRecoverySchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
     drm->setSecureScanout(true);
     ASSERT_EQ(scheduled->size(), 1u);
     ASSERT_TRUE(scheduled->front()());
@@ -4391,7 +4391,7 @@ TEST_F(ExperimentalVrrOutputTest, FaultDarknessAllowsExplicitOffAndCancelsOldRep
 {
     ASSERT_NO_FATAL_FAILURE(activate());
     auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
-    drm->setVrrRecoverySchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) { scheduled->push_back(std::move(valid)); });
     drm->setFlipTimeout(std::chrono::milliseconds(20));
     drawNext();
     ASSERT_TRUE(test::runUntil([&] {
@@ -4432,7 +4432,7 @@ TEST_F(ExperimentalVrrOutputTest, TimingFaultResumesOnlyItsVerifiedRouteAndLeave
         return Output::VrrLocalResumeAuthority {*desired, ready};
     });
     int globalRecovery = 0;
-    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drm->setRecoveryReprobeSchedule([&](auto) { ++globalRecovery; });
     drawNext();
     const auto oldPacing = pacing, oldReleased = released;
     const size_t before = device.commits.size();
@@ -4484,7 +4484,7 @@ TEST_F(ExperimentalVrrOutputTest, TimingFaultResumesOnlyItsVerifiedRouteAndLeave
     EXPECT_TRUE(peer->isEnabled());
     EXPECT_EQ(peer->nativeEpoch(), peerEpoch);
     EXPECT_EQ(peer->acceptedVrrHint(), std::optional<bool>(true));
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -4497,7 +4497,7 @@ TEST_F(ExperimentalVrrOutputTest, SecureTransitionKeepsGuardedNativeReprobeWithL
                       : std::optional(Output::VrrLocalResumeAuthority {1, true});
     });
     std::vector<std::function<bool()>> scheduled;
-    drm->setVrrRecoverySchedule([&](auto valid) { scheduled.push_back(std::move(valid)); });
+    drm->setRecoveryReprobeSchedule([&](auto valid) { scheduled.push_back(std::move(valid)); });
     drawNext();
     const auto beforePacing = pacing;
     secure = true;
@@ -4517,7 +4517,7 @@ TEST_F(ExperimentalVrrOutputTest, SecureTransitionKeepsGuardedNativeReprobeWithL
     // An explicit power Off is still authoritative and cancels reopening.
     ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), false}}, false));
     EXPECT_FALSE(scheduled.front()());
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -4528,7 +4528,7 @@ TEST_F(ExperimentalVrrOutputTest, LockDuringDeferredLocalRecoveryCannotLoseWante
         return std::optional(Output::VrrLocalResumeAuthority {5, false});
     });
     std::vector<std::function<bool()>> scheduled;
-    drm->setVrrRecoverySchedule([&](auto valid) { scheduled.push_back(std::move(valid)); });
+    drm->setRecoveryReprobeSchedule([&](auto valid) { scheduled.push_back(std::move(valid)); });
     drawNext();
     injectBadPhase();
     ASSERT_TRUE(drm->hasPendingVrrLocalResume());
@@ -4546,7 +4546,7 @@ TEST_F(ExperimentalVrrOutputTest, LockDuringDeferredLocalRecoveryCannotLoseWante
     EXPECT_TRUE(scheduled.front()());
     drm->disable();
     EXPECT_FALSE(scheduled.front()());
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -4571,7 +4571,7 @@ TEST_F(ExperimentalVrrOutputTest, ConfirmedGeometryRetargetRechecksNewAuthorityW
         return Output::VrrLocalResumeAuthority {observed, ready};
     });
     int globalRecovery = 0;
-    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drm->setRecoveryReprobeSchedule([&](auto) { ++globalRecovery; });
     drawNext();
     injectBadPhase();
     ASSERT_TRUE(drm->hasPendingVrrLocalResume());
@@ -4587,7 +4587,7 @@ TEST_F(ExperimentalVrrOutputTest, ConfirmedGeometryRetargetRechecksNewAuthorityW
     EXPECT_EQ(globalRecovery, 0);
     EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
     actual(events.size() - 1);
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -4601,7 +4601,7 @@ TEST_F(ExperimentalVrrOutputTest, ExplicitPowerOffCancelsDeferredLocalResume)
         return Output::VrrLocalResumeAuthority {42, ready};
     });
     int globalRecovery = 0;
-    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drm->setRecoveryReprobeSchedule([&](auto) { ++globalRecovery; });
     drawNext();
     injectBadPhase();
     ASSERT_TRUE(drm->hasPendingVrrLocalResume());
@@ -4618,7 +4618,7 @@ TEST_F(ExperimentalVrrOutputTest, ExplicitPowerOffCancelsDeferredLocalResume)
     EXPECT_FALSE(drm->hasFailedVrrLocalResume());
     EXPECT_EQ(globalRecovery, 0);
     EXPECT_FALSE(*deviceAuthorityFault);
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -4629,7 +4629,7 @@ TEST_F(ExperimentalVrrOutputTest, RejectedLocalFixedResumeStaysDarkWithoutGlobal
         return std::optional(Output::VrrLocalResumeAuthority {7, true});
     });
     int globalRecovery = 0;
-    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drm->setRecoveryReprobeSchedule([&](auto) { ++globalRecovery; });
     drawNext();
     injectBadPhase();
     ASSERT_TRUE(drm->hasPendingVrrLocalResume());
@@ -4653,7 +4653,7 @@ TEST_F(ExperimentalVrrOutputTest, RejectedLocalFixedResumeStaysDarkWithoutGlobal
     EXPECT_FALSE(drm->hasFailedVrrLocalResume());
     EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
     actual(events.size() - 1);
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -4668,7 +4668,7 @@ TEST_F(ExperimentalVrrOutputTest, UnprovedOffEscalatesDeviceAndStopsActivePrivat
         return std::optional(Output::VrrLocalResumeAuthority {1, true});
     });
     int globalRecovery = 0;
-    drm->setVrrRecoverySchedule([&](auto) { ++globalRecovery; });
+    drm->setRecoveryReprobeSchedule([&](auto) { ++globalRecovery; });
     drawNext();
     const auto oldReleased = released;
     accept = [&](const auto &commit) {
@@ -4695,7 +4695,7 @@ TEST_F(ExperimentalVrrOutputTest, UnprovedOffEscalatesDeviceAndStopsActivePrivat
     EXPECT_FALSE(*peerTiming);
     accept = {};
     ASSERT_TRUE(drm->retireForReprobe(true));
-    drm->setVrrRecoverySchedule({});
+    drm->setRecoveryReprobeSchedule({});
     drm->setVrrLocalResumeQuery({});
 }
 
@@ -7561,6 +7561,81 @@ TEST_F(DrmOutputTest, ALostFlipEventRecoversThroughVerifiedOffBeforeAnotherImage
     EXPECT_EQ(pacing, 2);
     EXPECT_EQ(statCounter(*drm, "unique-completions"), initial + 1);
     EXPECT_EQ(statCounter(*drm, "flip-timeouts"), initialTimeouts + 1);
+}
+
+TEST_F(DrmOutputTest, FailedFreshModesetAfterLostOrdinaryFlipHandsOffOnceToTopology)
+{
+    drm->setFlipTimeout(std::chrono::milliseconds(50));
+    auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) {
+        scheduled->push_back(std::move(valid));
+    });
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    const auto beforePacing = pacing;
+    auto &pending = update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    // Off requires no new blob. The one fresh enable after it fails before
+    // posting another image, leaving the real, retired route dark.
+    device.blobFails = true;
+    ASSERT_TRUE(test::runUntil([&] { return !scheduled->empty(); }));
+    ASSERT_EQ(scheduled->size(), 1u);
+    EXPECT_TRUE(scheduled->front()());
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_EQ(pending.events, std::vector<char>{'d'});
+    flip(1, 43); // Lost cookie arriving after verified Off is not a receipt.
+    EXPECT_EQ(pacing, beforePacing);
+    const auto writes = device.realCommitCount();
+    drm->scheduleFrame();
+    test::runFor(std::chrono::milliseconds(60));
+    EXPECT_EQ(device.realCommitCount(), writes);
+    EXPECT_EQ(scheduled->size(), 1u);
+    active = false;
+    EXPECT_FALSE(scheduled->front()());
+    active = true;
+    drm->disable(); // Supersedes the posted request even when already dark.
+    EXPECT_FALSE(scheduled->front()());
+    device.blobFails = false;
+}
+
+TEST_F(DrmOutputTest, LockChangeDuringVerifiedOffDefersFreshModesetToCurrentLayout)
+{
+    drm->setFlipTimeout(std::chrono::milliseconds(50));
+    auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) {
+        scheduled->push_back(std::move(valid));
+    });
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    bool locked = false;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!locked && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
+            && !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && propertyValue(commit.request, 7, 21, &found) == 0 && found) {
+            locked = true;
+            drm->setSecureScanout(true);
+        }
+        return true;
+    };
+    ASSERT_TRUE(test::runUntil([&] { return !scheduled->empty(); }));
+    accept = {};
+    ASSERT_TRUE(locked);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure()); // Verified Off, not a fresh frame.
+    EXPECT_EQ(events.size(), 2u);
+    ASSERT_EQ(scheduled->size(), 1u);
+    EXPECT_TRUE(scheduled->front()()); // Re-evaluate policy, never replay an old On request.
+    drm->invalidateNativeAuthority();
+    EXPECT_FALSE(scheduled->front()());
 }
 
 TEST_F(DrmOutputTest, LostOrdinaryFlipWithRejectedOffKeepsClientAndPendingOwners)

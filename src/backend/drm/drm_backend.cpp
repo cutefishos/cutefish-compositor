@@ -119,7 +119,10 @@ void DrmBackend::invalidateOutputs()
 void DrmBackend::invalidateOutputsLater(std::function<bool()> stillValid)
 {
     core::mainLoop()->post([this, alive = std::weak_ptr<bool>(m_alive), valid = std::move(stillValid)] {
-        if (!alive.expired() && (!valid || valid()))
+        if (alive.expired() || (valid && !valid()))
+            return;
+        // The guard can query the seat and dispatch observers.
+        if (!alive.expired())
             invalidateOutputs();
     });
 }
