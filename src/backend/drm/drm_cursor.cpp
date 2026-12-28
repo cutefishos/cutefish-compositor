@@ -24,11 +24,32 @@ std::optional<AtomicCursorPlane> AtomicDrmCursor::prepare(const render::CursorIm
                                                         const base::Point &position,
                                                         const base::Size &outputSize)
 {
+    return prepareImage(image, position, outputSize, {});
+}
+
+std::optional<AtomicCursorPlane> AtomicDrmCursor::prepareSnapshot(
+        const std::shared_ptr<const render::CursorImageStorage> &snapshot,
+        const base::Point &position, const base::Size &outputSize)
+{
+    // view() assumes a representable tight stride. Check that the storage
+    // covers the complete image before giving the upload path a raw view.
+    if (!snapshot || snapshot->size.isEmpty()
+        || snapshot->size.width() > std::numeric_limits<int>::max() / 4
+        || uint64_t(snapshot->size.width()) * snapshot->size.height() * 4 != snapshot->pixels.size())
+        return std::nullopt;
+    return prepareImage(snapshot->view(), position, outputSize, snapshot);
+}
+
+std::optional<AtomicCursorPlane> AtomicDrmCursor::prepareImage(const render::CursorImage &image,
+        const base::Point &position, const base::Size &outputSize,
+        const std::shared_ptr<const render::CursorImageStorage> &snapshot)
+{
     if (!m_device || !image.pixels || image.size.isEmpty() || outputSize.isEmpty()
         || image.stride <= 0 || int64_t(image.size.width()) * 4 > image.stride
         || !base::Rect(image.size).contains(image.hotspot))
         return std::nullopt;
-    const base::Size maximum = m_device->maxCursorSize();
+    const bool sameSnapshot = snapshot && snapshot == m_snapshot;
+    const base::Size maximum = sameSnapshot ? m_bufferSize : m_device->maxCursorSize();
     if (maximum.isEmpty() || image.size.width() > maximum.width()
         || image.size.height() > maximum.height()
         || int64_t(maximum.width()) * maximum.height() > kMaximumCpuCopyPixels)
@@ -49,7 +70,7 @@ std::optional<AtomicCursorPlane> AtomicDrmCursor::prepare(const render::CursorIm
     const size_t bufferStride = size_t(maximum.width()) * 4;
     const size_t rowBytes = size_t(image.size.width()) * 4;
     bool sameImage = m_framebuffer && m_imageSize == image.size && m_bufferSize == maximum;
-    for (int y = 0; sameImage && y < image.size.height(); ++y)
+    for (int y = 0; !sameSnapshot && sameImage && y < image.size.height(); ++y)
         sameImage = std::memcmp(m_pixels.data() + size_t(y) * bufferStride,
                                 image.pixels + size_t(y) * image.stride, rowBytes) == 0;
     if (!sameImage) {
@@ -69,12 +90,14 @@ std::optional<AtomicCursorPlane> AtomicDrmCursor::prepare(const render::CursorIm
         m_bufferSize = maximum;
     }
 
+    m_snapshot = snapshot; // Publish the identity only after preparation succeeds.
     return AtomicCursorPlane {m_framebuffer, base::Rect(maximum),
                               base::Rect(base::Point(int(left), int(top)), maximum)};
 }
 
 void AtomicDrmCursor::clearCache()
 {
+    m_snapshot.reset();
     m_framebuffer.reset();
     m_pixels.clear();
     m_imageSize = {};

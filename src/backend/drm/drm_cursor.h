@@ -59,10 +59,20 @@ public:
     std::optional<AtomicCursorPlane> prepare(const render::CursorImage &image,
                                               const base::Point &position,
                                               const base::Size &outputSize);
+    // Only this overload takes identity as evidence of identical bytes: the
+    // immutable snapshot is owned, not a pointer into a caller's staging area.
+    std::optional<AtomicCursorPlane> prepareSnapshot(
+            const std::shared_ptr<const render::CursorImageStorage> &snapshot,
+            const base::Point &position, const base::Size &outputSize);
     void clearCache();
 
 private:
+    std::optional<AtomicCursorPlane> prepareImage(const render::CursorImage &image,
+            const base::Point &position, const base::Size &outputSize,
+            const std::shared_ptr<const render::CursorImageStorage> &snapshot);
+
     DrmDeviceApi *m_device;
+    std::shared_ptr<const render::CursorImageStorage> m_snapshot;
     base::Size m_imageSize;
     base::Size m_bufferSize;
     std::vector<uint8_t> m_pixels;

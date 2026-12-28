@@ -151,7 +151,8 @@ public:
     bool cursorWaitsForFlips() const override { return cursorWaits; }
     bool flipTimesMarkRefresh() const override { return flipTimesMark; }
 
-    base::Size maxCursorSize() const override { return maxCursor; }
+    mutable size_t cursorSizeQueries = 0;
+    base::Size maxCursorSize() const override { ++cursorSizeQueries; return maxCursor; }
 
     bool createDumbBuffer(const base::Size &size, backend::DumbBufferInfo *info) override
     {

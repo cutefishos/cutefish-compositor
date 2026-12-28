@@ -78,6 +78,40 @@ TEST(AtomicCursor, PositionAndHotspotChangesReuseExactlyTheSameFramebuffer)
     EXPECT_TRUE(device.commits.empty());
 }
 
+TEST(AtomicCursor, ImmutableSnapshotMovesReuseThePreparedImageUntilCacheRetirement)
+{
+    cutefish::testing::FakeDrmDevice device;
+    backend::AtomicDrmCursor cursor(&device);
+    const auto makeImage = [](std::vector<uint8_t> bytes) {
+        return std::make_shared<const render::CursorImageStorage>(
+                render::CursorImageStorage{std::move(bytes), {1, 1}, {}});
+    };
+    const auto first = makeImage({1, 2, 3, 4});
+    auto accepted = cursor.prepareSnapshot(first, {1, 2}, {100, 100});
+    ASSERT_TRUE(accepted);
+    for (int x = 2; x < 100; ++x) {
+        const auto moved = cursor.prepareSnapshot(first, {x, 4}, {100, 100});
+        ASSERT_TRUE(moved);
+        EXPECT_EQ(moved->framebuffer, accepted->framebuffer);
+        EXPECT_EQ(moved->displayRect.topLeft(), base::Point(x, 4));
+    }
+    EXPECT_FALSE(cursor.prepareSnapshot(first, {100, 4}, {100, 100}));
+    EXPECT_EQ(device.cursorSizeQueries, 1u);
+    EXPECT_EQ(device.addFramebufferCalls.size(), 1u);
+    EXPECT_FALSE(cursor.prepareSnapshot(makeImage({1}), {2, 4}, {100, 100}));
+
+    auto next = cursor.prepareSnapshot(makeImage({4, 3, 2, 1}), {1, 2}, {100, 100});
+    ASSERT_TRUE(next);
+    EXPECT_NE(next->framebuffer, accepted->framebuffer);
+    EXPECT_EQ(device.cursorSizeQueries, 2u);
+    cursor.clearCache();
+    auto revalidated = cursor.prepareSnapshot(first, {3, 4}, {100, 100});
+    ASSERT_TRUE(revalidated);
+    EXPECT_NE(revalidated->framebuffer, accepted->framebuffer);
+    EXPECT_EQ(device.cursorSizeQueries, 3u);
+    EXPECT_EQ(device.liveFramebuffers.size(), 3u); // Native owners remain independent.
+}
+
 TEST(AtomicCursor, CacheReplacementCannotOverwriteOrDestroyAcceptedImages)
 {
     cutefish::testing::FakeDrmDevice device;

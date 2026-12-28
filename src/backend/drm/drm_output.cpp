@@ -2733,8 +2733,8 @@ std::optional<DrmOutput::PreparedAtomicCursor> DrmOutput::prepareAtomicCursor(
         return std::nullopt;
     if (!m_atomicCursor)
         m_atomicCursor = std::make_unique<AtomicDrmCursor>(m_device);
-    const auto prepared = m_atomicCursor->prepare(selection.plan.image->view(),
-                                                  selection.plan.nativeHotspot, size());
+    const auto prepared = m_atomicCursor->prepareSnapshot(selection.plan.image,
+                                                          selection.plan.nativeHotspot, size());
     if (!prepared || !canPresentAtomicCursor())
         return std::nullopt;
     PlaneContent content;
