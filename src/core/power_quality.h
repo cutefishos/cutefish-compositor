@@ -26,9 +26,9 @@ namespace cutefish::core {
 enum class PowerQuality {
     // Everything the theme asks for, at the display's rate.
     Full,
-    // The theme as it is, with decorative frames capped at 60 Hz.
+    // The theme as it is, at the display's rate.
     Balanced,
-    // No backdrop capture and a 30 Hz decorative cap.
+    // No backdrop capture; decorative frames at up to 30 Hz, interactive at 60 Hz.
     Saver,
 };
 

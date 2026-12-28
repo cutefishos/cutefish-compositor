@@ -100,7 +100,6 @@ double PowerQualityController::frameRateCapHz() const
     case PowerQuality::Saver:
         return 30;
     case PowerQuality::Balanced:
-        return 60;
     case PowerQuality::Full:
         break;
     }
