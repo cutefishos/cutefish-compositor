@@ -7639,6 +7639,84 @@ TEST_F(DrmOutputTest, FailedFreshModesetAfterLostOrdinaryFlipHandsOffOnceToTopol
     device.blobFails = false;
 }
 
+TEST_F(DrmOutputTest, RejectedFreshOrdinaryModesetKeepsDarkRecoveryWitness)
+{
+    drm->setFlipTimeout(std::chrono::milliseconds(50));
+    auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) {
+        scheduled->push_back(std::move(valid));
+    });
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    auto &pending = update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    const auto beforeEpoch = drm->nativeEpoch();
+    const auto beforePacing = pacing;
+    int rejected = 0;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
+            && propertyValue(commit.request, 7, 21, &found) == 1 && found) {
+            ++rejected;
+            return false;
+        }
+        return true;
+    };
+    ASSERT_TRUE(test::runUntil([&] { return !scheduled->empty(); }));
+    accept = {};
+    EXPECT_GT(rejected, 0);
+    EXPECT_EQ(events.size(), 2u); // Every fresh On was rejected by the fake KMS.
+    EXPECT_EQ(drm->nativeEpoch(), beforeEpoch + 1); // Only recovery's verified Off.
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_EQ(pending.events, std::vector<char>{'d'});
+    EXPECT_EQ(pacing, beforePacing);
+    ASSERT_EQ(scheduled->size(), 1u);
+    EXPECT_TRUE(scheduled->front()());
+}
+
+TEST_F(DrmOutputTest, ExplicitDisableDuringOrdinaryRecoverySettlesWithoutResume)
+{
+    drm->setFlipTimeout(std::chrono::milliseconds(50));
+    auto scheduled = std::make_shared<std::vector<std::function<bool()>>>();
+    drm->setRecoveryReprobeSchedule([scheduled](auto valid) {
+        scheduled->push_back(std::move(valid));
+    });
+    update();
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    update();
+    drm->scheduleFrame();
+    ASSERT_TRUE(waitEvents(2));
+    const auto beforeEpoch = drm->nativeEpoch();
+    bool disabled = false;
+    accept = [&](const auto &commit) {
+        bool found = false;
+        if (!disabled && !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+            && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
+            && propertyValue(commit.request, 7, 21, &found) == 0 && found) {
+            disabled = true;
+            drm->disable(); // Defer while native Off's owner is still uninstalled.
+        }
+        return true;
+    };
+    // The NativeBusyGuard must settle that nested request when it unwinds.
+    ASSERT_TRUE(test::runUntil([&] { return drm->nativeEpoch() >= beforeEpoch + 2; }));
+    accept = {};
+    EXPECT_TRUE(disabled);
+    EXPECT_FALSE(drm->isEnabled());
+    EXPECT_FALSE(drm->hasUnconfirmedNativeScanout());
+    EXPECT_TRUE(drm->lastPresentedFrameWasSecure());
+    test::runFor(std::chrono::milliseconds(60));
+    EXPECT_EQ(events.size(), 2u);
+    EXPECT_TRUE(scheduled->empty());
+}
+
 TEST_F(DrmOutputTest, LockChangeDuringVerifiedOffDefersFreshModesetToCurrentLayout)
 {
     drm->setFlipTimeout(std::chrono::milliseconds(50));
