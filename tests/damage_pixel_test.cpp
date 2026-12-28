@@ -59,13 +59,11 @@ TEST(DamagePixels, RetiringAnUnusableTargetDoesNotRebindItsSurface)
     renderer->cancelFrame();
     const EGLSurface oldSurface = old->eglSurface();
     ASSERT_EQ(eglGetCurrentSurface(EGL_DRAW), oldSurface);
-    // Simulate a target whose native pool cannot be bound again; the unit
-    // GBM boundary test separately covers how it becomes unusable.
     render::EglRenderTargetTestAccess::poison(*old);
     {
         RejectBinding reject(oldSurface);
         EXPECT_FALSE(renderer->beginFrame(old.get()));
-        // Texture upload needs only the context, not the unusable window.
+        // Texture upload must not need the unusable window.
         const uint8_t pixel[4] = {255, 0, 0, 255};
         auto texture = renderer->createTexture({1, 1}, pixel);
         EXPECT_TRUE(texture);
@@ -78,7 +76,14 @@ TEST(DamagePixels, RetiringAnUnusableTargetDoesNotRebindItsSurface)
     auto next = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
     ASSERT_TRUE(next);
     ASSERT_TRUE(renderer->beginFrame(next.get()));
-    renderer->clear({0.1f, 0.2f, 0.3f, 1});
+    renderer->clear({0, 1, 0, 1});
+    uint8_t pixel[4] {};
+    glReadPixels(10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    EXPECT_EQ(pixel[0], 0);
+    EXPECT_EQ(pixel[1], 255);
+    EXPECT_EQ(pixel[2], 0);
+    EXPECT_EQ(pixel[3], 255);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
     EXPECT_TRUE(renderer->endFrame());
     renderer->releaseTarget(next.get());
 }
@@ -662,7 +667,6 @@ TEST(DamagePixels, OpaqueSubsurfacePreservesTheParentsRoundedEdges)
         renderer->cancelFrame();
     }
 }
-
 
 TEST(DamagePixels, DisjointRepaintDoesNotTouchGapOrClipOffscreenTextureAndCapture)
 {

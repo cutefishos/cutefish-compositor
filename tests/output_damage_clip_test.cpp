@@ -67,6 +67,46 @@ GLuint shader(GLenum kind, const char *source)
     }
     return id;
 }
+
+GLuint blendProgram()
+{
+    const auto vertex = shader(GL_VERTEX_SHADER,
+                               "attribute vec2 p; void main() { gl_Position = vec4(p,0.,1.); }");
+    const auto fragment = shader(GL_FRAGMENT_SHADER,
+                                 "precision mediump float; void main() { gl_FragColor = vec4(0.,0.,0.5,0.5); }");
+    if (!vertex || !fragment) {
+        if (vertex)
+            glDeleteShader(vertex);
+        if (fragment)
+            glDeleteShader(fragment);
+        return 0;
+    }
+    const auto program = glCreateProgram();
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        glDeleteProgram(program);
+        return 0;
+    }
+    return program;
+}
+
+void expectScissor(const base::Rect &rect)
+{
+    GLint scissor[4];
+    glGetIntegerv(GL_SCISSOR_BOX, scissor);
+    EXPECT_EQ(scissor[0], rect.x());
+    EXPECT_EQ(scissor[1], 32 - rect.bottom());
+    EXPECT_EQ(scissor[2], rect.width());
+    EXPECT_EQ(scissor[3], rect.height());
+}
+
 } // namespace
 
 TEST(OutputDamageClip, ClearAndBlendedPrimitiveRespectEveryPhysicalPixel)
@@ -88,20 +128,8 @@ TEST(OutputDamageClip, ClearAndBlendedPrimitiveRespectEveryPhysicalPixel)
     glClearColor(0, 0, 0, 1);
     render::paintDamageRects(region, 32, [] { glClear(GL_COLOR_BUFFER_BIT); });
 
-    const auto vertex = shader(GL_VERTEX_SHADER,
-                               "attribute vec2 p; void main() { gl_Position = vec4(p,0.,1.); }");
-    const auto fragment = shader(GL_FRAGMENT_SHADER,
-                                 "precision mediump float; void main() { gl_FragColor = vec4(0.,0.,0.5,0.5); }");
-    ASSERT_NE(vertex, 0u);
-    ASSERT_NE(fragment, 0u);
-    const auto program = glCreateProgram();
-    glAttachShader(program, vertex);
-    glAttachShader(program, fragment);
-    glBindAttribLocation(program, 0, "p");
-    glLinkProgram(program);
-    GLint linked = 0;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    ASSERT_EQ(linked, GL_TRUE);
+    const auto program = blendProgram();
+    ASSERT_NE(program, 0u);
     glUseProgram(program);
     constexpr float vertices[] {-1, -1, 1, -1, -1, 1, 1, 1};
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices);
@@ -128,15 +156,8 @@ TEST(OutputDamageClip, ClearAndBlendedPrimitiveRespectEveryPhysicalPixel)
             }
             EXPECT_EQ(pixel[3], 255u);
         }
-    GLint scissor[4];
-    glGetIntegerv(GL_SCISSOR_BOX, scissor);
-    EXPECT_EQ(scissor[0], bounds.x());
-    EXPECT_EQ(scissor[1], 32 - bounds.bottom());
-    EXPECT_EQ(scissor[2], bounds.width());
-    EXPECT_EQ(scissor[3], bounds.height());
+    expectScissor(bounds);
     glDeleteProgram(program);
-    glDeleteShader(vertex);
-    glDeleteShader(fragment);
 }
 
 TEST(OutputDamageClip, EffectLocalScissorIsNotWidenedToOutputDamage)
@@ -166,12 +187,7 @@ TEST(OutputDamageClip, EffectLocalScissorIsNotWidenedToOutputDamage)
             EXPECT_EQ(pixel[0], repainted ? 0u : 255u);
             EXPECT_EQ(pixel[2], repainted ? 255u : 0u);
         }
-    GLint scissor[4];
-    glGetIntegerv(GL_SCISSOR_BOX, scissor);
-    EXPECT_EQ(scissor[0], effectClip.x());
-    EXPECT_EQ(scissor[1], 32 - effectClip.bottom());
-    EXPECT_EQ(scissor[2], effectClip.width());
-    EXPECT_EQ(scissor[3], effectClip.height());
+    expectScissor(effectClip);
 }
 
 TEST(OutputDamageClip, SmallPrimitiveSkipsUnrelatedScissorsWithoutChangingPixels)
@@ -184,20 +200,8 @@ TEST(OutputDamageClip, SmallPrimitiveSkipsUnrelatedScissorsWithoutChangingPixels
     const base::Region damage {base::Rect(4, 5, 7, 7), base::Rect(20, 13, 5, 4),
                                base::Rect(25, 23, 4, 4)};
     const auto bounds = damage.boundingRect();
-    const auto vertex = shader(GL_VERTEX_SHADER,
-                               "attribute vec2 p; void main() { gl_Position = vec4(p,0.,1.); }");
-    const auto fragment = shader(GL_FRAGMENT_SHADER,
-                                 "precision mediump float; void main() { gl_FragColor = vec4(0.,0.,0.5,0.5); }");
-    ASSERT_NE(vertex, 0u);
-    ASSERT_NE(fragment, 0u);
-    const auto program = glCreateProgram();
-    glAttachShader(program, vertex);
-    glAttachShader(program, fragment);
-    glBindAttribLocation(program, 0, "p");
-    glLinkProgram(program);
-    GLint linked = 0;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    ASSERT_EQ(linked, GL_TRUE);
+    const auto program = blendProgram();
+    ASSERT_NE(program, 0u);
     glUseProgram(program);
     glEnableVertexAttribArray(0);
 
@@ -232,29 +236,17 @@ TEST(OutputDamageClip, SmallPrimitiveSkipsUnrelatedScissorsWithoutChangingPixels
     EXPECT_EQ(pruned, reference);
     // The surviving draw really covered a pixel.
     EXPECT_NEAR(pruned[((31 - 7) * 32 + 7) * 4 + 2], 128, 1);
-    GLint scissor[4];
-    glGetIntegerv(GL_SCISSOR_BOX, scissor);
-    EXPECT_EQ(scissor[0], bounds.x());
-    EXPECT_EQ(scissor[1], 32 - bounds.bottom());
-    EXPECT_EQ(scissor[2], bounds.width());
-    EXPECT_EQ(scissor[3], bounds.height());
+    expectScissor(bounds);
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
-    glDeleteProgram(program);
-    glDeleteShader(vertex);
-    glDeleteShader(fragment);
-}
-
-TEST(OutputDamageClip, UnknownPrimitiveBoundsKeepAllScissors)
-{
-    Surface target;
-    ASSERT_TRUE(target.initialize());
-    const base::Rect viewport(0, 0, 32, 32);
-    const base::Region damage {base::Rect(3, 3, 5, 5), base::Rect(20, 21, 3, 4)};
+    // Unknown bounds must use every damage rectangle.
     const float invalid[] {0, 0, std::numeric_limits<float>::quiet_NaN(), 1};
-    EXPECT_FALSE(render::primitiveBounds(invalid, viewport));
-    EXPECT_FALSE(render::primitiveBounds({}, viewport));
-    int draws = 0;
-    render::paintDamageRects(damage, 32, [&] { ++draws; },
-                             render::primitiveBounds(invalid, viewport));
-    EXPECT_EQ(draws, 2);
+    for (auto vertices : {std::span<const float>(invalid), std::span<const float>()}) {
+        const auto primitive = render::primitiveBounds(vertices, viewport);
+        EXPECT_FALSE(primitive);
+        int draws = 0;
+        render::paintDamageRects(damage, 32, [&] { ++draws; }, primitive);
+        EXPECT_EQ(draws, 3);
+    }
+    expectScissor(bounds);
+    glDeleteProgram(program);
 }

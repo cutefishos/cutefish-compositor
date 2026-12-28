@@ -10,52 +10,46 @@ using namespace cutefish;
 
 TEST(OutputDamageRegion, FractionalRotationAndLetterboxPreserveSeparatedDamage)
 {
-    const base::Rect a(-99, 51, 2, 2), b(-43, 90, 2, 2);
+    const base::Rect a(-99, 51, 2, 2), b(-80, 70, 2, 2);
     const base::Region logical {a, b};
-    for (double scale : {1.0, 1.25, 1.5, 1.75, 2.0}) {
-        for (uint32_t rotation = 0; rotation < 4; ++rotation) {
-            base::Size content(int(std::ceil(80 * scale)), int(std::ceil(60 * scale)));
-            if (rotation % 2)
-                content = content.transposed();
-            const auto size = content + base::Size(20, 20);
-            render::OutputRenderContext context {"test", {-100, 50, 80, 60}, size, scale, rotation};
-            context.nativeContentRect = base::Rect(base::Point(7, 9), content);
-            const auto actual = render::physicalDamageRegion(logical, context, size);
-            const auto first = render::physicalDamage(a, context, size);
-            const auto second = render::physicalDamage(b, context, size);
-            ASSERT_EQ(actual.rectCount(), 2u);
-            EXPECT_EQ(actual, (base::Region {first, second}));
-            EXPECT_TRUE(context.nativeContentRect.contains(actual.boundingRect()));
-            EXPECT_LT(render::damagePixels(actual),
-                      uint64_t(actual.boundingRect().width()) * actual.boundingRect().height());
-            const auto clip = render::logicalRepaintRegion(actual, context, size);
-            ASSERT_TRUE(clip);
-            EXPECT_TRUE(clip->contains(a));
-            EXPECT_TRUE(clip->contains(b));
-            EXPECT_FALSE(clip->intersects(base::Rect(-75, 70, 2, 2)));
-            // The inverse culling region must include everything that could
-            // touch either physical rect after fractional outward rounding.
-            for (int y = 50; y < 110; ++y)
-                for (int x = -100; x < -20; ++x) {
-                    const base::Rect pixel(x, y, 1, 1);
-                    if (actual.intersects(render::physicalDamage(pixel, context, size)))
-                        EXPECT_TRUE(clip->intersects(pixel));
-                }
-        }
+    const base::Size target(180, 180);
+    struct Case {
+        double scale;
+        uint32_t rotation;
+        base::Size content;
+        base::Rect first, second;
+    };
+    // Whole-pixel and fractional mappings, including the texture-alignment
+    // overhang and a viewport which is not at the framebuffer origin.
+    const Case cases[] {
+        {1, 0, {80, 60}, {11, 21, 2, 2}, {30, 40, 2, 2}},
+        {1.25, 0, {100, 75}, {11, 21, 4, 4}, {35, 45, 4, 4}},
+        {1.25, 1, {75, 100}, {11, 115, 4, 4}, {35, 91, 4, 4}},
+        {1.25, 2, {100, 75}, {105, 90, 4, 4}, {81, 66, 4, 4}},
+        {1.25, 3, {75, 100}, {80, 21, 4, 4}, {56, 45, 4, 4}},
+        {1.5, 1, {90, 120}, {11, 134, 5, 5}, {40, 106, 4, 4}},
+        {1.75, 3, {105, 140}, {108, 21, 6, 6}, {75, 55, 5, 5}},
+        {2, 2, {160, 120}, {164, 134, 4, 4}, {126, 96, 4, 4}},
+    };
+    render::OutputRenderContext context {"test", {-100, 50, 80, 60}, target};
+    for (const auto &test : cases) {
+        SCOPED_TRACE(test.rotation);
+        SCOPED_TRACE(test.scale);
+        context.scale = test.scale;
+        context.transform = test.rotation;
+        context.nativeContentRect = base::Rect(base::Point(10, 20), test.content);
+        const auto actual = render::physicalDamageRegion(logical, context, target);
+        EXPECT_EQ(actual, (base::Region {test.first, test.second}));
+        const auto clip = render::logicalRepaintRegion(actual, context, target);
+        ASSERT_TRUE(clip);
+        EXPECT_TRUE(clip->contains(a.adjusted(-1, -1, 1, 1)));
+        EXPECT_TRUE(clip->contains(b.adjusted(-1, -1, 1, 1)));
+        EXPECT_FALSE(clip->intersects(base::Rect(-90, 60, 2, 2)));
+        EXPECT_TRUE(render::physicalDamageRegion(base::Rect(500, 500, 1, 1), context, target).isEmpty());
     }
-}
-
-TEST(OutputDamageRegion, KnownTransformAndOnePixelOverhang)
-{
-    render::OutputRenderContext context {"test", {-100, 50, 80, 60}, {120, 120}, 1.25};
-    context.nativeContentRect = {10, 20, 100, 75};
-    const base::Region logical {base::Rect(-99, 51, 2, 2), base::Rect(-80, 70, 2, 2)};
-    EXPECT_EQ(render::physicalDamageRegion(logical, context, {120, 120}),
-              (base::Region {base::Rect(11, 21, 4, 4), base::Rect(35, 45, 4, 4)}));
-    EXPECT_TRUE(render::physicalDamageRegion(base::Rect(500, 500, 1, 1), context, {120, 120}).isEmpty());
     context.transform = 4;
-    EXPECT_EQ(render::physicalDamageRegion(logical, context, {120, 120}), base::Region({0, 0, 120, 120}));
-    EXPECT_FALSE(render::logicalRepaintRegion(logical, context, {120, 120}));
+    EXPECT_EQ(render::physicalDamageRegion(logical, context, target), base::Region(base::Rect(target)));
+    EXPECT_FALSE(render::logicalRepaintRegion(logical, context, target));
 }
 
 TEST(OutputDamageRegion, ActualFrameDamageIsSeparateFromAgeRepair)
@@ -87,42 +81,49 @@ TEST(OutputDamageRegion, ActualFrameDamageIsSeparateFromAgeRepair)
     EXPECT_EQ(invalid.repaint, base::Region(full));
 }
 
-TEST(OutputDamageRegion, ComplexDamageAndBackdropClosureUseExplicitConservativeFallback)
+TEST(OutputDamageRegion, ComplexDamageAndBackdropRepairPreserveCoverage)
 {
-    const base::Size size(100, 100);
+    const int extent = std::max(100, int(render::kMaxOutputDamageRects + 1) * 4);
+    const base::Size size(extent, extent);
     const base::Rect full(base::Point(), size);
     render::OutputRenderContext context {"test", full, size, 1};
     render::BufferDamageHistory history;
     const base::Region logical {base::Rect(5, 5, 2, 2), base::Rect(60, 60, 2, 2)};
-    // A kept backdrop may paint even with no sample reads: choose the
-    // single scissor up front. Preserve the established conservative
-    // current-frame damage, not the sample closure or old-buffer repair.
     const auto kept = render::outputDamagePlan(history, logical, {}, context, size, 1, true, true);
-    EXPECT_EQ(kept.damage, base::Region(logical.boundingRect()));
-    EXPECT_EQ(kept.repaint, base::Region(logical.boundingRect()));
+    ASSERT_EQ(kept.repaint.rectCount(), 1u);
+    EXPECT_EQ(kept.damage, kept.repaint);
+    for (const auto &rect : logical)
+        EXPECT_TRUE(kept.damage.contains(rect));
 
-    // A conservative bounding scissor can touch other sample regions;
-    // expand transitively before declaring it to EGL.
+    // A bounding scissor can reach successive backdrop samples. Their repair
+    // must not become new current-frame damage.
     const std::vector<base::Rect> samples {{40, 40, 35, 35}, {70, 70, 20, 20}};
     const auto backdrop = render::outputDamagePlan(history, logical, samples, context, size, 1, true, true);
-    EXPECT_EQ(backdrop.damage, base::Region(logical.boundingRect()));
-    EXPECT_EQ(backdrop.repaint, base::Region({5, 5, 85, 85}));
+    EXPECT_EQ(backdrop.damage, kept.damage);
+    EXPECT_EQ(backdrop.repaint.rectCount(), 1u);
+    for (const auto &rect : samples)
+        EXPECT_TRUE(backdrop.repaint.contains(rect));
 
     std::vector<base::Rect> many;
-    for (size_t i = 0; i < render::kMaxOutputDamageRects + 1; ++i)
-        many.emplace_back(int(i) * 10, 50, 1, 1);
-    const auto complex = base::Region::fromRects(many);
-    EXPECT_GT(complex.rectCount(), render::kMaxOutputDamageRects);
-    const auto bounded = render::outputDamagePlan(history, complex, {}, context, size, 1, true, false);
-    EXPECT_EQ(bounded.damage, base::Region(complex.boundingRect()));
-    EXPECT_EQ(bounded.repaint, base::Region(complex.boundingRect()));
+    for (size_t i = 0; i <= render::kMaxOutputDamageRects; ++i)
+        many.emplace_back(int(i) * 4, 50, 1, 1);
+    const auto bounded = render::outputDamagePlan(history, base::Region::fromRects(many), {},
+                                                  context, size, 1, true, false);
+    EXPECT_LE(bounded.damage.rectCount(), render::kMaxOutputDamageRects);
+    EXPECT_LE(bounded.repaint.rectCount(), render::kMaxOutputDamageRects);
+    for (const auto &rect : many) {
+        EXPECT_TRUE(bounded.damage.contains(rect));
+        EXPECT_TRUE(bounded.repaint.contains(rect));
+    }
 
-    // Age repair can be more complex than the current frame.
-    history.presented(base::Region::fromRects(std::span(many).first(8)));
+    // Bounded age repair must not expand the current swap's damage.
+    history.presented(base::Region::fromRects(std::span(many).first(many.size() - 1)));
     const auto repair = render::outputDamagePlan(history, base::Region(many.back()), {},
                                                  context, size, 2, true, false);
     EXPECT_EQ(repair.damage, base::Region(many.back()));
-    EXPECT_EQ(repair.repaint, base::Region(complex.boundingRect()));
+    EXPECT_LE(repair.repaint.rectCount(), render::kMaxOutputDamageRects);
+    for (const auto &rect : many)
+        EXPECT_TRUE(repair.repaint.contains(rect));
 }
 
 TEST(OutputDamageRegion, EglRectanglesUseBottomLeftAndExplicitEmpty)

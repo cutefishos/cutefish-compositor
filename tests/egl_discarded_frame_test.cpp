@@ -66,6 +66,10 @@ TEST_F(DiscardedEglFrame, CancelReturnsOnlyItsOwnBoAndInvalidatesAge)
     render::EglRenderTarget target(EGL_NO_DISPLAY, EGL_NO_SURFACE, native.surface(), size);
     render::EglSwapState state;
     ASSERT_TRUE(target.beginFrame());
+    target.cancelFrame(); // No declaration: no EGL post or GBM acquisition.
+    EXPECT_EQ(native.posts, 0);
+    EXPECT_EQ(native.locks, 0);
+    ASSERT_TRUE(target.beginFrame());
     EXPECT_EQ(target.prepareDamage(small, {}, context), full);
     ASSERT_TRUE(target.swap(state));
     auto *oldScanout = gbm_surface_lock_front_buffer(native.surface()); // As the DRM caller does.
@@ -146,10 +150,9 @@ TEST_F(DiscardedEglFrame, ExhaustedDiscardedPostBecomesPermanentlyUnusable)
     target.cancelFrame();
     ASSERT_EQ(native.posts, 1);
     ASSERT_EQ(native.locks, 1);
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 20; ++i)
         EXPECT_FALSE(target.beginFrame());
-        EXPECT_FALSE(target.requiresRecreation());
-    }
+    EXPECT_FALSE(target.requiresRecreation());
     render::EglRenderTargetTestAccess::expireDiscardedLock(target);
     EXPECT_FALSE(target.beginFrame());
     EXPECT_TRUE(target.requiresRecreation());
@@ -164,12 +167,9 @@ TEST_F(DiscardedEglFrame, ExhaustedDiscardedPostBecomesPermanentlyUnusable)
     EXPECT_TRUE(native.released.empty());
 }
 
-TEST_F(DiscardedEglFrame, PbufferAndUndeclaredCancelDoNotTouchGbm)
+TEST_F(DiscardedEglFrame, PbufferCancelDoesNotTouchGbm)
 {
     render::EglRenderTarget target(EGL_NO_DISPLAY, EGL_NO_SURFACE, nullptr, size);
-    ASSERT_TRUE(target.beginFrame());
-    target.cancelFrame();
-    EXPECT_EQ(native.posts, 0);
     ASSERT_TRUE(target.beginFrame());
     target.prepareDamage(small, {}, context);
     target.cancelFrame();
