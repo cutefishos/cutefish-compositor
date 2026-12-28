@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "render/backdrop_filter.h"
@@ -173,7 +174,7 @@ private:
     bool makeCurrent(EglRenderTarget *target);
     bool makeContextCurrent();
     void applyRepaint(const base::Region &repaint);
-    template <typename Draw> void paintDamage(Draw &&draw);
+    template <typename Draw> void paintDamage(Draw &&draw, std::span<const float> vertices = {});
     void scheduleBackdropRelease();
     void releaseUnshownBackdrops();
 
@@ -242,8 +243,8 @@ private:
     void textureQuad(const GlTexture &texture, const base::RectF &target, const base::AffineTransform &mapping,
                      const base::AffineTransform &geometry, TextureQuad &quad) const;
     // The state every texture draw shares, then one draw of `count` vertices, indexed when
-    // `indices` is set.
-    void drawTextureTriangles(GlTexture *texture, const float *vertices, const float *texCoords,
+    // `indices` is set. The position span contains the actual vertices, not the index count.
+    void drawTextureTriangles(GlTexture *texture, std::span<const float> vertices, const float *texCoords,
                               const uint16_t *indices, int count, float alpha);
     void drawTextureQuads(GlTexture *texture, const TextureQuad *quads, size_t count,
                           float alpha);

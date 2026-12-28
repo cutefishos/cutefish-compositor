@@ -19,7 +19,7 @@
 namespace cutefish::render {
 
 template <typename Draw>
-void EglRenderer::paintDamage(Draw &&draw)
+void EglRenderer::paintDamage(Draw &&draw, std::span<const float> vertices)
 {
     if (!m_current || !m_repaint || m_renderingOffscreen || m_repaint->rectCount() <= 1) {
         draw();
@@ -27,9 +27,12 @@ void EglRenderer::paintDamage(Draw &&draw)
     }
     // GLES has one scissor. Keep one scene traversal (all its stateful
     // backdrop/animation/presentation work), and submit each primitive once
-    // for each canonical, nonoverlapping physical rect. In particular a
+    // for each intersecting, nonoverlapping physical rect. In particular a
     // translucent primitive cannot blend a shared pixel twice.
-    paintDamageRects(*m_repaint, m_current->size().height(), draw);
+    const base::Rect viewport = m_repaintContext.nativeContentRect.isEmpty()
+            ? base::Rect(base::Point(), m_current->size()) : m_repaintContext.nativeContentRect;
+    paintDamageRects(*m_repaint, m_current->size().height(), draw,
+                     primitiveBounds(vertices, viewport));
 }
 
 void EglRenderer::clear(const Color &color)
@@ -211,7 +214,8 @@ void EglRenderer::fillColorRects(std::initializer_list<base::RectF> rects, const
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    paintDamage([&] { glDrawArrays(GL_TRIANGLES, 0, count / 2); });
+    paintDamage([&] { glDrawArrays(GL_TRIANGLES, 0, count / 2); },
+                {vertices, size_t(count)});
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
@@ -321,7 +325,7 @@ void EglRenderer::drawCrossFade(Texture *from, const base::RectF &fromTarget, Te
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    paintDamage([] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); });
+    paintDamage([] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }, vertices);
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);
@@ -496,7 +500,7 @@ void EglRenderer::drawTextureGrid(Texture *texture, const std::vector<base::Poin
             }
         }
     }
-    drawTextureTriangles(glTexture, m_gridVertices.data(), m_gridTexCoords.data(), m_gridIndices.data(),
+    drawTextureTriangles(glTexture, m_gridVertices, m_gridTexCoords.data(), m_gridIndices.data(),
                          int(m_gridIndices.size()), alpha);
 }
 
@@ -600,10 +604,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
             texCoords[filled++] = quads[q].texCoords[index * 2 + 1];
         }
     }
-    drawTextureTriangles(glTexture, vertices, texCoords, nullptr, filled / 2, alpha);
+    drawTextureTriangles(glTexture, {vertices, size_t(filled)}, texCoords, nullptr, filled / 2, alpha);
 }
 
-void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertices, const float *texCoords,
+void EglRenderer::drawTextureTriangles(GlTexture *glTexture, std::span<const float> vertices, const float *texCoords,
                                        const uint16_t *indices, int count, float alpha)
 {
     const bool external = glTexture->target() == GL_TEXTURE_EXTERNAL_OES;
@@ -641,7 +645,7 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
 
     const GLuint positionAttr = GlProgram::kPositionAttribute;
     const GLuint coordAttr = GlProgram::kTexCoordAttribute;
-    glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+    glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices.data());
     glEnableVertexAttribArray(positionAttr);
     glVertexAttribPointer(coordAttr, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
     glEnableVertexAttribArray(coordAttr);
@@ -662,7 +666,7 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
             glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
         else
             glDrawArrays(GL_TRIANGLES, 0, count);
-    });
+    }, vertices);
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);

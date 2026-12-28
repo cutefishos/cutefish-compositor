@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <array>
+#include <limits>
 #include <EGL/egl.h>
 #include <gtest/gtest.h>
 #include "render/gl_damage_clip.h"
@@ -171,4 +172,89 @@ TEST(OutputDamageClip, EffectLocalScissorIsNotWidenedToOutputDamage)
     EXPECT_EQ(scissor[1], 32 - effectClip.bottom());
     EXPECT_EQ(scissor[2], effectClip.width());
     EXPECT_EQ(scissor[3], effectClip.height());
+}
+
+TEST(OutputDamageClip, SmallPrimitiveSkipsUnrelatedScissorsWithoutChangingPixels)
+{
+    Surface target;
+    ASSERT_TRUE(target.initialize());
+
+    const base::Rect viewport(3, 4, 26, 20);
+    glViewport(viewport.x(), 32 - viewport.bottom(), viewport.width(), viewport.height());
+    const base::Region damage {base::Rect(4, 5, 7, 7), base::Rect(20, 13, 5, 4),
+                               base::Rect(25, 23, 4, 4)};
+    const auto bounds = damage.boundingRect();
+    const auto vertex = shader(GL_VERTEX_SHADER,
+                               "attribute vec2 p; void main() { gl_Position = vec4(p,0.,1.); }");
+    const auto fragment = shader(GL_FRAGMENT_SHADER,
+                                 "precision mediump float; void main() { gl_FragColor = vec4(0.,0.,0.5,0.5); }");
+    ASSERT_NE(vertex, 0u);
+    ASSERT_NE(fragment, 0u);
+    const auto program = glCreateProgram();
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    ASSERT_EQ(linked, GL_TRUE);
+    glUseProgram(program);
+    glEnableVertexAttribArray(0);
+
+    // Already transformed, fractional positions in an offset viewport.
+    // Both a rotated primitive and a primitive entirely in the damage gap.
+    const float diamond[] {-0.67f, 0.88f, -0.45f, 0.65f,
+                           -0.91f, 0.65f, -0.67f, 0.39f};
+    const float gap[] {-0.1f, -0.5f, 0.1f, -0.5f, -0.1f, -0.7f, 0.1f, -0.7f};
+    const auto paint = [&](std::array<uint8_t, 32 * 32 * 4> &bytes, bool prune) {
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(1, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(bounds.x(), 32 - bounds.bottom(), bounds.width(), bounds.height());
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        int draws = 0;
+        for (const auto vertices : {std::span<const float>(diamond), std::span<const float>(gap)}) {
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices.data());
+            render::paintDamageRects(damage, 32, [&] {
+                ++draws;
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }, prune ? render::primitiveBounds(vertices, viewport) : std::nullopt);
+        }
+        glDisable(GL_BLEND);
+        glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, bytes.data());
+        return draws;
+    };
+    std::array<uint8_t, 32 * 32 * 4> reference, pruned;
+    EXPECT_EQ(paint(reference, false), 6);
+    EXPECT_EQ(paint(pruned, true), 1);
+    EXPECT_EQ(pruned, reference);
+    // The surviving draw really covered a pixel.
+    EXPECT_NEAR(pruned[((31 - 7) * 32 + 7) * 4 + 2], 128, 1);
+    GLint scissor[4];
+    glGetIntegerv(GL_SCISSOR_BOX, scissor);
+    EXPECT_EQ(scissor[0], bounds.x());
+    EXPECT_EQ(scissor[1], 32 - bounds.bottom());
+    EXPECT_EQ(scissor[2], bounds.width());
+    EXPECT_EQ(scissor[3], bounds.height());
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    glDeleteProgram(program);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+}
+
+TEST(OutputDamageClip, UnknownPrimitiveBoundsKeepAllScissors)
+{
+    Surface target;
+    ASSERT_TRUE(target.initialize());
+    const base::Rect viewport(0, 0, 32, 32);
+    const base::Region damage {base::Rect(3, 3, 5, 5), base::Rect(20, 21, 3, 4)};
+    const float invalid[] {0, 0, std::numeric_limits<float>::quiet_NaN(), 1};
+    EXPECT_FALSE(render::primitiveBounds(invalid, viewport));
+    EXPECT_FALSE(render::primitiveBounds({}, viewport));
+    int draws = 0;
+    render::paintDamageRects(damage, 32, [&] { ++draws; },
+                             render::primitiveBounds(invalid, viewport));
+    EXPECT_EQ(draws, 2);
 }
