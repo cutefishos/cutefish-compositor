@@ -5086,6 +5086,14 @@ protected:
     display::DisplayId panelId() const { return display::DisplayId(panelModel.displayId); }
     display::DisplayId externalId() const { return display::DisplayId(externalModel.displayId); }
 
+    // Discovery sorts physical snapshots by port key; native outputs and
+    // logical models use a different ordering. Resolve the actual route ID.
+    static decltype(auto) physical(auto &snapshots, const display::DisplayId &id)
+    {
+        const auto it = std::ranges::find(snapshots, id, &display::DisplaySnapshot::sessionId);
+        return snapshots.at(it - snapshots.begin());
+    }
+
     void SetUp() override
     {
         ExperimentalVrrOutputTest::SetUp();
@@ -5107,20 +5115,22 @@ protected:
         ++hardware.topologyGeneration;
         applied.topologyGeneration = hardware.topologyGeneration;
         ++applied.revision;
-        for (size_t index = 0; index < hardware.displays.size(); ++index) {
-            auto &physical = hardware.displays[index];
-            auto mode = *physical.currentMode;
+        ASSERT_EQ(hardware.displays.size(), 2u);
+        for (const auto &id : {panelId(), externalId()}) {
+            auto &snapshot = physical(hardware.displays, id);
+            auto mode = *snapshot.currentMode;
+            const bool internal = id == panelId();
             mode.horizontalTotal = 25;
             mode.verticalTotal = 20;
-            mode.pixelClockKHz = index == 0 ? 30 : 120;
-            mode.refreshMilliHz = index == 0 ? 60000 : 240000;
-            physical.currentMode = physical.nativeMode = mode;
-            physical.modes = {mode};
-            if (index == 0) {
+            mode.pixelClockKHz = internal ? 30 : 120;
+            mode.refreshMilliHz = internal ? 60000 : 240000;
+            snapshot.currentMode = snapshot.nativeMode = mode;
+            snapshot.modes = {mode};
+            if (internal) {
                 auto lower = mode;
                 lower.pixelClockKHz = 25;
                 lower.refreshMilliHz = 50000;
-                physical.modes.push_back(lower);
+                snapshot.modes.push_back(lower);
             }
         }
         applied.physicalDisplays = hardware.displays;
@@ -5186,8 +5196,8 @@ protected:
         configuration.base = {hardware.compositorInstanceId, hardware.topologyGeneration,
                               manager.applied()->revision};
         configuration.displays = {
-                {panelId(), internalEnabled, *hardware.displays[0].currentMode, {}, display::DisplayRotation::Normal},
-                {externalId(), externalEnabled, *hardware.displays[1].currentMode, {}, display::DisplayRotation::Normal}};
+                {panelId(), internalEnabled, *physical(hardware.displays, panelId()).currentMode, {}, display::DisplayRotation::Normal},
+                {externalId(), externalEnabled, *physical(hardware.displays, externalId()).currentMode, {}, display::DisplayRotation::Normal}};
         configuration.primary = externalEnabled ? externalId() : panelId();
         if (internalEnabled && externalEnabled)
             configuration.placements.push_back({panelId(), externalId(), display::LayoutEdge::Left, 0});
@@ -5354,7 +5364,7 @@ TEST_F(RuntimeVrrRoutesTest, DisabledConnectedPanelDoesNotPreventFreshExternalPr
     applied.logicalDisplays.front().primary = true;
     applied.logicalDisplays.front().bounds = {0, 0, 16, 16};
     applied.logicalDisplays.front().workArea = applied.logicalDisplays.front().bounds;
-    applied.physicalDisplays[0].currentMode.reset();
+    physical(applied.physicalDisplays, panelId()).currentMode.reset();
     applied.placements.clear();
     ASSERT_TRUE(manager.installApplied(std::move(applied)));
     EXPECT_FALSE(runtimeCursor.isHardware());
@@ -5637,7 +5647,7 @@ TEST_F(RuntimeVrrRoutesTest, UnchangedDarkRecoveryDoesNotBlockPeerLayoutChange)
     };
     original.base.appliedRevision = manager.applied()->revision;
     auto lower = original;
-    lower.displays.front().mode = manager.hardware()->displays.front().modes.back();
+    lower.displays.front().mode = physical(manager.hardware()->displays, panelId()).modes.back();
     ASSERT_EQ(lower.displays.front().mode.refreshMilliHz, 50000);
     const auto darkEpoch = external->nativeEpoch();
     const auto writes = device.commits.size();
@@ -5653,7 +5663,7 @@ TEST_F(RuntimeVrrRoutesTest, UnchangedDarkRecoveryDoesNotBlockPeerLayoutChange)
 
     auto applied = *manager.applied();
     ++applied.revision;
-    applied.physicalDisplays.front().currentMode = lower.displays.front().mode;
+    physical(applied.physicalDisplays, panelId()).currentMode = lower.displays.front().mode;
     ASSERT_TRUE(manager.installApplied(std::move(applied)));
     runtime->setPowerLayoutStable(true);
     ASSERT_TRUE(test::runUntil([&] { return external->hasFailedVrrLocalResume(); }));
@@ -5673,7 +5683,7 @@ TEST_F(RuntimeVrrRoutesTest, UnchangedDarkRecoveryDoesNotBlockPeerLayoutChange)
     EXPECT_FALSE(external->isEnabled());
     applied = *manager.applied();
     ++applied.revision;
-    applied.physicalDisplays.front().currentMode = original.displays.front().mode;
+    physical(applied.physicalDisplays, panelId()).currentMode = original.displays.front().mode;
     ASSERT_TRUE(manager.installApplied(std::move(applied)));
 
     // A real mapping change on A still tests its native configuration,
