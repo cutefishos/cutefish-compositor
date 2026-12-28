@@ -552,6 +552,54 @@ TEST(Damage, CheckingForDamageLeavesTheHistoryAlone)
     EXPECT_FALSE(scene.hasDamage(context));
 }
 
+TEST(Damage, AdjacentOutputCannotInvalidateAnOutputBackdrop)
+{
+    scene::Scene scene;
+    // 1920x1200 at 175% has round-up logical extent 1098x686, followed
+    // directly by a separate output. The target's backdrop samples only
+    // pixels from its own framebuffer, not from the adjacent display.
+    const render::OutputRenderContext panel {"eDP", {0, 0, 1098, 686}, {1920, 1200}, 1.75};
+    const render::OutputRenderContext desktop {"HDMI", {1098, 0, 1920, 1080}, {1920, 1080}, 1};
+    scene.setSize({3018, 1080});
+    auto *client = static_cast<scene::ColorNode *>(scene.root()->addChild(
+            std::make_unique<scene::ColorNode>(render::Color {1, 0, 0, 1})));
+    client->setGeometry(panel.logicalViewport);
+    auto *glass = static_cast<scene::SurfaceNode *>(
+            scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+    glass->setGeometry({1098, 0, 1920, 40});
+    glass->setBackgroundBlur({0, 0, 1920, 40}, 12);
+
+    testsupport::FakeRenderer renderer;
+    const uint8_t pixel[4] = {};
+    glass->setTexture(renderer.createTexture({1, 1}, pixel, 4, render::PixelFormat::Rgba8888));
+    renderer.setOutputContext(panel);
+    scene.render(renderer);
+    renderer.setOutputContext(desktop);
+    scene.render(renderer);
+    ASSERT_FALSE(scene.hasDamage(desktop));
+    for (int i = 0; i < 3; ++i) {
+        client->setColor({0, i % 2 ? 0.0f : 1.0f, 1, 1});
+        EXPECT_TRUE(scene.hasDamage(panel));
+        EXPECT_FALSE(scene.hasDamage(desktop));
+        renderer.setOutputContext(panel);
+        scene.render(renderer);
+    }
+
+    // Movement across the boundary is not suppressed: real pixels on HDMI
+    // and their removal must damage that output, as must spanning content.
+    client->setGeometry({0, 0, 1110, 686});
+    ASSERT_TRUE(scene.hasDamage(desktop));
+    renderer.setOutputContext(desktop);
+    scene.render(renderer);
+    client->notifyDamage(base::Rect(1098, 0, 12, 20));
+    EXPECT_TRUE(scene.hasDamage(desktop));
+    scene.render(renderer);
+    client->setGeometry(panel.logicalViewport);
+    EXPECT_TRUE(scene.hasDamage(desktop));
+    scene.render(renderer);
+    EXPECT_FALSE(scene.hasDamage(desktop));
+}
+
 TEST(Damage, AcceptedScanoutDoesNotConsumeAnotherOutputsHistory)
 {
     scene::Scene scene;

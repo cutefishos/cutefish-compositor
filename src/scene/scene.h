@@ -48,7 +48,7 @@ public:
     private:
         friend class Scene;
         ScanoutSnapshot(const Scene *scene, const render::OutputRenderContext &output)
-            : owner(scene), context(output), tracker(std::make_unique<DamageTracker>())
+            : owner(scene), context(output), tracker(std::make_unique<DamageTracker>(DamageTracker::BackdropDomain::Output))
         {
         }
 

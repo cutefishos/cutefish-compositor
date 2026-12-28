@@ -96,7 +96,8 @@ void Scene::render(render::Renderer &renderer) const
     std::optional<render::BackdropPass> backdrops;
     if (!renderer.capturing) {
         const auto &context = renderer.outputContext();
-        auto &tracker = m_damageTrackers[context.outputId];
+        auto &tracker = m_damageTrackers.try_emplace(context.outputId,
+                DamageTracker::BackdropDomain::Output).first->second;
         base::Region damage =
                 tracker.update(*m_root, viewportFor(context), context.scale, context.transform,
                                {}, renderer.nativeCursorNode());

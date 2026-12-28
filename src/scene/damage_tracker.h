@@ -32,6 +32,12 @@ public:
     {
     }
 
+    enum class BackdropDomain { Scene, Output };
+    explicit DamageTracker(BackdropDomain domain)
+        : m_backdropDomain(domain)
+    {
+    }
+
     // Needs a root that is the viewport.
     void setChildRange(size_t begin, size_t end)
     {
@@ -393,7 +399,15 @@ private:
                 damage += step.blurred.translated(-origin);
                 continue;
             }
-            const base::Rect changed = damage.intersected(sampled).boundingRect().united(
+            // An output backdrop captures from its own framebuffer (see
+            // BackdropFilter::draw). The halo may extend across the logical
+            // display seam, but pixels on the other display cannot change
+            // this capture. Keep the existing conservative sample footprint
+            // for repaint planning and leave offscreen subtree trackers free
+            // to report changes from their external sources.
+            const base::Rect dependency = m_backdropDomain == BackdropDomain::Output
+                    ? sampled.intersected(base::Rect(viewport.size())) : sampled;
+            const base::Rect changed = damage.intersected(dependency).boundingRect().united(
                     blur.outside.translated(-origin));
             if (changed.isEmpty())
                 continue;
@@ -442,6 +456,7 @@ private:
     }
 
     bool m_rootIsViewport = false;
+    BackdropDomain m_backdropDomain = BackdropDomain::Scene;
     size_t m_childBegin = 0;
     size_t m_childEnd = SIZE_MAX;
     uint64_t m_backdropRevision = 0;
