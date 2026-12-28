@@ -43,6 +43,8 @@ struct OverlayNodeWitness {
     uint64_t rootId = 0;
     base::Rect absoluteGeometry;
 
+    static OverlayNodeWitness capture(const SurfaceNode &surface);
+
     bool current(const base::WeakPtr<SurfaceNode> &node,
                  const std::shared_ptr<render::ScanoutBuffer> &buffer,
                  const std::shared_ptr<render::PresentationContent> &presentation) const;
@@ -83,6 +85,21 @@ struct OverlayCandidate {
     bool nodeCurrent() const { return nodeWitness.current(node, buffer, presentation); }
 };
 
+// A timing-only selection observes the same live scene attachment as a
+// candidate, but does not own a client buffer, fence, or plane lease.
+class FullscreenTimingWitness {
+public:
+    explicit FullscreenTimingWitness(SurfaceNode &surface);
+    bool current() const;
+
+private:
+    base::WeakPtr<SurfaceNode> m_node;
+    OverlayNodeWitness m_witness;
+    std::weak_ptr<render::ScanoutBuffer> m_buffer;
+    std::weak_ptr<render::PresentationContent> m_presentation;
+    bool m_hadPresentation;
+};
+
 struct OverlayPlan {
     OverlayPlan() = default;
     OverlayPlan(OverlayPlan&&) noexcept = default;
@@ -98,6 +115,14 @@ struct OverlayPlan {
     // starts its deliberate promotion mutations.
     std::optional<uint64_t> sceneMutation;
     bool current() const;
+
+    // A scaled fullscreen buffer can drive adaptive timing after GPU
+    // composition. It never grants permission to put that buffer on a plane.
+    std::optional<FullscreenTimingWitness> scaledFullscreen;
+    bool qualifiesForVrr() const
+    {
+        return overlays.empty() && (hasDirectScanout() || scaledFullscreen) && current();
+    }
 
     bool hasDirectScanout() const { return primary.isValid(); }
     bool isEmpty() const { return !primary.isValid() && overlays.empty(); }

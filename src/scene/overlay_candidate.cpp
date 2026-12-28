@@ -35,12 +35,17 @@ uint64_t sceneRootId(const SurfaceNode &surface)
 
 } // namespace
 
+OverlayNodeWitness OverlayNodeWitness::capture(const SurfaceNode &surface)
+{
+    return {surface.damageId(), surface.revision(), surface.contentRevision(),
+            surface.scanoutRevision(), surface.parent() ? surface.parent()->damageId() : 0,
+            sceneRootId(surface), surface.absoluteGeometry()};
+}
+
 void OverlayCandidate::captureNode(SurfaceNode &surface)
 {
     node = surface.weakPtr();
-    nodeWitness = {surface.damageId(), surface.revision(), surface.contentRevision(),
-                   surface.scanoutRevision(), surface.parent() ? surface.parent()->damageId() : 0,
-                   sceneRootId(surface), surface.absoluteGeometry()};
+    nodeWitness = OverlayNodeWitness::capture(surface);
     presentation = surface.presentationContent();
 }
 
@@ -59,10 +64,28 @@ bool OverlayNodeWitness::current(const base::WeakPtr<SurfaceNode> &node,
             && sceneRootId(*surface) == rootId;
 }
 
+FullscreenTimingWitness::FullscreenTimingWitness(SurfaceNode &surface)
+    : m_node(surface.weakPtr())
+    , m_witness(OverlayNodeWitness::capture(surface))
+    , m_buffer(surface.scanoutBuffer())
+    , m_presentation(surface.presentationContent())
+    , m_hadPresentation(bool(surface.presentationContent()))
+{
+}
+
+bool FullscreenTimingWitness::current() const
+{
+    const auto buffer = m_buffer.lock();
+    const auto presentation = m_presentation.lock();
+    return buffer && (!m_hadPresentation || presentation)
+            && m_witness.current(m_node, buffer, presentation);
+}
+
 bool OverlayPlan::current() const
 {
     return (!sceneMutation || *sceneMutation == Node::mutations())
             && (!primary.isValid() || primary.nodeCurrent())
+            && (!scaledFullscreen || scaledFullscreen->current())
             && std::ranges::all_of(overlays, [](const auto &candidate) { return candidate.nodeCurrent(); });
 }
 
@@ -173,11 +196,11 @@ void flatten(Node &node, const base::Rect &outputRect, std::vector<SceneItem> &i
         flatten(*children[i], outputRect, items, nativeCursorNode);
 }
 
-bool canScanoutUnscaled(const SurfaceNode &surface, const base::Size &pixels)
+bool canPresentWholeBuffer(const SurfaceNode &surface)
 {
-    // A hardware plane presents only the client buffer, not effects the
-    // compositor must draw over or around it. In particular a fullscreen
-    // primary bypasses the blur-sample collection entirely. Use presence,
+    // Both fullscreen timing and plane promotion require the unmodified
+    // client image, not effects the compositor must draw over or around it.
+    // A fullscreen primary bypasses blur-sample collection. Use presence,
     // not reads*Blur(): an opaque replacement (e.g. power saver) is still
     // compositor work, and a configured visible content-glass lens may
     // need to be rendered when the backdrop policy changes.
@@ -187,7 +210,12 @@ bool canScanoutUnscaled(const SurfaceNode &surface, const base::Size &pixels)
     const render::ScanoutBuffer *buffer = surface.scanoutBuffer().get();
     return buffer && !surface.hasContentShape() && surface.alpha() == 1.0f
             && surface.textureMapping().isIdentity() && !buffer->scanoutAttributes().yInvert
-            && buffer->scanoutAttributes().size == pixels;
+            && !buffer->scanoutAttributes().size.isEmpty();
+}
+
+bool canScanoutUnscaled(const SurfaceNode &surface, const base::Size &pixels)
+{
+    return canPresentWholeBuffer(surface) && surface.scanoutBuffer()->scanoutAttributes().size == pixels;
 }
 
 // Plane rectangles are in the output's own pixels, so scene coordinates are
@@ -258,8 +286,12 @@ bool proposeFullscreen(std::vector<SceneItem> &items, const base::Rect &outputRe
     SceneItem &top = items.back();
     if (!top.surface || !top.opaque || top.bounds != outputRect)
         return false;
-    if (!canScanoutUnscaled(*top.surface, outputPixels))
+    if (!canPresentWholeBuffer(*top.surface))
         return false;
+    if (top.surface->scanoutBuffer()->scanoutAttributes().size != outputPixels) {
+        plan.scaledFullscreen.emplace(*top.surface);
+        return false;
+    }
 
     plan.primary = makeCandidate(*top.surface, base::Rect(base::Point(), outputPixels), true, 0);
     return plan.primary.isValid();

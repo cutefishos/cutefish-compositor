@@ -2731,7 +2731,7 @@ bool DrmOutput::vrrQualifyingScene(uint64_t nativeCursorNode) const
     if (!vrrRouteEligible() || !m_scanoutPlanner)
         return false;
     const auto plan = m_scanoutPlanner(size(), m_scanout->maxOverlays(), nativeCursorNode);
-    return plan.current() && plan.hasDirectScanout() && plan.overlays.empty();
+    return plan.qualifiesForVrr();
 }
 
 bool DrmOutput::canPresentAtomicCursor() const
@@ -4419,7 +4419,7 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         }
     }
     bool qualifying = m_vrrPrivatePath && !modeset && vrrRouteEligible()
-            && plan.current() && plan.hasDirectScanout() && plan.overlays.empty();
+            && plan.qualifiesForVrr();
     if (m_vrrPrivatePath && !qualifying)
         m_vrrQualifyingFlips = 0;
 
@@ -4549,7 +4549,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
             clearPromotions();
             return false;
         }
-        qualifying = qualifying && vrrQualifyingScene(nativeCursorNode);
+        qualifying = qualifying && vrrQualifyingScene(nativeCursorNode)
+                && (!plan.scaledFullscreen || plan.scaledFullscreen->current());
         if (!qualifying)
             m_vrrQualifyingFlips = 0;
         if (direct && (!m_directScanoutEnabled || !qualifying)) {
@@ -4612,7 +4613,8 @@ bool DrmOutput::renderAttempt(uint64_t frame, bool modeset, bool allowPromotion,
         auto accepted = commit(submitted.planes, modeset, frame, qualifying, secureGeneration,
                                topologyEpoch, submitted.cursorSelection ? &*submitted.cursorSelection : nullptr,
                                nativeCursorNode || promoted ? std::optional<uint64_t>(readyMutation) : std::nullopt,
-                               retryCursor, retryDirect);
+                               retryCursor, retryDirect, false,
+                               plan.scaledFullscreen ? &*plan.scaledFullscreen : nullptr);
         if (!accepted) {
             if ((promoted && (readyMutation != scene::Node::mutations()
                               || std::ranges::any_of(planes, [](const auto &plane) { return !plane.nodeCurrent(); })))
@@ -6024,9 +6026,16 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
                        bool qualifying, uint64_t secureGeneration, uint64_t topologyEpoch,
                        const CursorSelection *cursorSelection,
                        std::optional<uint64_t> cursorReadyMutation, bool *retryCursor, bool *retryDirect,
-                       bool cursorOnly)
+                       bool cursorOnly, const scene::FullscreenTimingWitness *scaledTiming)
 {
     const uint64_t nativeCursorNode = cursorSelection ? cursorSelection->nodeId : 0;
+    // The classifier selects an image for adaptive timing, not a plane.
+    // Keep that same observation valid until the synchronous native commit.
+    const auto timingSelectionCurrent = [&] { return !scaledTiming || scaledTiming->current(); };
+    if (qualifying && !timingSelectionCurrent()) {
+        qualifying = false;
+        m_vrrQualifyingFlips = 0;
+    }
     const bool directPrimary = !planes.empty() && planes.front().isDirectScanout();
     const auto selectionCurrent = [&] {
         return (!cursorReadyMutation || *cursorReadyMutation == scene::Node::mutations())
@@ -6100,7 +6109,8 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
                 && (!m_backend || topologyEpoch == m_backend->topologyEpoch())
                 && !*m_vrrDeviceAuthorityFault && m_scheduler.isRendering(frame)
                 && selectionCurrent() && cursorOnlyOwner()
-                && (!directPrimary || m_directScanoutEnabled);
+                && (!directPrimary || m_directScanoutEnabled)
+                && (!qualifying || timingSelectionCurrent());
     };
 
     FlipEvent *token = nullptr;
@@ -6252,10 +6262,11 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
         // Actual acceptance happened. Keep the new owner even on invalidation;
         // the outer frame path will establish verified darkness, never report it.
         const bool stillQualifying = (qualifying || (cursorOnly && acceptedVrrHint() == true))
-                && vrrQualifyingScene(nativeCursorNode);
+                && vrrQualifyingScene(nativeCursorNode) && timingSelectionCurrent();
         const bool sceneChanged = !selectionCurrent() || !cursorSelectionStillAllowed(cursorSelection)
                 || (acceptedVrrHint() == true && !stillQualifying)
-                || (directPrimary && !m_directScanoutEnabled);
+                || (directPrimary && !m_directScanoutEnabled)
+                || (qualifying && !timingSelectionCurrent());
         if (!m_sessionActive || !m_sessionActive() || *m_vrrDeviceAuthorityFault
             || secureGeneration != m_secureGeneration || secureAtCommit != m_secureScanout
             || nativeAtCommit != m_nativeEpoch || authorityAtCommit != m_vrrAuthorityEpoch

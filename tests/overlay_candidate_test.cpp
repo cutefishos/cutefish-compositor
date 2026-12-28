@@ -104,6 +104,75 @@ TEST_F(OverlayCandidateTest, AFullscreenOpaqueSurfaceTakesThePrimaryPlane)
     EXPECT_TRUE(plan.overlays.empty());
 }
 
+TEST_F(OverlayCandidateTest, StretchedFullscreenQualifiesForTimingOnly)
+{
+    const base::Size buffer {1024, 768};
+    const base::Rect bounds {0, 0, 1536, 864};
+    auto *surface = addSurface(m_scene.root(), bounds);
+    surface->setTexture(std::make_shared<TestTexture>(buffer));
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(buffer));
+    const auto select = [&] {
+        return scene::proposeOverlays(*m_scene.root(), kOutputSize, 2, 1.25, bounds);
+    };
+    const auto plan = select();
+    EXPECT_TRUE(plan.qualifiesForVrr());
+    EXPECT_TRUE(plan.isEmpty());
+    EXPECT_FALSE(plan.hasDirectScanout());
+    surface->setOpaque(false);
+    EXPECT_FALSE(plan.qualifiesForVrr());
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setOpaque(true);
+    surface->setGeometry({0, 0, 1535, 864});
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setGeometry(bounds.adjusted(0, 0, 1, 0)); // clipped source is not a whole buffer
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setGeometry(bounds);
+    surface->setTextureMapping(base::AffineTransform::fromScale(0.5, 0.5));
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setTextureMapping({});
+    auto *above = m_scene.root()->addChild(std::make_unique<scene::ColorNode>(render::Color{1, 1, 1, 1}));
+    above->setGeometry({0, 0, 32, 32});
+    EXPECT_FALSE(select().qualifiesForVrr());
+    m_scene.root()->removeChild(above);
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(buffer, true));
+    EXPECT_FALSE(select().qualifiesForVrr());
+}
+
+TEST_F(OverlayCandidateTest, StretchedFullscreenWitnessDoesNotOwnOrOutliveTheAttachment)
+{
+    const base::Size buffer(1024, 768);
+    auto *surface = addSurface(m_scene.root(), base::Rect(kOutputSize));
+    auto attachment = std::make_shared<TestScanoutBuffer>(buffer);
+    std::weak_ptr<render::ScanoutBuffer> weak = attachment;
+    surface->setScanoutBuffer(std::move(attachment));
+    auto plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    const auto mutation = scene::Node::mutations();
+    surface->setAcquireFence({});
+    EXPECT_EQ(scene::Node::mutations(), mutation);
+    EXPECT_FALSE(plan.current());
+    EXPECT_FALSE(plan.qualifiesForVrr());
+
+    plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    surface->setPresentationContent(std::make_shared<render::PresentationContent>());
+    EXPECT_EQ(scene::Node::mutations(), mutation);
+    EXPECT_FALSE(plan.qualifiesForVrr());
+
+    plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(buffer));
+    EXPECT_EQ(scene::Node::mutations(), mutation);
+    EXPECT_TRUE(weak.expired()); // the timing observation is not a buffer owner
+    EXPECT_FALSE(plan.qualifiesForVrr());
+
+    plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    m_scene.root()->removeChild(surface).reset();
+    EXPECT_FALSE(plan.current());
+    EXPECT_FALSE(plan.qualifiesForVrr());
+}
+
 TEST_F(OverlayCandidateTest, RetiredSceneNodeDoesNotRetireTheSelectedBufferObject)
 {
     auto *surface = addSurface(m_scene.root(), base::Rect(kOutputSize));

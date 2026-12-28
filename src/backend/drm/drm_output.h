@@ -679,7 +679,8 @@ private:
                                          uint64_t topologyEpoch, const CursorSelection *cursorSelection = nullptr,
                                          std::optional<uint64_t> cursorReadyMutation = std::nullopt,
                                          bool *retryCursor = nullptr, bool *retryDirect = nullptr,
-                                         bool cursorOnly = false);
+                                         bool cursorOnly = false,
+                                         const scene::FullscreenTimingWitness *scaledTiming = nullptr);
     static void acquireLeases(SubmittedFrame &frame);
     void installAccepted(SubmittedFrame &frame, AcceptedCommit accepted);
     void recordAcceptedImage(const std::vector<PlaneContent> &planes, bool cursorOnly = false);

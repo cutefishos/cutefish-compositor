@@ -2127,6 +2127,71 @@ TEST_F(DirectVrrOutputTest, ExactFullscreenClientAndVrrHintShareNativeTransactio
     EXPECT_FALSE(*lifetimeFault);
 }
 
+TEST_F(DirectVrrOutputTest, StretchedFullscreenAdmitsGpuTimingAndLeavesItOnExit)
+{
+    ASSERT_NO_FATAL_FAILURE(configureDirect());
+    auto *node = compositor.surfaces().front()->node();
+    const base::Size pixels(8, 8);
+    storage = std::make_shared<ScanoutStorage>(pixels);
+    node->setScanoutBuffer(storage);
+    std::array<uint8_t, 8 * 8 * 4> rgba;
+    rgba.fill(255);
+    node->setTexture(egl->createTexture(pixels, rgba.data()));
+    const auto plan = scene::proposeOverlays(*scene.root(), drm->size(), 2);
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    EXPECT_TRUE(plan.isEmpty());
+    auto paint = [this](render::Renderer &renderer, uint64_t) { scene.render(renderer); };
+    drm->setRenderCallback(paint);
+    const auto before = acquired;
+    size_t completed = events.size();
+    const auto drawAndComplete = [&] {
+        if (events.size() == completed)
+            drm->scheduleFrame(Output::Reason::Surface);
+        ASSERT_TRUE(waitEvents(completed + 1));
+        actual(completed++);
+    };
+    // A replacement during an accepted real ioctl does not invalidate the
+    // native owner, but the superseded source cannot count as a qualified flip.
+    bool reattached = false;
+    accept = [&](const auto &commit) {
+        if (commit.userData && !std::exchange(reattached, true))
+            node->setAcquireFence({});
+        return true;
+    };
+    ASSERT_NO_FATAL_FAILURE(drawAndComplete());
+    ASSERT_TRUE(reattached);
+    EXPECT_EQ(statCounter(*drm, "experimental-vrr-qualified-flips"), 0u);
+    accept = {};
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_NO_FATAL_FAILURE(drawAndComplete());
+        ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    }
+
+    // Reusing storage with a new attachment during rendering must not
+    // qualify the old GPU image, even though the new scene is still opaque.
+    drm->setRenderCallback([&](render::Renderer &renderer, uint64_t frame) {
+        paint(renderer, frame);
+        node->setAcquireFence({});
+    });
+    ASSERT_NO_FATAL_FAILURE(drawAndComplete());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    drm->setRenderCallback(paint);
+    for (int i = 0; i < 4; ++i) {
+        ASSERT_NO_FATAL_FAILURE(drawAndComplete());
+    }
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(drm->directScanoutFrames(), 0u);
+    EXPECT_EQ(storage->references, 0);
+    EXPECT_EQ(storage->releases, 0);
+    EXPECT_GT(acquired, before);
+
+    node->setGeometry({0, 0, 15, 16});
+    ASSERT_NO_FATAL_FAILURE(drawAndComplete());
+    EXPECT_EQ(drm->acceptedVrrHint(), std::optional<bool>(false));
+    EXPECT_FALSE(*lifetimeFault);
+    EXPECT_FALSE(*timingFault);
+}
+
 TEST_F(DirectVrrOutputTest, CompositionOnlyOutputStillQualifiesWithoutRetainingTheClientBuffer)
 {
     ASSERT_NO_FATAL_FAILURE(configureDirect());
