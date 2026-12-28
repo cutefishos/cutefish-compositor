@@ -3279,7 +3279,7 @@ TEST_F(ExperimentalVrrOutputTest, ProspectiveReservationCannotPromoteLivePublicA
     EXPECT_FALSE(drm->waitingForPrivateNativeCursorClear());
 }
 
-class SharedDeviceFaultTest : public ExperimentalVrrOutputTest, public testing::WithParamInterface<bool>
+class SharedDeviceFaultTest : public ExperimentalVrrOutputTest, public ::testing::WithParamInterface<bool>
 {
 protected:
     void prepareChange(Output::Configuration &change, bool secure)
@@ -3364,8 +3364,8 @@ TEST_P(SharedDeviceFaultTest, FaultDuringRealModesetRetainsAcceptedOwner)
     ASSERT_TRUE(drm->retireForReprobe(true));
 }
 
-INSTANTIATE_TEST_SUITE_P(Routes, SharedDeviceFaultTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool> &info) {
+INSTANTIATE_TEST_SUITE_P(Routes, SharedDeviceFaultTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
                              return info.param ? "Private" : "Ordinary";
                          });
 
@@ -6811,7 +6811,7 @@ TEST_F(DrmOutputTest, CaptureVetoPreventsRetainedImageReuse)
     EXPECT_EQ(targetsCreated, oldTargets + 1);
 }
 
-class RetainedModePolicyTest : public DrmOutputTest, public testing::WithParamInterface<bool>
+class RetainedModePolicyTest : public DrmOutputTest, public ::testing::WithParamInterface<bool>
 {
 };
 
@@ -6839,8 +6839,8 @@ TEST_P(RetainedModePolicyTest, ChangedPolicyDuringTestInvalidatesReuse)
     EXPECT_EQ(targetsCreated, oldTargets);
 }
 
-INSTANTIATE_TEST_SUITE_P(PolicyChange, RetainedModePolicyTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool> &info) {
+INSTANTIATE_TEST_SUITE_P(PolicyChange, RetainedModePolicyTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
                              return info.param ? "SecureScanout" : "LinearBuffers";
                          });
 
@@ -7983,7 +7983,7 @@ TEST_F(DrmOutputTest, UnusableEglTargetCannotReleaseOldNativeLeaseOnRejectedOff)
     EXPECT_EQ(released, formerReleased + 1);
 }
 
-class FreshModesetFailureTest : public DrmOutputTest, public testing::WithParamInterface<bool>
+class FreshModesetFailureTest : public DrmOutputTest, public ::testing::WithParamInterface<bool>
 {
 };
 
@@ -8052,8 +8052,8 @@ TEST_P(FreshModesetFailureTest, FailedEnableLeavesVerifiedDarkRouteAndHandsOffOn
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(FailedEnable, FreshModesetFailureTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool> &info) {
+INSTANTIATE_TEST_SUITE_P(FailedEnable, FreshModesetFailureTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
                              return info.param ? "CreateBlob" : "NativeCommit";
                          });
 
@@ -8813,7 +8813,7 @@ TEST_F(ExperimentalVrrOutputTest, TrackedLateCallbackAfterRejectedTestCountsBefo
     accept = {};
 }
 
-class PostPaintAcquireFailureTest : public ExperimentalVrrOutputTest, public testing::WithParamInterface<bool>
+class PostPaintAcquireFailureTest : public ExperimentalVrrOutputTest, public ::testing::WithParamInterface<bool>
 {
 };
 
@@ -8875,8 +8875,8 @@ TEST_P(PostPaintAcquireFailureTest, RecoversWithoutNewDemand)
     accept = {};
 }
 
-INSTANTIATE_TEST_SUITE_P(Pacing, PostPaintAcquireFailureTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool> &info) {
+INSTANTIATE_TEST_SUITE_P(Pacing, PostPaintAcquireFailureTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
                              return info.param ? "FixedReanchor" : "Adaptive";
                          });
 

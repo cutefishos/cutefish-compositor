@@ -338,7 +338,7 @@ TEST_F(ImageCaptureTest, PixelsStrideAndPresentation)
     EXPECT_EQ(bytes[16 + 5 * 64], 56);
 }
 
-class RetriedCaptureTest : public ImageCaptureTest, public testing::WithParamInterface<bool>
+class RetriedCaptureTest : public ImageCaptureTest, public ::testing::WithParamInterface<bool>
 {
 protected:
     void SetUp() override
@@ -402,7 +402,7 @@ TEST_P(RetriedCaptureTest, DiscardingFinalRetryNeverDeliversEitherAttempt)
     EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
 }
 
-INSTANTIATE_TEST_SUITE_P(Readback, RetriedCaptureTest, testing::Bool(),
+INSTANTIATE_TEST_SUITE_P(Readback, RetriedCaptureTest, ::testing::Bool(),
                          [](const auto &info) { return info.param ? "Async" : "Sync"; });
 
 TEST_F(ImageCaptureTest, NativeCaptureWithoutTrustedPresentationTimeFails)
