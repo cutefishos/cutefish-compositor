@@ -1320,7 +1320,15 @@ bool DrmOutput::configureImpl(const std::vector<Configuration> &configuration, b
                                      }
                                  batch->committed = batch->device->atomicCommit(
                                          batch->candidate, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
-                                 if (!batch->committed) {
+                                 if (batch->committed) {
+                                     // A successful ordinary On consumes pristine admission
+                                     // even if a later device fails and this one is restored
+                                     // to the preceding (possibly dark) configuration.
+                                     for (const auto &item : prepared)
+                                         if (item->output->m_device == batch->device && item->enabled
+                                             && !item->output->m_vrrPrivatePath && !item->reservePrivateVrr)
+                                             item->output->m_ordinaryNativeEverUsed = true;
+                                 } else {
                                      // Atomic rejection did not replace the old dark
                                      // route; still require the same session authority.
                                      for (auto *output : darkBefore)
@@ -2665,13 +2673,24 @@ bool DrmOutput::vrrPlatformSupported() const
     return driver == "i915" || driver == "xe" || driver == "amdgpu" || driver == "nvidia-drm";
 }
 
+bool DrmOutput::hasPristinePrivateVrrAllocation() const
+{
+    return !m_vrrPrivatePath && !m_enabled && !m_ordinaryNativeEverUsed
+            && !m_ordinaryNativeOwned && !m_ordinaryRecoveryRequested
+            && (m_nativeEpoch == 0 || (m_ordinaryNativeDark
+                && m_ordinaryDarkAuthority == m_vrrAuthorityEpoch && acceptedVrrHint() == false));
+}
+
 bool DrmOutput::pristinePrivateVrrCandidate(bool configuring) const
 {
     return !m_vrrPrivatePath && !m_peerSoftwareCursor && !m_peerCursorPending
-            && m_configuring == configuring && !m_vrrFrameBusy && !drawingFrame()
+            && m_configuring == configuring && !m_nativeFrameBusy && !m_vrrFrameBusy && !drawingFrame()
             && !m_retiring && m_vrrRouteQuery && vrrPlatformSupported()
             && (!m_cursor || !m_cursor->isVisible())
-            && !m_enabled && m_nativeEpoch == 0 && m_events.empty() && m_outstanding.empty()
+            // Only a complete prospective configuration may admit a route
+            // whose ordinary Off has already advanced its native epoch.
+            && hasPristinePrivateVrrAllocation() && (configuring || m_nativeEpoch == 0)
+            && m_events.empty() && m_outstanding.empty()
             && m_scanoutFrame.planes.empty() && !m_scanoutFrame.composited
             && m_pendingFrame.planes.empty() && !m_pendingFrame.composited && !m_queuedFrame
             && m_scheduler.state() == render::OutputScheduler::State::Suspended;
@@ -6248,6 +6267,8 @@ std::optional<DrmOutput::AcceptedCommit> DrmOutput::commit(const std::vector<Pla
         return std::nullopt;
     }
 
+    if (!m_vrrPrivatePath)
+        m_ordinaryNativeEverUsed = true; // Native image accepted, before any later retirement.
     if (timingHint) {
         // The same native image and hint were accepted. Even if internal
         // admission is unexpectedly invalid, report actual acceptance to the
@@ -6346,6 +6367,9 @@ bool DrmOutput::setCursorImage(const render::CursorImage &image)
         return true;
     if (!m_cursor)
         return false;
+    // The ordinary cursor may be programmed during a first enable before
+    // its image submission completes. Do not promote that allocation later.
+    m_ordinaryNativeEverUsed = true;
     return m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
 }
 

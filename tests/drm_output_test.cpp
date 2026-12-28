@@ -9,10 +9,13 @@
 #include "cursor/output_cursor_router.h"
 #include "compositor/dmabuf_buffer.h"
 #include "base/event_loop.h"
+#include "base/file.h"
 #include "backend/drm/drm_output.h"
 #include "base/strings.h"
 #include "display/fifo_pacing_bridge.h"
 #include "display/display_runtime.h"
+#include "display/callback_native_display_delegate.h"
+#include "display/display_configuration_controller.h"
 #include "display/display_manager.h"
 #include "display/display_configuration_validator.h"
 #include "cursor/cursor.h"
@@ -32,6 +35,7 @@
 #include <array>
 #include <cmath>
 #include <future>
+#include <filesystem>
 #include <map>
 #include <cstdlib>
 #include <drm_fourcc.h>
@@ -3245,13 +3249,25 @@ TEST_F(ExperimentalVrrOutputTest, PartialMultiDeviceAdmissionKeepsOnlyAcceptedPr
     ASSERT_TRUE(drm->retireForReprobe(true));
 }
 
-TEST_F(ExperimentalVrrOutputTest, NewPrivatePeerDoesNotModesetAnUnchangedAdaptiveCrtc)
+TEST_F(ExperimentalVrrOutputTest, DetachedPrivatePeerDoesNotModesetAnUnchangedAdaptiveCrtc)
 {
-    ASSERT_NO_FATAL_FAILURE(activate());
-    const auto epoch = drm->nativeEpoch();
-    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    configureExperiment(false);
     auto peer = privateCandidatePeer();
     ASSERT_TRUE(peer);
+    // Both CRTCs are on the same device. The startup batch explicitly
+    // disables the peer, consuming its timing epoch but no public image.
+    ASSERT_TRUE(Output::configure({{drm.get(), drm->mode(), true, false, true},
+                                   {peer.get(), peer->mode(), false}}, false));
+    ASSERT_TRUE(drm->privateSoftwareCursorReady());
+    ASSERT_FALSE(peer->isEnabled());
+    ASSERT_GT(peer->nativeEpoch(), 0u);
+    ASSERT_FALSE(peer->hasUnconfirmedNativeScanout());
+    for (int frame = 0; frame < 5 && drm->acceptedVrrHint() != true; ++frame) {
+        ASSERT_NO_FATAL_FAILURE(drawNext());
+        ASSERT_NO_FATAL_FAILURE(actual(events.size() - 1));
+    }
+    ASSERT_EQ(drm->acceptedVrrHint(), std::optional<bool>(true));
+    const auto epoch = drm->nativeEpoch();
     device.commits.clear();
 
     ASSERT_TRUE(Output::configure({{peer.get(), peer->mode(), true, false, true}}, false));
@@ -3737,6 +3753,12 @@ TEST_F(ExperimentalVrrOutputTest, VrrRequestAfterAcceptedStartupLowerRestoresSam
     accept = {};
     drm->setVrrRouteQuery([] { return true; }, true);
     EXPECT_TRUE(drm->permitsFifoRoute()); // actual prior native work is not a pristine allocation
+    // A complete prospective batch cannot turn this compensated ordinary
+    // allocation into a private route, even though it is now verified Off.
+    ASSERT_TRUE(Output::configure({{drm.get(), original, true, false, true}}, false));
+    EXPECT_TRUE(drm->isEnabled());
+    EXPECT_TRUE(drm->permitsFifoRoute());
+    EXPECT_FALSE(drm->usesPrivateCursorPolicy());
 }
 
 TEST_F(ExperimentalVrrOutputTest, StartupLowerAcceptedBeforeLockAndSeatLossCannotCompensateOrClaimSecure)
@@ -5754,7 +5776,99 @@ TEST_F(RuntimeVrrRoutesTest, DisabledConnectedPanelDoesNotPreventFreshExternalPr
     EXPECT_FALSE(panel->isEnabled());
 }
 
-TEST_F(RuntimeVrrRoutesTest, DockedPowerRouteQualifiesWithLogicalPanelThenStaysPrivateWhenItWakes)
+TEST_F(RuntimeVrrRoutesTest, SettingsEnablesPreviouslyDetachedPanelWithIndependentVrr)
+{
+    base::file::TemporaryDirectory preferences {std::filesystem::temp_directory_path().string()};
+    ASSERT_TRUE(preferences.isValid());
+    // Real Settings path: test, commit, publish the preview and confirm it.
+    display::CallbackNativeDisplayDelegate delegate(*manager.hardware(),
+            [this](const auto &configuration, auto mode) {
+                return runtime->configure(configuration, mode);
+            },
+            [this](const auto &displays, auto state) {
+                return runtime->setPower(displays, state);
+            });
+    display::DisplayConfigurationController controller(&manager, &delegate,
+            display::DisplayPreferences(preferences.path() + "/display.json"));
+    const auto authority = controller.powerAuthorityChanged.connect([&] {
+        runtime->setPowerLayoutStable(controller.powerLayoutStable());
+    });
+    std::optional<display::ConfigurationResult> finished;
+    const auto completion = controller.operationFinished.connect(
+            [&](const auto &, const auto &result) { finished = result; });
+    const auto apply = [&](bool panelEnabled, const char *owner, int timeoutMs) {
+        finished.reset();
+        controller.apply(request(panelEnabled, true), owner, timeoutMs);
+        ASSERT_TRUE(test::runUntil([&] { return finished.has_value(); }));
+        ASSERT_TRUE(finished->succeeded) << finished->error.message;
+    };
+
+    // Start docked, with the explicitly disabled eDP route detached by
+    // a real blocking native commit (not an omitted connector).
+    ASSERT_NO_FATAL_FAILURE(apply(false, "topology", -1));
+    ASSERT_FALSE(panel->isEnabled());
+    ASSERT_FALSE(manager.mappingFor(panelId()));
+    ASSERT_GT(panelDevice.realCommitCount(), 0u);
+    ASSERT_GT(panel->nativeEpoch(), 0u);
+    ASSERT_TRUE(panelEvents.empty());
+    ASSERT_FALSE(panel->hasUnconfirmedNativeScanout());
+    ASSERT_TRUE(external->privateSoftwareCursorReady());
+    makeFullscreen(*external);
+    for (int frame = 0; frame < 5 && external->acceptedVrrHint() != true; ++frame)
+        ASSERT_NO_FATAL_FAILURE(drawExternal());
+    ASSERT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
+
+    const auto externalEpoch = external->nativeEpoch();
+    const auto externalModesets = [&] {
+        return std::ranges::count_if(device.commits, [](const auto &commit) {
+            return !(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY)
+                    && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET) && !commit.userData;
+        });
+    };
+    const auto modesets = externalModesets();
+    ASSERT_NO_FATAL_FAILURE(apply(true, "settings", 10000));
+    ASSERT_FALSE(controller.previewToken().empty());
+    finished.reset();
+    controller.confirm(controller.previewToken(), "settings");
+    ASSERT_TRUE(finished && finished->succeeded);
+    ASSERT_TRUE(controller.powerLayoutStable());
+    ASSERT_TRUE(panel->isEnabled());
+    ASSERT_TRUE(manager.mappingFor(panelId()));
+    EXPECT_TRUE(panel->privateSoftwareCursorReady());
+    EXPECT_FALSE(panel->permitsFifoRoute());
+
+    makeFullscreen(*panel);
+    for (int frame = 0; frame < 5 && panel->acceptedVrrHint() != true; ++frame)
+        ASSERT_NO_FATAL_FAILURE(drawPanel());
+    EXPECT_EQ(panel->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
+    EXPECT_EQ(external->nativeEpoch(), externalEpoch);
+    EXPECT_EQ(externalModesets(), modesets);
+}
+
+TEST_F(RuntimeVrrRoutesTest, PreviouslyLitOrdinaryPanelCannotBecomePrivateAfterOff)
+{
+    using Mode = display::NativeDisplayDelegate::ConfigureMode;
+    // An incomplete earlier configuration has ordinary native ownership.
+    auto incomplete = request(true, false);
+    incomplete.displays.pop_back();
+    ASSERT_TRUE(runtime->configure(incomplete, Mode::Commit).succeeded);
+    ASSERT_TRUE(panel->isEnabled());
+    ASSERT_TRUE(panel->permitsFifoRoute());
+
+    ASSERT_TRUE(runtime->configure(request(false, true), Mode::Commit).succeeded);
+    ASSERT_FALSE(panel->isEnabled());
+    ASSERT_FALSE(panel->hasUnconfirmedNativeScanout());
+    ASSERT_TRUE(external->privateSoftwareCursorReady());
+
+    ASSERT_TRUE(runtime->configure(request(true, true), Mode::Commit).succeeded);
+    ASSERT_TRUE(panel->isEnabled());
+    EXPECT_TRUE(panel->permitsFifoRoute());
+    EXPECT_FALSE(panel->usesPrivateCursorPolicy());
+    EXPECT_EQ(panel->acceptedVrrHint(), std::optional<bool>(false));
+}
+
+TEST_F(RuntimeVrrRoutesTest, DockedPowerRouteAdmitsUnusedPanelWhenItWakes)
 {
     using Power = display::NativeDisplayDelegate::PowerState;
     // Keep both logical destinations in the published layout. The powered
@@ -5780,8 +5894,8 @@ TEST_F(RuntimeVrrRoutesTest, DockedPowerRouteQualifiesWithLogicalPanelThenStaysP
     EXPECT_EQ(device.realCommitCount(), externalWrites);
     EXPECT_EQ(external->acceptedVrrHint(), std::optional<bool>(true));
     EXPECT_FALSE(external->permitsFifoRoute()); // retains its adaptive native domain
-    EXPECT_TRUE(panel->permitsFifoRoute());
-    EXPECT_TRUE(panel->ordinarySoftwareCursorReady()); // ordinary peer's explicit native detach
+    EXPECT_FALSE(panel->permitsFifoRoute()); // unused, positively detached panel obtains private domain
+    EXPECT_TRUE(panel->privateSoftwareCursorReady());
     EXPECT_FALSE(runtimeCursor.isHardware()); // no mixed hardware/software cursor routing
     runtimeInput.warpPointer({8.0, 8.0});
     runtimeInput.warpPointer({24.0, 8.0});

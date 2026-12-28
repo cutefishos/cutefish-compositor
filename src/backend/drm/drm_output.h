@@ -177,8 +177,8 @@ public:
         drmModeModeInfo mode;
         bool enabled;
         bool blanked = false;
-        // Validated prospective singleton. A pristine allocation may reserve the
-        // private path only when its first blocking native modeset is accepted.
+        // Validated prospective route. A pristine allocation may reserve the
+        // private path only when its first enabled native modeset is accepted.
         bool reservePrivateVrr = false;
         // Every enabled peer of a lifetime private owner must first prove
         // its own native cursor is detached before global software is used.
@@ -328,6 +328,9 @@ public:
     // atomic frame owner may attach a cursor; the global scene remains
     // available for output-local software composition and fallback.
     bool usesPrivateCursorPolicy() const { return m_vrrPrivatePath; }
+    // Pure allocation-lifetime check for a complete prospective layout. An
+    // accepted Off advances the timing epoch but does not use the public path.
+    bool hasPristinePrivateVrrAllocation() const;
     bool privateSoftwareCursorReady() const;
     bool ordinarySoftwareCursorReady() const;
     void restoreOrdinaryHardwareCursor();
@@ -787,6 +790,10 @@ private:
     // this witness until an actual blocking Off.
     bool m_ordinaryNativeDark = false;
     bool m_ordinaryNativeOwned = false;
+    // Lifetime witness, unlike the current owner and native timing epoch.
+    // Public scanout that was accepted (even if compensated) must not later
+    // become private merely because a subsequent Off retired its buffers.
+    bool m_ordinaryNativeEverUsed = false;
     uint64_t m_ordinaryDarkAuthority = 0;
     bool m_ordinaryRecoveryRequested = false;
     bool m_ordinaryRecoveryResume = false;

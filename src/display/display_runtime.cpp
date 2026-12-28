@@ -72,9 +72,10 @@ DisplayMode displayModeFromNative(const drmModeModeInfo &nativeMode)
 // Every newly private CRTC needs an authoritative native layout. An
 // omitted connector, especially a newly discovered inherited route, is
 // not evidence that its CRTC will be disabled by this modeset. Once the
-// complete layout is known, each enabled, unblanked, pristine route may
-// be considered independently; native allocation and cursor-plane
-// ownership are still checked by DrmOutput before an actual commit.
+// complete layout is known, each enabled, unblanked, never-lit route may
+// be considered independently, including one explicitly left dark at
+// startup. Native allocation and cursor-plane ownership are still checked
+// by DrmOutput before an actual commit.
 bool completeNativePlan(backend::DrmBackend &nativeBackend,
                         const std::vector<backend::DrmOutput::Configuration> &changes)
 {
@@ -89,10 +90,11 @@ bool completeNativePlan(backend::DrmBackend &nativeBackend,
 
 bool freshPrivateRoute(const backend::DrmOutput::Configuration &change)
 {
-    // A previously used ordinary native allocation may not be promoted.
+    // Use native ownership history, not the modeset counter: an accepted
+    // Off may advance the epoch without ever accepting an ordinary image.
     // Existing lifetime-private outputs need no new reservation.
-    return change.enabled && !change.blanked && !change.output->isEnabled()
-            && !change.output->usesPrivateCursorPolicy() && change.output->nativeEpoch() == 0;
+    return change.enabled && !change.blanked
+            && change.output->hasPristinePrivateVrrAllocation();
 }
 
 bool matchesNativeMode(const DisplayMode &mode, const drmModeModeInfo &native)
