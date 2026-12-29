@@ -530,6 +530,7 @@ add_library(cutefish-wm STATIC
     src/wm/gestures/wm_gesture_handler.h
     src/wm/overview/overview_controller.cpp
     src/wm/overview/overview_controller.h
+    src/wm/overview/overview_input.cpp
     src/wm/overview/overview_layout.cpp
     src/wm/overview/overview_layout.h
     src/wm/demo_controller.cpp
