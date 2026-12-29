@@ -206,4 +206,50 @@ TEST_F(ColorManagementPixelTest, DirectScanoutGatesMismatchedColorDescriptions)
                         .hasDirectScanout());
 }
 
+TEST_F(ColorManagementPixelTest, CaptureImageHonoursItsContextWhateverTheOutputGamut)
+{
+    // ext-image-copy-capture-v1 buffers carry no color space and clients read
+    // them as sRGB, so ImageCaptureManager renders output captures with an sRGB
+    // context (see image_capture_test). This pins the renderer side of that
+    // contract: captureImage must use the context it is given, never the
+    // output context, or a wide-gamut panel silently leaks P3 into captures.
+    renderer->setOutputContext(contextWith(core::ColorDescription::displayP3()));
+    renderer->clear({0, 0, 0, 1});
+    auto tex = solidTexture(255, 0, 0, 255);
+    ASSERT_TRUE(tex);
+    renderer->drawTexture(tex.get(), {0, 0, width, height}, 1.0f);
+
+    // The display frame keeps the P3 encoding.
+    const auto display = centerPixel();
+    EXPECT_NEAR(display[0], 234, 2);
+    EXPECT_NEAR(display[1], 51, 2);
+    EXPECT_NEAR(display[2], 35, 2);
+
+    // The capture is rendered again for the sRGB context the session builds.
+    const auto image = renderer->captureImage(contextWith(core::ColorDescription::srgb()),
+                                              {width, height}, [&] {
+                                                  renderer->clear({0, 0, 0, 1});
+                                                  renderer->drawTexture(tex.get(),
+                                                                        {0, 0, width, height},
+                                                                        1.0f);
+                                              });
+    ASSERT_FALSE(image.isNull());
+    EXPECT_EQ(image.pixel(width / 2, height / 2), 0xffff0000u);
+
+    // Rendering the same scene for the output gamut is what a capture must not
+    // do: the client would receive (234, 51, 35) and read it as sRGB.
+    const auto washed = renderer->captureImage(contextWith(core::ColorDescription::displayP3()),
+                                               {width, height}, [&] {
+                                                   renderer->clear({0, 0, 0, 1});
+                                                   renderer->drawTexture(tex.get(),
+                                                                         {0, 0, width, height},
+                                                                         1.0f);
+                                               });
+    ASSERT_FALSE(washed.isNull());
+    const uint32_t washedPixel = washed.pixel(width / 2, height / 2);
+    EXPECT_EQ((washedPixel >> 16) & 0xff, 234u);
+    EXPECT_EQ((washedPixel >> 8) & 0xff, 51u);
+    EXPECT_EQ(washedPixel & 0xff, 35u);
+}
+
 } // namespace

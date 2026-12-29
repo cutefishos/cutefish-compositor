@@ -719,8 +719,12 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
             } else if (painters.scene) {
                 const Composited composited =
                         painters.composited ? painters.composited() : Composited::Unusable;
-                const bool reusable = composited == Composited::WithoutCursor
-                        || (composited == Composited::WithCursor && session->cursors);
+                // The composited frame is encoded in the output color space, and a
+                // capture buffer carries no color space of its own, so it can only be
+                // reused when that space is sRGB.
+                const bool reusable = outputContext.colorDescription.isSrgb()
+                        && (composited == Composited::WithoutCursor
+                            || (composited == Composited::WithCursor && session->cursors));
                 if (!reusable || !renderer.copyOutputFrame(size)) {
                     painters.scene(session->cursors);
                 } else if (session->cursors && composited == Composited::WithoutCursor
@@ -742,9 +746,11 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
                 // Output sessions of the same output share one paint.
                 auto &cached = captures[session->cursors ? 1 : 0];
                 if (!cached.later && cached.image.isNull()) {
-                    cached.later = renderer.captureFrameLater(paint);
+                    // A capture buffer has no color space of its own, so the frame
+                    // is rendered for the sRGB context built above.
+                    cached.later = renderer.captureImageLater(context, size, paint);
                     if (!cached.later)
-                        cached.image = renderer.captureFrame(paint);
+                        cached.image = renderer.captureImage(context, size, paint);
                 }
                 capture = cached;
             }

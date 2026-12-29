@@ -42,6 +42,25 @@ public:
         return image;
     }
 
+    // The manager captures output frames through the context-aware entry
+    // points so they can be rendered for sRGB on wide-gamut outputs.
+    ui::Bitmap captureImage(const render::OutputRenderContext &context, const base::Size &,
+                            const std::function<void()> &paint) override
+    {
+        captureColor = context.colorDescription;
+        return captureFrame(paint);
+    }
+
+    std::shared_ptr<render::PendingImage>
+    captureImageLater(const render::OutputRenderContext &context, const base::Size &,
+                      const std::function<void()> &paint) override
+    {
+        captureColor = context.colorDescription;
+        return captureFrameLater(paint);
+    }
+
+    core::ColorDescription captureColor;
+
     struct Pending : render::PendingImage {
         ui::Bitmap image;
         int *taken = nullptr;
@@ -633,6 +652,54 @@ TEST_F(ImageCaptureTest, ACopiedOutputFrameStandsInOnlyWhenItHoldsWhatTheSession
     renderer.copiesOutput = false;
     composited = Composited::WithoutCursor;
     EXPECT_EQ(capture(0), std::pair(1, 0));
+}
+
+TEST_F(ImageCaptureTest, AWideGamutOutputIsCapturedInSrgbAndNeverReused)
+{
+    using Composited = wayland::ImageCaptureManager::Composited;
+    scene::Node root("root");
+    root.setGeometry(base::Rect(0, 0, 8, 6));
+    int scenes = 0;
+    Composited composited = Composited::WithoutCursor;
+    wayland::ImageCaptureManager::Painters painters;
+    painters.root = &root;
+    painters.scene = [&](bool) { ++scenes; };
+    painters.composited = [&] { return composited; };
+    renderer.copiesOutput = true;
+    renderer.readsLater = true;
+
+    render::OutputRenderContext context = renderer.outputContext();
+    context.colorDescription = core::ColorDescription::displayP3();
+    renderer.setOutputContext(context);
+
+    fd = memfd_create("capture-test", MFD_CLOEXEC);
+    ASSERT_EQ(ftruncate(fd, 4096), 0);
+    auto *pool = wl_shm_create_pool(shm, fd, 4096);
+    buffer = wl_shm_pool_create_buffer(pool, 0, 8, 6, 32, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    auto capture = [&] {
+        scenes = 0;
+        auto *paintSession = ext_image_copy_capture_manager_v1_create_session(copies, source, 0);
+        auto *paintFrame = ext_image_copy_capture_session_v1_create_frame(paintSession);
+        ext_image_copy_capture_frame_v1_attach_buffer(paintFrame, buffer);
+        ext_image_copy_capture_frame_v1_capture(paintFrame);
+        EXPECT_TRUE(roundtrip());
+        manager->renderPending(renderer, painters);
+        ext_image_copy_capture_frame_v1_destroy(paintFrame);
+        ext_image_copy_capture_session_v1_destroy(paintSession);
+        EXPECT_TRUE(roundtrip());
+        return scenes;
+    };
+
+    // The composited frame is already encoded for the display, so a capture on a
+    // wide-gamut output has to be repainted rather than blitted.
+    EXPECT_EQ(capture(), 1);
+    EXPECT_TRUE(renderer.captureColor.isSrgb());
+
+    context.colorDescription = core::ColorDescription::srgb();
+    renderer.setOutputContext(context);
+    EXPECT_EQ(capture(), 0);
+    EXPECT_TRUE(renderer.captureColor.isSrgb());
 }
 
 TEST_F(ImageCaptureTest, DmaBufTargetsAreAdvertisedFromTheRendererProbe)
