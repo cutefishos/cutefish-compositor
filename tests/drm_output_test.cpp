@@ -2115,3 +2115,67 @@ TEST_F(DrmOutputTest, NonDiagonalSoftwareBlendResetsCleanlyToIdentity)
     EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {204, 204, 204}));
     flip(3);
 }
+
+TEST_F(DrmOutputTest, DynamicColorFallbackSchedulesRedrawAutomatically)
+{
+    drm->setRenderCallback([](render::Renderer &renderer, uint64_t) {
+        renderer.clear({0.8f, 0.8f, 0.8f, 1});
+    });
+    recordPixel = true;
+    ASSERT_TRUE(drm->enable());
+    flip(0);
+    EXPECT_EQ(lastPixel, (std::array<uint8_t, 3> {204, 204, 204}));
+
+    accept = [](const auto &commit) {
+        return propertyValue(commit.request, 7, 24) == 0;
+    };
+    const auto nonDiagonal = render::ColorTransform::fromMatrix({
+        1.0f, 0.0f, 0.0f,
+        0.0f, 0.5f, 0.05f,
+        0.0f, 0.0f, 0.25f,
+    });
+    drm->setColorTransform(nonDiagonal);
+    ASSERT_TRUE(waitEvents(2));
+    flip(1);
+    EXPECT_TRUE(drm->blendsColorTransform());
+
+    // No manual scheduleFrame(): the fallback commit itself must trigger a redraw.
+    accept = {};
+    ASSERT_TRUE(waitEvents(3));
+    EXPECT_NE(lastPixel, (std::array<uint8_t, 3> {204, 204, 204}));
+    flip(2);
+}
+
+TEST_F(DrmOutputTest, MultiDeviceModesetColorFallbackScopesToFailingDevice)
+{
+    cutefish::testing::FakeDrmDevice secondDevice;
+    secondDevice.maxCursor = {};
+    secondDevice.commitFilter = [](const auto &commit) {
+        return propertyValue(commit.request, 7, 24) == 0;
+    };
+    Output::Config secondConfig = initialConfig;
+    secondConfig.name = "injected-kms-2";
+    auto second = std::make_unique<Output>(
+            &secondDevice, secondConfig, [&] { return active; }, true,
+            [&] { return std::chrono::steady_clock::now() + clockOffset; });
+    auto target2 = createTarget({16, 16});
+    ASSERT_TRUE(target2);
+    ASSERT_TRUE(second->init(
+            egl.get(), std::move(target2), [&] { return acquireBuffer(); },
+            [&](base::Size size) { return createTarget(size); }));
+
+    const auto warm = render::ColorTransform::fromMatrix({
+        1.0f, 0.0f, 0.0f,
+        0.0f, 0.8f, 0.0f,
+        0.0f, 0.0f, 0.6f,
+    });
+    drm->setColorTransform(warm);
+    second->setColorTransform(warm);
+
+    ASSERT_TRUE(Output::configure(
+            {{drm.get(), drm->mode(), true}, {second.get(), second->mode(), true}}, false));
+    EXPECT_FALSE(drm->blendsColorTransform());
+    EXPECT_TRUE(drm->supportsColorTransform());
+    EXPECT_TRUE(second->blendsColorTransform());
+    EXPECT_FALSE(second->supportsColorTransform());
+}
