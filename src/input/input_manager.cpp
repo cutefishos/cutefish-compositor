@@ -463,7 +463,8 @@ void InputManager::onPointerAxisStop(Timestamp timestamp)
 void InputManager::onPointerGestureBegin(Timestamp timestamp, GestureType type, uint32_t fingers)
 {
     userActivity();
-    m_gestureClaimed = false;
+    if (std::exchange(m_gestureClaimed, false) && m_gestureFilter)
+        m_gestureFilter->onGestureEnd(timestamp, true);
     m_gestureSuppressed = false;
     // Only the begin is gated: a gesture that began is ended by its own pointer
     // when focus leaves its surface, lock screen included.

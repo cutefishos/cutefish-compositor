@@ -1420,3 +1420,26 @@ TEST_F(MultiOutputOverviewTest, AnOutputGoingOrComingLaysItOutAgain)
     EXPECT_EQ(kSecondary, overview->bars()[1].output);
     EXPECT_EQ(2u, overview->items().size());
 }
+
+TEST_F(OverviewTest, UnclaimedGestureBeginCancelsInFlightOverviewSwipe)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    WmGestureHandler gestures(desks, {}, overview);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(0, mm / WmGestureHandler::kMmPerUnacceleratedUnit);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int step = 0; step < 3; ++step) {
+        now += 8;
+        swipe(-WmGestureHandler::kOverviewSwipeLengthMm * 0.25);
+    }
+    now += 16;
+    input.onPointerGestureBegin(at(now), input::GestureType::Pinch, 2);
+    settle();
+    EXPECT_EQ(State::Hidden, overview->state());
+
+    input.setGestureFilter(nullptr);
+}

@@ -1356,3 +1356,64 @@ TEST_F(DeskAnimationTest, ReentrantClaimCancelsInFlightSwipeAndPhysicalDeadzoneI
 
     input.setGestureFilter(nullptr);
 }
+
+TEST_F(DeskAnimationTest, CancelledChainedSwipeRevertsToReplacedStartingDesk)
+{
+    addDesks(3);
+    WmGestureHandler gestures(desks);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    // First swipe from desk 0 past halfway toward desk 1, ending normally so it settles.
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, false);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_EQ(1, desks->animation()->endingDeskIndex());
+
+    // Chain a second swipe mid-settle toward desk 2, then cancel: must revert to desk 1.
+    now += 16;
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    input.onPointerGestureEnd(at(now), input::GestureType::Swipe, true);
+    finish();
+    EXPECT_EQ(desk(1), desks->activeDesk());
+
+    input.setGestureFilter(nullptr);
+}
+
+TEST_F(DeskAnimationTest, UnclaimedGestureBeginCancelsInFlightClaimedSwipe)
+{
+    addDesks(2);
+    WmGestureHandler gestures(desks);
+    input.setGestureFilter(&gestures);
+    const auto swipe = [this](double mm) {
+        const base::PointF travel(mm / WmGestureHandler::kMmPerUnacceleratedUnit, 0);
+        input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
+    };
+
+    input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
+    for (int i = 0; i < 6; ++i) {
+        now += 8;
+        swipe(-WmGestureHandler::kSwipeLengthPerDeskMm * 0.85 / 6);
+    }
+    now += 16;
+    // An unclaimed gesture begin must cancel the in-flight claimed swipe instead of stranding it.
+    input.onPointerGestureBegin(at(now), input::GestureType::Pinch, 2);
+    finish();
+    EXPECT_EQ(desk(0), desks->activeDesk());
+    EXPECT_EQ(nullptr, desks->animation());
+
+    input.setGestureFilter(nullptr);
+}

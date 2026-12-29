@@ -88,7 +88,7 @@ private:
 
     const DesksSwitchSource m_source;
     const bool m_updateWindowActivation;
-    const int m_startingDesk;
+    int m_startingDesk;
     const scene::DeskSwitchNode::Type m_type;
 };
 

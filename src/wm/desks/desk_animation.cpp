@@ -157,6 +157,7 @@ bool DeskActivationAnimation::replace(bool movingLeft, DesksSwitchSource source)
     if (source != m_source)
         return false;
     if (m_isContinuousGestureAnimation) {
+        m_startingDesk = m_endingDesk;
         m_chosenDesk = m_endingDesk;
         return true;
     }
