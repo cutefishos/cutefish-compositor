@@ -8,6 +8,9 @@
 
 #include "shell_surface_test_fixture.h"
 
+#include "wm/desks/desk.h"
+#include "wm/desks/desks_controller.h"
+
 namespace {
 
 display::DisplayId displayId(const char *value)
@@ -262,4 +265,38 @@ TEST_F(MultiDisplayShellSurfaceTest, WindowsStayOnTheirDisplayWhenThePrimaryChan
              {{displayId("a"), displayId("b"), display::LayoutEdge::Left, 0}}}));
     EXPECT_EQ(base::Rect(-900, 100, 400, 300), onPrimary->window()->bounds());
     EXPECT_EQ(base::Rect(100, 200, 200, 100), onSecondary->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, SwitchingAnIndependentDeskKeepsTheOtherDisplayAndItsFocus)
+{
+    pointerAt(base::PointF(100, 100));
+    Window *files = mapApp("files", base::Size(200, 100))->window();
+    Window *terminal = mapApp("terminal", base::Size(200, 100))->window();
+    terminal->requestBounds(base::Rect(1250, 100, 200, 100));
+    manager.activation()->activate(terminal);
+
+    auto *desks = manager.desks();
+    desks->setIndependent(true);
+    ASSERT_NE(nullptr, terminal->node());
+    EXPECT_TRUE(terminal->node()->absolutePaintBounds().intersects(terminal->bounds()));
+    const auto *secondaryDesk = desks->deskOf(terminal);
+    auto *other = desks->newDesk(wm::DesksCreationRemovalSource::Button, {}, kPrimary);
+    ASSERT_NE(nullptr, other);
+    ASSERT_EQ(1u, desks->desksForOutput(kSecondary).size());
+
+    desks->activateDesk(other, wm::DesksSwitchSource::MiniViewButton);
+    EXPECT_TRUE(files->isDeskHidden());
+    EXPECT_FALSE(terminal->isDeskHidden());
+    EXPECT_EQ(secondaryDesk, desks->deskOf(terminal));
+    EXPECT_EQ(terminal, manager.activation()->activeWindow());
+
+    desks->activateDesk(desks->deskOf(files), wm::DesksSwitchSource::MiniViewButton);
+    manager.activation()->activate(files);
+    desks->activateDesk(other, wm::DesksSwitchSource::MiniViewButton);
+    EXPECT_TRUE(files->isDeskHidden());
+    EXPECT_FALSE(terminal->isDeskHidden());
+    EXPECT_EQ(nullptr, manager.activation()->activeWindow());
+
+    desks->setIndependent(false);
+    EXPECT_EQ(desks->deskOf(files), desks->deskOf(terminal));
 }

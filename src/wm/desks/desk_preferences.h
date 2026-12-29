@@ -8,8 +8,10 @@
 #ifndef CUTEFISH_WM_DESKS_DESK_PREFERENCES_H_
 #define CUTEFISH_WM_DESKS_DESK_PREFERENCES_H_
 
+#include <memory>
 #include <string>
 
+#include "base/dbus.h"
 #include "base/settings.h"
 
 #include "wm/desks/desks_controller.h"
@@ -25,6 +27,7 @@ public:
     DeskPreferences &operator=(const DeskPreferences &) = delete;
     ~DeskPreferences() override;
 
+    void onDeskModeChanged() override;
     void onDeskAdded(const Desk *) override { save(); }
     void onDeskRemoved(const Desk *) override { save(); }
     void onDeskReordered(int, int) override { save(); }
@@ -32,12 +35,14 @@ public:
     void onDeskNameChanged(const Desk *) override { save(); }
 
 private:
+    void registerService();
     void restore();
     void save();
 
     DesksController *m_desks = nullptr;
     base::Settings m_settings;
     bool m_restoring = false;
+    std::unique_ptr<base::dbus::Object> m_service;
 };
 
 } // namespace cutefish::wm

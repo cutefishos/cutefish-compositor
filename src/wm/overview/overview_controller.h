@@ -124,6 +124,7 @@ public:
 
     void onWindowActivated(Window *gainedActive, Window *lostActive) override;
 
+    void onDeskModeChanged() override;
     void onDeskAdded(const Desk *desk) override;
     void onDeskRemoved(const Desk *desk) override;
     void onDeskReordered(int from, int to) override;
@@ -145,11 +146,12 @@ private:
     void buildBars();
     void arrangeDraggedDesk();
     void dropDesk();
+    Desk *addDesk(int bar);
     base::RectF draggedBounds(const base::PointF &location) const;
     void updateNodes(bool animate);
     void updateChrome();
-    std::string deskName(int index) const;
-    bool canCloseDesks() const;
+    std::string deskName(const Desk *desk, int index) const;
+    bool canCloseDesks(int bar) const;
 
     void takePointer();
     void releasePointer();

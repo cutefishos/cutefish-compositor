@@ -10,6 +10,7 @@
 
 #include <functional>
 
+#include "base/geometry.h"
 #include "input/gesture_filter.h"
 
 namespace cutefish::wm {
@@ -64,6 +65,7 @@ private:
     std::function<bool()> m_dragging;
     OverviewController *m_overview = nullptr;
     std::function<void()> m_warmUp;
+    base::Rect m_swipeOutput;
     ScrollData m_scroll;
 };
 

@@ -411,6 +411,9 @@ void WindowAnimation::render(render::Renderer &renderer) const
 {
     if ((!isVisible() && m_type != Type::Minimize && !m_closing && !m_presentedAt) || isRetired())
         return;
+    const base::Rect &output = renderer.outputContext().logicalViewport;
+    if (!m_deskViewport.isEmpty() && !output.isEmpty() && !m_deskViewport.intersects(output))
+        return;
     // Sampled per output frame, not per draw.
     m_frameTime = renderer.frameTime;
     m_framePeriod = renderer.framePeriod;

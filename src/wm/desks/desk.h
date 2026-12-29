@@ -22,7 +22,7 @@ class Window;
 class Desk
 {
 public:
-    explicit Desk(DesksController *controller);
+    explicit Desk(DesksController *controller, const std::string &output = {});
     Desk(const Desk &) = delete;
     Desk &operator=(const Desk &) = delete;
     ~Desk();
@@ -59,6 +59,7 @@ private:
 
     DesksController *m_controller = nullptr;
     const uint32_t m_id;
+    const std::string m_output;
     std::vector<Window *> m_windows;
     std::string m_name;
     bool m_nameSetByUser = false;
