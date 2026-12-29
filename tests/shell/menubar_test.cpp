@@ -654,6 +654,34 @@ TEST(ApplicationMenuTest, SwitchesWithTheActiveApplicationOnceItsMenuIsIn)
     EXPECT_GE(switches, 3);
 }
 
+TEST(ApplicationMenuTest, ABarCanKeepItsOwnApplicationWhenFocusMovesElsewhere)
+{
+    test::FakeApplications applications;
+    applications.scan();
+    test::FakeTaskWindows windows;
+    shell::TaskManager tasks(windows, applications, [](int64_t) { return shell::ProcessCommand(); });
+    shell::ApplicationMenu menu(sessionBus(), windows, tasks, nullptr);
+
+    shell::TaskWindow editor;
+    editor.appId = "editor";
+    editor.title = "Editor";
+    const uint64_t editorId = windows.add(editor);
+
+    shell::TaskWindow terminal;
+    terminal.appId = "terminal";
+    terminal.title = "Terminal";
+    const uint64_t terminalId = windows.add(terminal);
+
+    menu.setWindow(editorId);
+    windows.setActive(terminalId);
+    ASSERT_TRUE(test::runUntil([&] { return menu.title() == "Editor"; }));
+    menu.hideOtherApplications();
+    EXPECT_EQ(windows.requests.back(), "hideOthers " + std::to_string(editorId));
+
+    menu.setWindow(std::nullopt);
+    EXPECT_TRUE(test::runUntil([&] { return menu.title() == "Terminal"; }));
+}
+
 TEST(ApplicationMenuTest, ReadiesTheBarsMenusWithoutOpeningThem)
 {
     test::DBusTestClient application;

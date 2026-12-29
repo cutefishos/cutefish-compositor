@@ -36,6 +36,7 @@ struct TaskWindow {
     bool fullscreen = false;
     // Independent of minimized.
     bool hidden = false;
+    bool deskHidden = false;
     bool responsive = true;
     std::string menuService;
     std::string menuPath;

@@ -54,7 +54,8 @@ public:
     };
 
     // `registrar` and `power` may be null.
-    AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power);
+    AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power,
+                  std::function<std::optional<uint64_t>()> applicationWindow = {});
     ~AppMenusModel();
 
     AppMenusModel(const AppMenusModel &) = delete;
@@ -103,6 +104,7 @@ private:
                                      const std::map<int32_t, std::unique_ptr<MenuPopup>> &carried) const;
 
     Shell *m_shell;
+    std::function<std::optional<uint64_t>()> m_applicationWindow;
     PowerActions *m_power;
     std::unique_ptr<ApplicationMenu> m_applicationMenu;
     bool m_desktop = false;

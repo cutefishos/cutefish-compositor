@@ -41,7 +41,7 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
     m_subscriptions.push_back(m_windows.windowChanged.connect([this](uint64_t id, uint32_t changes) {
         constexpr uint32_t relevant =
                 kTitleChange | kAppIdChange | kPidChange | kApplicationMenuChange | kSkipTaskbarChange;
-        if (id == m_windows.activeWindow() && (changes & relevant))
+        if (id == windowId() && (changes & relevant))
             scheduleUpdate();
         if (changes & (kApplicationMenuChange | kSkipTaskbarChange))
             prefetch(id);
@@ -49,7 +49,7 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
     m_subscriptions.push_back(m_windows.windowAdded.connect([this](uint64_t id) { prefetch(id); }));
     m_subscriptions.push_back(m_windows.windowRemoved.connect([this](uint64_t) { scheduleUpdate(); }));
     m_subscriptions.push_back(m_tasks.windowEntryChanged.connect([this](uint64_t id) {
-        if (id == m_windows.activeWindow())
+        if (id == windowId())
             scheduleUpdate();
     }));
     if (m_registrar) {
@@ -67,6 +67,19 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
 }
 
 ApplicationMenu::~ApplicationMenu() = default;
+
+void ApplicationMenu::setWindow(std::optional<uint64_t> window)
+{
+    if (m_window == window)
+        return;
+    m_window = window;
+    scheduleUpdate();
+}
+
+uint64_t ApplicationMenu::windowId() const
+{
+    return m_window.value_or(m_windows.activeWindow());
+}
 
 std::string ApplicationMenu::importKey(const Address &address)
 {
@@ -249,12 +262,12 @@ void ApplicationMenu::update()
         return;
     }
 
-    if (const TaskWindow *client = m_windows.window(m_windows.activeWindow()); client && client->mainMenu) {
+    if (const TaskWindow *client = m_windows.window(windowId()); client && client->mainMenu) {
         commit(title, client->mainMenu.get(), client->mainMenu);
         return;
     }
 
-    const Address address = addressOf(m_windows.activeWindow());
+    const Address address = addressOf(windowId());
     Import *import = importFor(address);
     if (!import) {
         commit(title, nullptr);
@@ -307,7 +320,7 @@ std::string ApplicationMenu::applicationTitle() const
 {
     if (m_desktop)
         return tr("Desktop");
-    const uint64_t window = m_windows.activeWindow();
+    const uint64_t window = windowId();
     const TaskWindow *client = m_windows.window(window);
     if (!client || !client->isTaskListWindow())
         return {};
@@ -325,7 +338,7 @@ std::string ApplicationMenu::applicationTitle() const
 
 void ApplicationMenu::quitApplication()
 {
-    const uint64_t window = m_windows.activeWindow();
+    const uint64_t window = windowId();
     const TaskWindow *client = m_windows.window(window);
     if (client && client->isTaskListWindow())
         m_windows.quitApplication(window);
@@ -333,7 +346,7 @@ void ApplicationMenu::quitApplication()
 
 void ApplicationMenu::hideApplication()
 {
-    const uint64_t window = m_windows.activeWindow();
+    const uint64_t window = windowId();
     const TaskWindow *client = m_windows.window(window);
     if (!m_desktop && client && client->isTaskListWindow())
         m_windows.hideApplication(window);
@@ -341,7 +354,7 @@ void ApplicationMenu::hideApplication()
 
 void ApplicationMenu::hideOtherApplications()
 {
-    const uint64_t window = m_windows.activeWindow();
+    const uint64_t window = windowId();
     const TaskWindow *client = m_windows.window(window);
     const bool keepActive = !m_desktop && client && client->isTaskListWindow();
     m_windows.hideOtherApplications(keepActive ? window : 0);

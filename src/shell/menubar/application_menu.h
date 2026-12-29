@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,7 @@ public:
     compositor::MenuModel *menu() const { return m_menu; }
 
     void setDesktop(bool desktop);
+    void setWindow(std::optional<uint64_t> window);
     void retranslate();
 
     void quitApplication();
@@ -79,11 +81,13 @@ private:
                 std::shared_ptr<compositor::MenuModel> held = nullptr);
     void commitPending();
     std::string applicationTitle() const;
+    uint64_t windowId() const;
 
     base::dbus::Connection *m_bus;
     TaskWindows &m_windows;
     TaskManager &m_tasks;
     AppMenuRegistrar *m_registrar;
+    std::optional<uint64_t> m_window;
     bool m_desktop = false;
     std::string m_title;
     compositor::MenuModel *m_menu = nullptr;

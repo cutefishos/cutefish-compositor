@@ -5,7 +5,9 @@
 #ifndef CUTEFISH_SHELL_MENUBAR_MENU_BAR_APP_MENUS_H_
 #define CUTEFISH_SHELL_MENUBAR_MENU_BAR_APP_MENUS_H_
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 
 #include "ui/geometry.h"
 #include "ui/view.h"
@@ -18,6 +20,7 @@ class MenuBar;
 struct MenuBarAppMenusHost {
     BarContext *bar = nullptr;
     MenuBar *menuBar = nullptr;
+    std::function<std::optional<uint64_t>()> applicationWindow;
     std::function<void()> closePanels;
     std::function<void()> closeTrayMenu;
     // In the bar window's coordinates.

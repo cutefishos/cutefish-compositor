@@ -839,12 +839,10 @@ void CompositorShell::initShell()
             launcher->launchCommand(command, {}, {});
         };
     }
-    auto menuBar = std::make_unique<shell::MenuBar>(
-            environment.bus, environment.bus ? base::dbus::Connection::system(mainLoop()) : nullptr,
-            &m_shell->tasks(), preferencesFile("shell"));
-    shell::MenuBar *menuBarService = menuBar.get();
-    auto *bar = m_shell->addComponent(
-            std::make_unique<shell::MenuBarWindow>(m_shell.get(), std::move(menuBar)));
+    auto *bar = m_shell->addComponent(std::make_unique<shell::MenuBarWindow>(
+            m_shell.get(), std::make_unique<shell::MenuBar>(environment.bus,
+                    environment.bus ? base::dbus::Connection::system(mainLoop()) : nullptr,
+                    &m_shell->tasks(), preferencesFile("shell"))));
     bar->setWallpaper(wallpaper);
     bar->setLevelPopup(osd);
     osd->setBarCovered([this](const base::Rect &output) {
@@ -856,7 +854,6 @@ void CompositorShell::initShell()
         m_menuBarAgentControl = m_computerControl->activeChanged.connect(
                 [bar](bool active) { bar->setAgentControl(active); });
     }
-    bar->setAppMenus(std::make_unique<shell::AppMenusView>(m_shell.get(), bar->appMenusHost()));
     bar->setRecording(screenshot->isRecording());
     bar->onStopRecording = [screenshot] { screenshot->stopRecording(); };
     m_shellSubscriptions.push_back(screenshot->recordingChanged.connect(
@@ -879,6 +876,9 @@ void CompositorShell::initShell()
                 usage->applicationsChanged.connect([controlCenter] { controlCenter->deviceUsersChanged(); }));
     }
     bar->addPanels(notifications);
+    bar->setAppMenuFactory([shell = m_shell.get()](shell::MenuBarAppMenusHost host) {
+        return std::make_unique<shell::AppMenusView>(shell, std::move(host));
+    });
     if (!m_options.noDrm) {
         osd->registerService();
         dockService->registerService();
@@ -887,7 +887,7 @@ void CompositorShell::initShell()
         secrets->start();
         notifications->registerServices();
         launchpadService->registerService();
-        menuBarService->registerServices();
+        bar->menuBar().registerServices();
     }
 }
 

@@ -122,7 +122,8 @@ AppMenusView::AppMenusView(Shell *shell, MenuBarAppMenusHost host)
     setName("app-menus-view");
     MenuBar *menuBar = m_host.menuBar;
     m_model = std::make_unique<AppMenusModel>(shell, menuBar ? &menuBar->appMenuRegistrar() : nullptr,
-                                              menuBar ? &menuBar->powerActions() : nullptr);
+                                              menuBar ? &menuBar->powerActions() : nullptr,
+                                              m_host.applicationWindow);
 
     m_subscriptions.push_back(m_model->switched.connect([this] {
         endFlash();

@@ -22,6 +22,10 @@ namespace cutefish::ui {
 class Menu;
 }
 
+namespace cutefish::wm {
+class StatusItems;
+}
+
 namespace cutefish::shell {
 
 class ClockItem;
@@ -57,6 +61,8 @@ public:
     MenuBarAppMenusHost appMenusHost();
     void setAppMenus(std::unique_ptr<MenuBarAppMenus> appMenus);
 
+    using AppMenuFactory = std::function<std::unique_ptr<MenuBarAppMenus>(MenuBarAppMenusHost)>;
+    void setAppMenuFactory(AppMenuFactory factory);
     void addPanels(MenuBarPanels *panels);
     void removePanels(MenuBarPanels *panels);
     void setIndicators(MenuBarIndicators *indicators);
@@ -94,6 +100,10 @@ public:
 private:
     class Root;
 
+    MenuBarWindow(Shell *shell, MenuBar *menuBar, const std::string &outputName);
+    void syncSecondaryBars();
+    wm::StatusItems *nativeStatusItems() const;
+    std::optional<uint64_t> applicationWindow() const;
     void updateGeometry();
     void updateLook();
     void updateIndicators();
@@ -110,7 +120,12 @@ private:
     ui::RectF availableGeometry() const;
 
     Shell *m_shell;
-    std::unique_ptr<MenuBar> m_menuBar;
+    std::unique_ptr<MenuBar> m_ownedMenuBar;
+    MenuBar *m_menuBar;
+    std::string m_outputName;
+    std::vector<std::unique_ptr<MenuBarWindow>> m_secondaryBars;
+    base::Subscription m_secondaryOutputsChanged;
+    AppMenuFactory m_appMenuFactory;
     std::unique_ptr<MenuBarBackdrop> m_backdrop;
     Wallpaper *m_wallpaper = nullptr;
     std::unique_ptr<DeviceUsage> m_deviceUsage;
