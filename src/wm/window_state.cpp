@@ -299,10 +299,39 @@ void WindowState::updateRestoreHistory(WindowStateType previous)
         m_restoreHistory.push_back(previous);
 }
 
-void WindowState::updateBoundsFromState(WindowStateType previous)
+void WindowState::moveToOutput(const base::Rect &output)
 {
     WindowManager *manager = m_window->manager();
-    const base::Rect workArea = manager->workAreaFor(m_window);
+    const base::Point offset = output.topLeft() - manager->outputBoundsFor(m_window).topLeft();
+    base::Rect area = manager->workAreaForOutput(output);
+    if (area.isEmpty())
+        area = output;
+    const auto movedIntoArea = [&](const base::Rect &bounds) {
+        base::Rect moved = bounds.translated(offset);
+        moved.setSize(std::min(moved.width(), area.width()), std::min(moved.height(), area.height()));
+        moved.moveTopLeft({std::clamp(moved.x(), area.x(), area.right() - moved.width()),
+                           std::clamp(moved.y(), area.y(), area.bottom() - moved.height())});
+        return moved;
+    };
+
+    if (hasRestoreBounds())
+        setRestoreBounds(movedIntoArea(restoreBounds()));
+    if (isNormal())
+        setBoundsDirect(movedIntoArea(m_window->bounds()));
+    else {
+        if (isFullscreen())
+            manager->clearWindowOutput(m_window);
+        updateBoundsFromState(m_type, output);
+    }
+}
+
+void WindowState::updateBoundsFromState(WindowStateType previous, const base::Rect &output)
+{
+    WindowManager *manager = m_window->manager();
+    base::Rect workArea = output.isEmpty() ? manager->workAreaFor(m_window)
+                                          : manager->workAreaForOutput(output);
+    if (workArea.isEmpty() && !output.isEmpty())
+        workArea = output;
 
     switch (m_type) {
     case WindowStateType::Normal: {
@@ -333,7 +362,7 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
         setBoundsDirect(workArea);
         break;
     case WindowStateType::Fullscreen:
-        setBoundsDirect(manager->outputBoundsFor(m_window));
+        setBoundsDirect(output.isEmpty() ? manager->outputBoundsFor(m_window) : output);
         break;
     case WindowStateType::Minimized:
         break;

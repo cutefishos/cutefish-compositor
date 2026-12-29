@@ -472,9 +472,10 @@ void DesksController::endSwipeAnimation(double timeMs, bool cancelled)
         notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
 }
 
-bool DesksController::moveWindowFromActiveDeskTo(Window *window, Desk *target)
+bool DesksController::moveWindowFromActiveDeskTo(Window *window, Desk *target,
+                                               const base::Rect &output)
 {
-    return moveWindowFromSourceDeskTo(window, activeDeskForWindow(window), target);
+    return moveWindowFromSourceDeskTo(window, activeDeskForWindow(window), target, output);
 }
 
 void DesksController::sendToDeskAtIndex(Window *window, int index)
@@ -500,29 +501,29 @@ void DesksController::sendToDeskAtIndex(Window *window, int index)
     moveWindowFromActiveDeskTo(window, target);
 }
 
-bool DesksController::moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target)
+bool DesksController::moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target,
+                                               const base::Rect &output)
 {
-    if (!window || !source || !target || source == target)
+    if (!window || !source || !target)
         return false;
     Window *root = transientRoot(window);
     if (!source->contains(root))
         return false;
 
+    const base::Rect destination = target->m_output.empty() ? output : boundsForGroup(target->m_output);
+    if (destination.isEmpty() && !target->m_output.empty())
+        return false;
+    const bool changesOutput = !destination.isEmpty() && destination != m_manager->outputBoundsFor(root);
+    if (!changesOutput && source == target)
+        return false;
+
     const base::AutoReset modifying(m_modifying, true);
-    if (source->m_output != target->m_output) {
-        const base::Rect destination = boundsForGroup(target->m_output);
-        if (destination.isEmpty())
-            return false;
-        const base::Rect current = m_manager->outputBoundsFor(root);
-        const base::Rect work = m_manager->workAreaForOutput(destination);
-        const base::Rect area = work.isEmpty() ? destination : work;
-        base::Rect moved = root->bounds().translated(destination.topLeft() - current.topLeft());
-        moved.setSize(std::min(moved.width(), area.width()), std::min(moved.height(), area.height()));
-        moved.moveTopLeft({std::clamp(moved.x(), area.x(), area.right() - moved.width()),
-                           std::clamp(moved.y(), area.y(), area.bottom() - moved.height())});
-        root->requestBounds(moved);
-    }
-    source->moveWindowToDesk(root, target);
+    if (changesOutput)
+        root->state()->moveToOutput(destination);
+    if (source != target)
+        source->moveWindowToDesk(root, target);
+    else
+        updateDeskVisibility(root);
     return true;
 }
 

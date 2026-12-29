@@ -386,7 +386,7 @@ void OverviewController::updateChrome()
     m_node->setChrome({m_hovered, m_selected});
     if (!m_bar)
         return;
-    const Hit target = m_dragged >= 0 ? hitTest(m_pointer) : m_barHover;
+    const Hit target = m_dragged >= 0 ? windowDropTarget(m_pointer) : m_barHover;
     const Hit pressedOn = m_press && m_dragged < 0 && !m_deskDrag
                     && (m_press->hit.type == Hit::Type::Desk || m_press->hit.type == Hit::Type::DeskClose)
             ? hitTest(m_press->touch ? m_touchLocation : m_pointer)

@@ -170,6 +170,7 @@ private:
     void move(const base::PointF &location);
     void release(const base::PointF &location);
     void cancelPress();
+    Hit windowDropTarget(const base::PointF &location) const;
     void drop(const base::PointF &location);
     void activateItem(int index);
     void moveSelection(int dx, int dy);

@@ -319,22 +319,40 @@ Desk *OverviewController::addDesk(int bar)
     return m_manager->desks()->newDesk(DesksCreationRemovalSource::Button, {}, m_bars[bar].output);
 }
 
+OverviewController::Hit OverviewController::windowDropTarget(const base::PointF &location) const
+{
+    const Hit hit = hitTest(location);
+    if (hit.type == Hit::Type::Desk || hit.type == Hit::Type::NewDesk
+        || hit.type == Hit::Type::Panel)
+        return hit;
+
+    const base::Rect source = m_manager->outputBoundsFor(m_items[m_dragged].window);
+    for (size_t bar = 0; bar < m_bars.size(); ++bar) {
+        const auto &candidate = m_bars[bar];
+        if (candidate.output == source || !base::RectF(candidate.output).contains(location))
+            continue;
+        const auto active = std::find_if(candidate.desks.begin(), candidate.desks.end(),
+                                         [](const auto &desk) { return desk.active; });
+        if (active != candidate.desks.end())
+            return {Hit::Type::Desk, int(active - candidate.desks.begin()), int(bar)};
+    }
+    return {};
+}
+
 void OverviewController::drop(const base::PointF &location)
 {
     Window *window = m_items[m_dragged].window;
-    const Hit target = hitTest(location);
+    const Hit target = windowDropTarget(location);
     m_dragged = -1;
     DesksController *desks = m_manager->desks();
-    Desk *desk = nullptr;
-    if ((target.type == Hit::Type::Desk || target.type == Hit::Type::DeskClose)
-        && target.bar < int(m_barDesks.size())
-        && target.index < int(m_barDesks[target.bar].size()))
-        desk = m_barDesks[target.bar][target.index];
-    else if (target.type == Hit::Type::NewDesk)
-        desk = addDesk(target.bar);
-    if (!desk || !desks->moveWindowFromActiveDeskTo(window, desk)) {
-        rebuild(true);
+    if (target.type == Hit::Type::Desk || target.type == Hit::Type::NewDesk) {
+        const base::Rect output = m_bars[target.bar].output;
+        Desk *desk = target.type == Hit::Type::Desk ? m_barDesks[target.bar][target.index]
+                                                  : addDesk(target.bar);
+        if (desk)
+            desks->moveWindowFromActiveDeskTo(window, desk, output);
     }
+    rebuild(true);
     setHover(hitTest(location));
 }
 

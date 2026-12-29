@@ -125,7 +125,8 @@ public:
     void updateSwipeAnimation(double deskDelta, double timeMs);
     void endSwipeAnimation(double timeMs, bool cancelled = false);
 
-    bool moveWindowFromActiveDeskTo(Window *window, Desk *target);
+    bool moveWindowFromActiveDeskTo(Window *window, Desk *target,
+                                    const base::Rect &output = {});
     void sendToDeskAtIndex(Window *window, int index);
 
     // Null for a window on every desk.
@@ -194,7 +195,8 @@ private:
     void launchActivationAnimation(Desk *desk, DesksSwitchSource source);
     void activateDeskInternal(Desk *desk, bool updateWindowActivation);
     void removeDeskInternal(Desk *desk, bool deskSwitched);
-    bool moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target);
+    bool moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target,
+                                    const base::Rect &output = {});
     void performWindowMoveToDeskAnimation(Window *window, bool goingLeft);
 
     // Null puts it on every desk.

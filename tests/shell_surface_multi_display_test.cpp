@@ -8,8 +8,10 @@
 
 #include "shell_surface_test_fixture.h"
 
+#include "scene/overview_node.h"
 #include "wm/desks/desk.h"
 #include "wm/desks/desks_controller.h"
+#include "wm/overview/overview_controller.h"
 
 namespace {
 
@@ -299,4 +301,108 @@ TEST_F(MultiDisplayShellSurfaceTest, SwitchingAnIndependentDeskKeepsTheOtherDisp
 
     desks->setIndependent(false);
     EXPECT_EQ(desks->deskOf(files), desks->deskOf(terminal));
+}
+
+
+class MultiDisplayOverviewDropTest : public MultiDisplayShellSurfaceTest
+{
+protected:
+    OverviewController *overview = manager.overview();
+
+    void SetUp() override
+    {
+        MultiDisplayShellSurfaceTest::SetUp();
+        auto *node = static_cast<scene::OverviewNode *>(
+                surfaceContainer->addChild(std::make_unique<scene::OverviewNode>()));
+        auto *bar = static_cast<scene::OverviewDeskBarNode *>(
+                surfaceContainer->addChild(std::make_unique<scene::OverviewDeskBarNode>(node)));
+        manager.setDeskOverlays({node, bar});
+        overview->setNodes(node, bar);
+    }
+
+    void TearDown() override
+    {
+        overview->exitImmediately();
+        MultiDisplayShellSurfaceTest::TearDown();
+    }
+
+    void dragWindowTo(Window *window, const base::PointF &destination)
+    {
+        const auto &items = overview->items();
+        const auto item = std::find_if(items.begin(), items.end(), [window](const auto &candidate) {
+            return candidate.window == window;
+        });
+        ASSERT_NE(items.end(), item);
+        const base::PointF from = item->bounds.center();
+        const input::Timestamp time {};
+        overview->onPointerMotion(time, from);
+        overview->onPointerButton(time, from, BTN_LEFT, true);
+        overview->onPointerMotion(time, destination);
+        overview->onPointerButton(time, destination, BTN_LEFT, false);
+    }
+};
+
+TEST_F(MultiDisplayOverviewDropTest, DroppingIntoAnotherDisplayUsesItsActiveWorkspace)
+{
+    auto *desks = manager.desks();
+    desks->setIndependent(true);
+    Window *window = mapApp("files", {320, 220})->window();
+    window->requestBounds({100, 100, 320, 220});
+    Desk *primary = desks->deskOf(window);
+    Desk *secondary = desks->newDesk(DesksCreationRemovalSource::Button, {}, kSecondary);
+    ASSERT_NE(nullptr, secondary);
+    desks->activateDesk(secondary, DesksSwitchSource::MiniViewButton);
+
+    ASSERT_TRUE(overview->enter());
+    overview->completeTransition();
+    dragWindowTo(window, {1350, 320});
+
+    EXPECT_EQ(secondary, desks->deskOf(window));
+    EXPECT_EQ(base::Rect(1100, 100, 320, 220), window->bounds());
+    EXPECT_TRUE(primary->isActive());
+    EXPECT_TRUE(secondary->isActive());
+    EXPECT_EQ(OverviewController::State::Shown, overview->state());
+    ASSERT_EQ(1u, overview->items().size());
+    EXPECT_TRUE(base::RectF(kSecondary).contains(overview->items().front().bounds));
+}
+
+TEST_F(MultiDisplayOverviewDropTest, DroppingOnAnotherDisplaysThumbnailKeepsItsWorkspaceSelection)
+{
+    auto *desks = manager.desks();
+    desks->setIndependent(true);
+    Window *window = mapApp("files", {320, 220})->window();
+    window->requestBounds({100, 100, 320, 220});
+    Desk *primary = desks->deskOf(window);
+    const Desk *activeSecondary = desks->desksForOutput(kSecondary).front().get();
+    Desk *target = desks->newDesk(DesksCreationRemovalSource::Button, {}, kSecondary);
+    ASSERT_NE(nullptr, target);
+
+    ASSERT_TRUE(overview->enter());
+    overview->completeTransition();
+    ASSERT_EQ(2u, overview->bars().size());
+    dragWindowTo(window, overview->bars()[1].desks[1].bounds.center());
+
+    EXPECT_EQ(kSecondary, manager.outputBoundsFor(window));
+    EXPECT_EQ(target, desks->deskOf(window));
+    EXPECT_TRUE(window->isDeskHidden());
+    EXPECT_TRUE(primary->isActive());
+    EXPECT_TRUE(activeSecondary->isActive());
+    EXPECT_TRUE(overview->items().empty());
+}
+
+TEST_F(MultiDisplayOverviewDropTest, DroppingInSharedModeMovesAMaximizedWindowAndItsRestoreBounds)
+{
+    Window *window = mapApp("files", {320, 220})->window();
+    window->requestBounds({100, 100, 320, 220});
+    window->maximize();
+    Desk *desk = manager.desks()->deskOf(window);
+
+    ASSERT_TRUE(overview->enter());
+    overview->completeTransition();
+    dragWindowTo(window, {1350, 320});
+
+    EXPECT_EQ(desk, manager.desks()->deskOf(window));
+    EXPECT_TRUE(window->state()->isMaximized());
+    EXPECT_EQ(kSecondaryWorkArea, window->bounds());
+    EXPECT_EQ(base::Rect(1100, 100, 320, 220), window->state()->restoreBounds());
 }
