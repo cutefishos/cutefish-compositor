@@ -100,9 +100,11 @@ public:
         uint64_t id;
         std::string title;
         bool active;
+        bool minimized = false;
     };
     std::vector<WindowInfo> windows(const std::string &id) const;
     std::shared_ptr<compositor::MenuModel> dockMenu(const std::string &id) const;
+    std::shared_ptr<compositor::MenuModel> mainMenu(const std::string &id) const;
 
     bool openNewInstance(const std::string &id);
     // Whether the item's application opens files of every one of the types,

@@ -202,9 +202,11 @@ private:
     DockIcon *iconAt(const ui::PointF &position) const;
     void reorderMinimized();
     void retire(DockIcon *icon);
-    void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu);
+    void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu,
+                         const std::shared_ptr<compositor::MenuModel> &mainMenu, int32_t mainSubmenuId);
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
-    static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id);
+    static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id,
+                                   bool single, std::set<std::string> &seenLabels);
     void popupMenu(DockIcon *icon, std::unique_ptr<ui::Menu> menu);
 
     Shell *m_shell;
@@ -268,6 +270,7 @@ private:
     bool m_menuOpen = false;
     base::Timer m_dockMenuWait;
     base::Subscription m_dockMenuUpdate;
+    base::Subscription m_mainMenuUpdate;
     bool m_dockMenuPrepared = false;
 
     std::vector<uint64_t> m_landed;

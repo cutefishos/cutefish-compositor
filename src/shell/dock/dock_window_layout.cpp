@@ -65,6 +65,7 @@ void DockWindow::rebuild()
             icon->setIcon(item.iconName.empty() ? "application-x-desktop" : item.iconName);
         icon->setToolTip(item.visibleName);
         icon->setRunning(item.running);
+        icon->setWindowCount(int(item.windows.size()));
         icon->setCount(m_shell->badges().count(item.id));
         icons[item.id] = icon;
     }
@@ -363,6 +364,7 @@ void DockWindow::layoutItems()
             if (!stayingApplications.contains(entry.key)) {
                 leave(icon, m_applications->appearance(entry));
                 icon->setRunning(false);
+                icon->setWindowCount(0);
             }
             continue;
         }

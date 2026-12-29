@@ -264,17 +264,66 @@ void DockModel::clicked(const std::string &id)
 
     if (item->windows.empty()) {
         openNewInstance(item->id);
-    } else if (unhide(item)) {
+        return;
+    }
+
+    if (unhide(item)) {
         if (item->currentActive >= item->windows.size())
             item->currentActive = 0;
         m_windows.activate(item->windows[item->currentActive]);
-    } else if (item->windows.size() > 1) {
-        if (++item->currentActive == item->windows.size())
-            item->currentActive = 0;
-        m_windows.activate(item->windows[item->currentActive]);
-    } else {
-        m_windows.activate(item->windows.front());
+        return;
     }
+
+    if (item->windows.size() == 1) {
+        const uint64_t windowId = item->windows.front();
+        const TaskWindow *client = m_windows.window(windowId);
+        if (client && client->minimized)
+            m_windows.activate(windowId);
+        else if (item->isActive)
+            m_windows.minimize(windowId);
+        else
+            m_windows.activate(windowId);
+        return;
+    }
+
+    if (!item->isActive) {
+        uint64_t target = 0;
+        if (item->currentActive < item->windows.size()) {
+            const uint64_t candidate = item->windows[item->currentActive];
+            const TaskWindow *client = m_windows.window(candidate);
+            if (!client || !client->minimized)
+                target = candidate;
+        }
+        if (!target) {
+            for (uint64_t candidate : item->windows) {
+                const TaskWindow *client = m_windows.window(candidate);
+                if (!client || !client->minimized) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (!target) {
+            if (item->currentActive >= item->windows.size())
+                item->currentActive = 0;
+            target = item->windows[item->currentActive];
+        }
+        item->currentActive = size_t(std::find(item->windows.begin(), item->windows.end(), target)
+                                     - item->windows.begin());
+        m_windows.activate(target);
+        return;
+    }
+
+    const uint64_t active = m_windows.activeWindow();
+    const bool activeInItem = std::find(item->windows.begin(), item->windows.end(), active)
+            != item->windows.end();
+    const uint64_t target = activeInItem ? active
+                                         : item->windows[std::min(item->currentActive, item->windows.size() - 1)];
+    const TaskWindow *client = m_windows.window(target);
+    if (client && client->minimized)
+        m_windows.activate(target);
+    else
+        m_windows.minimize(target);
 }
 
 void DockModel::raiseWindow(const std::string &id)
@@ -300,7 +349,8 @@ std::vector<DockModel::WindowInfo> DockModel::windows(const std::string &id) con
     for (uint64_t window : item->windows) {
         const TaskWindow *client = m_windows.window(window);
         const std::string title = client ? client->title : std::string();
-        list.push_back({window, title.empty() ? item->visibleName : title, window == active});
+        list.push_back({window, title.empty() ? item->visibleName : title, window == active,
+                        client ? client->minimized : false});
     }
     return list;
 }
@@ -314,6 +364,25 @@ std::shared_ptr<compositor::MenuModel> DockModel::dockMenu(const std::string &id
         const TaskWindow *client = m_windows.window(window);
         if (client && client->dockMenu)
             return client->dockMenu;
+    }
+    return nullptr;
+}
+
+std::shared_ptr<compositor::MenuModel> DockModel::mainMenu(const std::string &id) const
+{
+    const DockItem *item = findById(id);
+    if (!item)
+        return nullptr;
+    const uint64_t active = m_windows.activeWindow();
+    if (std::find(item->windows.begin(), item->windows.end(), active) != item->windows.end()) {
+        const TaskWindow *client = m_windows.window(active);
+        if (client && client->mainMenu)
+            return client->mainMenu;
+    }
+    for (uint64_t window : item->windows) {
+        const TaskWindow *client = m_windows.window(window);
+        if (client && client->mainMenu)
+            return client->mainMenu;
     }
     return nullptr;
 }
