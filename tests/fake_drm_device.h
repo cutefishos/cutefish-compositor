@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "backend/drm/drm_device_api.h"
@@ -32,6 +33,8 @@ public:
     int fd() const override { return -1; }
 
     gbm_device *gbmDevice() const override { return gbm; }
+
+    bool canPrimeFallback() const override { return primeFallback.value_or(gbm == nullptr); }
 
     bool addFramebuffer(const backend::FramebufferParams &params, uint32_t *framebufferId) override
     {
@@ -195,6 +198,7 @@ public:
     bool flipTimesMark = false;
     base::Size maxCursor {64, 64};
     gbm_device *gbm = nullptr;
+    std::optional<bool> primeFallback;
 
     std::vector<Commit> commits;
     std::vector<backend::FramebufferParams> addFramebufferCalls;
