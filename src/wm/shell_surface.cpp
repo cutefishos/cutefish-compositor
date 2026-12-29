@@ -432,7 +432,8 @@ void ShellSurface::close()
 void ShellSurface::onSurfaceDestroying(compositor::Surface *surface)
 {
     if (surface != m_surface) {
-        std::erase(m_awaitedContent, surface);
+        if (std::erase(m_awaitedContent, surface) > 0 && m_awaitedContent.empty())
+            finishAwaitingContent();
         return;
     }
 
@@ -526,9 +527,16 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
     const bool acknowledged = !m_configureCallback
             || (ack && (ack->size.isEmpty() || ack->size == m_window->contentBounds().size())
                 && ack->stateType == m_window->presentedStateType());
-    // A viewport can resize the content without a new buffer.
+    // A viewport can resize the content without a new buffer, and a client that
+    // already committed the target size before requesting the state change may
+    // acknowledge the configure without reattaching its buffer.
+    const bool matchesTarget = m_boundsTransitionOldContentSize.isEmpty()
+            && ack && !ack->size.isEmpty()
+            && surface->contentSize() == m_window->contentBounds().size()
+            && visibleBounds().size() == m_window->contentBounds().size();
     const bool newContent = surface->lastCommitAttachedBuffer()
-            || !m_boundsTransitionOldContentSize.isEmpty();
+            || !m_boundsTransitionOldContentSize.isEmpty()
+            || matchesTarget;
     if (acknowledged && newContent && resized)
         markBoundsContentReady();
     else if (acknowledged && ack && ack->size.isEmpty())
@@ -545,12 +553,14 @@ void ShellSurface::markBoundsContentReady()
     stopAwaitingContent();
 
     std::vector<compositor::Surface *> pending {m_surface};
+    std::vector<compositor::Surface *> visited {m_surface};
     while (!pending.empty()) {
         compositor::Surface *surface = pending.back();
         pending.pop_back();
         for (const auto &[child, position] : surface->subSurfaceStack()) {
-            if (child == surface)
+            if (std::find(visited.begin(), visited.end(), child) != visited.end())
                 continue;
+            visited.push_back(child);
             pending.push_back(child);
             if (child->isMovedAheadOfContent() && child->hasContents()) {
                 child->addSurfaceObserver(this);

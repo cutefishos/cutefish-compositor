@@ -376,3 +376,66 @@ TEST_F(ShellSurfaceTest, AViewportResizeWithoutANewBufferEndsTheCrossFade)
 
     EXPECT_FALSE(animation->isWaitingForBoundsContent());
 }
+
+TEST_F(ShellSurfaceTest, PreSizedContentBeforeFullscreenEndsCrossFadeOnAckWithoutReattach)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeShell(&recorder);
+    shell->setToplevel();
+    shell->rootSurface()->commit();
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), {1, 1});
+    shell->rootSurface()->setViewport(base::Size(400, 300));
+    shell->setGeometry({0, 0, 400, 300});
+    shell->rootSurface()->commit();
+    auto *animation = static_cast<scene::WindowAnimation *>(shell->window()->node());
+    animation->finish();
+
+    // Like Wine/Proton: resize the surface to the output size before requesting fullscreen.
+    attach(shell->rootSurface(), {1, 1});
+    shell->rootSurface()->setViewport(kOutput.size());
+    shell->setGeometry({base::Point(), kOutput.size()});
+    shell->rootSurface()->commit();
+
+    shell->setFullscreen(true);
+    shell->rootSurface()->commit();
+    ASSERT_TRUE(animation->isRunning());
+    ASSERT_EQ(scene::WindowAnimation::Type::Bounds, animation->type());
+    ASSERT_TRUE(animation->isWaitingForBoundsContent());
+
+    // Acknowledge the fullscreen configure without reattaching the already-sized buffer.
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    shell->setGeometry({base::Point(), kOutput.size()});
+    shell->rootSurface()->commit();
+
+    EXPECT_FALSE(animation->isWaitingForBoundsContent());
+}
+
+TEST_F(ShellSurfaceTest, GeometryOnlyMatchWithoutBufferResizeKeepsWaiting)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeShell(&recorder);
+    shell->setToplevel();
+    shell->rootSurface()->commit();
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), {1, 1});
+    shell->rootSurface()->setViewport(base::Size(400, 300));
+    shell->setGeometry({0, 0, 400, 300});
+    shell->rootSurface()->commit();
+    auto *animation = static_cast<scene::WindowAnimation *>(shell->window()->node());
+    animation->finish();
+
+    // Only geometry is set to output size; content buffer/viewport stays 400x300.
+    shell->setGeometry({base::Point(), kOutput.size()});
+    shell->rootSurface()->commit();
+
+    shell->setFullscreen(true);
+    shell->rootSurface()->commit();
+    ASSERT_TRUE(animation->isWaitingForBoundsContent());
+
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    shell->setGeometry({base::Point(), kOutput.size()});
+    shell->rootSurface()->commit();
+
+    EXPECT_TRUE(animation->isWaitingForBoundsContent());
+}
