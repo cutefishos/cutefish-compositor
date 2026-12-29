@@ -236,6 +236,8 @@ void LibinputBackend::setActive(bool active)
         libinput_resume(m_libinput);
         dispatch();
     } else {
+        for (auto &[device, filter] : m_touchpadScrollFilters)
+            filter.reset();
         libinput_suspend(m_libinput);
         // Left queued, the releases make clients repeat a held key until the
         // session returns.
@@ -305,6 +307,7 @@ void LibinputBackend::removePointingDevice(libinput_device *device)
         m_mouseSettings.setAvailable(!m_mice.empty());
     }
     m_touchpadContacts.erase(device);
+    m_touchpadScrollFilters.erase(device);
     std::erase_if(m_touchpadButtons,
                   [device](const auto &entry) { return entry.first.first == device; });
     if (m_touchpads.erase(device)) {
@@ -626,25 +629,38 @@ void LibinputBackend::processEvent(libinput_event *event)
     case LIBINPUT_EVENT_POINTER_SCROLL_FINGER:
     case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS: {
         libinput_event_pointer *scroll = libinput_event_get_pointer_event(event);
-        const double factor = type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER
-                        && m_touchpads.contains(libinput_event_get_device(event))
-                ? m_touchpadSettings.scrollSpeed()
-                : 1.0;
-        const auto value = [scroll, factor](libinput_pointer_axis axis) {
+        libinput_device *device = libinput_event_get_device(event);
+        const bool touchpadFinger = type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER
+                && m_touchpads.contains(device);
+        const double factor = touchpadFinger ? m_touchpadSettings.scrollSpeed() : 1.0;
+        const auto rawValue = [scroll](libinput_pointer_axis axis) {
             if (!libinput_event_pointer_has_axis(scroll, axis))
                 return 0.0;
-            return libinput_event_pointer_get_scroll_value(scroll, axis) * factor;
+            return libinput_event_pointer_get_scroll_value(scroll, axis);
         };
-        const base::PointF offset(value(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL),
-                             value(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL));
+        const base::PointF rawOffset(rawValue(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL),
+                                     rawValue(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL));
         const input::Timestamp timestamp =
                 timestampFromUsec(libinput_event_pointer_get_time_usec(scroll));
         // A finger scroll of zero means the fingers lifted:
         // wl_pointer.axis_stop.
-        if (offset.isOrigin())
-            m_inputManager->onPointerAxisStop(timestamp);
-        else
-            m_inputManager->onPointerAxis(timestamp, offset, false);
+        if (rawOffset.isOrigin()) {
+            bool shouldStop = true;
+            if (touchpadFinger) {
+                auto &filter = m_touchpadScrollFilters[device];
+                shouldStop = filter.emittedInGesture();
+                filter.reset();
+            }
+            if (shouldStop)
+                m_inputManager->onPointerAxisStop(timestamp);
+        } else {
+            const base::PointF filtered = touchpadFinger
+                    ? m_touchpadScrollFilters[device].filter(timestamp, rawOffset)
+                    : rawOffset;
+            const base::PointF offset = filtered * factor;
+            if (!offset.isOrigin())
+                m_inputManager->onPointerAxis(timestamp, offset, false);
+        }
         break;
     }
     case LIBINPUT_EVENT_GESTURE_SWIPE_BEGIN:
