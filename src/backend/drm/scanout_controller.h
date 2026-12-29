@@ -108,6 +108,7 @@ public:
     void clearAtomicCursor() { m_atomicCursor.reset(); }
     bool testAtomicCursor(const CursorPlaneState &state) const;
     bool commitAtomicCursor(const CursorPlaneState &state, void *userData);
+    bool disableAtomicCursor(uint32_t planeId);
 
     // Through its CTM, or a gamma LUT where it has no CTM; cursor plane
     // included.

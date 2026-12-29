@@ -500,6 +500,21 @@ bool ScanoutController::commitAtomicCursor(const CursorPlaneState &state, void *
     return m_device->atomicCommit(request, flags, userData);
 }
 
+bool ScanoutController::disableAtomicCursor(uint32_t planeId)
+{
+    const DrmPlane *plane = planeById(planeId);
+    if (!plane) {
+        errno = EINVAL;
+        return false;
+    }
+    CursorPlaneState state;
+    state.planeId = planeId;
+    state.active = false;
+    AtomicRequest request;
+    addCursorPlaneProperties(request, *plane, state, false);
+    return m_device->atomicCommit(request, 0, nullptr);
+}
+
 bool ScanoutController::disable()
 {
     std::vector<PlaneContent> planes;

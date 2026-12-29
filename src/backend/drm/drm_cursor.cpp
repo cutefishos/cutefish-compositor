@@ -181,7 +181,10 @@ bool DrmCursor::upload()
 {
     m_uploadDeferred = false;
     // Never write into the buffer the display is scanning out.
-    const size_t back = (m_visible || m_atomic) ? (m_front ^ 1) : m_front;
+    const size_t back = m_atomic
+            ? (m_hasCommittedFront ? (m_committedFront ^ 1)
+                                   : (m_hasUploaded ? (m_front ^ 1) : 0))
+            : (m_visible ? (m_front ^ 1) : m_front);
     Buffer& buffer = m_buffers[back];
 
     std::memset(buffer.data, 0, buffer.info.size);

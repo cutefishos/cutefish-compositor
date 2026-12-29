@@ -2903,3 +2903,86 @@ TEST_F(DrmOutputTest, AtomicCursorPacesIdleFlushAfterRecentVblankSoClientAnimati
     EXPECT_EQ(propertyValue(device.commits.back().request, 41, kCrtcYProp), 22u);
     flipAtNow(events.size() - 1, 45);
 }
+
+TEST_F(DrmOutputTest, RetireForReprobeKeepRouteSynchronouslyDisablesAtomicCursor)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+    const uint32_t kFbProp = cursorPlane.properties.id("FB_ID");
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    const size_t commitsBefore = device.commits.size();
+    ASSERT_TRUE(out->retireForReprobe(true, true));
+    ASSERT_GT(device.commits.size(), commitsBefore);
+    const auto &disableCommit = device.commits.back();
+    EXPECT_EQ(disableCommit.flags, 0u);
+    EXPECT_EQ(propertyValue(disableCommit.request, 41, kFbProp), 0u);
+}
+
+TEST_F(DrmOutputTest, RuntimeAtomicCursorFailureNotifiesInvalidatedCallback)
+{
+    auto config = initialConfig;
+    backend::DrmPlane cursorPlane;
+    cursorPlane.id = 41;
+    cursorPlane.type = DRM_PLANE_TYPE_CURSOR;
+    cursorPlane.possibleCrtcs = 1;
+    uint32_t propId = 200;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursorPlane.properties.insert(name, propId++, 0);
+    cursorPlane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.push_back(cursorPlane);
+
+    device.maxCursor = {64, 64};
+    auto out = std::make_unique<Output>(&device, config, [this] { return active; }, true);
+    int invalidated = 0;
+    out->setInvalidatedCallback([&] { ++invalidated; });
+    auto target = createTarget({10, 10});
+    ASSERT_TRUE(target);
+    ASSERT_TRUE(out->init(egl.get(), std::move(target), [this] { return acquireBuffer(); },
+                          [this](base::Size size) { return createTarget(size); }));
+    out->setRenderCallback([](render::Renderer &r, uint64_t) { r.clear({0, 0, 0, 1}); });
+
+    ASSERT_TRUE(out->enable());
+    ASSERT_TRUE(waitEvents(1));
+    flip(0);
+
+    const std::vector<uint8_t> pixels(16 * 16 * 4, 0xFF);
+    ASSERT_TRUE(out->setCursorImage({pixels.data(), {16, 16}, 16 * 4, {0, 0}}));
+    ASSERT_EQ(events.size(), 2u);
+    flip(1);
+
+    accept = [](const auto &commit) {
+        if ((commit.flags & DRM_MODE_ATOMIC_TEST_ONLY) == 0
+            && (commit.flags & DRM_MODE_ATOMIC_ALLOW_MODESET) == 0) {
+            errno = EINVAL;
+            return false;
+        }
+        return true;
+    };
+    out->moveCursor({30, 32});
+    EXPECT_EQ(invalidated, 1);
+}

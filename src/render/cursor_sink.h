@@ -7,6 +7,7 @@
 
 
 #include <cstdint>
+#include <functional>
 #include "base/geometry.h"
 
 namespace cutefish::render {
@@ -35,6 +36,11 @@ public:
     // Logical desktop coordinates for the cursor's own sink, output pixels for
     // an output.
     virtual void moveCursor(const base::PointF& position) = 0;
+
+    // Called when a sink that previously accepted images can no longer show
+    // the hardware cursor at runtime (for example after atomic commit retries
+    // are exhausted) so the caller switches back to software composition.
+    virtual void setInvalidatedCallback(std::function<void()> callback) { (void)callback; }
 };
 
 } // namespace cutefish::render

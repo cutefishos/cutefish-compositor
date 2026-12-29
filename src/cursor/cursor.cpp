@@ -172,6 +172,8 @@ Cursor::Cursor(input::Seat &seat, scene::Node &container, int size)
 
 Cursor::~Cursor()
 {
+    if (m_sink)
+        m_sink->setInvalidatedCallback({});
     m_seat.removeObserver(this);
     m_container.removeChild(m_node);
 }
@@ -247,9 +249,18 @@ void Cursor::setSink(render::CursorSink *sink)
 {
     if (m_sink == sink)
         return;
-    if (m_sink && m_hardware)
-        m_sink->hideCursor();
+    if (m_sink) {
+        m_sink->setInvalidatedCallback({});
+        if (m_hardware)
+            m_sink->hideCursor();
+    }
     m_sink = sink;
+    if (m_sink) {
+        m_sink->setInvalidatedCallback([this] {
+            updatePresentation();
+            onCursorPositionChanged();
+        });
+    }
     m_hardware = false;
     updatePresentation();
     onCursorPositionChanged();

@@ -815,4 +815,33 @@ TEST_F(DrmCursorTest, AtomicCursorDefersUploadAfterHideWhileFlipPending)
     EXPECT_EQ(cursor->atomicState().destination, base::Rect(-3, -4, 64, 64));
 }
 
+TEST_F(DrmCursorTest, AtomicCursorKeepsCommittedFrontAcrossUncommittedUploads)
+{
+    backend::DrmPlane plane;
+    plane.id = 41;
+    plane.type = DRM_PLANE_TYPE_CURSOR;
+    plane.possibleCrtcs = 1;
+    plane.formats[DRM_FORMAT_ARGB8888] = {DRM_FORMAT_MOD_LINEAR};
+
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId, &plane);
+    ASSERT_TRUE(cursor);
+
+    const auto first = opaquePixels({16, 16});
+    ASSERT_TRUE(cursor->setImage(first.data(), {16, 16}, 16 * 4, {0, 0}));
+    const uint32_t committedFb = cursor->atomicState().fbId;
+    ASSERT_NE(committedFb, 0u);
+    cursor->markAtomicCommitted();
+
+    // Two uncommitted uploads while flipPending is false must both target the
+    // back buffer instead of wrapping back onto committedFb.
+    std::vector<uint8_t> second(16 * 16 * 4, 0x40);
+    std::vector<uint8_t> third(16 * 16 * 4, 0x80);
+    ASSERT_TRUE(cursor->setImage(second.data(), {16, 16}, 16 * 4, {1, 1}));
+    const uint32_t backFb = cursor->atomicState().fbId;
+    EXPECT_NE(backFb, committedFb);
+    ASSERT_TRUE(cursor->setImage(third.data(), {16, 16}, 16 * 4, {2, 2}));
+    EXPECT_EQ(cursor->atomicState().fbId, backFb);
+    EXPECT_NE(cursor->atomicState().fbId, committedFb);
+}
+
 } // namespace cutefish

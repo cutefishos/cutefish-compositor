@@ -690,8 +690,12 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
         output->m_blanked = item->blanked;
         output->m_retiringCursor.reset();
         if (!item->enabled || item->blanked) {
-            output->m_cursorHiddenByBlank = (item->enabled && item->blanked
-                                             && output->m_cursor && output->m_cursor->isVisible());
+            if (item->enabled && item->blanked) {
+                output->m_cursorHiddenByBlank = output->m_cursorHiddenByBlank
+                        || (output->m_cursor && output->m_cursor->isVisible());
+            } else {
+                output->m_cursorHiddenByBlank = false;
+            }
             output->hideCursor();
         }
         if (item->cursorState) {
@@ -843,16 +847,6 @@ bool DrmOutput::enable()
 
 bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
 {
-    // Hide the hardware cursor before setting m_retiring so atomic cursor
-    // disable is not suppressed when keepRoute skips the modeset below.
-    hideCursor();
-    m_retiring = true;
-    m_wakeup.stop();
-    m_flipTimeout.stop();
-    m_cursorRetry.stop();
-    m_scheduler.suspend();
-    if (!m_sessionActive || !m_sessionActive())
-        return false;
     const auto showsClientBuffer = [this] {
         std::vector<const SubmittedFrame *> frames {&m_scanoutFrame, &m_pendingFrame};
         if (m_queuedFrame)
@@ -864,7 +858,29 @@ bool DrmOutput::retireForReprobe(bool connectorExists, bool keepRoute)
                                });
         });
     };
-    if (m_scanout && !(keepRoute && connectorExists && !showsClientBuffer())) {
+    const bool skipModeset = keepRoute && connectorExists && !showsClientBuffer();
+    const bool sessionActive = m_sessionActive && m_sessionActive();
+    // Synchronously disable an active atomic cursor plane before retiring when
+    // keepRoute skips the teardown modeset, so destroying m_cursor never calls
+    // rmfb on a cursor framebuffer still attached to the live CRTC.
+    if (skipModeset && sessionActive && m_cursor && m_cursor->isAtomic()
+        && m_atomicCursorVerified && m_committedCursorActive && m_scanout) {
+        if (m_scanout->disableAtomicCursor(m_cursor->planeId())) {
+            m_committedCursorActive = false;
+            m_cursor->hide();
+            m_cursor->markAtomicCommitted();
+        }
+    } else {
+        hideCursor();
+    }
+    m_retiring = true;
+    m_wakeup.stop();
+    m_flipTimeout.stop();
+    m_cursorRetry.stop();
+    m_scheduler.suspend();
+    if (!sessionActive)
+        return false;
+    if (m_scanout && !skipModeset) {
         auto request = m_scanout->buildRequest({}, true, 0, true);
         if (!connectorExists) {
             std::erase_if(request.properties, [this](const auto &property) {
@@ -1562,6 +1578,8 @@ void DrmOutput::fallbackToSoftwareCursor()
     }
     m_needsModeset = true;
     m_forceFrame = true;
+    if (m_cursorInvalidated)
+        m_cursorInvalidated();
     scheduleFrame(Reason::Scene);
 }
 

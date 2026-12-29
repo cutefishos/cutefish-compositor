@@ -73,7 +73,12 @@ public:
     uint32_t planeId() const { return m_planeId; }
     AtomicState atomicState() const;
     bool hasPendingAtomicUpdate() const { return m_atomic && m_atomicDirty; }
-    void markAtomicCommitted() { m_atomicDirty = false; }
+    void markAtomicCommitted()
+    {
+        m_atomicDirty = false;
+        m_committedFront = m_front;
+        m_hasCommittedFront = m_visible;
+    }
 
 private:
     struct Buffer {
@@ -92,6 +97,7 @@ private:
     base::Size m_size;
     std::array<Buffer, 2> m_buffers;
     size_t m_front = 0;
+    size_t m_committedFront = 0;
     std::string m_image;
     base::Size m_imageSize;
     int m_imageStride = 0;
@@ -109,6 +115,7 @@ private:
     uint32_t m_planeId = 0;
     bool m_atomicDirty = false;
     bool m_hasUploaded = false;
+    bool m_hasCommittedFront = false;
 };
 
 } // namespace cutefish::backend

@@ -230,6 +230,10 @@ public:
     bool setCursorImage(const render::CursorImage &image) override;
     void hideCursor() override;
     void moveCursor(const base::PointF &position) override;
+    void setInvalidatedCallback(std::function<void()> callback) override
+    {
+        m_cursorInvalidated = std::move(callback);
+    }
 
     uint64_t directScanoutFrames() const { return m_directScanoutFrames; }
 
@@ -365,6 +369,7 @@ private:
     std::unique_ptr<ScanoutController> m_scanout;
     std::unique_ptr<DrmCursor> m_cursor;
     std::unique_ptr<DrmCursor> m_retiringCursor;
+    std::function<void()> m_cursorInvalidated;
     // Cleared once the frame is committed, so a later fallback composites them
     // again.
     std::vector<scene::SurfaceNode *> m_promoted;

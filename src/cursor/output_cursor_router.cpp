@@ -17,11 +17,38 @@ static bool contains(const base::Rect &bounds, const base::PointF &position)
     return bounds.contains(position.toFlooredPoint());
 }
 
+OutputCursorRouter::~OutputCursorRouter()
+{
+    for (const auto &target : m_targets)
+        if (target.sink)
+            target.sink->setInvalidatedCallback({});
+}
+
 void OutputCursorRouter::setTargets(std::vector<Target> targets)
 {
     const bool visible = !m_activeTargets.empty();
     hideCursor();
+    for (const auto &target : m_targets)
+        if (target.sink)
+            target.sink->setInvalidatedCallback({});
     m_targets = std::move(targets);
+    for (int index = 0; index < static_cast<int>(m_targets.size()); ++index) {
+        if (!m_targets[index].sink)
+            continue;
+        render::CursorSink *sink = m_targets[index].sink;
+        m_targets[index].sink->setInvalidatedCallback([this, sink] {
+            for (auto it = m_activeTargets.begin(); it != m_activeTargets.end();) {
+                if (*it >= 0 && *it < static_cast<int>(m_targets.size())
+                    && m_targets[*it].sink == sink) {
+                    it = m_activeTargets.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (m_invalidated)
+                m_invalidated();
+        });
+    }
     m_activeTargets.clear();
     if (visible)
         moveCursor(m_position);

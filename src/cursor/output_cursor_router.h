@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "base/geometry.h"
@@ -28,6 +29,8 @@ public:
         display::MirrorTransform mirrorTransform;
     };
 
+    ~OutputCursorRouter() override;
+
     void setTargets(std::vector<Target> targets);
 
     void refresh() { setTargets(m_targets); }
@@ -35,6 +38,10 @@ public:
     bool setCursorImage(const render::CursorImage &image) override;
     void hideCursor() override;
     void moveCursor(const base::PointF &position) override;
+    void setInvalidatedCallback(std::function<void()> callback) override
+    {
+        m_invalidated = std::move(callback);
+    }
 
     int activeTarget() const { return m_activeTargets.empty() ? -1 : m_activeTargets.front(); }
 
@@ -46,6 +53,7 @@ private:
     render::CursorImage m_image;
     base::PointF m_position;
     std::vector<int> m_activeTargets;
+    std::function<void()> m_invalidated;
 };
 
 } // namespace cutefish::cursor
