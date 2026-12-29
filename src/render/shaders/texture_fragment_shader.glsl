@@ -38,6 +38,8 @@ vec3 applyEotf(vec3 c, int tf, float power) {
     c = sanitizeFinite(c);
     if (tf == 2)
         return c;
+    if (tf == 3)
+        return sign(c) * safePow(abs(c), max(power, 1e-4));
     c = max(c, vec3(0.0));
     if (tf == 0)
         return srgbToLinear(c);

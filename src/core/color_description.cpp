@@ -160,6 +160,8 @@ float applyEotf(float c, TransferFunction tf, float power)
     // through the gamut matrix so out-of-gamut colors convert accurately.
     if (tf == TransferFunction::Linear)
         return c;
+    if (tf == TransferFunction::Power)
+        return std::copysign(std::pow(std::abs(c), sanitizePower(power)), c);
     c = std::max(c, 0.0f);
     switch (tf) {
     case TransferFunction::Srgb:

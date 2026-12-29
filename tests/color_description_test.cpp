@@ -168,3 +168,28 @@ TEST(ColorDescription, NanInputAndInvalidPowerProduceFiniteOutput)
         EXPECT_LE(v, 1.0f);
     }
 }
+
+TEST(ColorDescription, PowerTransferMirrorsNegativeValuesThroughOrigin)
+{
+    ColorDescription p3Linear = ColorDescription::displayP3();
+    p3Linear.transferFunction = TransferFunction::Linear;
+    ColorDescription srgbLinear = ColorDescription::srgb();
+    srgbLinear.transferFunction = TransferFunction::Linear;
+    const auto p3ToSrgb = ColorConversion::between(p3Linear, srgbLinear);
+    const auto p3RedInSrgb = p3ToSrgb.matrix.multiply(1.0f, 0.0f, 0.0f);
+    ASSERT_LT(p3RedInSrgb[1], 0.0f);
+    ASSERT_LT(p3RedInSrgb[2], 0.0f);
+
+    // Encode linear sRGB channels with odd-mirrored Power(2.0): sign(c) * sqrt(|c|).
+    const auto encode = [](float c) { return std::copysign(std::sqrt(std::abs(c)), c); };
+    ColorDescription srgbPower = ColorDescription::srgb();
+    srgbPower.transferFunction = TransferFunction::Power;
+    srgbPower.transferPower = 2.0f;
+    const auto conv = ColorConversion::between(srgbPower, p3Linear);
+    ASSERT_FALSE(conv.isNoop);
+    const auto recovered =
+            conv.apply(encode(p3RedInSrgb[0]), encode(p3RedInSrgb[1]), encode(p3RedInSrgb[2]));
+    EXPECT_NEAR(recovered[0], 1.0f, 1e-3f);
+    EXPECT_NEAR(recovered[1], 0.0f, 1e-3f);
+    EXPECT_NEAR(recovered[2], 0.0f, 1e-3f);
+}

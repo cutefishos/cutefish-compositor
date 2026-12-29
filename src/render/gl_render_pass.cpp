@@ -405,6 +405,7 @@ ui::Bitmap GlRenderPass::renderToImage(Renderer &renderer, const base::Size &siz
     context.scale = 1;
     context.logicalViewport = base::Rect(base::Point(), size);
     context.nativeContentRect = base::Rect(base::Point(), size);
+    context.colorDescription = core::ColorDescription::srgb();
     renderer.Renderer::setOutputContext(context);
     m_viewport = size;
     m_offset = base::PointF();

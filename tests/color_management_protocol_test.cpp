@@ -572,8 +572,10 @@ TEST_F(ColorManagementProtocolTest, RemovedOutputStaysPermanentlyInertAfterConne
     wp_color_management_output_v1_add_listener(cmOut, &outListener, &changedCount);
     ASSERT_GE(pumpRoundtrip(), 0);
 
-    // Unplug eDP-1.
+    // Unplug eDP-1 (both view and wl_output global).
     compositor.setOutputViews({});
+    wayland::removeOutputGlobal(outputGlobal);
+    outputGlobal = nullptr;
     ASSERT_GE(pumpRoundtrip(), 0);
     EXPECT_EQ(changedCount, 1);
 
@@ -614,6 +616,83 @@ TEST_F(ColorManagementProtocolTest, DuplicateTfRaisesAlreadySet)
             creator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB);
     wp_image_description_creator_params_v1_set_tf_named(
             creator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22);
+    EXPECT_LT(pumpRoundtrip(), 0);
+    uint32_t id = 0;
+    const wl_interface *iface = nullptr;
+    EXPECT_EQ(wl_display_get_protocol_error(client, &iface, &id),
+              uint32_t(WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET));
+    wp_image_description_creator_params_v1_destroy(creator);
+}
+
+TEST_F(ColorManagementProtocolTest, TransientEmptyOutputViewsKeepsOutputActive)
+{
+    auto *cmOut = wp_color_manager_v1_get_output(colorManager, clientOutput);
+    int changedCount = 0;
+    static const wp_color_management_output_v1_listener outListener = {
+            [](void *d, wp_color_management_output_v1 *) { ++(*static_cast<int *>(d)); },
+    };
+    wp_color_management_output_v1_add_listener(cmOut, &outListener, &changedCount);
+    ASSERT_GE(pumpRoundtrip(), 0);
+
+    // Transient clear while the wl_output global remains alive must not make it inert.
+    compositor.setOutputViews({});
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_EQ(changedCount, 0);
+
+    compositor.setOutputViews(
+            {{"disp-1", {0, 0, 2560, 1600}, output.scale, "eDP-1", core::ColorDescription::bt2020()}});
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_EQ(changedCount, 1);
+
+    auto *desc = wp_color_management_output_v1_get_image_description(cmOut);
+    ImageDescState descState;
+    wp_image_description_v1_add_listener(desc, &kDescListener, &descState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_TRUE(descState.ready);
+
+    wp_image_description_v1_destroy(desc);
+    wp_color_management_output_v1_destroy(cmOut);
+}
+
+TEST_F(ColorManagementProtocolTest, MaxCllAndMaxFallAreValidatedOnCreate)
+{
+    // Valid: max_fall <= max_cll.
+    auto *okCreator = wp_color_manager_v1_create_parametric_creator(colorManager);
+    wp_image_description_creator_params_v1_set_tf_named(
+            okCreator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB);
+    wp_image_description_creator_params_v1_set_primaries_named(
+            okCreator, WP_COLOR_MANAGER_V1_PRIMARIES_BT2020);
+    wp_image_description_creator_params_v1_set_max_cll(okCreator, 1000);
+    wp_image_description_creator_params_v1_set_max_fall(okCreator, 400);
+    auto *okDesc = wp_image_description_creator_params_v1_create(okCreator);
+    ImageDescState okState;
+    wp_image_description_v1_add_listener(okDesc, &kDescListener, &okState);
+    ASSERT_GE(pumpRoundtrip(), 0);
+    EXPECT_TRUE(okState.ready);
+    wp_image_description_v1_destroy(okDesc);
+
+    // Invalid: max_fall > max_cll raises invalid_luminance.
+    auto *badCreator = wp_color_manager_v1_create_parametric_creator(colorManager);
+    wp_image_description_creator_params_v1_set_tf_named(
+            badCreator, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB);
+    wp_image_description_creator_params_v1_set_primaries_named(
+            badCreator, WP_COLOR_MANAGER_V1_PRIMARIES_BT2020);
+    wp_image_description_creator_params_v1_set_max_cll(badCreator, 300);
+    wp_image_description_creator_params_v1_set_max_fall(badCreator, 500);
+    auto *badDesc = wp_image_description_creator_params_v1_create(badCreator);
+    EXPECT_LT(pumpRoundtrip(), 0);
+    uint32_t id = 0;
+    const wl_interface *iface = nullptr;
+    EXPECT_EQ(wl_display_get_protocol_error(client, &iface, &id),
+              uint32_t(WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE));
+    wp_image_description_v1_destroy(badDesc);
+}
+
+TEST_F(ColorManagementProtocolTest, DuplicateMaxCllRaisesAlreadySet)
+{
+    auto *creator = wp_color_manager_v1_create_parametric_creator(colorManager);
+    wp_image_description_creator_params_v1_set_max_cll(creator, 1000);
+    wp_image_description_creator_params_v1_set_max_cll(creator, 800);
     EXPECT_LT(pumpRoundtrip(), 0);
     uint32_t id = 0;
     const wl_interface *iface = nullptr;

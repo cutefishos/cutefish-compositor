@@ -1150,6 +1150,7 @@ void DisplayRuntime::publish()
     std::vector<cutefish::compositor::Compositor::OutputView> views;
     std::vector<base::Rect> topology;
     std::set<std::string> logicalViews;
+    std::vector<int> publishedIndices;
     base::Rect desktop;
     base::Rect rotating;
     base::Rect carried;
@@ -1196,7 +1197,7 @@ void DisplayRuntime::publish()
         model->renderScale = mapping->renderScale;
         model->nativeContentRect = mapping->nativeContent;
         const base::Rect bounds = logical->bounds;
-        if (logicalViews.insert(logical->id.value()).second) {
+        if (published && logicalViews.insert(logical->id.value()).second) {
             views.push_back({logical->id.value(), logical->bounds, logical->scale, model->name, model->colorDescription});
             topology.push_back(bounds);
         }
@@ -1205,10 +1206,11 @@ void DisplayRuntime::publish()
             rotating = rotating.united(bounds);
         if (startupCover && startupCover->hasFrameFor(model->name))
             carried = carried.united(bounds);
-        if (published && index < int(outputGlobals.size()) && !outputGlobals[index])
-            outputGlobals[index] = cutefish::wayland::createOutputGlobal(waylandDisplay, model);
-        if (published && index < int(outputGlobals.size()))
-            cutefish::wayland::updateOutputGlobal(outputGlobals[index], model);
+        if (published && index < int(outputGlobals.size())) {
+            if (!outputGlobals[index])
+                outputGlobals[index] = cutefish::wayland::createOutputGlobal(waylandDisplay, model);
+            publishedIndices.push_back(index);
+        }
     }
     for (auto *global : outputGlobals) {
         if (global) {
@@ -1217,6 +1219,8 @@ void DisplayRuntime::publish()
         }
     }
     compositor.setOutputViews(std::move(views));
+    for (int index : publishedIndices)
+        cutefish::wayland::updateOutputGlobal(outputGlobals[index], models.at(index));
     base::Rect primary;
     for (const auto &logical : displayManager.applied()->logicalDisplays) {
         if (logical.primary)

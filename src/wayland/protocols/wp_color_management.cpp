@@ -240,30 +240,41 @@ class ColorManagementOutput
 {
 public:
     ColorManagementOutput(std::shared_ptr<ManagerState> manager,
-                          std::optional<std::string> outputName, wl_resource *resource)
+                          std::optional<std::string> outputName,
+                          std::shared_ptr<compositor::CaptureSource> captureSource,
+                          wl_resource *resource)
         : m_manager(std::move(manager))
         , m_outputName(std::move(outputName))
+        , m_captureSource(std::move(captureSource))
         , m_resource(resource)
     {
-        m_lastDescription = currentDescription();
-        if (!m_lastDescription)
+        if (!m_captureSource || !m_captureSource->active) {
             m_outputName.reset();
+            m_captureSource.reset();
+            return;
+        }
+        m_lastDescription = currentDescription();
+        m_captureSubscription = m_captureSource->changed.connect([this] {
+            if (!m_captureSource || m_captureSource->active)
+                return;
+            // Once the bound wl_output is removed, stay permanently inert even if
+            // another monitor is later hotplugged onto the same connector name.
+            m_outputName.reset();
+            m_captureSource.reset();
+            m_captureSubscription.reset();
+            m_viewsSubscription.reset();
+            if (m_lastDescription) {
+                m_lastDescription.reset();
+                wp_color_management_output_v1_send_image_description_changed(m_resource);
+            }
+        });
         if (m_manager && m_manager->compositor && m_outputName) {
             m_viewsSubscription = m_manager->compositor->outputViewsChanged.connect([this] {
-                if (!m_outputName)
+                if (!m_outputName || !m_captureSource || !m_captureSource->active)
                     return;
                 const auto updated = currentDescription();
-                if (!updated) {
-                    // Once the bound wl_output disappears, stay permanently inert even if
-                    // another monitor is later hotplugged onto the same connector name.
-                    m_outputName.reset();
-                    m_viewsSubscription.reset();
-                    if (m_lastDescription) {
-                        m_lastDescription.reset();
-                        wp_color_management_output_v1_send_image_description_changed(m_resource);
-                    }
+                if (!updated)
                     return;
-                }
                 if (updated != m_lastDescription) {
                     m_lastDescription = updated;
                     wp_color_management_output_v1_send_image_description_changed(m_resource);
@@ -274,7 +285,8 @@ public:
 
     std::optional<ColorDescription> currentDescription() const
     {
-        if (!m_manager || !m_manager->compositor || !m_outputName)
+        if (!m_manager || !m_manager->compositor || !m_outputName || !m_captureSource
+            || !m_captureSource->active)
             return std::nullopt;
         return m_manager->compositor->outputColorDescription(*m_outputName);
     }
@@ -284,8 +296,10 @@ public:
 private:
     std::shared_ptr<ManagerState> m_manager;
     std::optional<std::string> m_outputName;
+    std::shared_ptr<compositor::CaptureSource> m_captureSource;
     wl_resource *m_resource = nullptr;
     std::optional<ColorDescription> m_lastDescription;
+    base::Subscription m_captureSubscription;
     base::Subscription m_viewsSubscription;
 };
 
@@ -489,6 +503,8 @@ struct ParamsCreator {
     ColorDescription description = ColorDescription::srgb();
     bool hasTf = false;
     bool hasPrimaries = false;
+    std::optional<uint32_t> maxCll;
+    std::optional<uint32_t> maxFall;
 };
 
 void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
@@ -498,6 +514,12 @@ void paramsCreate(wl_client *client, wl_resource *resource, uint32_t id)
         wl_resource_post_error(resource,
                                WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INCOMPLETE_SET,
                                "both transfer function and primaries must be set");
+        return;
+    }
+    if (creator->maxCll && creator->maxFall && *creator->maxFall > *creator->maxCll) {
+        wl_resource_post_error(resource,
+                               WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE,
+                               "max_fall must not exceed max_cll");
         return;
     }
     const uint32_t version = wl_resource_get_version(resource);
@@ -629,11 +651,26 @@ void paramsUnsupportedMasteringLuminance(wl_client *, wl_resource *resource, uin
                            "mastering luminance is not supported");
 }
 
-void paramsUnsupportedSingleUint(wl_client *, wl_resource *resource, uint32_t)
+void paramsSetMaxCll(wl_client *, wl_resource *resource, uint32_t maxCll)
 {
-    wl_resource_post_error(resource,
-                           WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE,
-                           "HDR content light level metadata is not supported");
+    auto *creator = getUserDataAs<ParamsCreator>(resource);
+    if (creator->maxCll) {
+        wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET,
+                               "max_cll was already set");
+        return;
+    }
+    creator->maxCll = maxCll;
+}
+
+void paramsSetMaxFall(wl_client *, wl_resource *resource, uint32_t maxFall)
+{
+    auto *creator = getUserDataAs<ParamsCreator>(resource);
+    if (creator->maxFall) {
+        wl_resource_post_error(resource, WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET,
+                               "max_fall was already set");
+        return;
+    }
+    creator->maxFall = maxFall;
 }
 
 const struct wp_image_description_creator_params_v1_interface paramsCreatorImplementation = {
@@ -645,8 +682,8 @@ const struct wp_image_description_creator_params_v1_interface paramsCreatorImple
         paramsSetLuminances,
         paramsUnsupportedMasteringPrimaries,
         paramsUnsupportedMasteringLuminance,
-        paramsUnsupportedSingleUint,
-        paramsUnsupportedSingleUint,
+        paramsSetMaxCll,
+        paramsSetMaxFall,
 };
 
 // --- wp_color_manager_v1 ---
@@ -664,7 +701,8 @@ void managerGetOutput(wl_client *client, wl_resource *resource, uint32_t id,
     try {
         setImplementation(outRes, &outputImplementation,
                           std::make_unique<ColorManagementOutput>(
-                                  binding->state, outputNameFromResource(outputResource), outRes));
+                                  binding->state, outputNameFromResource(outputResource),
+                                  outputCaptureSource(outputResource), outRes));
     } catch (const std::bad_alloc &) {
         wl_resource_destroy(outRes);
         wl_client_post_no_memory(client);

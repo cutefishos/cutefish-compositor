@@ -252,4 +252,18 @@ TEST_F(ColorManagementPixelTest, CaptureImageHonoursItsContextWhateverTheOutputG
     EXPECT_EQ(washedPixel & 0xff, 35u);
 }
 
+TEST_F(ColorManagementPixelTest, RenderToImageUsesSrgbEvenOnWideGamutOutput)
+{
+    renderer->setOutputContext(contextWith(core::ColorDescription::displayP3()));
+    auto tex = solidTexture(255, 0, 0, 255);
+    ASSERT_TRUE(tex);
+    const auto image = renderer->renderToImage({width, height}, [&] {
+        renderer->clear({0, 0, 0, 1});
+        renderer->drawTexture(tex.get(), {0, 0, width, height}, 1.0f);
+    });
+    ASSERT_FALSE(image.isNull());
+    // Must stay sRGB red (255, 0, 0), not wide-gamut P3 (234, 51, 35).
+    EXPECT_EQ(image.pixel(width / 2, height / 2), 0xffff0000u);
+}
+
 } // namespace
