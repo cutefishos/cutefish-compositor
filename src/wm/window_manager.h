@@ -135,6 +135,7 @@ public:
 
     // Keyboard focus without activation, until the window is hidden or destroyed.
     void setKeyboardGrab(Window *window);
+    void releaseKeyboardGrab();
     Window *keyboardGrab() const { return m_keyboardGrab; }
 
     // Ctrl+Shift+V to a terminal, Ctrl+V elsewhere, after held keys are released.
@@ -373,7 +374,6 @@ private:
     Window *windowTrackingFramePress() const;
     void setFrameHover(Window *window);
     void activateForPress(Window *window);
-    void releaseKeyboardGrab();
     void attachSheet(Window *sheet, uint64_t parentId);
     void rememberPlacement(const Window *window);
     bool restorePlacement(const Window *window, base::Rect *bounds) const;
