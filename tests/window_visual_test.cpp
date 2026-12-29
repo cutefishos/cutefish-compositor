@@ -115,7 +115,9 @@ TEST(WindowVisualPolicy, OwnershipGeometryStateAndActivation)
     EXPECT_EQ(state().shape.radius, 0);
     EXPECT_FALSE(state().drawOutline);
     EXPECT_TRUE(state().clipContent);
+    EXPECT_TRUE(state().fullscreenBackdrop);
     window->setFullscreen(false);
+    EXPECT_FALSE(state().fullscreenBackdrop);
     EXPECT_EQ(state().shape.radius, 14);
     EXPECT_TRUE(state().drawOutline);
     window->setDecorated(false);

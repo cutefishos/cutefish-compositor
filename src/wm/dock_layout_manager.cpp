@@ -254,11 +254,16 @@ WorkspaceState DockLayoutManager::workspaceStateFor(const base::Rect &output) co
 
 Window *DockLayoutManager::fullscreenWindowFor(const base::Rect &output) const
 {
-    for (Window *window = m_manager->activation()->activeWindow(); window; window = window->transientParent()) {
-        if (window->stateType() == WindowStateType::Fullscreen)
-            return m_manager->outputBoundsFor(window) == output ? window : nullptr;
-    }
-    return nullptr;
+    const auto findFullscreen = [&](Window *start) -> Window * {
+        for (Window *window = start; window; window = window->transientParent()) {
+            if (window->stateType() == WindowStateType::Fullscreen)
+                return m_manager->outputBoundsFor(window) == output ? window : nullptr;
+        }
+        return nullptr;
+    };
+    if (Window *window = findFullscreen(m_manager->activation()->activeWindow()))
+        return window;
+    return findFullscreen(const_cast<Window *>(topmostWindowFor(output)));
 }
 
 bool DockLayoutManager::fullscreenCapturesPointer(const base::Rect &output) const

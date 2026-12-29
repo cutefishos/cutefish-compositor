@@ -114,6 +114,8 @@ void WindowVisualNode::render(render::Renderer &renderer) const
     const bool clip = m_state.clipContent || corners;
     if (clip)
         renderer.pushRoundedClip(shape);
+    if (m_state.fullscreenBackdrop && renderer.drawsInto(shape.bounds.toEnclosingRect()))
+        renderer.fillRectF(shape.bounds, {0, 0, 0, renderer.opacityScale});
     Node::render(renderer);
     if (const float dim = presentedDim(renderer);
         dim > 0 && renderer.drawsInto(shape.bounds.toEnclosingRect()))

@@ -35,6 +35,7 @@ struct WindowVisualState {
     float dimOpacity = 0;
     bool clipContent = false;
     bool drawOutline = false;
+    bool fullscreenBackdrop = false;
 
     const render::RoundedShape &outlined() const
     {
@@ -93,7 +94,8 @@ public:
 
     bool paintsSubtree() const override
     {
-        return m_state.clipContent || m_state.drawOutline || m_state.dimOpacity > 0 || m_dimFading;
+        return m_state.clipContent || m_state.drawOutline || m_state.fullscreenBackdrop
+                || m_state.dimOpacity > 0 || m_dimFading;
     }
 
     void render(render::Renderer &renderer) const override;
