@@ -147,13 +147,15 @@ void AppMenusModel::fillApplicationMenu()
     ui::Menu &menu = *m_applicationRowMenu;
     menu.clear();
     ApplicationMenu *application = m_applicationMenu.get();
-    const size_t hide = menu.addItem(format(tr("Hide {name}"), {{"name", application->title()}}),
-                                     [application] { application->hideApplication(); });
+    // The desktop is always there: it cannot be hidden or quit.
+    if (!m_desktop)
+        menu.addItem(format(tr("Hide {name}"), {{"name", application->title()}}),
+                     [application] { application->hideApplication(); });
     menu.addItem(tr("Hide Others"), [application] { application->hideOtherApplications(); });
+    if (m_desktop)
+        return;
     menu.addSeparator();
-    const size_t quit = menu.addItem(tr("Quit"), [application] { application->quitApplication(); });
-    menu.setItemEnabled(hide, !m_desktop);
-    menu.setItemEnabled(quit, !m_desktop);
+    menu.addItem(tr("Quit"), [application] { application->quitApplication(); });
 }
 
 void AppMenusModel::updateDesktop()
