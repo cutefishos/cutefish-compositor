@@ -37,7 +37,11 @@
 #include "wayland/protocols/wl_seat.h"
 #include "wayland/protocols/wl_shm.h"
 #include "wayland/protocols/wl_subcompositor.h"
+#include "wayland/protocols/wp_content_type.h"
+#include "wayland/protocols/wp_fifo.h"
+#include "wayland/protocols/wp_commit_timing.h"
 #include "wayland/protocols/wp_fractional_scale.h"
+#include "wayland/protocols/wp_single_pixel_buffer.h"
 #include "wayland/protocols/wp_viewporter.h"
 #include "wayland/protocols/xdg_activation.h"
 #include "wm/shadow_controller.h"
@@ -80,9 +84,17 @@ bool ProtocolGlobals::initialize()
             && registerPrivateShell();
 }
 
+void ProtocolGlobals::enableCommitTiming(bool presentationClockAvailable)
+{
+    if (!m_commitTiming && presentationClockAvailable)
+        m_commitTiming = std::make_unique<CommitTimingRegistry>(
+                m_deps.server->display(), *m_deps.compositor, presentationClockAvailable);
+}
+
 bool ProtocolGlobals::registerCoreGlobals()
 {
     wl_display *display = m_deps.server->display();
+    m_fifo = std::make_unique<FifoRegistry>(display, *m_deps.compositor);
     m_idleInhibition = std::make_unique<IdleInhibition>();
     m_idleInhibition->input = m_deps.inputManager;
 
@@ -113,6 +125,8 @@ bool ProtocolGlobals::registerCoreGlobals()
         || !createGtkShellGlobal(display)
         || !createMainMenuGlobal(display, m_seat.get()) || !createFractionalScaleGlobal(display)
         || !createXdgOutputManagerGlobal(display) || !createViewporterGlobal(display)
+        || !createSinglePixelBufferManagerGlobal(display)
+        || !createContentTypeManagerGlobal(display)
         || (m_deps.windowManager
             && !createStatusItemGlobal(display, m_deps.windowManager->statusItems()))) {
         CF_CRITICAL(cfWayland) << "Failed to register the globals";
@@ -321,6 +335,8 @@ void ProtocolGlobals::sceneChanged()
 
 void ProtocolGlobals::shutdown()
 {
+    m_commitTiming.reset();
+    m_fifo.reset();
     if (m_privileged && m_dataControl) {
         m_privileged->removeRestrictedGlobal(m_dataControl->extGlobal());
         m_privileged->removeRestrictedGlobal(m_dataControl->wlrGlobal());

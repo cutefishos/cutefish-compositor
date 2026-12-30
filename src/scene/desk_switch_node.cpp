@@ -576,7 +576,7 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
             if (!std::exchange(m_finishNotified, true) && m_finished)
                 m_finished();
         } else {
-            notifyChanged();
+            notifyInteractiveChanged(absoluteGeometry());
         }
         return;
     }
@@ -591,7 +591,7 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
                 && (std::abs(m_coast->value(now) - m_coast->target()) * pixels >= 0.5
                     || std::abs(m_coast->velocity(now)) * pixels >= 60);
         if (coasting || m_fingers.isCatchingUp(now))
-            notifyChanged();
+            notifyInteractiveChanged(absoluteGeometry());
         return;
     }
     if (!isAnimating())
@@ -601,7 +601,7 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
         if (m_finished)
             m_finished();
     } else {
-        notifyChanged();
+        notifyInteractiveChanged(absoluteGeometry());
     }
 }
 

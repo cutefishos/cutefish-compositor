@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "backend/drm/drm_backend.h"
+#include "render/frame_rate_cap.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -13,11 +14,14 @@
 #include <map>
 #include <set>
 #include <sys/epoll.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <utility>
 #include <vector>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include "base/auto_reset.h"
 #include "base/event_loop.h"
 #include "base/file.h"
 #include "base/strings.h"
@@ -57,6 +61,23 @@ std::string fileName(const std::string &path)
     return std::filesystem::path(path).filename().string();
 }
 
+std::string stableVrrDeviceKey(int fd)
+{
+    // Resolve the actual opened DRM character device, not a cardN spelling
+    // which can change on hotplug or refer to a different GPU after reprobe.
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISCHR(info.st_mode))
+        return {};
+    const auto dev = std::to_string(major(info.st_rdev)) + ':'
+            + std::to_string(minor(info.st_rdev));
+    std::error_code error;
+    const auto key = std::filesystem::canonical("/sys/dev/char/" + dev + "/device", error);
+    // An unstable identity must not silently lose a previously latched
+    // route fault. Without an identifiable physical device keep the normal
+    // renderer available, but do not admit experimental VRR.
+    return error || key.empty() ? std::string() : key.string();
+}
+
 bool isBootVga(const std::string &path)
 {
     const auto contents = base::file::read("/sys/class/drm/" + fileName(path) + "/device/boot_vga");
@@ -69,6 +90,13 @@ bool drivesDisplays(int fd)
     const bool crtcs = resources && resources->count_crtcs > 0;
     drmModeFreeResources(resources);
     return crtcs;
+}
+
+void destroyOutputs(std::vector<std::unique_ptr<DrmOutput>> &outputs)
+{
+    // An output's release/destroy observer may inspect the backend. Publish
+    // the empty list before invoking any of those observers.
+    std::exchange(outputs, {}).clear();
 }
 
 } // namespace
@@ -87,9 +115,12 @@ void DrmBackend::invalidateOutputs()
     outputsInvalidated();
 }
 
-void DrmBackend::invalidateOutputsLater()
+void DrmBackend::invalidateOutputsLater(std::function<bool()> stillValid)
 {
-    core::mainLoop()->post([this, alive = std::weak_ptr<bool>(m_alive)] {
+    core::mainLoop()->post([this, alive = std::weak_ptr<bool>(m_alive), valid = std::move(stillValid)] {
+        if (alive.expired() || (valid && !valid()))
+            return;
+        // The guard can query the seat and dispatch observers.
         if (!alive.expired())
             invalidateOutputs();
     });
@@ -103,17 +134,35 @@ void DrmBackend::stopWatching()
 
 DrmBackend::~DrmBackend()
 {
-    m_devices.clear();
-    m_retiredDevices.clear();
+    // No new topology entry points or asynchronous invalidations may run
+    // while native ownership is being retired here.
+    m_topologyChanging = true;
+    m_alive.reset();
+    m_sessionActive.reset();
+    m_forwardInvalidation.reset();
+    m_hotplugSubscriptions.clear();
+    m_hotplugMonitor.reset();
     stopWatching();
-    for (const auto &output : m_outputs)
-        output->retireForReprobe(true);
-    for (const auto &output : m_retiringOutputs)
-        output->retireForReprobe(false);
-    // Outputs go before the device closes: framebuffers the kernel frees on
-    // close would have their planes turned off.
-    m_outputs.clear();
-    m_retiringOutputs.clear();
+    for (const auto &device : m_devices)
+        device->stopWatching();
+    // Publish empty device lists too: a secondary's owner-release callback
+    // must not observe a vector whose elements are being destroyed.
+    std::exchange(m_devices, {}).clear();
+    std::exchange(m_retiredDevices, {}).clear();
+    bool unconfirmed = false;
+    const auto retire = [&](const auto &outputs, bool connectorExists) {
+        for (const auto &output : outputs) {
+            output->retireForReprobe(connectorExists);
+            unconfirmed |= output->hasUnconfirmedNativeScanout();
+        }
+    };
+    retire(m_outputs, true);
+    retire(m_retiringOutputs, false);
+    if (unconfirmed)
+        revokeNativeDevice();
+
+    destroyOutputs(m_outputs);
+    destroyOutputs(m_retiringOutputs);
     m_renderer.reset();
     closeDevice();
 }
@@ -126,11 +175,12 @@ void DrmBackend::closeDevice()
         gbm_device_destroy(m_gbm);
         m_gbm = nullptr;
     }
-    if (m_deviceId >= 0) {
-        m_session->closeDevice(m_deviceId);
-        m_deviceId = -1;
-    }
+    if (m_device)
+        m_device->invalidate();
     m_fd = -1;
+    const int id = std::exchange(m_deviceId, -1);
+    if (id >= 0)
+        m_session->closeDevice(id);
 }
 
 bool DrmBackend::open(const std::string &devicePath)
@@ -201,6 +251,8 @@ bool DrmBackend::open(const std::string &devicePath)
         CF_CRITICAL(cfDrm) << "Failed to open a usable DRM device";
         return false;
     }
+
+    m_vrrFaultDeviceKey = stableVrrDeviceKey(m_fd);
 
     m_driverName = readDriverName(m_fd);
     CF_INFO(cfDrm) << "DRM device:" << m_devicePath;
@@ -350,8 +402,37 @@ std::vector<DrmPlane> enumeratePlanes(int fd)
 
 } // namespace
 
+bool DrmBackend::topologyBusy() const
+{
+    const auto busy = [](const auto &outputs) {
+        return std::any_of(outputs.begin(), outputs.end(), [](const auto &output) {
+            return output->nativeFrameTransactionActive();
+        });
+    };
+    return m_topologyChanging || m_drmEventDispatchDepth
+            || busy(m_outputs) || busy(m_retiringOutputs)
+            || std::any_of(m_devices.begin(), m_devices.end(), [](const auto &device) {
+                   return device->topologyBusy();
+               });
+}
+
 bool DrmBackend::createOutputs()
 {
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
+    return createOutputsImpl();
+}
+
+bool DrmBackend::createOutputsImpl()
+{
+    // A reprobe moves the old owners to m_retiringOutputs *before*
+    // proposing replacement objects. An allocation retry may replace only
+    // unowned outputs and must not clear a failed-Off native owner.
+    if (std::any_of(m_outputs.begin(), m_outputs.end(), [](const auto &output) {
+            return output->nativeFrameTransactionActive() || output->hasUnconfirmedNativeScanout();
+        }))
+        return false;
     drmModeRes *resources = drmModeGetResources(m_fd);
     if (!resources) {
         CF_CRITICAL(cfDrm) << "Failed to read DRM resources";
@@ -369,6 +450,9 @@ bool DrmBackend::createOutputs()
     struct ConnectedConnector {
         drmModeConnector *connector = nullptr;
         std::string name;
+        std::string portPath;
+        bool stableVrrFaultRoute = false;
+        DrmPropertyMap properties;
         drmModeModeInfo mode = {};
         std::vector<drmModeModeInfo> modes;
         uint32_t possibleCrtcs = 0;
@@ -393,6 +477,42 @@ bool DrmBackend::createOutputs()
         ConnectedConnector entry;
         entry.connector = connector;
         entry.name = connectorName(connector->connector_type, connector->connector_type_id);
+        entry.properties = DrmPropertyMap::fromObject(m_fd, connector->connector_id,
+                                                       DRM_MODE_OBJECT_CONNECTOR);
+        entry.portPath = entry.name;
+        entry.stableVrrFaultRoute = !m_vrrFaultDeviceKey.empty() && !entry.portPath.empty();
+        if (const auto pathBlob = entry.properties.value("PATH")) {
+            // An MST connector's generated name can change with peer
+            // topology. Only a resolved base port + native path identifies
+            // the same connector route on future probes.
+            entry.stableVrrFaultRoute = false;
+            if (auto *blob = drmModeGetPropertyBlob(m_fd, pathBlob)) {
+                std::string path;
+                if (blob->data && blob->length)
+                    path.assign(static_cast<const char *>(blob->data), blob->length);
+                path = base::strings::latin1ToUtf8(path.substr(0, path.find('\0')));
+                drmModeFreePropertyBlob(blob);
+                const size_t separator = path.find('-', 4);
+                if (path.starts_with("mst:") && separator != std::string::npos && separator > 4) {
+                    const uint32_t baseId = base::strings::toNumber<uint32_t>(
+                            path.substr(4, separator - 4)).value_or(0);
+                    const auto suffix = path.substr(separator + 1);
+                    const bool validSuffix = !suffix.empty() && suffix.front() != '-'
+                            && suffix.back() != '-' && suffix.find("--") == std::string::npos
+                            && std::all_of(suffix.begin(), suffix.end(), [](char c) {
+                                return (c >= '0' && c <= '9') || c == '-';
+                            });
+                    for (const auto *base : connectors) {
+                        if (baseId && base->connector_id == baseId) {
+                            entry.portPath = connectorName(base->connector_type, base->connector_type_id)
+                                    + path.substr(separator);
+                            entry.stableVrrFaultRoute = !m_vrrFaultDeviceKey.empty() && validSuffix;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         entry.mode = *mode;
         entry.modes = std::move(modes);
         for (int i = 0; i < connector->count_encoders; ++i) {
@@ -404,8 +524,17 @@ bool DrmBackend::createOutputs()
                 entry.currentCrtc = encoder->crtc_id;
             drmModeFreeEncoder(encoder);
         }
-        connected.push_back(entry);
+        connected.push_back(std::move(entry));
     }
+
+    // Two connector objects claiming one persistent path are ambiguous, not
+    // two independently identified VRR experiments. Inhibit both before
+    // constructing any output; ordinary fixed scanout remains unchanged.
+    std::map<std::string, size_t> portCounts;
+    for (const auto &connector : connected)
+        ++portCounts[connector.portPath];
+    for (auto &connector : connected)
+        connector.stableVrrFaultRoute &= portCounts[connector.portPath] == 1;
 
     bool ok = false;
     if (connected.empty()) {
@@ -448,7 +577,7 @@ bool DrmBackend::createOutputs()
         if (!assignments) {
             CF_CRITICAL(cfDrm) << "No device-wide CRTC and primary-plane assignment";
         } else {
-            m_outputs.clear();
+            destroyOutputs(m_outputs);
             std::set<uint32_t> claimedPlanes;
             for (size_t index = 0; index < connected.size(); ++index) {
                 const ConnectedConnector &connector = connected[index];
@@ -463,8 +592,7 @@ bool DrmBackend::createOutputs()
                 config.physicalSizeMm = base::Size(int(connector.connector->mmWidth),
                                                    int(connector.connector->mmHeight));
                 config.subpixel = connector.connector->subpixel;
-                config.connectorProperties = DrmPropertyMap::fromObject(
-                        m_fd, connector.connector->connector_id, DRM_MODE_OBJECT_CONNECTOR);
+                config.connectorProperties = connector.properties;
                 const auto edidBlob = config.connectorProperties.value("EDID");
                 if (edidBlob) {
                     if (auto *blob = drmModeGetPropertyBlob(m_fd, edidBlob)) {
@@ -473,27 +601,8 @@ bool DrmBackend::createOutputs()
                         drmModeFreePropertyBlob(blob);
                     }
                 }
-                config.portPath = connector.name;
-                if (const auto pathBlob = config.connectorProperties.value("PATH")) {
-                    if (auto *blob = drmModeGetPropertyBlob(m_fd, pathBlob)) {
-                        std::string path(static_cast<const char *>(blob->data), blob->length);
-                        path = base::strings::latin1ToUtf8(path.substr(0, path.find('\0')));
-                        drmModeFreePropertyBlob(blob);
-                        const size_t separator = path.find('-', 4);
-                        if (path.starts_with("mst:") && separator != std::string::npos
-                            && separator > 4) {
-                            const uint32_t baseId =
-                                    base::strings::toNumber<uint32_t>(path.substr(4, separator - 4))
-                                            .value_or(0);
-                            for (const auto *base : connectors) {
-                                if (base->connector_id == baseId)
-                                    config.portPath = connectorName(base->connector_type,
-                                                                    base->connector_type_id)
-                                            + path.substr(separator);
-                            }
-                        }
-                    }
-                }
+                config.portPath = connector.portPath;
+                config.stableVrrFaultRoute = connector.stableVrrFaultRoute;
                 config.crtcProperties =
                         DrmPropertyMap::fromObject(m_fd, assignment.crtcId, DRM_MODE_OBJECT_CRTC);
                 config.crtcIndex = assignment.crtcIndex;
@@ -530,12 +639,15 @@ bool DrmBackend::createOutputs()
                     CF_INFO(cfDrm) << "Connector:" << connector.name;
                     CF_INFO(cfDrm).printf("Mode: %dx%d@%.0f", connector.mode.hdisplay,
                                           connector.mode.vdisplay, refreshRate(connector.mode));
-                    m_outputs.push_back(std::make_unique<DrmOutput>(this, std::move(config)));
+                    auto output = std::make_unique<DrmOutput>(this, std::move(config));
+                    output->setFrameRateCap(m_frameRateCap, m_interactiveFrameRateCap);
+                    bindVrrFaultRoute(*output);
+                    m_outputs.push_back(std::move(output));
                 }
             }
             ok = m_outputs.size() == connected.size();
             if (!ok)
-                m_outputs.clear();
+                destroyOutputs(m_outputs);
         }
     }
 
@@ -550,13 +662,26 @@ void DrmBackend::retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event)
     m_retiredEvents.push_back(std::move(event));
 }
 
+bool DrmBackend::canReprobe() const
+{
+    // The session callback itself can run observers. Check the busy state
+    // after it so a newly entered native transaction also defers mutation.
+    return m_session && m_session->isActive() && !topologyBusy();
+}
+
 bool DrmBackend::reprobe()
 {
+    // The topology coordinator retries a failed probe. Do not move output
+    // owners or revoke an fd in an accepted-image installation stack or
+    // while drmHandleEvent still has raw cookie pointers in its batch.
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
     if (!m_session->isActive())
         return false;
     m_routeAlternative = 0;
     m_linearAttempt = false;
-    if (!m_renderBackend && !refreshDevices())
+    if (!m_renderBackend && !refreshDevicesImpl())
         return false;
     for (const auto &device : m_devices)
         if (!device->reprobe())
@@ -573,21 +698,23 @@ bool DrmBackend::reprobe()
     for (auto &output : m_outputs)
         m_retiringOutputs.push_back(std::move(output));
     m_outputs.clear();
-    // Routes are planned while the old ones are still lit, so a route that
-    // survives is never turned off.
-    const bool planned = createOutputs();
+    // Plan the replacements before touching old native owners. A surviving
+    // unowned route may stay lit; an owned route must prove detachment before
+    // its GBM/client leases leave the retirement list.
+    const bool planned = createOutputsImpl();
     for (const auto &output : m_retiringOutputs) {
         const bool keepRoute =
                 planned && std::any_of(m_outputs.begin(), m_outputs.end(), [&](const auto &next) {
                     return next->connectorId() == output->connectorId()
                             && next->crtcId() == output->crtcId();
                 });
-        if (!output->retireForReprobe(connectors.contains(output->connectorId()), keepRoute)) {
-            m_outputs.clear();
+        if (!output->retireForReprobe(connectors.contains(output->connectorId()), keepRoute)
+            || output->hasUnconfirmedNativeScanout()) {
+            destroyOutputs(m_outputs);
             return false;
         }
     }
-    m_retiringOutputs.clear();
+    destroyOutputs(m_retiringOutputs);
     if (!planned)
         return false;
     for (const auto &output : m_outputs) {
@@ -613,10 +740,16 @@ bool DrmBackend::initRenderer()
 bool DrmBackend::tryNextConfigurationResources()
 {
     const auto outputs = allOutputs();
-    if (outputs.empty() || std::any_of(outputs.begin(), outputs.end(), [](auto *output) {
-            return output->isEnabled();
-        }))
+    const auto retiring = allOutputs(true);
+    if (topologyBusy() || outputs.empty()
+        || std::any_of(outputs.begin(), outputs.end(), [](auto *output) {
+               return output->isEnabled() || output->hasUnconfirmedNativeScanout();
+           })
+        || std::any_of(retiring.begin(), retiring.end(), [](auto *output) {
+               return output->hasUnconfirmedNativeScanout();
+           }))
         return false;
+    base::AutoReset guard(m_topologyChanging, true);
     if (!m_linearAttempt) {
         m_linearAttempt = true;
         for (auto *output : outputs)
@@ -636,7 +769,7 @@ bool DrmBackend::tryNextConfigurationResources()
             previousObjects.push_back(output.get());
         }
         ++device->m_routeAlternative;
-        if (!device->createOutputs()) {
+        if (!(device == this ? createOutputsImpl() : device->createOutputs())) {
             --device->m_routeAlternative;
             std::vector<DrmOutput *> remaining;
             for (const auto &output : device->m_outputs)
@@ -679,26 +812,62 @@ std::vector<DrmOutput *> DrmBackend::allOutputs(bool retiring) const
     return result;
 }
 
-void DrmBackend::retireDevice()
+void DrmBackend::revokeNativeDevice()
 {
     stopWatching();
-    m_hotplugSubscriptions.clear();
-    m_hotplugMonitor.reset();
+    ++m_topologyEpoch;
+    m_alive.reset();
     m_sessionActive.reset();
     m_forwardInvalidation.reset();
-    if (m_deviceId >= 0) {
-        m_session->closeDevice(m_deviceId);
-        m_deviceId = -1;
+    m_hotplugSubscriptions.clear();
+    m_hotplugMonitor.reset();
+    for (const auto &output : m_outputs) {
+        output->invalidateNativeAuthority();
     }
-    m_fd = -1;
+    for (const auto &output : m_retiringOutputs) {
+        output->invalidateNativeAuthority();
+    }
+
+    // The old device API must not address another incarnation if the fd
+    // number is reused. The session closes this exact descriptor once;
+    // only after that may failed-Off native owners be destroyed.
     if (m_device)
         m_device->invalidate();
-    m_outputs.clear();
-    m_retiringOutputs.clear();
+    m_fd = -1;
+    const int id = std::exchange(m_deviceId, -1);
+    if (id >= 0)
+        m_session->closeDevice(id);
+}
+
+bool DrmBackend::retireDevice()
+{
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
+    stopWatching();
+    // Stop each output's scheduler and native watchdog while its owner is
+    // still alive. An already vanished connector must not be part of Off;
+    // failure is fine, because this device is about to be revoked.
+    for (const auto &output : m_outputs)
+        output->retireForReprobe(false);
+    for (const auto &output : m_retiringOutputs)
+        output->retireForReprobe(false);
+    revokeNativeDevice();
+    destroyOutputs(m_outputs);
+    destroyOutputs(m_retiringOutputs);
     m_retiredEvents.clear();
+    return true;
 }
 
 bool DrmBackend::refreshDevices()
+{
+    if (topologyBusy())
+        return false;
+    base::AutoReset guard(m_topologyChanging, true);
+    return refreshDevicesImpl();
+}
+
+bool DrmBackend::refreshDevicesImpl()
 {
     if (!m_autoDevices || m_renderBackend)
         return true;
@@ -717,7 +886,8 @@ bool DrmBackend::refreshDevices()
             ++it;
             continue;
         }
-        (*it)->retireDevice();
+        if (!(*it)->retireDevice())
+            return false;
         m_retiredDevices.push_back(std::move(*it));
         it = m_devices.erase(it);
     }
@@ -731,6 +901,9 @@ bool DrmBackend::refreshDevices()
             continue;
         auto device = std::make_unique<DrmBackend>(m_session);
         device->m_renderBackend = this;
+        device->m_vrrFaults = m_vrrFaults;
+        device->setFrameRateCap(m_frameRateCap, m_interactiveFrameRateCap);
+        device->setExperimentalVrr(m_experimentalVrr);
         if (!device->open(path) || !device->createOutputs() || !device->initRenderer()) {
             CF_WARNING(cfDrm) << "Could not initialize secondary DRM device" << path;
             continue;
@@ -743,18 +916,15 @@ bool DrmBackend::refreshDevices()
 }
 
 void DrmBackend::pageFlipHandler(int, unsigned int sequence, unsigned int tvSec,
-                                 unsigned int tvUsec, unsigned int, void *userData)
+                                 unsigned int tvUsec, unsigned int crtcId, void *userData)
 {
-    if (auto *event = static_cast<DrmOutput::FlipEvent *>(userData)) {
-        if (event->output)
-            DrmOutput::dispatchPageFlip(*event, tvSec, tvUsec, sequence);
-        else
-            event->delivered = true;
-    }
+    if (auto *event = static_cast<DrmOutput::FlipEvent *>(userData))
+        DrmOutput::dispatchPageFlip(event, crtcId, tvSec, tvUsec, sequence);
 }
 
 void DrmBackend::onDrmEvent()
 {
+    base::AutoReset dispatch(m_drmEventDispatchDepth, m_drmEventDispatchDepth + 1);
     drmEventContext context = {};
     context.version = 3;
     context.page_flip_handler2 = &DrmBackend::pageFlipHandler;
@@ -765,17 +935,63 @@ void DrmBackend::onDrmEvent()
                                  strerror(errno));
         stopWatching();
     }
-    std::erase_if(m_retiredEvents, [](const auto &event) {
-        return event->delivered;
-    });
+    if (m_drmEventDispatchDepth == 1)
+        std::erase_if(m_retiredEvents, [](const auto &event) {
+            return event->delivered;
+        });
+}
+
+void DrmBackend::setFrameRateCap(double hz, std::optional<double> interactiveHz)
+{
+    const double interactive = interactiveHz.value_or(hz);
+    if (!render::validFrameRateCap(hz) || !render::validFrameRateCap(interactive))
+        return;
+    m_frameRateCap = hz;
+    m_interactiveFrameRateCap = interactive;
+    for (const auto &output : m_outputs)
+        output->setFrameRateCap(hz, interactive);
+    for (const auto &device : m_devices)
+        device->setFrameRateCap(hz, interactive);
+}
+
+void DrmBackend::setExperimentalVrr(bool enabled)
+{
+    m_experimentalVrr = enabled;
+    for (const auto &output : m_outputs)
+        bindVrrFaultRoute(*output);
+    for (const auto &device : m_devices)
+        device->setExperimentalVrr(enabled);
+}
+
+void DrmBackend::bindVrrFaultRoute(DrmOutput &output)
+{
+    if (m_vrrFaultDeviceKey.empty()) {
+        // Keep the user's requested policy visible, but vrrPlatformSupported
+        // rejects a real output without a stable persistent fault route.
+        output.setExperimentalVrr(m_experimentalVrr);
+        return;
+    }
+    if (!output.hasStableVrrFaultRoute()) {
+        output.setExperimentalVrr(m_experimentalVrr, {}, {},
+                                  m_vrrFaults->deviceAuthority(m_vrrFaultDeviceKey));
+        return;
+    }
+    const auto faults = m_vrrFaults->route(m_vrrFaultDeviceKey, output.portPath());
+    output.setExperimentalVrr(m_experimentalVrr, faults.lifetime, faults.timing,
+                              faults.deviceAuthority);
 }
 
 void DrmBackend::onSessionActiveChanged(bool active)
 {
     if (!active) {
         // The seat is about to go away; stop touching KMS before acknowledging.
+        // A release observer may request a reprobe; keep the output lists
+        // stable until the transition has reached every owner.
+        base::AutoReset guard(m_topologyChanging, true);
         for (const auto &output : m_outputs)
             output->disable();
+        for (const auto &output : m_retiringOutputs)
+            output->invalidateNativeAuthority();
         return;
     }
 

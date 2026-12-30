@@ -25,6 +25,11 @@ public:
         renderer.applyRepaint(damage);
     }
 
+    static void applyRepaintRegion(EglRenderer &renderer, const base::Region &damage)
+    {
+        renderer.applyRepaint(damage);
+    }
+
     static std::unique_ptr<EglRenderer> create(int alphaSize = 8)
     {
         auto context = EglContext::createSurfaceless(alphaSize);

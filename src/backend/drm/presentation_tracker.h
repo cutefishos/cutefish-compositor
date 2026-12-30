@@ -15,9 +15,17 @@ namespace cutefish::backend {
 class PresentationTracker
 {
 public:
-    void submitted(uint64_t token, render::PresentationSubmission submission)
+    PresentationTracker() = default;
+    PresentationTracker(const PresentationTracker&) = delete;
+    PresentationTracker& operator=(const PresentationTracker&) = delete;
+
+    void submitted(uint64_t token, render::PresentationSubmission submission,
+                   bool unknownRefresh = false)
     {
-        m_pending.emplace(token, Pending {std::move(submission), m_sequence});
+        // Duplicate cookies cannot acquire another participation or discard
+        // the existing selection. Only a new native token enters the tracker.
+        if (!m_closing)
+            m_pending.try_emplace(token, std::move(submission), m_sequence, unknownRefresh);
     }
 
     void discontinuity()
@@ -39,7 +47,9 @@ public:
         result.seconds = seconds;
         result.nanoseconds = microseconds < 1000000 ? microseconds * 1000u : 0;
         result.sequence = entry.mapped().sequence->extend(sequence).value_or(sequence);
-        result.refresh = render::refreshInterval(refreshHz);
+        // Presentation-time v1 requires zero for variable refresh. Preserve
+        // the mode of this submission, not the hint in force at delivery.
+        result.refresh = entry.mapped().unknownRefresh ? 0 : render::refreshInterval(refreshHz);
         result.flags = render::PresentationResult::Vsync | render::PresentationResult::HwClock |
             render::PresentationResult::HwCompletion;
         result.output = output;
@@ -60,7 +70,13 @@ public:
             entry.mapped().submission.complete({});
     }
 
-    ~PresentationTracker() { abandon(); }
+    ~PresentationTracker()
+    {
+        // Abandonment invokes callbacks; they must not re-enroll a dying
+        // tracker's tokens while its member map is being destroyed.
+        m_closing = true;
+        abandon();
+    }
 
 private:
     struct SequenceEpoch {
@@ -79,12 +95,21 @@ private:
     };
 
     struct Pending {
-        render::PresentationSubmission submission;
+        Pending(render::PresentationSubmission selection, std::shared_ptr<SequenceEpoch> epoch,
+                bool unknown)
+            : submission(std::move(selection).accept()), sequence(std::move(epoch)),
+              unknownRefresh(unknown)
+        {
+        }
+
+        render::PresentationSubmission::Accepted submission;
         std::shared_ptr<SequenceEpoch> sequence;
+        bool unknownRefresh = false;
     };
 
     std::shared_ptr<SequenceEpoch> m_sequence = std::make_shared<SequenceEpoch>();
     std::map<uint64_t, Pending> m_pending;
+    bool m_closing = false;
 };
 
 } // namespace cutefish::backend

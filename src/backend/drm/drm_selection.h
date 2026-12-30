@@ -32,6 +32,17 @@ std::optional<int> selectConnector(const std::vector<ConnectorInfo>& connectors)
 // refresh breaks ties), else the largest interlaced one, else nothing.
 std::optional<drmModeModeInfo> selectMode(const drmModeModeInfo* modes, int count);
 
+// Conservative alternative for an explicitly authorized, one-shot internal
+// panel startup. Neither the original nor any enumerated entry is modified.
+// A coarse-signature ambiguity would make configureExact select another mode.
+std::optional<drmModeModeInfo> startupLowerRefreshMode(
+        const std::vector<drmModeModeInfo> &modes, const drmModeModeInfo &original);
+
+// Matching fields of DisplayRuntime's existing native mode lookup.
+bool sameNativeLookupMode(const drmModeModeInfo &a, const drmModeModeInfo &b);
+// Full timing and flags, including fields omitted by DisplayMode's stable key.
+bool sameNativeTiming(const drmModeModeInfo &a, const drmModeModeInfo &b);
+
 // Modes differing only in sync positions count as one; a preferred duplicate
 // replaces the one kept.
 std::vector<drmModeModeInfo> distinctModes(const drmModeModeInfo* modes, int count);

@@ -129,6 +129,7 @@ struct Frame {
     bool captured = false;
     bool finished = false;
     uint64_t generation = 0;
+    uint64_t captureAttempt = 0;
     uint32_t transform = 0;
     base::Size size;
     // Buffer-coordinate rectangles, sent before ready.
@@ -639,9 +640,24 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
     const bool allowed = !state->captureAllowed || state->captureAllowed();
     const base::Rect cursorBounds = painters.cursorBounds ? painters.cursorBounds() : base::Rect();
     for (const auto &frame : pending) {
-        if (frame->finished || frame->generation)
+        if (frame->finished)
             continue;
         const auto &session = frame->session;
+        if (frame->generation) {
+            if (frame->generation != outputContext.frame || !outputContext.captureAttempt
+                || frame->captureAttempt == outputContext.captureAttempt)
+                continue;
+            // The same logical frame is being painted again after a plane
+            // selection failed. Its previous pixels and damage cannot be
+            // reported with the successful replacement's timestamp.
+            frame->pixels.reset();
+            frame->image = {};
+            frame->damage.clear();
+            frame->generation = 0;
+            frame->captureAttempt = 0;
+            session->tracker = scene::DamageTracker();
+            session->lastCursor = {};
+        }
         const auto &source = session->source;
         if (frame->internal && frame->handle.expired()) {
             frame->finished = true;
@@ -716,8 +732,14 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
                 if (session->cursors && painters.cursors)
                     painters.cursors();
             } else if (painters.scene) {
-                const Composited composited =
-                        painters.composited ? painters.composited() : Composited::Unusable;
+                // A late capture can arrive after the output selected its native
+                // cursor plane. That primary omits the system cursor even if
+                // its shared scene node is visible, and may contain other
+                // software cursors. Repaint with this session's cursor policy
+                // instead of misclassifying the primary's contents. Use the
+                // frozen output context, not the nested capture's context.
+                const Composited composited = outputContext.nativeCursorNode || !painters.composited
+                        ? Composited::Unusable : painters.composited();
                 const bool reusable = composited == Composited::WithoutCursor
                         || (composited == Composited::WithCursor && session->cursors);
                 if (!reusable || !renderer.copyOutputFrame(size)) {
@@ -774,6 +796,7 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
             continue;
         }
         frame->generation = outputContext.frame;
+        frame->captureAttempt = outputContext.captureAttempt;
         frame->transform = context.transform;
         frame->size = size;
         frame->damage = bufferDamage(logical, viewport, context.scale, context.transform, content,
@@ -788,7 +811,9 @@ void ImageCaptureManager::drawn(uint64_t generation, uint64_t aimedNs)
 {
     const auto pending = m_state->pending;
     for (const auto &frame : pending) {
-        if (generation && aimedNs && frame->generation == generation && !frame->pixels)
+        // A native DRM draw can still be queued or rejected. Only its actual
+        // presentation may deliver captured pixels, even for a synchronous copy.
+        if (generation && aimedNs && frame->generation == generation && !frame->captureAttempt && !frame->pixels)
             deliver(*m_state, frame, aimedNs);
     }
 }

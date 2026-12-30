@@ -114,6 +114,23 @@ TEST_F(ShowDesktopTest, WindowsGoToTheNearerSideLeavingASliver)
     EXPECT_EQ(manager.activation()->activeWindow(), desktop);
 }
 
+TEST_F(ShowDesktopTest, SlidingRequestsInteractiveContinuation)
+{
+    makeWindow(base::Rect(100, 100, 300, 200));
+    showDesktop->enter();
+    bool interactive = false;
+    scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
+        interactive |= hint.interactiveOn(kOutput);
+        EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
+    });
+    showDesktop->advance(now);
+    EXPECT_TRUE(interactive);
+    interactive = false;
+    showDesktop->advance(now + ShowDesktopController::kSlideDurationMs / 2);
+    EXPECT_TRUE(interactive);
+    scene.root()->setChangeCallback({});
+}
+
 TEST_F(ShowDesktopTest, MovesHalfwayMidSlideAndBackWhenToggledAgain)
 {
     Window *window = makeWindow(base::Rect(100, 100, 300, 200));

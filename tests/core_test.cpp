@@ -42,6 +42,8 @@ TEST(CompositorOptionsTest, Defaults)
     EXPECT_EQ(options->scale.numerator(), 120u);
     EXPECT_EQ(options->displayConfigService, "org.cutefish.DisplayConfig");
     EXPECT_TRUE(options->clipboardClients.empty());
+    EXPECT_FALSE(options->adaptiveGlassQuality);
+    EXPECT_EQ(options->backdropScratchCacheCapBytes, 0u);
     EXPECT_TRUE(options->logRules.empty());
 }
 
@@ -85,6 +87,101 @@ TEST(CompositorOptionsTest, RejectsInvalidValues)
     EXPECT_FALSE(parse({"--ready-fd", "2"}));
     EXPECT_FALSE(parse({"--ready-fd", "x"}));
     EXPECT_TRUE(parse({"--headless-outputs", "0"}));
+}
+
+TEST(CompositorOptionsTest, DistinguishesAutomaticAndExplicitDisplayRate)
+{
+    const auto autoRate = parse({});
+    ASSERT_TRUE(autoRate);
+    EXPECT_FALSE(autoRate->frameRateCapHz);
+    for (const auto &[value, expected] :
+         std::vector<std::pair<std::string, double>> {{"0", 0}, {"1", 1}, {"59.94", 59.94}, {"1000", 1000}}) {
+        const auto options = parse({"--frame-rate-cap-hz", value});
+        ASSERT_TRUE(options);
+        EXPECT_EQ(options->frameRateCapHz, expected);
+    }
+    for (const auto *invalid : {"-1", "0.000001", "1001", "nan", "inf", "4oops"})
+        EXPECT_FALSE(parse({"--frame-rate-cap-hz", invalid})) << invalid;
+}
+
+TEST(CompositorOptionsTest, LowerNativeRefreshIsAnExplicitStartupOption)
+{
+    ASSERT_TRUE(parse({}));
+    EXPECT_FALSE(parse({})->preferLowRefreshOnStartup);
+    const auto opt = parse({"--prefer-low-refresh-on-startup"});
+    ASSERT_TRUE(opt);
+    EXPECT_TRUE(opt->preferLowRefreshOnStartup);
+    // The option never creates a DRM route for headless or greeter mode.
+    const auto headless = parse({"--no-drm", "--prefer-low-refresh-on-startup"});
+    ASSERT_TRUE(headless);
+    EXPECT_TRUE(headless->noDrm);
+}
+
+TEST(CompositorOptionsTest, NativeRefreshExperimentsAreMutuallyExclusive)
+{
+    const auto lower = parse({"--prefer-low-refresh-on-startup"});
+    const auto variable = parse({"--experimental-vrr"});
+    ASSERT_TRUE(lower);
+    ASSERT_TRUE(variable);
+    EXPECT_TRUE(lower->preferLowRefreshOnStartup);
+    EXPECT_FALSE(lower->experimentalVrr);
+    EXPECT_TRUE(variable->experimentalVrr);
+    EXPECT_FALSE(variable->preferLowRefreshOnStartup);
+    EXPECT_FALSE(parse({"--prefer-low-refresh-on-startup", "--experimental-vrr"}));
+    EXPECT_FALSE(parse({"--experimental-vrr", "--prefer-low-refresh-on-startup"}));
+    EXPECT_FALSE(parse({"--no-drm", "--prefer-low-refresh-on-startup", "--experimental-vrr"}));
+}
+
+TEST(CompositorOptionsTest, AdaptiveGlassQualityIsOptIn)
+{
+    const auto options = parse({"--adaptive-glass-quality"});
+    ASSERT_TRUE(options);
+    EXPECT_TRUE(options->adaptiveGlassQuality);
+}
+
+TEST(CompositorOptionsTest, BackdropScratchCacheCapUsesBoundedMiB)
+{
+    for (unsigned value : {0u, 96u, 4096u}) {
+        const auto options = parse({"--backdrop-scratch-cache-mib=" + std::to_string(value)});
+        ASSERT_TRUE(options);
+        EXPECT_EQ(options->backdropScratchCacheCapBytes, uint64_t(value) << 20);
+    }
+    for (const char *invalid : {"-1", "+1", "4097", "1.5", "64MiB", "0x20", "NaN",
+                                "999999999999999999999", " 1", "1 "})
+        EXPECT_FALSE(parse({"--backdrop-scratch-cache-mib=" + std::string(invalid)})) << invalid;
+
+    const auto combined = parse({"--backdrop-scratch-cache-mib=96", "--frame-rate-cap-hz=0"});
+    ASSERT_TRUE(combined);
+    EXPECT_EQ(combined->backdropScratchCacheCapBytes, uint64_t(96) << 20);
+    EXPECT_EQ(combined->frameRateCapHz, 0.0);
+}
+
+TEST(CompositorOptionsTest, StatsIntervalIsOptInBoundedAndDrmOnly)
+{
+    ASSERT_TRUE(parse({}));
+    EXPECT_EQ(parse({})->statsIntervalMs, 0u);
+    for (unsigned value : {0u, 1000u, 2345u, 60000u}) {
+        const auto options = parse({"--stats-interval-ms=" + std::to_string(value)});
+        ASSERT_TRUE(options);
+        EXPECT_EQ(options->statsIntervalMs, value);
+    }
+    for (const char *invalid : {"-1", "+1000", "1", "999", "60001", "1.5", "1000ms",
+                                "0x10", "NaN", "999999999999999999999", " 1000", "1000 "})
+        EXPECT_FALSE(parse({"--stats-interval-ms=" + std::string(invalid)})) << invalid;
+    const auto headless = parse({"--no-drm", "--stats-interval-ms=0"});
+    ASSERT_TRUE(headless);
+    EXPECT_EQ(headless->statsIntervalMs, 0u);
+    EXPECT_FALSE(parse({"--no-drm", "--stats-interval-ms=1000"}));
+}
+
+TEST(CompositorOptionsTest, ExperimentalVrrRequiresExplicitOptIn)
+{
+    const auto defaults = parse({});
+    ASSERT_TRUE(defaults);
+    EXPECT_FALSE(defaults->experimentalVrr);
+    const auto opted = parse({"--experimental-vrr"});
+    ASSERT_TRUE(opted);
+    EXPECT_TRUE(opted->experimentalVrr);
 }
 
 TEST(CompositorOptionsTest, TakesTheReadyDescriptor)

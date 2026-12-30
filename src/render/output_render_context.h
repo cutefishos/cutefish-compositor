@@ -22,6 +22,12 @@ struct OutputRenderContext {
     uint32_t transform = 0;
     uint64_t frame = 0;
     base::Rect nativeContentRect;
+    // The single system-cursor node supplied by this output's exact native
+    // cursor plan. Zero includes it in ordinary GPU composition.
+    uint64_t nativeCursorNode = 0;
+    // Identifies a GPU paint attempt independently of the logical frame
+    // token, which must survive a rejected hardware-plane selection.
+    uint64_t captureAttempt = 0;
 };
 
 } // namespace cutefish::render

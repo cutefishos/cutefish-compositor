@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "render/egl_renderer.h"
+#include "render/gl_damage_clip.h"
 
 #include <GLES3/gl3.h>
 // Extension declarations require the core GL types first.
@@ -17,10 +18,27 @@
 
 namespace cutefish::render {
 
+template <typename Draw>
+void EglRenderer::paintDamage(Draw &&draw, std::span<const float> vertices)
+{
+    if (!m_current || !m_repaint || m_renderingOffscreen || m_repaint->rectCount() <= 1) {
+        draw();
+        return;
+    }
+    // GLES has one scissor. Keep one scene traversal (all its stateful
+    // backdrop/animation/presentation work), and submit each primitive once
+    // for each intersecting, nonoverlapping physical rect. In particular a
+    // translucent primitive cannot blend a shared pixel twice.
+    const base::Rect viewport = m_repaintContext.nativeContentRect.isEmpty()
+            ? base::Rect(base::Point(), m_current->size()) : m_repaintContext.nativeContentRect;
+    paintDamageRects(*m_repaint, m_current->size().height(), draw,
+                     primitiveBounds(vertices, viewport));
+}
+
 void EglRenderer::clear(const Color &color)
 {
     glClearColor(color.r, color.g, color.b, color.a);
-    glClear(GL_COLOR_BUFFER_BIT);
+    paintDamage([] { glClear(GL_COLOR_BUFFER_BIT); });
 }
 
 void EglRenderer::quadFor(const base::RectF &rect, float *vertices) const
@@ -66,7 +84,11 @@ void EglRenderer::applyRoundedClip(const GlProgram &program)
 {
     ClipUniforms::State state;
     state.count = int(m_roundedClips.size());
-    glGetIntegerv(GL_VIEWPORT, state.viewport);
+    // Without a clip or outline windowCoverage() never reads the viewport.
+    // Still upload count/outline resets and the corner style used by glass.
+    // An active clip always queries GL, including in externally set viewports.
+    if (!m_roundedClips.empty() || m_outlineWidth > 0)
+        glGetIntegerv(GL_VIEWPORT, state.viewport);
     state.transform = outputContext().transform;
     const auto device = [&](const RoundedShape &shape) {
         return base::RectF((shape.bounds.topLeft() - m_pass.offset()) * rasterScale(),
@@ -192,7 +214,8 @@ void EglRenderer::fillColorRects(std::initializer_list<base::RectF> rects, const
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    glDrawArrays(GL_TRIANGLES, 0, count / 2);
+    paintDamage([&] { glDrawArrays(GL_TRIANGLES, 0, count / 2); },
+                {vertices, size_t(count)});
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
@@ -302,7 +325,7 @@ void EglRenderer::drawCrossFade(Texture *from, const base::RectF &fromTarget, Te
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    paintDamage([] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }, vertices);
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);
@@ -334,7 +357,72 @@ void EglRenderer::drawTextureMapped(Texture *texture, const base::Rect &target, 
     drawTextureMappedF(texture, aligned, alpha, texelMapping);
 }
 
-void EglRenderer::drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+bool EglRenderer::drawCoveredTexture(Texture *texture, Texture *covering,
+                                     const base::Rect &target, float alpha,
+                                     const base::AffineTransform &mapping)
+{
+    auto *glTexture = dynamic_cast<GlTexture *>(texture);
+    auto *coverTexture = dynamic_cast<GlTexture *>(covering);
+    if (!m_current || !glTexture || !coverTexture || m_outlineWidth > 0
+        || m_roundedClips.size() > 16 || rasterScale() <= 0
+        || outputContext().transform != 0 || overwriteOpaque
+        || (pixelFormatHasAlpha(coverTexture->format()) && !coverTexture->contentOpaque)
+        || (coverTexture->target() == GL_TEXTURE_EXTERNAL_OES && !m_externalProgram))
+        return false;
+
+    // Equal logical bounds can have different buffer sizes and raster
+    // alignment. Only omit pixels guaranteed covered by the actual child draw.
+    base::RectF outer, cover;
+    base::AffineTransform uv, coverUv;
+    alignTextureDraw(texture, target, mapping, outer, uv);
+    alignTextureDraw(covering, target, {}, cover, coverUv);
+    if (outer.isEmpty() || cover.isEmpty())
+        return false;
+    auto hole = pixelsInside(target).intersected(pixelsInside(cover));
+    if (m_roundedClips.empty())
+        return hole == outer && hole == pixelsAround(target);
+
+    // Both layers contribute at antialiased edges. Keep the corners and
+    // two extra device pixels for filtering and alignment.
+    for (const auto &clip : m_roundedClips) {
+        if (clip.excluded)
+            return false;
+        const double x = cornerExtent(clip.radius * clip.radiusScale.width(),
+                                      clip.bounds.width() / 2) + 2 / rasterScale();
+        const double y = cornerExtent(clip.radius * clip.radiusScale.height(),
+                                      clip.bounds.height() / 2) + 2 / rasterScale();
+        if (clip.bounds.width() <= 2 * x || clip.bounds.height() <= 2 * y)
+            return false;
+        hole = hole.intersected(clip.bounds.adjusted(x, y, -x, -y));
+    }
+    if (hole.isEmpty())
+        return false;
+
+    // Align once so adjacent strips agree on both texels and shared edges.
+    const auto inside = pixelsInside(hole).intersected(outer);
+    if (inside.isEmpty())
+        return false;
+    TextureQuad quads[4];
+    size_t count = 0;
+    const auto strip = [&](double l, double t, double r, double b) {
+        if (l >= r || t >= b)
+            return;
+        const base::AffineTransform part((r - l) / outer.width(), 0, 0,
+                                         (b - t) / outer.height(),
+                                         (l - outer.left()) / outer.width(),
+                                         (t - outer.top()) / outer.height());
+        textureQuad(*glTexture, base::RectF::fromEdges(l, t, r, b), part * uv, {},
+                    quads[count++]);
+    };
+    strip(outer.left(), outer.top(), outer.right(), inside.top());
+    strip(outer.left(), inside.bottom(), outer.right(), outer.bottom());
+    strip(outer.left(), inside.top(), inside.left(), inside.bottom());
+    strip(inside.right(), inside.top(), outer.right(), inside.bottom());
+    drawTextureQuads(glTexture, quads, count, alpha);
+    return true;
+}
+
+void EglRenderer::drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                          float alpha)
 {
     auto *glTexture = dynamic_cast<GlTexture *>(texture);
@@ -412,7 +500,7 @@ void EglRenderer::drawTextureGrid(Texture *texture, const std::vector<base::Poin
             }
         }
     }
-    drawTextureTriangles(glTexture, m_gridVertices.data(), m_gridTexCoords.data(), m_gridIndices.data(),
+    drawTextureTriangles(glTexture, m_gridVertices, m_gridTexCoords.data(), m_gridIndices.data(),
                          int(m_gridIndices.size()), alpha);
 }
 
@@ -516,10 +604,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
             texCoords[filled++] = quads[q].texCoords[index * 2 + 1];
         }
     }
-    drawTextureTriangles(glTexture, vertices, texCoords, nullptr, filled / 2, alpha);
+    drawTextureTriangles(glTexture, {vertices, size_t(filled)}, texCoords, nullptr, filled / 2, alpha);
 }
 
-void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertices, const float *texCoords,
+void EglRenderer::drawTextureTriangles(GlTexture *glTexture, std::span<const float> vertices, const float *texCoords,
                                        const uint16_t *indices, int count, float alpha)
 {
     const bool external = glTexture->target() == GL_TEXTURE_EXTERNAL_OES;
@@ -557,7 +645,7 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
 
     const GLuint positionAttr = GlProgram::kPositionAttribute;
     const GLuint coordAttr = GlProgram::kTexCoordAttribute;
-    glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+    glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices.data());
     glEnableVertexAttribArray(positionAttr);
     glVertexAttribPointer(coordAttr, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
     glEnableVertexAttribArray(coordAttr);
@@ -573,10 +661,12 @@ void EglRenderer::drawTextureTriangles(GlTexture *glTexture, const float *vertic
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    if (indices)
-        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
-    else
-        glDrawArrays(GL_TRIANGLES, 0, count);
+    paintDamage([&] {
+        if (indices)
+            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
+        else
+            glDrawArrays(GL_TRIANGLES, 0, count);
+    }, vertices);
 
     glDisable(GL_BLEND);
     glDisableVertexAttribArray(positionAttr);
@@ -645,7 +735,9 @@ void EglRenderer::drawBackgroundBlur(const base::Rect &bounds, int radius, const
             [this](const GlProgram &program) {
                 applyRoundedClip(program);
             },
-            backdropScope, owner);
+            backdropScope, owner, {},
+            !m_renderingOffscreen && m_repaint && m_repaint->rectCount() > 1 ? &*m_repaint : nullptr,
+            m_current->size().height());
 }
 
 void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::vector<BackdropItem> &items,
@@ -704,7 +796,9 @@ void EglRenderer::drawBackgroundBlurItems(const base::Rect &bounds, const std::v
             [this](const GlProgram &program) {
                 applyRoundedClip(program);
             },
-            backdropScope, owner, deviceItems);
+            backdropScope, owner, deviceItems,
+            !m_renderingOffscreen && m_repaint && m_repaint->rectCount() > 1 ? &*m_repaint : nullptr,
+            m_current->size().height());
 }
 
 } // namespace cutefish::render

@@ -383,14 +383,18 @@ void ClipboardStore::save()
     // Before the index is read, a write would lose it.
     if (!m_loaded)
         return;
-    base::json::Value::Array index;
-    for (const ClipboardEntry &entry : m_entries)
-        index.push_back(entryToJson(entry));
-    fileThread().post([directory = m_directory, data = base::json::Value(std::move(index)).serialize()] {
+    // Snapshot metadata, not clipboard bodies. Do JSON construction/escaping
+    // on the same FIFO worker as the atomic write, without accessing the
+    // store or its mutable entries from that thread.
+    fileThread().post([directory = m_directory, entries = m_entries] {
         if (!ensureDirectory(directory))
             return;
+        base::json::Value::Array index;
+        index.reserve(entries.size());
+        for (const ClipboardEntry &entry : entries)
+            index.push_back(entryToJson(entry));
         const std::string path = directory + '/' + kIndexName;
-        if (base::file::writeAtomically(path, data))
+        if (base::file::writeAtomically(path, base::json::Value(std::move(index)).serialize()))
             chmod(path.c_str(), 0600);
     });
 }

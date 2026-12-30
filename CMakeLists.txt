@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 
+# project() initializes an empty cache entry even when no build type was
+# requested. Remember an explicit (even empty) choice across that call.
+if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT DEFINED ENV{CMAKE_BUILD_TYPE})
+    set(_cutefish_choose_default TRUE)
+endif()
+
 project(cutefish-compositor
     VERSION 1.0
     DESCRIPTION "Cutefish Wayland compositor and window manager"
@@ -10,9 +16,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+get_property(_cutefish_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_cutefish_choose_default AND NOT _cutefish_multi AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
+include(cmake/BuildOptions.cmake)
 
 include(GNUInstallDirs)
 option(BUILD_TESTING "Build the test suite" OFF)
@@ -85,6 +93,14 @@ cutefish_wayland_protocol(xdg-output-unstable-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/unstable/xdg-output/xdg-output-unstable-v1.xml)
 cutefish_wayland_protocol(viewporter
     ${WAYLAND_PROTOCOLS_DATADIR}/stable/viewporter/viewporter.xml)
+cutefish_wayland_protocol(single-pixel-buffer-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/single-pixel-buffer/single-pixel-buffer-v1.xml)
+cutefish_wayland_protocol(fifo-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/fifo/fifo-v1.xml)
+cutefish_wayland_protocol(commit-timing-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/commit-timing/commit-timing-v1.xml)
+cutefish_wayland_protocol(content-type-v1
+    ${WAYLAND_PROTOCOLS_DATADIR}/staging/content-type/content-type-v1.xml)
 cutefish_wayland_protocol(xdg-activation-v1
     ${WAYLAND_PROTOCOLS_DATADIR}/staging/xdg-activation/xdg-activation-v1.xml)
 cutefish_wayland_protocol(xdg-shell
@@ -184,7 +200,9 @@ add_library(cutefish-protocols STATIC
     ${xdg-toplevel-drag-v1_SOURCES}
     ${cursor-shape-v1_SOURCES} ${tablet-v2_SOURCES} ${linux-dmabuf-v1_SOURCES}
     ${linux-drm-syncobj-v1_SOURCES} ${cutefish-shell-v1_SOURCES}
-    ${cutefish-computer-control-v1_SOURCES})
+    ${cutefish-computer-control-v1_SOURCES}
+    ${single-pixel-buffer-v1_SOURCES}
+    ${content-type-v1_SOURCES} ${fifo-v1_SOURCES} ${commit-timing-v1_SOURCES})
 target_include_directories(cutefish-protocols PUBLIC ${CUTEFISH_PROTOCOL_DIR})
 target_link_libraries(cutefish-protocols PUBLIC PkgConfig::WaylandServer)
 set_target_properties(cutefish-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -220,6 +238,7 @@ add_library(cutefish-display STATIC
     src/display/display_topology_coordinator.h
     src/display/display_manager.cpp
     src/display/display_manager.h
+    src/display/idle_power_policy.h
     src/display/display_preferences.cpp
     src/display/display_preferences.h
     src/display/display_layout.cpp
@@ -322,6 +341,7 @@ add_library(cutefish-scene STATIC
     src/render/rounded_shape.h
     src/render/shape_mask.cpp
     src/render/shape_mask.h
+    src/render/frame_demand.h
     src/render/output_render_context.h
     src/render/dmabuf.h
     src/render/texture.h
@@ -333,8 +353,12 @@ set_target_properties(cutefish-scene PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(cutefish-compositor-core STATIC
     src/compositor/buffer.cpp
     src/compositor/buffer.h
+    src/compositor/fifo_barrier.h
+    src/compositor/commit_timing.cpp
+    src/compositor/commit_timing.h
     src/compositor/dmabuf_buffer.cpp
     src/compositor/dmabuf_buffer.h
+    src/compositor/single_pixel_buffer.h
     src/compositor/compositor.cpp
     src/compositor/compositor.h
     src/compositor/shm_pool.cpp
@@ -354,6 +378,14 @@ add_library(cutefish-compositor-core STATIC
     src/wayland/protocols/wl_output.h
     src/wayland/protocols/wp_viewporter.cpp
     src/wayland/protocols/wp_viewporter.h
+    src/wayland/protocols/wp_single_pixel_buffer.cpp
+    src/wayland/protocols/wp_single_pixel_buffer.h
+    src/wayland/protocols/wp_fifo.cpp
+    src/wayland/protocols/wp_fifo.h
+    src/wayland/protocols/wp_commit_timing.cpp
+    src/wayland/protocols/wp_commit_timing.h
+    src/wayland/protocols/wp_content_type.cpp
+    src/wayland/protocols/wp_content_type.h
     src/compositor/surface.cpp
     src/compositor/surface.h
     src/compositor/menu_model.h
@@ -771,6 +803,7 @@ add_library(cutefish-render STATIC
     "${CUTEFISH_SHADER_HEADER}"
     src/render/egl_renderer.cpp
     src/render/egl_renderer_draw.cpp
+    src/render/gl_damage_clip.h
     src/render/egl_renderer.h
     src/render/egl_context.cpp
     src/render/egl_context.h
@@ -833,6 +866,8 @@ add_library(cutefish-backend STATIC
     src/backend/drm/scanout_controller.h
     src/backend/drm/drm_framebuffer.cpp
     src/backend/drm/drm_framebuffer.h
+    src/backend/drm/drm_flip_timestamp.h
+    src/backend/drm/drm_vrr_faults.h
     src/backend/drm/drm_output.cpp
     src/backend/drm/drm_output.h
     src/backend/drm/drm_properties.cpp
@@ -854,8 +889,12 @@ add_library(cutefish-output-scheduler STATIC src/render/output_scheduler.cpp)
 target_include_directories(cutefish-output-scheduler PUBLIC src)
 target_link_libraries(cutefish-backend PUBLIC cutefish-output-scheduler)
 
-add_library(cutefish-display-runtime STATIC src/display/display_runtime.cpp)
-target_link_libraries(cutefish-display-runtime PUBLIC cutefish-backend cutefish-wayland-shell
+add_library(cutefish-fifo-pacing STATIC src/display/fifo_pacing_bridge.cpp src/display/fifo_pacing_bridge.h)
+target_link_libraries(cutefish-fifo-pacing PUBLIC cutefish-backend cutefish-compositor-core)
+
+add_library(cutefish-display-runtime STATIC src/display/display_runtime.cpp
+    src/display/startup_refresh_trial.h)
+target_link_libraries(cutefish-display-runtime PUBLIC cutefish-fifo-pacing cutefish-backend cutefish-wayland-shell
     cutefish-wm cutefish-display cutefish-wayland-input cutefish-cursor)
 add_library(cutefish-toolkit-host STATIC
     src/toolkit/toolkit_host.cpp src/toolkit/toolkit_host.h
@@ -955,6 +994,10 @@ add_executable(cutefish-compositor
     src/main.cpp
     src/core/compositor_options.cpp
     src/core/compositor_options.h
+    src/core/power_quality.cpp
+    src/core/power_quality.h
+    src/core/idle_display_controller.cpp
+    src/core/idle_display_controller.h
     src/core/computer_control_environment.cpp
     src/core/computer_control_environment.h
     src/core/compositor_shell.cpp
@@ -966,7 +1009,8 @@ target_compile_definitions(cutefish-compositor PRIVATE
     CUTEFISH_PORTAL_BACKEND="${CMAKE_INSTALL_FULL_LIBEXECDIR}/xdg-desktop-portal-cutefish"
     CUTEFISH_SCREEN_RECORDER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/cutefish-screenrecorder")
 target_link_libraries(cutefish-compositor
-    PRIVATE cutefish-wayland cutefish-compositor-core cutefish-backend cutefish-scene
+    PRIVATE Cutefish::UPowerClient Cutefish::PowerProfilesClient
+            cutefish-wayland cutefish-compositor-core cutefish-backend cutefish-scene
             cutefish-input cutefish-wayland-input cutefish-wm
             cutefish-wayland-shell cutefish-decoration cutefish-wayland-dmabuf
             cutefish-wayland-private-shell cutefish-display-ipc cutefish-input-method-settings

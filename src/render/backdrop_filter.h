@@ -37,6 +37,27 @@ public:
         size_t kept = 0;
     };
     Holding holding() const { return {m_scratch.size(), m_masks.size(), m_kept.size()}; }
+
+    // Owned texture estimates using GlTexture::bytes(), not driver memory.
+    struct MemoryStats {
+        // What is held now, including between frames.
+        uint64_t scratchBytes = 0;
+        uint64_t maskBytes = 0;
+        uint64_t keptBytes = 0;
+        uint64_t opaqueBytes = 0;
+        uint64_t scratchCapBytes = 0;
+        // The last completed composition frame, after ordinary and cap expiry.
+        uint64_t frameScratchBytes = 0;
+        uint64_t frameProtectedOverageBytes = 0;
+        uint64_t frameCapEvictions = 0;
+        uint64_t frameCapEvictedBytes = 0;
+        // Only removals due to the cap, over this filter's lifetime.
+        uint64_t capEvictions = 0;
+        uint64_t capEvictedBytes = 0;
+    };
+    // Zero disables cap expiry. Applied only on the next natural frame end.
+    void setScratchCacheCap(uint64_t bytes) { m_memory.scratchCapBytes = bytes; }
+    MemoryStats memoryStats() const;
     bool keeps(uint64_t scope, uint64_t owner) const;
     // Nothing when that draw starts from scratch.
     std::optional<base::Rect> keptChange(uint64_t scope, uint64_t owner) const;
@@ -53,7 +74,8 @@ public:
               const std::function<void(const base::RectF &, float *)> &quadFor,
               const std::function<void(const GlProgram &)> &applyRoundedClip,
               uint64_t scope = 0, uint64_t owner = 0,
-              const std::vector<BackdropItem> &items = {});
+              const std::vector<BackdropItem> &items = {},
+              const base::Region *outputDamage = nullptr, int outputHeight = 0);
 
 private:
     struct User {
@@ -77,6 +99,8 @@ private:
         std::unique_ptr<Texture> reduced;
         std::unique_ptr<Texture> temp;
         std::unique_ptr<Texture> result;
+
+        uint64_t bytes() const;
     };
 
     // Kept per size, so blurs drawn in one frame do not reallocate each other's
@@ -93,6 +117,8 @@ private:
         std::unique_ptr<Texture> result;
         Frost frost;
         Users users;
+
+        uint64_t bytes() const;
     };
     // `shape` is relative to its own bounds, so a moving popup keeps its mask.
     struct Mask {
@@ -136,6 +162,8 @@ private:
     Mask *mask(Renderer &renderer, const ui::Path &shape, const ShapeRaster &raster);
     // Whether a set still matches the size one of its users keeps a blur at.
     bool fitsKept(const Scratch &scratch) const;
+    uint64_t scratchBytes() const;
+    void trimScratchCache();
     bool hasKept(const User &user) const;
     void addUser(Users &users, const User &user) const;
     bool isUnshown(const Users &users) const;
@@ -155,6 +183,7 @@ private:
     std::list<Scratch> m_scratch;
     std::list<Mask> m_masks;
     std::list<Kept> m_kept;
+    MemoryStats m_memory;
     bool m_mayHoldUnshown = false;
     std::unique_ptr<Texture> m_opaque;
     Color m_opaqueColor;

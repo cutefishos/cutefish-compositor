@@ -11,6 +11,26 @@
 
 namespace cutefish::testing {
 
+bool FakeDrmDevice::atomicCommit(const backend::AtomicRequest &request, uint32_t flags,
+                                 void *userData)
+{
+    const Commit commit {request, flags, userData != nullptr, userData};
+    commits.push_back(commit);
+    if (commitFilter && !commitFilter(commit))
+        return false;
+    if (!(flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+        for (const auto &property : request.properties) {
+            const auto plane = currentPlanes.find(property.objectId);
+            if (plane == currentPlanes.end())
+                continue;
+            for (const char *name : {"CRTC_ID", "FB_ID"})
+                if (plane->second.id(name) == property.propertyId)
+                    plane->second.insert(name, property.propertyId, property.value);
+        }
+    }
+    return true;
+}
+
 size_t FakeDrmDevice::countCommits(bool testOnly) const
 {
     size_t count = 0;

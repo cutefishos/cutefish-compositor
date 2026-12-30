@@ -12,6 +12,7 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,11 +50,15 @@ struct ShadowLobe {
 
 // The material's fill, tint and lighting still apply.
 std::optional<Color> opaqueBackdrop();
-void setOpaqueBackdrop(std::optional<Color> color);
+// A power-saving override forbids even materials that normally opt out of the
+// appearance preference. Set the color and its precedence as one change.
+void setOpaqueBackdrop(std::optional<Color> color, bool mandatory = false);
+std::optional<Color> effectiveOpaqueBackdrop(const GlassParams &glass);
+uint64_t backdropPolicyRevision();
 
 inline bool usesOpaqueBackdrop(const GlassParams &glass)
 {
-    return !glass.ignoresOpaqueBackdrop && opaqueBackdrop().has_value();
+    return effectiveOpaqueBackdrop(glass).has_value();
 }
 
 // A non-empty `changed` is the logical rectangle of its backdrop that changed
@@ -115,6 +120,13 @@ public:
 
     const OutputRenderContext &outputContext() const { return m_outputContext; }
 
+    // Change only the cursor portion of this frame's draw selection, without
+    // resetting the render target (EGL's setOutputContext begins a frame).
+    void setNativeCursorNode(uint64_t id) { m_outputContext.nativeCursorNode = id; }
+    uint64_t nativeCursorNode() const { return capturing ? 0 : m_outputContext.nativeCursorNode; }
+
+    void setCaptureAttempt(uint64_t attempt) { m_outputContext.captureAttempt = attempt; }
+
     base::PointF pixelAligned(const base::PointF &logical) const
     {
         const base::PointF outputOrigin = m_outputContext.logicalViewport.topLeft();
@@ -158,6 +170,13 @@ public:
     // `samples` are the logical regions backdrop blurs read, which a repaint
     // reaching them covers whole.
     virtual void prepareDamage(const base::Region &, const std::vector<base::Rect> &) { }
+    // A retained backdrop can still paint even when it has no sample reads
+    // this frame. The EGL backdrop pass currently needs a single scissor.
+    virtual void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
+                               bool /*singleScissor*/)
+    {
+        prepareDamage(damage, samples);
+    }
 
     // Everywhere else the target keeps what the last frame left there.
     virtual bool repaints(const base::Rect &) const { return true; }
@@ -167,7 +186,7 @@ public:
     std::optional<base::Rect> paintClip;
 
     // False when a draw inside `logical` would be clipped away whole.
-    bool drawsInto(const base::Rect &logical) const
+    virtual bool drawsInto(const base::Rect &logical) const
     {
         return !paintClip || paintClip->intersects(logical);
     }
@@ -204,6 +223,14 @@ public:
     double frameTime = -1;
     // Milliseconds; 0 outside an output frame.
     double framePeriod = 0;
+
+    // Return true if the draw was handled. An opaque child covers the
+    // target, except where antialiased clipping can reveal the parent.
+    virtual bool drawCoveredTexture(Texture *, Texture *, const base::Rect &, float,
+                                    const base::AffineTransform &)
+    {
+        return false;
+    }
 
     virtual void pushRoundedClip(const RoundedShape &shape) { m_roundedClips.push_back(shape); }
 
@@ -278,7 +305,8 @@ public:
         drawTextureF(texture, base::RectF(left, top, right - left, bottom - top), alpha);
     }
 
-    virtual void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+    // Synchronous: the caller's rect storage is only valid during this call.
+    virtual void drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                         float alpha)
     {
         for (const MappedRect &rect : rects)

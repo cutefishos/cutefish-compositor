@@ -10,6 +10,9 @@ namespace cutefish::render {
 
 namespace {
 std::optional<Color> s_opaqueBackdrop;
+bool s_mandatoryBackdrop = false;
+bool s_adaptiveGlassQuality = false;
+uint64_t s_backdropRevision = 0;
 }
 
 std::optional<Color> opaqueBackdrop()
@@ -17,9 +20,37 @@ std::optional<Color> opaqueBackdrop()
     return s_opaqueBackdrop;
 }
 
-void setOpaqueBackdrop(std::optional<Color> color)
+void setOpaqueBackdrop(std::optional<Color> color, bool mandatory)
 {
+    mandatory = mandatory && color.has_value();
+    if (s_opaqueBackdrop == color && s_mandatoryBackdrop == mandatory)
+        return;
     s_opaqueBackdrop = color;
+    s_mandatoryBackdrop = mandatory;
+    ++s_backdropRevision;
+}
+
+std::optional<Color> effectiveOpaqueBackdrop(const GlassParams &glass)
+{
+    return glass.ignoresOpaqueBackdrop && !s_mandatoryBackdrop ? std::nullopt : s_opaqueBackdrop;
+}
+
+bool adaptiveGlassQuality()
+{
+    return s_adaptiveGlassQuality;
+}
+
+void setAdaptiveGlassQuality(bool enabled)
+{
+    if (s_adaptiveGlassQuality == enabled)
+        return;
+    s_adaptiveGlassQuality = enabled;
+    ++s_backdropRevision;
+}
+
+uint64_t backdropPolicyRevision()
+{
+    return s_backdropRevision;
 }
 
 const Renderer::TextureSet& Renderer::cachedTextureSet(const std::string& key,

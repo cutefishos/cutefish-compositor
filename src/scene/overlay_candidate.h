@@ -12,6 +12,7 @@
 #define CUTEFISH_SCENE_OVERLAY_CANDIDATE_H_
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 
@@ -19,14 +20,35 @@
 #include "render/scanout.h"
 #include "render/sync_fence.h"
 #include "base/geometry.h"
+#include "base/weak_ptr.h"
 
 namespace cutefish::scene {
 
 class Node;
-void removeOccludedPresentation(Node& root, const base::Size& logicalSize,
-                                render::PresentationSubmission& submission);
+void removeOccludedPresentation(Node& root, const base::Rect& viewport,
+                                render::PresentationSubmission& submission,
+                                uint64_t nativeCursorNode = 0);
 
 class SurfaceNode;
+
+// Selection-time identity, deliberately not a native buffer owner. A live
+// object can change its attachment, presentation, geometry or membership;
+// a destroyed one must not look like an intentionally node-less candidate.
+struct OverlayNodeWitness {
+    uint64_t nodeId = 0;
+    uint64_t revision = 0;
+    uint64_t contentRevision = 0;
+    uint64_t scanoutRevision = 0;
+    uint64_t parentId = 0;
+    uint64_t rootId = 0;
+    base::Rect absoluteGeometry;
+
+    static OverlayNodeWitness capture(const SurfaceNode &surface);
+
+    bool current(const base::WeakPtr<SurfaceNode> &node,
+                 const std::shared_ptr<render::ScanoutBuffer> &buffer,
+                 const std::shared_ptr<render::PresentationContent> &presentation) const;
+};
 
 struct OverlayCandidate {
     OverlayCandidate() = default;
@@ -53,8 +75,29 @@ struct OverlayCandidate {
     // 0 is the primary plane; overlays are above it in ascending order.
     int zOrder = 0;
 
-    // Never dereferenced after the frame it was proposed for.
-    SurfaceNode* node = nullptr;
+    // A transient promotion may survive a reentrant test/paint callback,
+    // but the scene node itself need not survive it.
+    base::WeakPtr<SurfaceNode> node;
+    OverlayNodeWitness nodeWitness;
+    std::shared_ptr<render::PresentationContent> presentation;
+
+    void captureNode(SurfaceNode &surface);
+    bool nodeCurrent() const { return nodeWitness.current(node, buffer, presentation); }
+};
+
+// A timing-only selection observes the same live scene attachment as a
+// candidate, but does not own a client buffer, fence, or plane lease.
+class FullscreenTimingWitness {
+public:
+    explicit FullscreenTimingWitness(SurfaceNode &surface);
+    bool current() const;
+
+private:
+    base::WeakPtr<SurfaceNode> m_node;
+    OverlayNodeWitness m_witness;
+    std::weak_ptr<render::ScanoutBuffer> m_buffer;
+    std::weak_ptr<render::PresentationContent> m_presentation;
+    bool m_hadPresentation;
 };
 
 struct OverlayPlan {
@@ -68,13 +111,32 @@ struct OverlayPlan {
     // Z ascending, all above the primary plane.
     std::vector<OverlayCandidate> overlays;
 
+    // Pure planner observation. No use after the owning render selection
+    // starts its deliberate promotion mutations.
+    std::optional<uint64_t> sceneMutation;
+    bool current() const;
+
+    // A scaled fullscreen buffer can drive adaptive timing after GPU
+    // composition. It never grants permission to put that buffer on a plane.
+    std::optional<FullscreenTimingWitness> scaledFullscreen;
+    bool qualifiesForVrr() const
+    {
+        return overlays.empty() && (hasDirectScanout() || scaledFullscreen) && current();
+    }
+
     bool hasDirectScanout() const { return primary.isValid(); }
     bool isEmpty() const { return !primary.isValid() && overlays.empty(); }
 };
 
 // Decides only what the scene permits; the display controller may still reject it.
+// `outputBounds` is the output's own logical rectangle in scene coordinates, so
+// that an output beside another one is planned for itself; empty means the
+// whole scene, as `outputSize` at `outputScale` describes it. A nonzero
+// `nativeCursorNode` is the exact system-cursor leaf included in the same
+// output's native plane plan; rejected cursor plans must replan with zero.
 OverlayPlan proposeOverlays(Node& root, const base::Size& outputSize, size_t maxOverlays,
-                            double outputScale = 1);
+                            double outputScale = 1, const base::Rect& outputBounds = {},
+                            uint64_t nativeCursorNode = 0);
 
 } // namespace cutefish::scene
 

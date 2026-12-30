@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <single-pixel-buffer-v1-client-protocol.h>
 #include <ext-image-capture-source-v1-client-protocol.h>
 #include <ext-image-copy-capture-v1-client-protocol.h>
 #include <sys/mman.h>
@@ -25,6 +26,7 @@
 #include "wayland/protocols/image_capture.h"
 #include "wayland/protocols/wl_output.h"
 #include "wayland/protocols/wl_shm.h"
+#include "wayland/protocols/wp_single_pixel_buffer.h"
 
 using namespace cutefish;
 
@@ -36,9 +38,13 @@ public:
 
     ui::Bitmap captureFrame(const std::function<void()> &paint) override
     {
+        // Like GlRenderPass, a nested capture has no native cursor exclusion.
+        const auto nativeCursorNode = outputContext().nativeCursorNode;
+        setNativeCursorNode(0);
         paint();
+        setNativeCursorNode(nativeCursorNode);
         ui::Bitmap image(viewportSize(), ui::Bitmap::Format::Argb32Premultiplied);
-        image.fill(0xff0c2238);
+        image.fill(captureColor);
         return image;
     }
 
@@ -53,6 +59,7 @@ public:
         }
     };
 
+    uint32_t captureColor = 0xff0c2238;
     bool readsLater = false;
     int taken = 0;
     bool copiesOutput = false;
@@ -79,6 +86,7 @@ protected:
     wl_registry *registry = nullptr;
     wl_output *output = nullptr;
     wl_shm *shm = nullptr;
+    wp_single_pixel_buffer_manager_v1 *singlePixels = nullptr;
     wl_global *outputGlobal = nullptr;
     ext_output_image_capture_source_manager_v1 *sources = nullptr;
     ext_image_copy_capture_manager_v1 *copies = nullptr;
@@ -131,6 +139,7 @@ protected:
         outputGlobal = wayland::createOutputGlobal(server, &model);
         ASSERT_NE(outputGlobal, nullptr);
         ASSERT_NE(wayland::createShmGlobal(server, &compositor), nullptr);
+        ASSERT_NE(wayland::createSinglePixelBufferManagerGlobal(server), nullptr);
         manager = std::make_unique<wayland::ImageCaptureManager>(
                 server,
                 [&](const wl_client *) {
@@ -161,6 +170,10 @@ protected:
                     else if (!strcmp(interface, "wl_shm"))
                         test.shm = static_cast<wl_shm *>(
                                 wl_registry_bind(registry, name, &wl_shm_interface, 1));
+                    else if (!strcmp(interface, "wp_single_pixel_buffer_manager_v1"))
+                        test.singlePixels = static_cast<wp_single_pixel_buffer_manager_v1 *>(
+                                wl_registry_bind(registry, name,
+                                        &wp_single_pixel_buffer_manager_v1_interface, 1));
                     else if (!strcmp(interface, "ext_output_image_capture_source_manager_v1"))
                         test.sources = static_cast<ext_output_image_capture_source_manager_v1 *>(
                                 wl_registry_bind(
@@ -220,6 +233,11 @@ protected:
         auto *pool = wl_shm_create_pool(shm, fd, 4096);
         buffer = wl_shm_pool_create_buffer(pool, 16, width, 6, 64, WL_SHM_FORMAT_ARGB8888);
         wl_shm_pool_destroy(pool);
+        attachFrame();
+    }
+
+    void attachFrame()
+    {
         static const wl_buffer_listener bufferListener = {[](void *data, wl_buffer *) {
             ++static_cast<ImageCaptureTest *>(data)->releases;
         }};
@@ -271,6 +289,8 @@ protected:
             wl_output_destroy(output);
         if (shm)
             wl_shm_destroy(shm);
+        if (singlePixels)
+            wp_single_pixel_buffer_manager_v1_destroy(singlePixels);
         if (registry)
             wl_registry_destroy(registry);
         if (client)
@@ -316,6 +336,89 @@ TEST_F(ImageCaptureTest, PixelsStrideAndPresentation)
     EXPECT_EQ(bytes[19], 255);
     EXPECT_EQ(bytes[48], 0xab);
     EXPECT_EQ(bytes[16 + 5 * 64], 56);
+}
+
+class RetriedCaptureTest : public ImageCaptureTest, public ::testing::WithParamInterface<bool>
+{
+protected:
+    void SetUp() override
+    {
+        ImageCaptureTest::SetUp();
+        renderer.readsLater = GetParam();
+    }
+};
+
+TEST_P(RetriedCaptureTest, OnlyFinalAttemptIsReportedAtPresentation)
+{
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    EXPECT_EQ(renderer.taken, 0);
+
+    // A rejected plane test retries the same logical output token (17).
+    renderer.setCaptureAttempt(2);
+    renderer.captureColor = 0xff173859;
+    int paints = 0;
+    manager->renderPending(renderer, [&](bool) { ++paints; });
+    EXPECT_EQ(paints, 1);
+    manager->renderPending(renderer, [&](bool) { ++paints; });
+    EXPECT_EQ(paints, 1); // Re-entering the same attempt is not another capture.
+    EXPECT_EQ(renderer.taken, 0);
+    manager->drawn(17, 1000000123);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 1);
+    EXPECT_EQ(renderer.taken, GetParam() ? 1 : 0);
+    EXPECT_EQ(timestamp, 1000000456u);
+    EXPECT_EQ(failed, -1);
+    const auto *bytes = static_cast<const uint8_t *>(pixels);
+    EXPECT_EQ(bytes[16], 0x59);
+    EXPECT_EQ(bytes[17], 0x38);
+    EXPECT_EQ(bytes[18], 0x17);
+    EXPECT_EQ(bytes[19], 255);
+}
+
+TEST_P(RetriedCaptureTest, DiscardingFinalRetryNeverDeliversEitherAttempt)
+{
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    renderer.setCaptureAttempt(2);
+    renderer.captureColor = 0xff445566;
+    manager->renderPending(renderer, [](bool) {});
+    manager->drawn(17, 1000000123); // The final draw is queued but not presented.
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    manager->discarded(17); // The real device rejected the final attempt too.
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    EXPECT_EQ(renderer.taken, 0);
+    EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+}
+
+INSTANTIATE_TEST_SUITE_P(Readback, RetriedCaptureTest, ::testing::Bool(),
+                         [](const auto &info) { return info.param ? "Async" : "Sync"; });
+
+TEST_F(ImageCaptureTest, NativeCaptureWithoutTrustedPresentationTimeFails)
+{
+    renderer.setCaptureAttempt(1);
+    makeFrame();
+    submit();
+    manager->drawn(17, 1000000123);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    manager->presented(17, 0);
+    manager->presented(17, 1000000456);
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(ready, 0);
+    EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+    EXPECT_FALSE(manager->hasPending(model.name));
 }
 
 TEST_F(ImageCaptureTest, AFrameInItsBufferIsReadyOnceDrawn)
@@ -431,6 +534,22 @@ TEST_F(ImageCaptureTest, WrongBufferSizeFails)
     submit();
     ASSERT_TRUE(roundtrip());
     EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+}
+
+TEST_F(ImageCaptureTest, ImmutableSinglePixelIsNotCaptureStorageEvenAtTheCorrectSize)
+{
+    ASSERT_TRUE(singlePixels);
+    model.pixelSize = {1, 1};
+    wayland::updateOutputGlobal(outputGlobal, &model);
+    renderer.setOutputContext({model.name, base::Rect(0, 0, 1, 1), {1, 1}, 1, 0, 17});
+    ASSERT_TRUE(roundtrip());
+    ASSERT_EQ(constraintSize, base::Size(1, 1));
+    buffer = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(singlePixels, 0, 0, 0, 0);
+    attachFrame();
+    submit();
+    ASSERT_TRUE(roundtrip());
+    EXPECT_EQ(failed, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+    EXPECT_EQ(ready, 0);
 }
 
 TEST_F(ImageCaptureTest, DestroyedBufferFails)
@@ -594,7 +713,11 @@ TEST_F(ImageCaptureTest, ACopiedOutputFrameStandsInOnlyWhenItHoldsWhatTheSession
     Composited composited = Composited::Unusable;
     wayland::ImageCaptureManager::Painters painters;
     painters.root = &root;
-    painters.scene = [&](bool) { ++scenes; };
+    painters.scene = [&](bool withCursors) {
+        ++scenes;
+        if (withCursors)
+            ++cursors;
+    };
     painters.cursors = [&] { ++cursors; };
     painters.composited = [&] { return composited; };
     renderer.copiesOutput = true;
@@ -629,6 +752,22 @@ TEST_F(ImageCaptureTest, ACopiedOutputFrameStandsInOnlyWhenItHoldsWhatTheSession
     composited = Composited::WithCursor;
     EXPECT_EQ(capture(0), std::pair(1, 0));
     EXPECT_EQ(capture(withCursors), std::pair(0, 0));
+
+    // The capture request arrived too late to veto native cursor admission.
+    // Shared scene visibility may claim that the primary has the cursor,
+    // but the exact output plan omitted it. A nested capture has already
+    // cleared that field, so only the frozen output context is authoritative.
+    renderer.setNativeCursorNode(42);
+    EXPECT_EQ(capture(withCursors), std::pair(1, 1));
+    EXPECT_EQ(capture(0), std::pair(1, 0));
+    composited = Composited::WithoutCursor;
+    EXPECT_EQ(capture(withCursors), std::pair(1, 1));
+    EXPECT_EQ(capture(0), std::pair(1, 0));
+
+    // Reset for the next output's normal composition: reuse remains fast.
+    renderer.setNativeCursorNode(0);
+    EXPECT_EQ(capture(withCursors), std::pair(0, 1));
+    EXPECT_EQ(capture(0), std::pair(0, 0));
 
     renderer.copiesOutput = false;
     composited = Composited::WithoutCursor;

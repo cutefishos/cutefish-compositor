@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <string>
@@ -16,6 +17,33 @@
 #include "base/region.h"
 
 namespace cutefish::scene {
+
+// A scoped wake is only a scheduling hint, not render damage. Unknown
+// notifications (including callback-only and animation demand) still reach
+// every output. Keep disjoint old/new footprints rather than their bounding
+// rectangle so a move over a gap does not wake unrelated displays.
+struct WakeHint
+{
+    bool bounded = false;
+    base::Rect before;
+    base::Rect after;
+    // Independent from damage/wake culling: a continuation may need to wake
+    // every destination but only accelerate the ones showing its animation.
+    // nullopt = ordinary cadence; an empty region = interactive, location
+    // unknown (or desktop-wide). Otherwise this is in logical scene space.
+    std::optional<base::Region> interactiveArea = std::nullopt;
+
+    bool interactiveOn(const base::Rect &viewport = {}) const
+    {
+        return interactiveArea && (viewport.isEmpty() || interactiveArea->isEmpty()
+                                   || interactiveArea->intersects(viewport));
+    }
+
+    bool intersects(const base::Rect &viewport) const
+    {
+        return !bounded || viewport.isEmpty() || before.intersects(viewport) || after.intersects(viewport);
+    }
+};
 
 // Geometry is relative to the parent; the first child is furthest back.
 class Node
@@ -63,12 +91,21 @@ public:
 
     void setVisible(bool visible);
 
-    void setChangeCallback(std::function<void()> callback) { m_changed = std::move(callback); }
+    void setChangeCallback(std::function<void()> callback)
+    {
+        m_changed = callback ? [callback = std::move(callback)](const WakeHint &) { callback(); }
+                             : std::function<void(const WakeHint &)>();
+    }
+    void setScopedChangeCallback(std::function<void(const WakeHint &)> callback)
+    {
+        m_changed = std::move(callback);
+    }
 
     void notifyChanged() const;
     void notifyDamage(const base::Region &damage);
 
     void requestFrame() const;
+    void requestInteractiveFrame(base::Region area) const;
 
     uint64_t damageId() const { return m_damageId; }
 
@@ -92,10 +129,22 @@ public:
 
     virtual Content content() const { return Content::None; }
 
+    // Only the compositor's system-cursor leaf can be represented by a
+    // native cursor plane; never omit a client surface or drag icon.
+    virtual bool isSystemCursorNode() const { return false; }
+
+    bool isNativeCursorExcluded(uint64_t id) const
+    {
+        return id == m_damageId && m_childOrder.empty() && isSystemCursorNode();
+    }
+
     // Nothing inside can go on a hardware plane.
     virtual bool paintsSubtree() const { return false; }
 
     virtual bool requiresFullRepaint() const { return paintsSubtree(); }
+    // Paints a framebuffer-reading or opaque backdrop effect through the
+    // current single-scissor BackdropFilter, even if its texture is cached.
+    virtual bool usesBackdropPaint() const { return false; }
 
     virtual bool paintsWhenHidden() const { return false; }
 
@@ -146,6 +195,12 @@ protected:
     virtual void paintBackdrop(render::Renderer &renderer, const base::Rect &absoluteGeometry) const;
     virtual void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const;
 
+    // Opt-in only for a plain bounded leaf. Node verifies that the entire
+    // ancestry is ordinary and above every sibling before using this hint.
+    virtual std::optional<base::Rect> localWakeBounds() const { return std::nullopt; }
+    void notifyBoundedChanged() const;
+    void notifyInteractiveChanged(base::Region area) const;
+
     static uint64_t nextDamageId();
 
     void renderSubtree(render::Renderer &renderer) const;
@@ -154,12 +209,18 @@ private:
     // 0 when none does.
     size_t firstUnoccludedChild(const render::Renderer &renderer) const;
 
+    std::optional<base::Rect> wakeBounds() const;
+    void notifyChanged(const WakeHint &hint) const;
+    void dispatchChange(const WakeHint &hint) const;
+    static WakeHint footprint(const std::optional<base::Rect> &before,
+                              const std::optional<base::Rect> &after);
+
     static uint64_t s_mutations;
     const uint64_t m_damageId;
     mutable uint64_t m_revision = 0;
     uint64_t m_contentRevision = 0;
     std::deque<std::pair<uint64_t, base::Region>> m_damageHistory;
-    std::function<void()> m_changed;
+    std::function<void(const WakeHint &)> m_changed;
     std::string m_name;
     Node *m_parent = nullptr;
     std::vector<std::unique_ptr<Node>> m_children;
@@ -188,6 +249,7 @@ public:
 
 protected:
     void paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
+    std::optional<base::Rect> localWakeBounds() const override;
 
 private:
     render::Color m_color;
@@ -204,7 +266,7 @@ public:
     void setTexture(render::Texture *texture)
     {
         m_texture = texture;
-        notifyChanged();
+        notifyBoundedChanged();
     }
 
     float alpha() const { return m_alpha; }
@@ -213,7 +275,7 @@ public:
     {
         if (m_alpha != alpha) {
             m_alpha = alpha;
-            notifyChanged();
+            notifyBoundedChanged();
         }
     }
 
@@ -221,6 +283,7 @@ public:
 
 protected:
     void paint(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
+    std::optional<base::Rect> localWakeBounds() const override;
 
 private:
     render::Texture *m_texture = nullptr;

@@ -55,6 +55,12 @@ void WindowRenderer::produceContent(render::Renderer &renderer)
 {
     if (m_scheduled.empty())
         return;
+    struct ResetProducing {
+        bool &producing;
+        bool old;
+        ~ResetProducing() { producing = old; }
+    } reset {m_producing, m_producing};
+    m_producing = true;
     // Every scheduled window renders, whichever output's frame this is: the
     // outputs share the textures.
     m_pass.swap(m_scheduled);

@@ -6,10 +6,13 @@
 #define CUTEFISH_BACKEND_DRM_DRM_BACKEND_H_
 
 #include "backend/drm/drm_output.h"
+#include "backend/drm/drm_vrr_faults.h"
 #include "base/signal.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +21,8 @@ struct gbm_device;
 namespace cutefish::render {
 class EglRenderer;
 }
+
+namespace cutefish::testing { struct NativeOutputFixture; }
 
 namespace cutefish::backend {
 
@@ -41,6 +46,9 @@ public:
 
     bool createOutputs();
     bool tryNextConfigurationResources();
+    // Callers must not withdraw routing/cursor state while a native owner
+    // installation or a libdrm event batch still prevents replacement.
+    bool canReprobe() const;
     bool reprobe();
     void retainFlipEvent(std::unique_ptr<DrmOutput::FlipEvent> event);
 
@@ -89,22 +97,46 @@ public:
         return m_retiringOutputs;
     }
 
+    // Applies to this device and any present or future secondary devices.
+    void setFrameRateCap(double hz, std::optional<double> interactiveHz = std::nullopt);
+    // Set before creating outputs (including secondary devices).
+    void setExperimentalVrr(bool enabled);
+
     base::Signal<> outputsInvalidated;
-    void invalidateOutputsLater();
+    // Optional predicate is evaluated on the same posted turn as the actual
+    // invalidation, not before another unguarded post.
+    void invalidateOutputsLater(std::function<bool()> stillValid = {});
 
 private:
+    friend struct testing::NativeOutputFixture; // supplies an owned fake-device output in native binding tests
+    friend class DrmBackendTestAccess;
     void invalidateOutputs();
     void stopWatching();
     void onDrmEvent();
     void onSessionActiveChanged(bool active);
     void closeDevice();
-    void retireDevice();
+    // Revoke the session-owned DRM fd before destroying uncertain native owners.
+    // No ordinary frame commit uses this device/topology mutation guard.
+    void revokeNativeDevice();
+    bool retireDevice();
+    bool topologyBusy() const;
+    bool createOutputsImpl();
+    bool refreshDevicesImpl();
+    void bindVrrFaultRoute(DrmOutput &output);
 
     static void pageFlipHandler(int fd, unsigned int sequence, unsigned int tvSec,
                                 unsigned int tvUsec, unsigned int crtcId, void *userData);
 
     Session *m_session = nullptr;
     DrmBackend *m_renderBackend = nullptr;
+    double m_frameRateCap = 0;
+    double m_interactiveFrameRateCap = 0;
+    bool m_experimentalVrr = false;
+    // All native backends in this compositor share the persistent registry,
+    // not their individual route fault flags. Capture physical device
+    // identity at open: hot-unplug cannot turn this into a different key.
+    std::shared_ptr<DrmVrrFaultRegistry> m_vrrFaults = std::make_shared<DrmVrrFaultRegistry>();
+    std::string m_vrrFaultDeviceKey;
     bool m_autoDevices = false;
     int m_routeAlternative = 0;
     bool m_linearAttempt = false;
@@ -131,6 +163,8 @@ private:
     std::vector<std::unique_ptr<DrmOutput>> m_retiringOutputs;
     std::unique_ptr<DrmHotplugMonitor> m_hotplugMonitor;
     uint64_t m_topologyEpoch = 0;
+    bool m_topologyChanging = false;
+    unsigned m_drmEventDispatchDepth = 0;
     std::vector<std::unique_ptr<DrmOutput::FlipEvent>> m_retiredEvents;
 };
 

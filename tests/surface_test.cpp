@@ -442,6 +442,224 @@ TEST_F(SurfaceTest, OutputViewportDrivesOnlyIntersectingSurfaceCallbacks)
     EXPECT_EQ(m_fired.front(), std::optional<uint32_t>(55));
 }
 
+TEST_F(SurfaceTest, ANewSameSizeAttachmentStillNeedsPreparationWithoutDamage)
+{
+    const base::Rect viewport(0, 0, 40, 40);
+    auto first = makeBuffer(viewport.size());
+    auto second = makeBuffer(viewport.size());
+    m_surface->attach(first, {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    ASSERT_TRUE(first->isReleased());
+
+    // The old texture and the new buffer describe the same pixels. Even
+    // without a frame callback, the new storage must not be stranded.
+    m_surface->attach(second, {});
+    m_surface->commit();
+    ASSERT_TRUE(m_surface->damageRegion().isEmpty());
+    EXPECT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::Draw);
+    EXPECT_FALSE(second->isReleased());
+    m_surface->requestFrameCallback([this](auto t) { m_fired.push_back(t); });
+    m_surface->commit();
+    EXPECT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::Draw);
+    m_compositor.finishIdleFrameCallbacks(viewport, 20, 1);
+    EXPECT_TRUE(m_fired.empty());
+    EXPECT_FALSE(second->isReleased());
+
+    m_compositor.updateTextures(m_renderer);
+    EXPECT_TRUE(second->isReleased());
+    m_compositor.frameSubmittedForOutput(viewport, 2);
+    m_compositor.frameDrawn(21, 2);
+    EXPECT_EQ(m_fired, std::vector<std::optional<uint32_t>> {21});
+    EXPECT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::None);
+}
+
+TEST_F(SurfaceTest, IdleCallbackSlotDoesNotPresentFeedbackOrStealAnInFlightCallback)
+{
+    const base::Rect viewport(0, 0, 40, 40);
+    auto buffer = makeBuffer(viewport.size());
+    m_surface->attach(buffer, {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+
+    const auto feedback = std::make_shared<int>(0);
+    m_surface->requestPresentationCallback([feedback](const auto &) { ++*feedback; });
+    m_surface->requestFrameCallback([this](auto t) { m_fired.push_back(t); });
+    m_surface->commit();
+    ASSERT_EQ(m_compositor.frameDemand(viewport), render::FrameDemand::Draw);
+    m_compositor.finishIdleFrameCallbacks(viewport, 10, 1);
+    EXPECT_EQ(*feedback, 0);
+    EXPECT_TRUE(m_fired.empty());
+    m_compositor.frameSubmittedForOutput(viewport, 2);
+
+    m_surface->requestFrameCallback([this](auto t) { m_fired.push_back(t); });
+    m_surface->commit();
+    m_compositor.finishIdleFrameCallbacks(viewport, 11, 3);
+    EXPECT_TRUE(m_fired.empty());
+    m_compositor.frameDrawn(12, 2);
+    ASSERT_EQ(m_fired, std::vector<std::optional<uint32_t>> {12});
+    m_compositor.finishIdleFrameCallbacks(viewport, 13, 4);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {12, 13}));
+}
+
+TEST_F(SurfaceTest, IdleCallbacksAreScopedToShownSurfacesAndASingleSlot)
+{
+    const base::Rect left(0, 0, 100, 100);
+    const base::Rect right(100, 0, 100, 100);
+    const auto callback = [this](auto t) { m_fired.push_back(t); };
+    auto hidden = m_compositor.createSurface();
+    auto other = m_compositor.createSurface();
+    auto buffer = makeBuffer({40, 40});
+    for (Surface *s : {m_surface.get(), hidden.get(), other.get()}) {
+        s->attach(buffer, {});
+        s->requestFrameCallback(callback);
+        s->commit();
+    }
+    other->setPosition({120, 5});
+    hidden->setHidden(true);
+    m_compositor.updateTextures(m_renderer);
+
+    ASSERT_EQ(m_compositor.frameDemand(left), render::FrameDemand::CallbacksOnly);
+    m_compositor.finishIdleFrameCallbacks(left, 11, 1);
+    m_compositor.finishIdleFrameCallbacks(left, 11, 2); // A mirror sees the same surface.
+    EXPECT_EQ(m_fired, std::vector<std::optional<uint32_t>> {11});
+    EXPECT_EQ(hidden->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(other->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(m_compositor.frameDemand(left), render::FrameDemand::None);
+    m_compositor.finishIdleFrameCallbacks(right, 12, 3);
+    hidden->setHidden(false);
+    m_compositor.finishIdleFrameCallbacks(left, 13, 4);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {11, 12, 13}));
+}
+
+TEST_F(SurfaceTest, IdleCallbackReentryCannotConsumeTheNextCommitOrVisitAReplacement)
+{
+    const base::Rect viewport(0, 0, 40, 40);
+    auto other = m_compositor.createSurface();
+    m_surface->setPosition({0, 0});
+    other->setPosition({0, 0});
+    auto buffer = makeBuffer(viewport.size());
+    m_surface->attach(buffer, {});
+    other->attach(buffer, {});
+    const auto record = [this](auto t) { m_fired.push_back(t); };
+    m_surface->requestFrameCallback([&](std::optional<uint32_t> t) {
+        if (!t)
+            return;
+        m_fired.push_back(t);
+        EXPECT_EQ(other->inFlightFrameCallbackCount(), 1u);
+        other.reset(); // Cancels its already-snapshotted callbacks.
+        other = m_compositor.createSurface();
+        other->setPosition({0, 0});
+        other->attach(buffer, {});
+        other->requestFrameCallback(record);
+        other->commit();
+        EXPECT_TRUE(other->isMapped());
+        EXPECT_TRUE(other->node()->isEffectivelyVisible());
+        EXPECT_EQ(other->node()->absoluteGeometry(), viewport);
+        m_surface->requestFrameCallback(record);
+        m_surface->commit();
+    });
+    other->requestFrameCallback(record);
+    m_surface->commit();
+    other->commit();
+    m_compositor.updateTextures(m_renderer);
+    ASSERT_TRUE(other->isMapped());
+    ASSERT_TRUE(other->node()->isEffectivelyVisible());
+    ASSERT_EQ(other->node()->absoluteGeometry(), viewport);
+    m_compositor.finishIdleFrameCallbacks(viewport, 14, 1);
+    ASSERT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {14, std::nullopt}));
+    EXPECT_EQ(other->committedFrameCallbackCount(), 1u);
+    EXPECT_EQ(m_surface->committedFrameCallbackCount(), 1u);
+    m_compositor.updateTextures(m_renderer);
+    m_compositor.finishIdleFrameCallbacks(viewport, 15, 2);
+    EXPECT_EQ(m_fired, (std::vector<std::optional<uint32_t>> {14, std::nullopt, 15, 15}));
+}
+
+TEST_F(SurfaceTest, AnEmptyCommitDoesNotWakeTheDisplay)
+{
+    auto buffer = makeBuffer({40, 40});
+    m_surface->attach(buffer, {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+
+    size_t requests = 0;
+    auto subscription = m_compositor.repaintNeeded.connect([&](bool) { ++requests; });
+    m_surface->commit();
+    EXPECT_EQ(requests, 0u);
+    m_surface->requestFrameCallback([](auto) {});
+    m_surface->commit();
+    EXPECT_EQ(requests, 1u);
+}
+
+TEST_F(SurfaceTest, AppliedDamageIsNotRepeatedByLaterEmptyCommits)
+{
+    m_surface->attach(makeBuffer({64, 32}), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    auto *node = m_surface->node();
+    const base::Rect first(1, 2, 3, 4);
+    const base::Rect second(12, 15, 2, 3);
+    m_surface->damage(first);
+    m_surface->commit(); // Damage without a new attachment remains accumulated.
+    ASSERT_EQ(m_surface->damageRegion(), base::Region(first));
+    const auto content = node->contentRevision();
+    const auto revision = node->revision();
+    size_t requests = 0;
+    auto subscription = m_compositor.repaintNeeded.connect([&](bool) { ++requests; });
+    for (int i = 0; i < 120; ++i)
+        m_surface->commit();
+    EXPECT_EQ(requests, 0u);
+    EXPECT_EQ(node->contentRevision(), content);
+    EXPECT_EQ(node->revision(), revision);
+    EXPECT_EQ(m_surface->damageRegion(), base::Region(first));
+
+    m_surface->damage(second);
+    m_surface->commit();
+    EXPECT_GT(requests, 0u);
+    EXPECT_EQ(node->contentRevision(), content + 1);
+    EXPECT_EQ(node->damageSince(content), base::Region(second));
+    EXPECT_EQ(m_surface->damageRegion(), base::Region(first) + base::Region(second));
+}
+
+TEST_F(SurfaceTest, CommittedDamageKeepsItsOldCoordinatesAcrossMappingChanges)
+{
+    const base::Rect unscaled(0, 0, 40, 20);
+    m_surface->attach(makeBuffer(unscaled.size()), {});
+    m_surface->commit();
+    m_compositor.updateTextures(m_renderer);
+    auto *node = m_surface->node();
+    // Surface damage may extend outside current content. Even after changing
+    // the transform and crop, the accumulated API retains those coordinates.
+    const base::Rect outside(100, 101, 3, 4);
+    m_surface->damage(outside);
+    m_surface->commit();
+    ASSERT_EQ(m_surface->damageRegion(), base::Region(outside));
+    const auto beforeTransform = node->contentRevision();
+    m_surface->setBufferTransform(Transform::Rotate90);
+    m_surface->damageBuffer({0, 0, 10, 5});
+    m_surface->commit();
+    const base::Region transformDamage = base::Region(unscaled)
+            + base::Region(base::Rect(0, 0, 20, 40));
+    EXPECT_EQ(m_surface->damageRegion(), transformDamage + base::Region(outside));
+    EXPECT_EQ(node->damageSince(beforeTransform), transformDamage);
+    const auto transformed = node->contentRevision();
+
+    m_surface->damageBuffer({0, 0, 10, 5});
+    m_surface->commit();
+    EXPECT_EQ(node->damageSince(transformed), base::Region(base::Rect(0, 30, 5, 10)));
+    EXPECT_EQ(m_surface->damageRegion(), transformDamage + base::Region(outside));
+
+    const auto beforeCrop = node->contentRevision();
+    m_surface->setCrop(base::RectF(0, 0, 10, 20));
+    m_surface->commit();
+    EXPECT_EQ(m_surface->contentSize(), base::Size(10, 20));
+    EXPECT_EQ(node->damageSince(beforeCrop), base::Region(base::Rect(0, 0, 20, 40)));
+    EXPECT_EQ(m_surface->damageRegion(), transformDamage + base::Region(outside));
+    const auto cropped = node->contentRevision();
+    m_surface->commit();
+    EXPECT_EQ(node->contentRevision(), cropped);
+}
+
 TEST_F(SurfaceTest, PreferredScaleUsesHighestIntersectedOutput)
 {
     m_surface->attach(makeBuffer(base::Size(80, 40)), {});
@@ -707,6 +925,39 @@ TEST_F(SurfaceTest, TextureCreationFailureShowsNothingAndRecovers)
 }
 
 } // namespace
+
+TEST_F(SurfaceTest, ContentTypeHintDoesNotChangeClientBackdropOrGlass)
+{
+    const base::Rect background(0, 0, 24, 24);
+    const base::Rect subsurface(6, 6, 12, 12);
+    const std::vector<render::BackdropItem> glassItems {{base::RectF(8, 8, 8, 8)}};
+    render::GlassParams glass;
+    glass.enabled = true;
+    auto buffer = makeBuffer({48, 48});
+    m_surface->attach(buffer, {});
+    m_surface->setBackgroundBlur(background, 12);
+    m_surface->setGlass(glass);
+    m_surface->setSubsurfaceBlur(subsurface, 4);
+    m_surface->setContentGlass(glassItems, glass);
+    m_surface->commit();
+    auto *node = m_surface->node();
+    const auto expectEffects = [&] {
+        EXPECT_EQ(node->backgroundBlurRect(), background);
+        EXPECT_EQ(node->backgroundBlurRadius(), 12);
+        EXPECT_TRUE(node->glass().enabled);
+        EXPECT_EQ(node->subsurfaceBlurRect(), subsurface);
+        EXPECT_EQ(node->contentGlassItems(), glassItems);
+        EXPECT_TRUE(node->contentGlass().enabled);
+    };
+    expectEffects();
+    for (auto type : {Surface::ContentType::Game, Surface::ContentType::Video,
+                      Surface::ContentType::None}) {
+        m_surface->setContentType(type);
+        m_surface->commit();
+        EXPECT_EQ(node->prefersMediaOverlay(), type != Surface::ContentType::None);
+        expectEffects();
+    }
+}
 
 TEST_F(SurfaceTest, BackgroundBlurIsCommittedPersistentSurfaceState)
 {

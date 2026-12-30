@@ -97,6 +97,7 @@ private:
         base::Timer autoHideTimer {core::mainLoop()};
         bool pointerOver = false;
         bool sliding = false;
+        bool interactiveSlide = false;
         double slideStarted = -1;
         base::Point slideFrom;
         base::Point slideTo;
@@ -123,7 +124,7 @@ private:
     void updateReveal(Window *dock, Dock &entry);
     bool isLaunchpadShowing(const base::Rect &output) const;
     void applyAutoHideState(Window *dock, Dock &entry, DockAutoHideState state);
-    void slideTo(Window *dock, Dock &entry, const base::Point &offset);
+    void slideTo(Window *dock, Dock &entry, const base::Point &offset, bool interactive = false);
     void present(Window *dock, const Dock &entry);
     void requestFrame();
 

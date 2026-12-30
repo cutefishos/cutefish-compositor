@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -14,6 +15,7 @@
 #include "input/input_manager.h"
 #include "input/seat.h"
 #include "input_test_util.h"
+#include "loop_test_util.h"
 #include "scene/scene.h"
 
 using namespace cutefish;
@@ -52,6 +54,21 @@ std::string cursorFile()
     for (const uint32_t value : {0x72756358u, 16u, 1u, 1u, 0xfffd0002u, 24u, 28u, 36u, 0xfffd0002u,
                                  24u, 1u, 2u, 1u, 1u, 0u, 37u, 0xff123456u, 0xffabcdefu})
         out.write(value);
+    return out.bytes();
+}
+
+std::string animatedCursorFile()
+{
+    base::ByteWriter out(std::endian::little);
+    // Two frames of the same size and hotspot: only their pixels change.
+    for (const uint32_t value : {0x72756358u, 16u, 1u, 2u,
+                                 0xfffd0002u, 24u, 40u,
+                                 0xfffd0002u, 24u, 84u})
+        out.write(value);
+    for (const uint32_t color : {0xff123456u, 0xffabcdefu}) {
+        for (const uint32_t value : {36u, 0xfffd0002u, 24u, 1u, 2u, 1u, 1u, 0u, 37u, color, color})
+            out.write(value);
+    }
     return out.bytes();
 }
 
@@ -251,6 +268,80 @@ TEST_F(CursorSearchTest, SwitchingThemeRefreshesHardwareImageWithoutPointerMotio
     EXPECT_EQ(sink.image.pixel(0, 0), 0xff123456u);
     cursor.setTheme("Missing", 48);
     EXPECT_EQ(sink.image.size(), base::Size(48, 48));
+}
+
+TEST_F(CursorSearchTest, SoftwareCursorWakesOnlyItsOldAndNewViewports)
+{
+    ASSERT_TRUE(input_test::writeFile(directory.filePath("Scoped/cursors/left_ptr"), cursorFile()));
+    scene::Scene scene;
+    compositor::Compositor compositor(nullptr);
+    input::Seat seat(&compositor);
+    std::vector<scene::WakeHint> hints;
+    cursor::Cursor cursor(seat, *scene.root(), 24);
+    cursor.setTheme("Scoped", 24);
+    ASSERT_FALSE(cursor.isHardware());
+    ASSERT_TRUE(cursor.systemNode()->isVisible());
+    seat.updateCursorPosition({25.25, 30.25});
+    const base::Rect left(0, 0, 100, 100), right(200, 0, 100, 100);
+    const base::Rect gap(100, 0, 100, 100);
+    unsigned unscopedClientRepaints = 0;
+    auto repaint = compositor.repaintNeeded.connect([&](bool) { ++unscopedClientRepaints; });
+    scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) { hints.push_back(hint); });
+    const auto affected = [&hints](const base::Rect &viewport) {
+        return std::ranges::any_of(hints, [&](const auto &hint) { return hint.intersects(viewport); });
+    };
+
+    seat.updateCursorPosition({26.5, 30.5});
+    ASSERT_FALSE(hints.empty());
+    EXPECT_TRUE(std::ranges::all_of(hints, [](const auto &hint) { return hint.bounded; }));
+    EXPECT_TRUE(affected(left));
+    EXPECT_FALSE(affected(right));
+    EXPECT_FALSE(affected(gap));
+
+    hints.clear();
+    seat.updateCursorPosition({225.5, 30.5});
+    ASSERT_FALSE(hints.empty());
+    EXPECT_TRUE(std::ranges::all_of(hints, [](const auto &hint) { return hint.bounded; }));
+    EXPECT_TRUE(affected(left));
+    EXPECT_TRUE(affected(right));
+    EXPECT_FALSE(affected(gap));
+    EXPECT_EQ(unscopedClientRepaints, 0u);
+    scene.root()->setChangeCallback({});
+}
+
+TEST_F(CursorSearchTest, StationaryAnimatedSoftwareCursorRequestsSceneFrames)
+{
+    const auto bytes = animatedCursorFile();
+    ASSERT_EQ(cursor::readXCursor(bytes, 24).size(), 2u);
+    ASSERT_TRUE(input_test::writeFile(directory.filePath("Animated/cursors/left_ptr"), bytes));
+    unsigned wakes = 0;
+    CopyingSink sink;
+    scene::Scene scene;
+    compositor::Compositor compositor(nullptr);
+    input::Seat seat(&compositor);
+    cursor::Cursor cursor(seat, *scene.root(), 24);
+    cursor.setTheme("Animated", 24);
+    ASSERT_TRUE(cursor.systemNode()->isVisible());
+    ASSERT_FALSE(cursor.isHardware());
+    const auto initial = cursor.snapshot();
+    ASSERT_TRUE(initial.image);
+    const auto geometry = cursor.systemNode()->geometry();
+    const auto revision = cursor.systemNode()->revision();
+    scene.root()->setChangeCallback([&] { ++wakes; });
+    ASSERT_TRUE(test::runUntil([&] { return cursor.snapshot().image != initial.image; },
+                               std::chrono::seconds(1)));
+    EXPECT_EQ(cursor.systemNode()->geometry(), geometry);
+    EXPECT_GT(cursor.systemNode()->revision(), revision);
+    EXPECT_GT(wakes, 0u);
+
+    // Legacy hardware still updates its own plane without waking the scene.
+    cursor.setSink(&sink);
+    ASSERT_TRUE(cursor.isHardware());
+    const auto hardwarePixel = sink.image.pixel(0, 0);
+    const auto hardwareWakes = wakes;
+    ASSERT_TRUE(test::runUntil([&] { return sink.image.pixel(0, 0) != hardwarePixel; },
+                               std::chrono::seconds(1)));
+    EXPECT_EQ(wakes, hardwareWakes);
 }
 
 TEST_F(CursorSearchTest, AShapeIsReadOncePerThemeAndSize)

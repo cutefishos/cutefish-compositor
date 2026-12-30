@@ -60,6 +60,8 @@ public:
 
     uint64_t modifier() const { return m_modifier; }
 
+    bool belongsTo(const DrmDeviceApi *device) const { return m_device == device; }
+
 private:
     DrmFramebuffer(DrmDeviceApi *device, uint32_t id, const base::Size &size, uint32_t format,
                    uint64_t modifier, std::vector<uint32_t> ownedHandles);

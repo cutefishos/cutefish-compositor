@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -86,12 +87,16 @@ private:
     bool m_discontinuity = false;
 };
 
-// The last abandoned owner discards it; completion never releases storage.
+// Presentation feedback belongs to a surface commit, which may be submitted
+// on several independently paced outputs. Completion never releases storage.
 class PresentationContent
 {
 public:
     using Callback = std::function<void(const PresentationResult&)>;
 
+    PresentationContent() = default;
+    PresentationContent(const PresentationContent&) = delete;
+    PresentationContent& operator=(const PresentationContent&) = delete;
     ~PresentationContent() { complete({}); }
 
     void add(Callback callback) { m_callbacks.push_back(std::move(callback)); }
@@ -106,7 +111,22 @@ public:
     }
 
 private:
+    friend class PresentationSubmission;
+
+    void beginParticipation() { ++m_participations; }
+
+    void settleParticipation(const PresentationResult& result)
+    {
+        --m_participations;
+        // A real presentation on any output wins. A failed output is only
+        // terminal once all accepted submissions have settled. Surface
+        // destruction can still explicitly cancel the content immediately.
+        if (result.valid() || m_participations == 0)
+            complete(result);
+    }
+
     std::vector<Callback> m_callbacks;
+    std::size_t m_participations = 0;
 };
 
 struct PresentationParticipant {
@@ -117,6 +137,41 @@ struct PresentationParticipant {
 class PresentationSubmission
 {
 public:
+    // A submission is initially just a copyable scene selection. Only a
+    // native acceptance grants a participation; copies used by planning,
+    // retained frames and observers must not count as independent outputs.
+    class Accepted
+    {
+    public:
+        Accepted(const Accepted&) = delete;
+        Accepted& operator=(const Accepted&) = delete;
+        Accepted(Accepted&& other) noexcept
+            : m_participants(std::exchange(other.m_participants, {}))
+        {
+        }
+        ~Accepted() { complete({}); }
+
+        void complete(PresentationResult result)
+        {
+            auto participants = std::exchange(m_participants, {});
+            for (auto& participant : participants)
+                participant.content->settleParticipation(resultFor(result, participant.zeroCopy));
+        }
+
+    private:
+        friend class PresentationSubmission;
+        explicit Accepted(std::vector<PresentationParticipant> participants)
+            : m_participants(std::move(participants))
+        {
+            for (auto& participant : m_participants)
+                participant.content->beginParticipation();
+        }
+
+        std::vector<PresentationParticipant> m_participants;
+    };
+
+    Accepted accept() && { return Accepted(std::exchange(m_participants, {})); }
+
     void add(const std::shared_ptr<PresentationContent>& content, bool zeroCopy)
     {
         if (!content)
@@ -133,12 +188,9 @@ public:
     void complete(PresentationResult result)
     {
         auto participants = std::exchange(m_participants, {});
-        for (auto& participant : participants) {
-            result.flags &= ~PresentationResult::ZeroCopy;
-            if (participant.zeroCopy && result.valid())
-                result.flags |= PresentationResult::ZeroCopy;
-            participant.content->complete(result);
-        }
+        for (auto& participant : participants)
+            if (result.valid() || participant.content->m_participations == 0)
+                participant.content->complete(resultFor(result, participant.zeroCopy));
     }
 
     void remove(const std::shared_ptr<PresentationContent>& content)
@@ -156,6 +208,14 @@ public:
     }
 
 private:
+    static PresentationResult resultFor(PresentationResult result, bool zeroCopy)
+    {
+        result.flags &= ~PresentationResult::ZeroCopy;
+        if (zeroCopy && result.valid())
+            result.flags |= PresentationResult::ZeroCopy;
+        return result;
+    }
+
     std::vector<PresentationParticipant> m_participants;
 };
 

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 
 #include "base/signal.h"
@@ -35,6 +36,11 @@ public:
     void revert(const std::string &previewToken, const std::string &owner);
     std::string setPower(const std::vector<DisplayId> &displays,
                          NativeDisplayDelegate::PowerState state);
+    // Internal idle power/wake is synchronous on this event loop. Hold the
+    // same transaction guard as external power requests, without queuing a
+    // stale Off that could execute after the next input event.
+    std::optional<ConfigurationResult> tryInternalPower(
+            const std::function<ConfigurationResult()> &operation);
     void ownerDisconnected(const std::string &owner);
     void hardwareInvalidated(uint64_t generation);
 
@@ -43,7 +49,32 @@ public:
         return m_preview ? std::optional(m_preview->rollbackApplied) : m_manager->applied();
     }
 
-    void setTopologyPending(bool pending) { m_topologyPending = pending; }
+    void setTopologyPending(bool pending)
+    {
+        if (m_topologyPending == pending)
+            return;
+        m_topologyPending = pending;
+        if (pending)
+            m_powerTopologyStable = false;
+        powerAuthorityChanged();
+    }
+    // A placeholder or failed reconciliation is not authority for automatic
+    // power operations. Complete only a terminal (not superseded) attempt.
+    void finishTopologyReconciliation(bool succeeded)
+    {
+        const bool changed = m_topologyPending || m_powerTopologyStable != succeeded
+                || m_powerLayoutConfirmed != succeeded;
+        m_topologyPending = false;
+        m_powerTopologyStable = succeeded;
+        m_powerLayoutConfirmed = succeeded;
+        if (changed)
+            powerAuthorityChanged();
+    }
+    bool powerTopologyStable() const { return !m_topologyPending && m_powerTopologyStable; }
+    // Native apply is provisional until persistence/confirmation or a proved
+    // rollback. A nonempty published preview cannot authorize idle-power
+    // state changes, just like an unconfirmed topology publication.
+    bool powerLayoutStable() const { return powerTopologyStable() && m_powerLayoutConfirmed; }
 
     bool busy() const { return m_operationActive; }
 
@@ -56,6 +87,8 @@ public:
     // Deadline in milliseconds since the epoch; an empty token when no preview
     // is pending.
     base::Signal<const std::string &, int64_t> previewChanged;
+    // Both topology and confirmed-layout authority for automatic power.
+    base::Signal<> powerAuthorityChanged;
 
 private:
     struct Preview {
@@ -65,6 +98,10 @@ private:
         DisplayConfiguration rollbackRequest;
         AppliedConfiguration rollbackApplied;
         int64_t deadlineMs = 0;
+        uint64_t appliedRevision = 0;
+        // Restoring a previous *unconfirmed* preview cannot establish
+        // authority just because the native rollback itself succeeded.
+        bool rollbackLayoutConfirmed = false;
     };
 
     static AppliedConfiguration makeApplied(const HardwareSnapshot &hardware,
@@ -74,6 +111,8 @@ private:
                                             const AppliedConfiguration &applied);
     std::string nextToken(const char *prefix) const;
     void finish(const std::string &operationToken, ConfigurationResult result);
+    void setPowerLayoutConfirmed(bool confirmed);
+    bool samePublishedLayout(const AppliedConfiguration &configuration) const;
     void startRevert(DisplayErrorCode reason, std::string message,
                      std::string failedOperation = {});
 
@@ -86,6 +125,8 @@ private:
     std::optional<Preview> m_preview;
     bool m_operationActive = false;
     bool m_topologyPending = false;
+    bool m_powerTopologyStable = true;
+    bool m_powerLayoutConfirmed = true;
     uint64_t m_hardwareEpoch = 0;
 };
 

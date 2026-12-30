@@ -114,6 +114,23 @@ TEST_F(PresentationTest, PendingMultipleRequestsAndExactKernelResult)
     EXPECT_EQ(results.size(), 2u);
 }
 
+TEST_F(PresentationTest, VariableRefreshIsCapturedPerSubmissionAndDoesNotClaimAPeriod)
+{
+    request();
+    surface->commit();
+    tracker.submitted(1, draw(), true);
+    request();
+    surface->commit();
+    tracker.submitted(2, draw(), false);
+    complete(1);
+    complete(2, 43);
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_EQ(results[0].refresh, 0u);
+    EXPECT_EQ(results[1].refresh, 13333333u);
+    EXPECT_TRUE(results[0].valid());
+    EXPECT_TRUE(results[1].valid());
+}
+
 TEST_F(PresentationTest, SubmittedASurvivesBAndCachedBIsNotReportedWithC)
 {
     request();
@@ -234,6 +251,79 @@ TEST_F(PresentationTest, AnotherOutputsFrameLeavesContentToItsOwnOutput)
     EXPECT_TRUE(results[0].valid());
 }
 
+TEST_F(PresentationTest, SpanningContentOnlyParticipatesOnItsUncoveredOutput)
+{
+    const base::Rect left(0, 0, 100, 100), right(100, 0, 100, 100);
+    sideBySide(left, right);
+    surface->setPosition({92, 10}); // The 16px surface straddles both outputs.
+    auto cover = std::make_unique<scene::ColorNode>(render::Color {0, 0, 0, 1});
+    cover->setGeometry({100, 10, 8, 16});
+    scene.root()->addChild(std::move(cover));
+    request();
+    surface->commit();
+    const auto content = surface->node()->presentationContent();
+    ASSERT_NE(content, nullptr);
+    auto hidden = drawOn(right);
+    EXPECT_FALSE(hidden.contains(content));
+    compositor.abandonUnsubmittedPresentation(right, hidden);
+    EXPECT_TRUE(results.empty()); // Left still owes this presentation.
+    auto visible = drawOn(left);
+    EXPECT_TRUE(visible.contains(content));
+    tracker.submitted(1, std::move(visible));
+    complete(1);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+}
+
+TEST_F(PresentationTest, SpanningContentSurvivesFailedOutputAndSupersession)
+{
+    const base::Rect left(0, 0, 100, 100), right(100, 0, 100, 100);
+    sideBySide(left, right);
+    surface->setPosition({92, 10});
+    request();
+    surface->commit();
+    const auto content = surface->node()->presentationContent();
+    auto a = drawOn(left);
+    auto b = drawOn(right);
+    ASSERT_TRUE(a.contains(content));
+    ASSERT_TRUE(b.contains(content));
+
+    backend::PresentationTracker other;
+    auto otherOutput = std::make_shared<render::PresentationOutput>();
+    tracker.submitted(1, std::move(a));
+    other.submitted(1, std::move(b), true);
+    surface->commit(); // The two native participants now own the old commit.
+    tracker.abandon(1);
+    EXPECT_TRUE(results.empty());
+    EXPECT_TRUE(other.complete(1, 125, 2, 44, true, 240, otherOutput));
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+    EXPECT_EQ(results[0].refresh, 0u);
+    EXPECT_EQ(results[0].output, otherOutput);
+}
+
+TEST_F(PresentationTest, DestroyingSpanningSurfaceCancelsEveryAcceptedParticipant)
+{
+    const base::Rect left(0, 0, 100, 100), right(100, 0, 100, 100);
+    sideBySide(left, right);
+    surface->setPosition({92, 10});
+    request();
+    surface->commit();
+    auto a = drawOn(left);
+    auto b = drawOn(right);
+    ASSERT_TRUE(a.contains(surface->node()->presentationContent()));
+    ASSERT_TRUE(b.contains(surface->node()->presentationContent()));
+    backend::PresentationTracker other;
+    tracker.submitted(1, std::move(a));
+    other.submitted(1, std::move(b));
+    surface.reset();
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results[0].valid());
+    tracker.abandon(1);
+    EXPECT_TRUE(other.complete(1, 124, 1, 43, true, 60, output));
+    EXPECT_EQ(results.size(), 1u);
+}
+
 TEST_F(PresentationTest, ContentOnNoOutputIsDiscardedByAnyOutputsFrame)
 {
     const base::Rect left(0, 0, 1920, 1080), right(1920, 0, 1920, 1080);
@@ -264,6 +354,133 @@ TEST_F(PresentationTest, PerContentZeroCopyAndComposition)
     ASSERT_EQ(results.size(), 2u);
     EXPECT_EQ(results[0].flags, 7u);
     EXPECT_EQ(results[1].flags, 15u);
+}
+
+TEST(PresentationParticipation, LastAcceptedFailureDiscardsWithoutCountingPlanningCopies)
+{
+    std::vector<render::PresentationResult> results;
+    auto content = std::make_shared<render::PresentationContent>();
+    content->add([&](const auto& result) { results.push_back(result); });
+    render::PresentationSubmission selection;
+    selection.add(content, false);
+    auto snapshot = selection; // Copies and retained scene references are not native owners.
+    backend::PresentationTracker left, right;
+    left.submitted(1, selection);
+    right.submitted(1, selection);
+
+    left.abandon(1);
+    EXPECT_TRUE(results.empty());
+    right.abandon();
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results[0].valid());
+    snapshot.complete({});
+    EXPECT_EQ(results.size(), 1u);
+}
+
+TEST(PresentationParticipation, InvalidReceiptCannotPreemptAValidOtherOutput)
+{
+    std::vector<render::PresentationResult> results;
+    auto content = std::make_shared<render::PresentationContent>();
+    content->add([&](const auto& result) { results.push_back(result); });
+    render::PresentationSubmission composited, direct;
+    composited.add(content, false);
+    direct.add(content, true);
+    backend::PresentationTracker fixed, adaptive;
+    fixed.submitted(1, composited);
+    adaptive.submitted(1, direct, true);
+    const auto output = std::make_shared<render::PresentationOutput>();
+    ASSERT_TRUE(fixed.complete(1, 123, 1000000, 40, true, 60, output));
+    EXPECT_TRUE(results.empty());
+    // The winning outcome's flags/clock/output are its own; do not combine
+    // the two paths merely because they displayed the same surface commit.
+    const auto winner = std::make_shared<render::PresentationOutput>();
+    ASSERT_TRUE(adaptive.complete(1, 124, 42, 21, true, 240, winner));
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+    EXPECT_EQ(results[0].flags, 15u);
+    EXPECT_EQ(results[0].refresh, 0u);
+    EXPECT_EQ(results[0].sequence, 21u);
+    EXPECT_EQ(results[0].output, winner);
+}
+
+TEST(PresentationParticipation, SuccessfulCallbackCanAbandonAnotherParticipantReentrantly)
+{
+    std::vector<render::PresentationResult> results;
+    backend::PresentationTracker left, right;
+    auto content = std::make_shared<render::PresentationContent>();
+    content->add([&](const auto& result) {
+        results.push_back(result);
+        right.abandon(1);
+    });
+    render::PresentationSubmission selection;
+    selection.add(content, true);
+    left.submitted(1, selection);
+    right.submitted(1, selection);
+    ASSERT_TRUE(left.complete(1, 123, 1, 42, true, 60, {}));
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+    EXPECT_FALSE(right.complete(1, 124, 1, 43, true, 60, {}));
+    EXPECT_EQ(results.size(), 1u);
+}
+
+TEST(PresentationParticipation, DuplicateTokenDoesNotEnrollOrSettleRejectedContent)
+{
+    std::vector<render::PresentationResult> results;
+    auto a = std::make_shared<render::PresentationContent>();
+    auto b = std::make_shared<render::PresentationContent>();
+    a->add([&](const auto& result) { results.push_back(result); });
+    b->add([&](const auto& result) { results.push_back(result); });
+    render::PresentationSubmission first, duplicate;
+    first.add(a, true);
+    duplicate.add(b, false);
+    backend::PresentationTracker tracker;
+    tracker.submitted(1, first);
+    tracker.submitted(1, duplicate);
+    EXPECT_TRUE(results.empty());
+    tracker.abandon(1);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results[0].valid());
+    tracker.submitted(2, duplicate);
+    ASSERT_TRUE(tracker.complete(2, 124, 1, 43, true, 60, {}));
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_TRUE(results[1].valid());
+}
+
+TEST(PresentationParticipation, DestroyingTrackersOnlySettlesTheirActualParticipants)
+{
+    std::vector<render::PresentationResult> results;
+    auto content = std::make_shared<render::PresentationContent>();
+    content->add([&](const auto& result) { results.push_back(result); });
+    render::PresentationSubmission selection;
+    selection.add(content, false);
+    backend::PresentationTracker peer;
+    peer.submitted(1, selection);
+    {
+        backend::PresentationTracker departing;
+        departing.submitted(1, selection);
+    }
+    EXPECT_TRUE(results.empty());
+    ASSERT_TRUE(peer.complete(1, 124, 1, 43, true, 60, {}));
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results[0].valid());
+}
+
+TEST(PresentationParticipation, ForcedContentCancellationStillSettlesExactlyOnce)
+{
+    std::vector<render::PresentationResult> results;
+    auto content = std::make_shared<render::PresentationContent>();
+    content->add([&](const auto& result) { results.push_back(result); });
+    render::PresentationSubmission selection;
+    selection.add(content, true);
+    backend::PresentationTracker left, right;
+    left.submitted(1, selection);
+    right.submitted(1, selection);
+    content->complete({}); // wl_surface destruction explicitly cancels feedback.
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results[0].valid());
+    EXPECT_TRUE(left.complete(1, 123, 1, 42, true, 60, {}));
+    right.abandon();
+    EXPECT_EQ(results.size(), 1u);
 }
 
 TEST(PresentationNumeric, RefreshTimestampAndSequence)

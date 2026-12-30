@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "render/backdrop_filter.h"
@@ -57,7 +58,10 @@ public:
     bool endFrame() override;
     void cancelFrame() override;
     void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples) override;
+    void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
+                       bool singleScissor) override;
     bool repaints(const base::Rect &logical) const override;
+    bool drawsInto(const base::Rect &logical) const override;
 
     void waitFence(const SyncFence &fence) override;
     SyncFence createReleaseFence() override;
@@ -97,9 +101,11 @@ public:
     void drawTexture(Texture *texture, const base::Rect &target, float alpha) override;
     void drawTextureMapped(Texture *texture, const base::Rect &target, float alpha,
                            const base::AffineTransform &mapping) override;
+    bool drawCoveredTexture(Texture *texture, Texture *covering, const base::Rect &target, float alpha,
+                            const base::AffineTransform &mapping) override;
     void drawTextureGrid(Texture *texture, const std::vector<base::PointF> &points, int columns,
                          int rows, float alpha) override;
-    void drawTextureMappedRects(Texture *texture, const std::vector<MappedRect> &rects,
+    void drawTextureMappedRects(Texture *texture, std::span<const MappedRect> rects,
                                 float alpha) override;
 
     std::unique_ptr<Texture> createTexture(const base::Size &size, const uint8_t *pixels, int stride,
@@ -151,6 +157,11 @@ public:
 
     const std::string &glesVersion() const { return m_context->glVersion(); }
 
+    // Shared by every output on this renderer; also remembered before the
+    // first output creates its GL programs.
+    void setBackdropScratchCacheCap(uint64_t bytes);
+    BackdropFilter::MemoryStats backdropMemoryStats() const;
+
 private:
     friend class EglRendererTestAccess;
 
@@ -162,7 +173,8 @@ private:
                       const char *backdropOverride = nullptr);
     bool makeCurrent(EglRenderTarget *target);
     bool makeContextCurrent();
-    void applyRepaint(const base::Rect &repaint);
+    void applyRepaint(const base::Region &repaint);
+    template <typename Draw> void paintDamage(Draw &&draw, std::span<const float> vertices = {});
     void scheduleBackdropRelease();
     void releaseUnshownBackdrops();
 
@@ -231,8 +243,8 @@ private:
     void textureQuad(const GlTexture &texture, const base::RectF &target, const base::AffineTransform &mapping,
                      const base::AffineTransform &geometry, TextureQuad &quad) const;
     // The state every texture draw shares, then one draw of `count` vertices, indexed when
-    // `indices` is set.
-    void drawTextureTriangles(GlTexture *texture, const float *vertices, const float *texCoords,
+    // `indices` is set. The position span contains the actual vertices, not the index count.
+    void drawTextureTriangles(GlTexture *texture, std::span<const float> vertices, const float *texCoords,
                               const uint16_t *indices, int count, float alpha);
     void drawTextureQuads(GlTexture *texture, const TextureQuad *quads, size_t count,
                           float alpha);
@@ -252,6 +264,7 @@ private:
     GlTextureUploader m_upload;
     GlRenderPass m_pass;
     std::unique_ptr<BackdropFilter> m_backdrop;
+    uint64_t m_backdropScratchCacheCap = 0;
     std::unique_ptr<DropShadow> m_dropShadow;
     GlProgram m_colorProgram;
     GlProgram m_textureProgram;
@@ -271,8 +284,12 @@ private:
     RoundedShape m_outlineShape;
     double m_outlineWidth = 0;
     EglSwapState m_swapState;
-    // The scissor of a partial repaint, in target pixels.
-    std::optional<base::Rect> m_repaint;
+    // The actual output repaint, in target pixels. Offscreen render/capture
+    // passes suspend fan-out but cannot erase the root backdrop repair proof.
+    std::optional<base::Region> m_repaint;
+    std::optional<base::Region> m_logicalRepaint;
+    OutputRenderContext m_repaintContext;
+    bool m_renderingOffscreen = false;
     unsigned int m_frameFramebuffer = 0;
     EglRenderTarget *m_current = nullptr;
     EglRenderTarget *m_lastTarget = nullptr;

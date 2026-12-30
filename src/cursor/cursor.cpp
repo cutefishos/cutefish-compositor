@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
 #include <utility>
@@ -30,7 +31,7 @@ public:
             if (onFrameChanged)
                 onFrameChanged();
             else
-                notifyChanged();
+                notifyBoundedChanged();
             startTimer();
         };
     }
@@ -64,7 +65,10 @@ public:
         const base::PointF remainder = position - base::PointF(integral);
         if (!input::fuzzyEqual(remainder, m_fractionalOffset)) {
             m_fractionalOffset = remainder;
-            notifyChanged();
+            // At either fractional position the entire visible artwork is
+            // enclosed by localWakeBounds; the integral move below will
+            // separately carry both old and new positions.
+            notifyBoundedChanged();
         }
         setPosition(integral - hotspot());
     }
@@ -75,6 +79,10 @@ public:
             m_timer.stop();
             m_shape = shape;
             m_frames = frames(shape);
+            m_boundedArtwork = !m_frames.empty() && std::ranges::all_of(m_frames, [this](const Frame &frame) {
+                return frame.image.size() == m_frames.front().image.size()
+                        && frame.hotspot == m_frames.front().hotspot;
+            });
             m_frame = 0;
             if (!m_frames.empty())
                 setGeometry(base::Rect(
@@ -102,8 +110,11 @@ public:
     }
 
     std::function<void()> onFrameChanged;
+    void notifyFramePixelsChanged() const { notifyBoundedChanged(); }
 
     bool wantsDisplay() const { return m_wantsDisplay && !m_frames.empty(); }
+
+    bool isSystemCursorNode() const override { return true; }
 
     Content content() const override
     {
@@ -111,6 +122,21 @@ public:
     }
 
 protected:
+    std::optional<base::Rect> localWakeBounds() const override
+    {
+        // The software geometry uses the first frame; capture and a native
+        // cursor use the current frame's hotspot. Variable-sized artwork
+        // must retain the conservative unscoped wake.
+        if (!m_boundedArtwork || m_frames.empty())
+            return std::nullopt;
+        const auto bounds = absolutePaintBounds();
+        if (bounds.isEmpty())
+            return bounds;
+        // Enclose the fractional pointer offset, rounded artwork geometry
+        // and native hotspot. Private cursor admission uses matching scale.
+        return bounds.adjusted(-2, -2, 2, 2);
+    }
+
     void paint(render::Renderer &renderer, const base::Rect &geometry) const override
     {
         if (m_frames.empty())
@@ -154,6 +180,7 @@ private:
     std::vector<Frame> m_frames;
     size_t m_frame = 0;
     bool m_wantsDisplay = false;
+    bool m_boundedArtwork = false;
     base::Timer m_timer;
 };
 
@@ -164,8 +191,15 @@ Cursor::Cursor(input::Seat &seat, scene::Node &container, int size)
 {
     m_seat.addObserver(this);
     m_node->onFrameChanged = [this] {
-        if (!m_hardware || !pushToSink())
+        m_deviceImage.reset();
+        if (!m_hardware || !pushToSink()) {
             updatePresentation();
+            // An animation changes pixels even when the position and
+            // visibility stay the same. Wake composition (or its atomic
+            // cursor plan) just as a software cursor movement would.
+            if (!m_hardware && m_node->isVisible())
+                m_node->notifyFramePixelsChanged();
+        }
     };
     onCursorChanged();
 }
@@ -255,27 +289,66 @@ void Cursor::setSink(render::CursorSink *sink)
     onCursorPositionChanged();
 }
 
-bool Cursor::pushToSink()
+std::shared_ptr<const render::CursorImageStorage> Cursor::deviceImage() const
 {
+    if (m_deviceImage)
+        return m_deviceImage;
     const Frame *frame = m_node->currentFrame();
-    if (!m_sink || !frame)
-        return false;
+    if (!frame)
+        return {};
 
-    // A fractional scale uses the plane too, with the next larger artwork scaled down.
+    // Fractional scale uses the next larger artwork scaled down, as in the
+    // legacy cursor sink. Keep the result immutable across shape/move plans.
     ui::Bitmap image = frame->image.converted(ui::Bitmap::Format::Argb32Premultiplied);
     const double ratio = m_scale / m_node->density();
     const base::Size deviceSize(int(std::floor(image.width() * ratio)),
                                 int(std::floor(image.height() * ratio)));
     if (deviceSize.isEmpty())
-        return false;
+        return {};
     if (deviceSize != image.size())
         image = image.scaled(deviceSize);
-    render::CursorImage cursorImage;
-    cursorImage.pixels = image.constBits();
-    cursorImage.size = image.size();
-    cursorImage.stride = static_cast<int>(image.stride());
-    cursorImage.hotspot = deviceHotspot();
-    return m_sink->setCursorImage(cursorImage);
+    if (image.isNull() || !image.constBits())
+        return {};
+    const size_t rowBytes = size_t(image.width()) * 4;
+    if (image.stride() < rowBytes)
+        return {};
+
+    auto owned = std::make_shared<render::CursorImageStorage>();
+    owned->size = image.size();
+    owned->hotspot = deviceHotspot();
+    owned->pixels.resize(rowBytes * size_t(image.height()));
+    for (int row = 0; row < image.height(); ++row)
+        std::memcpy(owned->pixels.data() + size_t(row) * rowBytes,
+                    image.constBits() + size_t(row) * image.stride(), rowBytes);
+    m_deviceImage = std::move(owned);
+    return m_deviceImage;
+}
+
+render::CursorSnapshot Cursor::snapshot() const
+{
+    const auto position = m_seat.cursorPosition();
+    if (m_held || !m_node->wantsDisplay())
+        return {{}, position, {}, m_scale};
+    return {deviceImage(), position, captureBounds(), m_scale};
+}
+
+const scene::Node *Cursor::systemNode() const
+{
+    return m_node;
+}
+
+bool Cursor::pushToSink()
+{
+    if (!m_sink)
+        return false;
+    const auto image = deviceImage();
+    if (!image)
+        return false;
+    // The router has no pointer observer while the globally verified
+    // software cursor is selected. Seed the actual seat position, not its
+    // cached last hardware position, before programming a new image.
+    m_sink->prepareCursorPosition(m_seat.cursorPosition());
+    return m_sink->setCursorImage(image->view());
 }
 
 void Cursor::updatePresentation()
@@ -292,6 +365,8 @@ void Cursor::updatePresentation()
 
     if (m_sink && !m_hardware)
         m_sink->hideCursor();
+    if (!m_hardware)
+        m_node->setPointerPosition(m_seat.cursorPosition());
     m_node->setVisible(m_node->wantsDisplay() && !m_hardware);
 }
 
@@ -307,6 +382,7 @@ void Cursor::refresh()
 
 void Cursor::onCursorChanged()
 {
+    m_deviceImage.reset();
     const auto override = m_seat.cursorOverride();
     const auto client = m_seat.clientCursorShape();
     const bool touched = m_seat.cursorHiddenByTouch();

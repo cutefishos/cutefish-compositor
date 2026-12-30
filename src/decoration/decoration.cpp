@@ -444,6 +444,20 @@ void Decoration::onWindowBoundsChanged(wm::Window *window, const base::Rect &)
     scheduleRepaint();
 }
 
+void Decoration::onWindowContentChanged(wm::Window *window)
+{
+    if (window != m_window)
+        return;
+    // Pixel-only commits cannot change the caption layout or artwork. Keep
+    // the frame's node untouched unless its actual presented geometry or
+    // local visibility changes. Title, activation, theme, state and frame
+    // changes have their own handlers.
+    if (m_node && m_node->geometry() == window->presentedBounds()
+        && m_node->isVisible() == !window->frameInsets().isNull())
+        return;
+    onWindowBoundsChanged(window, {});
+}
+
 void Decoration::onWindowStateTypeChanged(wm::Window *window, wm::WindowStateType)
 {
     if (window != m_window)

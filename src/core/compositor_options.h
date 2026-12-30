@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_CORE_COMPOSITOR_OPTIONS_H_
 #define CUTEFISH_CORE_COMPOSITOR_OPTIONS_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,12 +36,23 @@ struct CompositorOptions {
     std::string inputMethodId;
     compositor::OutputScale scale;
     double animationDurationScale = 1;
+    // Unset follows automatic policy. Zero explicitly follows the display.
+    std::optional<double> frameRateCapHz;
+    bool experimentalVrr = false;
     std::string displayConfigService;
     bool xwayland = true;
     bool xwaylandSoftware = false;
     std::string xwaylandReadyFile;
     // base::logging rules, e.g. "cutefish.compositor.debug=true".
     std::string logRules;
+    // Optional DRM stats polling; zero leaves the timing path unchanged.
+    unsigned statsIntervalMs = 0;
+    // Optional one-shot native refresh preference for a pristine Saver startup.
+    bool preferLowRefreshOnStartup = false;
+    // Soft limit for historical backdrop scratch allocations; zero disables.
+    uint64_t backdropScratchCacheCapBytes = 0;
+    // Experimental: at most half capture density for large tracked glass.
+    bool adaptiveGlassQuality = false;
 
     bool demoEnabled() const { return wmDemo || wmDemoScript; }
 };

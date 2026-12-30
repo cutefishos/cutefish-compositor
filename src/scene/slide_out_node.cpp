@@ -33,7 +33,7 @@ SlideOutNode::SlideOutNode(std::function<int64_t()> clock)
 }
 
 void SlideOutNode::slideOut(DeskSwitchNode::Frames frames, const base::Rect &window,
-                            const base::Rect &output, bool goingLeft)
+                            const base::Rect &output, bool goingLeft, base::Region capturedWindows)
 {
     if (frames.empty())
         return;
@@ -43,7 +43,7 @@ void SlideOutNode::slideOut(DeskSwitchNode::Frames frames, const base::Rect &win
     std::erase_if(m_slides, [now](const Slide &slide) {
         return now - slide.start >= slideDuration();
     });
-    m_slides.push_back({std::move(frames), distance, now});
+    m_slides.push_back({std::move(frames), distance, now, std::move(capturedWindows)});
     notifyChanged();
 }
 
@@ -71,7 +71,19 @@ void SlideOutNode::render(render::Renderer &renderer) const
     std::erase_if(m_slides, [now, duration](const Slide &slide) {
         return now - slide.start >= duration;
     });
-    notifyChanged();
+    if (m_slides.empty()) {
+        notifyChanged();
+    } else {
+        base::Region area;
+        for (const auto &slide : m_slides) {
+            if (slide.capturedWindows.isEmpty()) {
+                notifyInteractiveChanged({}); // Unknown extent: preserve existing priority.
+                return;
+            }
+            area += slide.capturedWindows;
+        }
+        notifyInteractiveChanged(std::move(area));
+    }
 }
 
 void SlideOutNode::finishRetiring()

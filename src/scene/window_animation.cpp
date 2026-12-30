@@ -195,11 +195,21 @@ void WindowAnimation::skip(Type type)
     finish();
 }
 
-void WindowAnimation::changed() const
+void WindowAnimation::changed(bool animationStep) const
 {
-    notifyChanged();
-    if (!isVisible() && parent())
-        parent()->requestFrame();
+    const bool interactive = animationStep && (m_style == Style::Window || m_style == Style::Launchpad);
+    if (interactive) {
+        // Includes both endpoints, snapshots and the genie envelope. A
+        // hidden minimizing window forwards its own footprint, not its parent's.
+        const auto area = absolutePaintBounds();
+        notifyInteractiveChanged(area);
+        if (!isVisible() && parent())
+            parent()->requestInteractiveFrame(area);
+    } else {
+        notifyChanged();
+        if (!isVisible() && parent())
+            parent()->requestFrame();
+    }
 }
 
 void WindowAnimation::releaseRenderResources()

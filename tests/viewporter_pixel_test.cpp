@@ -20,6 +20,7 @@
 #include "compositor/compositor.h"
 #include "compositor/dmabuf_buffer.h"
 #include "compositor/shm_pool.h"
+#include "compositor/single_pixel_buffer.h"
 #include "compositor/sub_surface.h"
 #include "compositor/surface.h"
 #include "input/pointer.h"
@@ -157,6 +158,34 @@ TEST_F(ViewporterPixelTest, OffscreenCaptureDoesNotRecordPresentation)
     ASSERT_EQ(results.size(), 1u);
     EXPECT_TRUE(results[0].valid());
     renderer->presentationSubmission = nullptr;
+}
+
+TEST_F(ViewporterPixelTest, SinglePixelBufferScalesAndBlendsPremultipliedColor)
+{
+    scene::Scene scene;
+    scene.setSize({width, height});
+    scene.setBackground({0, 0, 1, 1});
+    compositor::Compositor compositor(scene.root());
+    auto surface = compositor.createSurface();
+    auto buffer = std::make_shared<compositor::SinglePixelBuffer>(0x80000000u, 0, 0, 0x80000000u);
+    surface->setPosition({16, 16});
+    surface->setViewport(base::Size(48, 32));
+    surface->attach(buffer, {});
+    surface->damageBuffer({0, 0, 1, 1});
+    surface->commit();
+    ASSERT_TRUE(surface->updateTexture(*renderer));
+    EXPECT_TRUE(buffer->isReleased());
+    scene.render(*renderer);
+    const auto image = pixels();
+    for (int y : {16, 30, 47})
+        for (int x : {16, 40, 63}) {
+            EXPECT_NEAR(channel(image, x, y, 0), 128, 1);
+            EXPECT_EQ(channel(image, x, y, 1), 0);
+            EXPECT_NEAR(channel(image, x, y, 2), 127, 1);
+            EXPECT_EQ(channel(image, x, y, 3), 255);
+        }
+    EXPECT_EQ(channel(image, 64, 30, 0), 0);
+    EXPECT_EQ(channel(image, 64, 30, 2), 255);
 }
 
 TEST_F(ViewporterPixelTest, ShmGridAllTransformsScalesAndFractionalCrops)

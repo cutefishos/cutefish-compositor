@@ -17,6 +17,7 @@
 #include "scene/node.h"
 #include "base/region.h"
 #include "base/transform.h"
+#include "base/weak_ptr.h"
 #include "ui/path.h"
 
 namespace cutefish::scene {
@@ -27,6 +28,9 @@ class SurfaceNode : public Node
 public:
     explicit SurfaceNode(std::string name = {});
     ~SurfaceNode() override;
+
+    base::WeakPtr<SurfaceNode> weakPtr() { return m_weakFactory.getWeakPtr(); }
+    uint64_t scanoutRevision() const { return m_scanoutRevision; }
 
     const base::AffineTransform &textureMapping() const { return m_textureMapping; }
 
@@ -45,6 +49,8 @@ public:
 
     void setPresentationContent(std::shared_ptr<render::PresentationContent> content)
     {
+        if (m_presentationContent != content)
+            ++m_scanoutRevision;
         m_presentationContent = std::move(content);
     }
 
@@ -60,6 +66,10 @@ public:
                            const std::vector<render::BackdropItem> &items = {});
 
     bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
+    bool usesBackdropPaint() const override
+    {
+        return hasBackgroundBlur() || hasSubsurfaceBlur() || !m_contentGlassRect.isEmpty();
+    }
     bool readsBackgroundBlur() const
     {
         return hasBackgroundBlur() && !render::usesOpaqueBackdrop(m_glass);
@@ -117,6 +127,17 @@ public:
 
     void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
 
+    // Advisory tie-break when otherwise eligible surfaces compete for planes.
+    // Changing this never weakens any geometry, shape or effect requirement.
+    bool prefersMediaOverlay() const { return m_prefersMediaOverlay; }
+    void setPrefersMediaOverlay(bool preferred)
+    {
+        if (m_prefersMediaOverlay == preferred)
+            return;
+        m_prefersMediaOverlay = preferred;
+        notifyChanged();
+    }
+
     bool isOpaque() const { return m_opaque && !m_contentShape; }
 
     void setContentShape(std::optional<base::Region> shape)
@@ -134,7 +155,13 @@ public:
     // Every reader waits on it first.
     const render::SyncFence &acquireFence() const { return m_acquireFence; }
 
-    void setAcquireFence(render::SyncFence fence) { m_acquireFence = std::move(fence); }
+    void setAcquireFence(render::SyncFence fence)
+    {
+        // A newly prepared attachment may reuse the very same buffer (and
+        // even have no fence). It is not the previous scanout selection.
+        ++m_scanoutRevision;
+        m_acquireFence = std::move(fence);
+    }
 
     Content content() const override
     {
@@ -176,7 +203,10 @@ private:
     render::GlassParams m_glass;
     float m_alpha = 1.0f;
     bool m_opaque = false;
+    bool m_prefersMediaOverlay = false;
     std::optional<base::Region> m_contentShape;
+    uint64_t m_scanoutRevision = 0;
+    base::WeakPtrFactory<SurfaceNode> m_weakFactory {this};
 };
 
 } // namespace cutefish::scene

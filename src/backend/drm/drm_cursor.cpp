@@ -11,10 +11,98 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
+
+#include "backend/drm/drm_framebuffer.h"
+#include "backend/drm/drm_multi_device_planner.h"
 
 #include "core/logging.h"
 
 namespace cutefish::backend {
+
+std::optional<AtomicCursorPlane> AtomicDrmCursor::prepare(const render::CursorImage &image,
+                                                        const base::Point &position,
+                                                        const base::Size &outputSize)
+{
+    return prepareImage(image, position, outputSize, {});
+}
+
+std::optional<AtomicCursorPlane> AtomicDrmCursor::prepareSnapshot(
+        const std::shared_ptr<const render::CursorImageStorage> &snapshot,
+        const base::Point &position, const base::Size &outputSize)
+{
+    // view() assumes a representable tight stride. Check that the storage
+    // covers the complete image before giving the upload path a raw view.
+    if (!snapshot || snapshot->size.isEmpty()
+        || snapshot->size.width() > std::numeric_limits<int>::max() / 4
+        || uint64_t(snapshot->size.width()) * snapshot->size.height() * 4 != snapshot->pixels.size())
+        return std::nullopt;
+    return prepareImage(snapshot->view(), position, outputSize, snapshot);
+}
+
+std::optional<AtomicCursorPlane> AtomicDrmCursor::prepareImage(const render::CursorImage &image,
+        const base::Point &position, const base::Size &outputSize,
+        const std::shared_ptr<const render::CursorImageStorage> &snapshot)
+{
+    if (!m_device || !image.pixels || image.size.isEmpty() || outputSize.isEmpty()
+        || image.stride <= 0 || int64_t(image.size.width()) * 4 > image.stride
+        || !base::Rect(image.size).contains(image.hotspot))
+        return std::nullopt;
+    const bool sameSnapshot = snapshot && snapshot == m_snapshot;
+    const base::Size maximum = sameSnapshot ? m_bufferSize : m_device->maxCursorSize();
+    if (maximum.isEmpty() || image.size.width() > maximum.width()
+        || image.size.height() > maximum.height()
+        || int64_t(maximum.width()) * maximum.height() > kMaximumCpuCopyPixels)
+        return std::nullopt;
+
+    // Use the visible image rather than transparent padding to decide if the
+    // plane intersects the output. The kernel clips the full padded plane at
+    // signed CRTC coordinates; TEST_ONLY can reject unsupported clipping.
+    const int64_t left = int64_t(position.x()) - image.hotspot.x();
+    const int64_t top = int64_t(position.y()) - image.hotspot.y();
+    if (left >= outputSize.width() || top >= outputSize.height()
+        || left + image.size.width() <= 0 || top + image.size.height() <= 0
+        || left < std::numeric_limits<int>::min() || top < std::numeric_limits<int>::min()
+        || left + maximum.width() > std::numeric_limits<int>::max()
+        || top + maximum.height() > std::numeric_limits<int>::max())
+        return std::nullopt;
+
+    const size_t bufferStride = size_t(maximum.width()) * 4;
+    const size_t rowBytes = size_t(image.size.width()) * 4;
+    bool sameImage = m_framebuffer && m_imageSize == image.size && m_bufferSize == maximum;
+    for (int y = 0; !sameSnapshot && sameImage && y < image.size.height(); ++y)
+        sameImage = std::memcmp(m_pixels.data() + size_t(y) * bufferStride,
+                                image.pixels + size_t(y) * image.stride, rowBytes) == 0;
+    if (!sameImage) {
+        std::vector<uint8_t> padded(bufferStride * size_t(maximum.height()), 0);
+        for (int y = 0; y < image.size.height(); ++y)
+            std::memcpy(padded.data() + size_t(y) * bufferStride,
+                        image.pixels + size_t(y) * image.stride, rowBytes);
+        auto replacement = DrmFramebuffer::fromPixels(m_device, maximum, padded.data(),
+                                                       uint32_t(bufferStride), DRM_FORMAT_ARGB8888);
+        if (!replacement)
+            return std::nullopt;
+        // Do not mutate the old framebuffer even if a new shape arrives
+        // before its flip. Accepted requests still have their exact leases.
+        m_framebuffer = std::move(replacement);
+        m_pixels = std::move(padded);
+        m_imageSize = image.size;
+        m_bufferSize = maximum;
+    }
+
+    m_snapshot = snapshot; // Publish the identity only after preparation succeeds.
+    return AtomicCursorPlane {m_framebuffer, base::Rect(maximum),
+                              base::Rect(base::Point(int(left), int(top)), maximum)};
+}
+
+void AtomicDrmCursor::clearCache()
+{
+    m_snapshot.reset();
+    m_framebuffer.reset();
+    m_pixels.clear();
+    m_imageSize = {};
+    m_bufferSize = {};
+}
 
 DrmCursor::DrmCursor(DrmDeviceApi* device, uint32_t crtcId, const base::Size& size,
                      std::array<Buffer, 2> buffers)
@@ -139,6 +227,9 @@ bool DrmCursor::upload()
         }
     }
 
+    // Installing an image may disturb the native position, even when its
+    // hotspot is unchanged.
+    invalidatePosition();
     if (!m_device->setCursor(m_crtcId, buffer.info.handle, m_size, m_hotspot)) {
         CF_INFO(cfDrm) << "The driver rejected the hardware cursor; compositing it instead";
         m_failed = true;
@@ -150,13 +241,14 @@ bool DrmCursor::upload()
     m_visible = true;
     if (m_positioned) {
         m_moveDeferred = false;
-        m_device->moveCursor(m_crtcId, m_position - m_hotspot);
+        moveNative();
     }
     return true;
 }
 
 void DrmCursor::hide()
 {
+    invalidatePosition();
     m_uploadDeferred = false;
     m_moveDeferred = false;
     if (!m_visible)
@@ -175,7 +267,18 @@ void DrmCursor::move(const base::Point& position)
         m_moveDeferred = true;
         return;
     }
-    m_device->moveCursor(m_crtcId, position - m_hotspot);
+    moveNative();
+}
+
+void DrmCursor::moveNative()
+{
+    const base::Point native = m_position - m_hotspot;
+    if (m_appliedPosition && *m_appliedPosition == native)
+        return;
+    if (m_device->moveCursor(m_crtcId, native))
+        m_appliedPosition = native;
+    else
+        invalidatePosition();
 }
 
 void DrmCursor::setFlipPending(bool pending)
@@ -191,7 +294,7 @@ void DrmCursor::setFlipPending(bool pending)
         return;
     m_moveDeferred = false;
     if (m_visible)
-        m_device->moveCursor(m_crtcId, m_position - m_hotspot);
+        moveNative();
 }
 
 } // namespace cutefish::backend

@@ -93,6 +93,11 @@ void SleepLock::inhibit()
 
 void SleepLock::prepareForSleep(bool sleeping)
 {
+    if (m_sleeping == sleeping) {
+        if (!sleeping)
+            inhibit();
+        return;
+    }
     m_sleeping = sleeping;
     // Mark sleeping before locking so the lock screen does not start the
     // fingerprint reader while the system is suspending.
@@ -101,13 +106,10 @@ void SleepLock::prepareForSleep(bool sleeping)
         inhibit();
         return;
     }
-    if (!m_locks) {
-        m_inhibitor = base::dbus::UnixFd();
-        return;
-    }
     // An unlock from the login screen finishes first; onSessionStateChanged
     // locks after it.
-    m_session->requestLock();
+    if (m_locks)
+        m_session->requestLock();
     releaseWhenLocked();
 }
 
@@ -126,8 +128,10 @@ void SleepLock::onSessionStateChanged(SessionState state)
 
 void SleepLock::releaseWhenLocked()
 {
+    if (!m_sleeping)
+        return;
     const SessionState state = m_session->state();
-    if (state == SessionState::Locked || state == SessionState::Login)
+    if (!m_locks || state == SessionState::Locked || state == SessionState::Login)
         m_inhibitor = base::dbus::UnixFd();
 }
 

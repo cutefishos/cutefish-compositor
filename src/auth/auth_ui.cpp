@@ -40,6 +40,7 @@ public:
     }
 
     Content content() const override { return Content::Translucent; }
+    bool usesBackdropPaint() const override { return true; }
 
     void releaseRenderResources() override { m_ui->releaseRenderResources(); }
 

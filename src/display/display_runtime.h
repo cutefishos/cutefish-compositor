@@ -6,6 +6,7 @@
 
 #include "base/signal.h"
 #include "display/display_identity.h"
+#include "display/fifo_pacing_bridge.h"
 #include "base/timer.h"
 #include "core/main_loop.h"
 #include "display/native_display_delegate.h"
@@ -16,6 +17,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 struct wl_display;
@@ -48,6 +50,7 @@ namespace scene {
 class Node;
 class Scene;
 class ScreenTransitionNode;
+struct WakeHint;
 } // namespace scene
 
 namespace cursor {
@@ -57,6 +60,8 @@ class OutputCursorRouter;
 
 namespace display {
 class DisplayManager;
+class DisplayPreferences;
+class StartupRefreshTrial;
 
 class DisplayRuntime
 {
@@ -78,10 +83,36 @@ public:
     std::optional<HardwareSnapshot> reprobe();
     bool secureScanout = false;
     void replaceOutputs(std::vector<compositor::Output *> models);
+    // Called for scene-root notifications, with independent client/capture
+    // repaint requests still using their existing unscoped route.
+    void scheduleSceneChange(const scene::WakeHint &hint, bool critical);
+
     ConfigurationResult configure(const DisplayConfiguration &configuration,
                                   NativeDisplayDelegate::ConfigureMode mode);
+    // Called exactly once by the opt-in startup coordinator, not by IPC.
+    void prepareStartupLowRefresh(const HardwareSnapshot &, const DisplayConfiguration &,
+                                  const DisplayPreferences &, const std::string &proof,
+                                  std::function<bool()> saver);
+    void cancelStartupLowRefresh();
+    enum class PowerOrigin { Explicit, Idle };
     ConfigurationResult setPower(const std::vector<DisplayId> &displays,
-                                 NativeDisplayDelegate::PowerState state);
+                                 NativeDisplayDelegate::PowerState state,
+                                 PowerOrigin origin = PowerOrigin::Explicit);
+
+    // Active destinations only, with never-empty requests made by the idle
+    // adapter. Empty setPower targets mean all displays to external clients.
+    // Topology recovery publishes an absent state, then an empty placeholder
+    // before its real logical layout. Neither proves a destination disabled.
+    bool hasAuthoritativePowerLayout() const;
+    void setPowerLayoutStable(bool stable);
+    std::vector<DisplayId> poweredOnDestinations() const;
+    std::vector<DisplayId> autoWakeDestinations() const;
+    bool hasAutoWakeDestinations() const { return !wakeOnInput.empty(); }
+    void setIdleActivityHandler(std::function<void()> handler)
+    {
+        idleActivityHandler = std::move(handler);
+    }
+    base::Signal<> powerChanged;
 
     bool isPoweredOff(const DisplayId &id) const
     {
@@ -90,6 +121,8 @@ public:
     }
 
     std::function<void()> lockRequested;
+    // Retry a startup hold when a real private mode proves cursor detachment.
+    std::function<void()> privateCursorReady;
     // A rotation's transition waits for it as for the desktop window.
     std::function<bool()> backgroundReady;
     std::function<bool(const std::string &)> capturePending;
@@ -138,23 +171,67 @@ public:
 
 private:
     ConfigurationResult configureExact(const DisplayConfiguration &configuration,
-                                       NativeDisplayDelegate::ConfigureMode mode);
+                                       NativeDisplayDelegate::ConfigureMode mode,
+                                       bool *definitiveTestRejection = nullptr,
+                                       const std::function<bool()> &authority = {});
     NativeConfigure nativeConfigure;
+    std::unique_ptr<StartupRefreshTrial> startupRefresh;
+    std::shared_ptr<bool> startupRefreshAuthority;
+    bool startupRefreshConsidered = false;
     void requireNativeRecovery();
     void publish();
+    FifoPacingBridge::Routes publishLayout();
+    void selectCursorSink();
     void captureOutgoingFrames();
     void startStartupCover();
     void bindFrames();
+    void invalidateVrrResumeAuthorities();
+    struct DesiredVrrDestination {
+        DisplayId destination;
+        std::string compositorInstanceId;
+        uint64_t topologyGeneration;
+        uint64_t topologyEpoch;
+        DisplayMode mode;
+        base::Rect logicalBounds;
+        base::Rect nativeContent;
+        double renderScale;
+        DisplayRotation rotation;
+        friend bool operator==(const DesiredVrrDestination &, const DesiredVrrDestination &) = default;
+    };
+    struct VrrRouteAuthority {
+        DesiredVrrDestination destination;
+        uint64_t nativeEpoch;
+        friend bool operator==(const VrrRouteAuthority &, const VrrRouteAuthority &) = default;
+    };
+    std::optional<DesiredVrrDestination> desiredVrrDestination(const backend::DrmOutput &output,
+                                                              const compositor::Output &model) const;
+    std::optional<VrrRouteAuthority> vrrRouteAuthority(const backend::DrmOutput &output,
+                                                       const compositor::Output &model) const;
+    void refreshVrrRouteAuthorities();
+    void reevaluateVrrLocalResumes();
     static HardwareSnapshot discover(backend::DrmBackend *backend,
                                      const std::vector<compositor::Output *> &models,
                                      const std::string &instance, uint64_t generation,
                                      DisplayIdentity &identity);
+    void pruneAutoWakeDestinations();
     base::Subscription activityConnection;
+    std::function<void()> idleActivityHandler;
+    bool powerLayoutStable = true;
     std::set<DisplayId> wakeOnInput;
     DisplayIdentity identity;
     std::vector<std::unique_ptr<compositor::Output>> ownedModels;
     uint64_t nextFrameToken = 0;
+    uint64_t nextCaptureAttempt = 0;
+    uint64_t nextResumeGeneration = 0;
+    unsigned nativeTransactionDepth = 0;
     struct OutputBinding {
+        std::string scanoutOutputId;
+        // Queued native images can outlive the binding or the runtime. Old
+        // acceptance hooks must not publish into a replacement destination.
+        std::shared_ptr<bool> sceneAcceptance;
+        uint64_t resumeGeneration = 0;
+        std::optional<VrrRouteAuthority> trustedVrrRoute;
+        std::optional<DesiredVrrDestination> confirmedVrrDestination;
         std::vector<base::Subscription> subscriptions;
         base::Subscription repaint;
     };
@@ -168,6 +245,7 @@ private:
     wl_global *&outputGlobal;
     wl_display *waylandDisplay;
     compositor::Compositor &compositor;
+    FifoPacingBridge fifoPacing;
     input::InputManager &inputManager;
     wm::WindowManager &windowManager;
     scene::Scene &scene;

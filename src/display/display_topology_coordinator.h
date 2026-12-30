@@ -25,14 +25,23 @@ public:
     void invalidate();
     // Unlike invalidate(), the startup layout is not carried over: unsaved
     // displays get defaults.
-    void start();
+    using StartupSelect = std::function<void(const HardwareSnapshot &,
+                                            const DisplayConfiguration &,
+                                            const DisplayPreferences &,
+                                            const std::string &proof)>;
+    void start(StartupSelect select = {}, std::function<void()> cancel = {});
+    ~DisplayTopologyCoordinator();
 
     base::Signal<bool> reconciled;
 
 private:
     void schedule();
     void run();
-    DisplayConfiguration candidate(const HardwareSnapshot &hardware, uint64_t revision) const;
+    DisplayConfiguration candidate(const HardwareSnapshot &hardware, uint64_t revision,
+                                   bool &restored) const;
+    void cancelStartup();
+    StartupSelect m_startupSelect;
+    std::function<void()> m_cancelStartup;
     DisplayManager *m_manager;
     CallbackNativeDisplayDelegate *m_delegate;
     DisplayConfigurationController *m_controller;
@@ -42,6 +51,7 @@ private:
     base::Subscription m_operationFinished;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
     std::optional<AppliedConfiguration> m_previous;
+    bool m_started = false;
     bool m_pending = false;
     bool m_running = false;
     std::string m_operationToken;

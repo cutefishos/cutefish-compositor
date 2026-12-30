@@ -666,6 +666,30 @@ TEST_F(SchedulerTest, FailureRetainsWorkAndBacksOff)
     EXPECT_FALSE(scheduler.deadline());
 }
 
+TEST_F(SchedulerTest, FailureOfPendingImageRearmsAnAlreadyScheduledDeadline)
+{
+    scheduler.setMaxPendingFrames(2);
+    scheduler.resume();
+    auto first = scheduler.begin();
+    ASSERT_NE(first, 0u);
+    ASSERT_TRUE(scheduler.submitted(first));
+    scheduler.request(Reason::Scene, true, true);
+    ASSERT_TRUE(scheduler.deadline());
+    const auto oldDeadline = *scheduler.deadline();
+    ASSERT_EQ(scheduler.state(), State::Scheduled);
+    scheduler.failed(first);
+    ASSERT_TRUE(scheduler.deadline());
+    EXPECT_GE(*scheduler.deadline(), now + 50ms);
+    EXPECT_GT(*scheduler.deadline(), oldDeadline);
+    now = oldDeadline;
+    EXPECT_EQ(scheduler.begin(), 0u);
+    now = *scheduler.deadline();
+    submit();
+    flip();
+    EXPECT_FALSE(scheduler.deadline());
+    EXPECT_EQ(scheduler.stats().failures, 1u);
+}
+
 TEST_F(SchedulerTest, ASkippedFrameAnswersItsDemandAndKeepsTheCadence)
 {
     start();

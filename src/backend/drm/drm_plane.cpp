@@ -21,6 +21,20 @@ std::vector<std::string> DrmPlane::requiredProperties()
     };
 }
 
+bool DrmPlane::matchesNativeAssignment(const DrmPlane &native, int crtcIndex, uint32_t crtcId) const
+{
+    if (!id || id != native.id || !crtcId || type != native.type
+        || native.properties.value("type") != native.type
+        || !canUseForCrtc(crtcIndex) || !native.canUseForCrtc(crtcIndex))
+        return false;
+    for (const auto &name : requiredProperties())
+        if (!properties.id(name) || properties.id(name) != native.properties.id(name))
+            return false;
+    const auto attached = native.properties.value("CRTC_ID");
+    const auto framebuffer = native.properties.value("FB_ID");
+    return (attached == 0) == (framebuffer == 0) && (attached == 0 || attached == crtcId);
+}
+
 bool DrmPlane::supportsFormat(uint32_t format, uint64_t modifier) const
 {
     const auto entry = formats.find(format);

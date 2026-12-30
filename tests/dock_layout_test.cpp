@@ -474,6 +474,44 @@ TEST_F(DockLayoutTest, PointerAtTheEdgeRevealsAfterTheDelay)
     EXPECT_TRUE(layout.isSliding(dock));
 }
 
+TEST_F(DockLayoutTest, PointerRevealContinuationIsInteractiveButTimerHideIsDecorative)
+{
+    layout.setBehavior(DockAutoHideBehavior::Always);
+    makeWindow(base::Rect(100, 100, 300, 200));
+    finishSlide();
+    ASSERT_FALSE(isShown());
+    moveTo(base::PointF(500, 799));
+    waitForReveal();
+    ASSERT_TRUE(isShown());
+    ASSERT_TRUE(layout.isSliding(dock));
+
+    bool woke = false, interactive = false;
+    scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
+        woke = true;
+        interactive |= hint.interactiveOn({0, 0, 1000, 800});
+        EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
+    });
+    layout.advance(1000);
+    EXPECT_TRUE(woke);
+    EXPECT_TRUE(interactive);
+    finishSlide();
+    scene.root()->setChangeCallback({});
+    moveTo(base::PointF(500, 650));
+    waitForReveal();
+    ASSERT_FALSE(isShown());
+    ASSERT_TRUE(layout.isSliding(dock));
+    woke = interactive = false;
+    scene.root()->setScopedChangeCallback([&](const scene::WakeHint &hint) {
+        woke = true;
+        interactive |= hint.interactiveOn({0, 0, 1000, 800});
+        EXPECT_FALSE(hint.interactiveOn({3000, 0, 640, 480}));
+    });
+    layout.advance(2000);
+    EXPECT_TRUE(woke);
+    EXPECT_FALSE(interactive);
+    scene.root()->setChangeCallback({});
+}
+
 TEST_F(DockLayoutTest, LeavingTheEdgeBeforeTheDelayCancelsTheReveal)
 {
     layout.setBehavior(DockAutoHideBehavior::Always);

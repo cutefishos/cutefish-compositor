@@ -9,6 +9,9 @@
 #include "display/recommended_scale.h"
 
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <cerrno>
+#include <array>
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +26,7 @@
 #include "base/json.h"
 #include "base/strings.h"
 #include "core/preferences.h"
+#include "core/scoped_fd.h"
 
 namespace cutefish::display {
 namespace {
@@ -74,9 +78,37 @@ Value sorted(const Value &value)
 std::optional<std::string> readBounded(const std::string &path)
 {
     struct stat status {};
-    if (stat(path.c_str(), &status) != 0 || status.st_size > kMaximumFileSize)
+    if (stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)
+        || status.st_size < 0 || status.st_size > kMaximumFileSize)
         return std::nullopt;
     return base::file::read(path);
+}
+
+std::string statProof(const struct stat &st, bool times)
+{
+    std::string proof = std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino);
+    if (times)
+        proof += ":" + std::to_string(st.st_size) + ":" + std::to_string(st.st_mode)
+                + ":" + std::to_string(st.st_mtim.tv_sec) + ":"
+                + std::to_string(st.st_mtim.tv_nsec) + ":" + std::to_string(st.st_ctim.tv_sec)
+                + ":" + std::to_string(st.st_ctim.tv_nsec);
+    return proof + ';';
+}
+
+bool preciselyEmptyV2(std::string_view bytes)
+{
+    const auto root = Value::parse(bytes);
+    if (!root || !root->isObject() || root->size() != 3
+        || intValue((*root)["version"]) != kSchemaVersion
+        || !(*root)["monitors"].isObject() || (*root)["monitors"].size()
+        || !(*root)["topologies"].isObject() || (*root)["topologies"].size())
+        return false;
+    // This tiny grammar intentionally excludes noncanonical numbers, escaped
+    // field names and duplicate fields even if a parser normalizes them.
+    // Whitespace and member order may differ; no history is recognized here.
+    std::string compact(bytes);
+    std::erase_if(compact, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
+    return compact == root->serialize(true);
 }
 
 const DisplaySnapshot *snapshotForId(const HardwareSnapshot &hardware, const DisplayId &id)
@@ -161,6 +193,96 @@ Value objectMember(const Value &object, std::string_view key)
 DisplayPreferences::DisplayPreferences(std::string path)
     : m_path(path.empty() ? preferencesDirectory() + "/display.json" : std::move(path))
 {
+}
+
+std::optional<std::string> DisplayPreferences::pristineStartupProof() const
+{
+    // No symlinks (including directory components), no FIFO or device, and
+    // no unbounded read even if the file changes size while it is open.
+    std::error_code error;
+    const auto rawPath = std::filesystem::absolute(m_path, error);
+    if (error || !rawPath.is_absolute())
+        return std::nullopt;
+    // A symlink followed by ".." is not equivalent to lexical normalization.
+    // Do not prove absence for a different path than ordinary restore reads.
+    for (const auto &part : rawPath)
+        if (part == "..")
+            return std::nullopt;
+    const auto path = rawPath.lexically_normal();
+    if (path.filename().empty())
+        return std::nullopt;
+
+    ScopedFd directory(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!directory.isValid())
+        return std::nullopt;
+    std::string proof;
+    for (const auto &part : path.parent_path().relative_path()) {
+        struct stat parent {};
+        if (::fstat(directory.get(), &parent) != 0)
+            return std::nullopt;
+        proof += statProof(parent, false);
+        ScopedFd next(::openat(directory.get(), part.c_str(),
+                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!next.isValid()) {
+            if (errno != ENOENT)
+                return std::nullopt;
+            struct stat after {};
+            if (::fstat(directory.get(), &after) != 0
+                || statProof(parent, true) != statProof(after, true))
+                return std::nullopt;
+            return proof + "missing-dir:" + part.string() + ':' + statProof(parent, true);
+        }
+        directory = std::move(next);
+    }
+    struct stat parent {};
+    if (::fstat(directory.get(), &parent) != 0)
+        return std::nullopt;
+    proof += statProof(parent, false);
+
+    const std::string leaf = path.filename().string();
+    struct stat listed {};
+    if (::fstatat(directory.get(), leaf.c_str(), &listed, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno != ENOENT)
+            return std::nullopt;
+        struct stat after {};
+        if (::fstat(directory.get(), &after) != 0
+            || statProof(parent, true) != statProof(after, true))
+            return std::nullopt;
+        return proof + "missing-file:" + statProof(parent, true);
+    }
+    if (!S_ISREG(listed.st_mode) || listed.st_size < 0 || listed.st_size > kMaximumFileSize)
+        return std::nullopt;
+
+    ScopedFd file(::openat(directory.get(), leaf.c_str(),
+                            O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    struct stat before {};
+    if (!file.isValid() || ::fstat(file.get(), &before) != 0
+        || !S_ISREG(before.st_mode) || statProof(listed, true) != statProof(before, true))
+        return std::nullopt;
+    std::string bytes;
+    bytes.reserve(size_t(before.st_size));
+    std::array<char, 4096> buffer;
+    for (;;) {
+        const ssize_t count = ::read(file.get(), buffer.data(), buffer.size());
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count < 0 || size_t(count) > size_t(kMaximumFileSize) - bytes.size())
+            return std::nullopt;
+        if (count == 0)
+            break;
+        bytes.append(buffer.data(), size_t(count));
+    }
+    struct stat after {}, stillListed {}, parentAfter {};
+    if (::fstat(file.get(), &after) != 0
+        || ::fstatat(directory.get(), leaf.c_str(), &stillListed, AT_SYMLINK_NOFOLLOW) != 0
+        || ::fstat(directory.get(), &parentAfter) != 0
+        || statProof(before, true) != statProof(after, true)
+        || statProof(before, true) != statProof(stillListed, true)
+        || statProof(parent, true) != statProof(parentAfter, true)
+        || bytes.size() != size_t(before.st_size) || !preciselyEmptyV2(bytes))
+        return std::nullopt;
+
+    return proof + "empty-v2:" + statProof(parent, true) + statProof(before, true) + bytes;
 }
 
 std::vector<std::string> DisplayPreferences::persistentKeys() const

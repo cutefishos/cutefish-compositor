@@ -15,6 +15,79 @@
 
 using namespace cutefish;
 
+namespace cutefish::render {
+class EglRenderTargetTestAccess {
+public:
+    static void poison(EglRenderTarget &target) { target.m_requiresRecreation = true; }
+};
+} // namespace cutefish::render
+
+namespace {
+EGLSurface rejectedBinding = EGL_NO_SURFACE;
+unsigned rejectedBindCount = 0;
+
+struct RejectBinding {
+    explicit RejectBinding(EGLSurface surface)
+    {
+        rejectedBinding = surface;
+        rejectedBindCount = 0;
+    }
+    ~RejectBinding() { rejectedBinding = EGL_NO_SURFACE; }
+};
+} // namespace
+
+extern "C" EGLBoolean EGLAPIENTRY __real_eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+extern "C" EGLBoolean EGLAPIENTRY __wrap_eglMakeCurrent(EGLDisplay display, EGLSurface draw,
+                                                        EGLSurface read, EGLContext context)
+{
+    if (rejectedBinding != EGL_NO_SURFACE && (draw == rejectedBinding || read == rejectedBinding)) {
+        ++rejectedBindCount;
+        return EGL_FALSE;
+    }
+    return __real_eglMakeCurrent(display, draw, read, context);
+}
+
+TEST(DamagePixels, RetiringAnUnusableTargetDoesNotRebindItsSurface)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size {20, 20};
+    auto old = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(old);
+    renderer->setOutputContext({"test", base::Rect(size), size, 1});
+    ASSERT_TRUE(renderer->beginFrame(old.get()));
+    renderer->cancelFrame();
+    const EGLSurface oldSurface = old->eglSurface();
+    ASSERT_EQ(eglGetCurrentSurface(EGL_DRAW), oldSurface);
+    render::EglRenderTargetTestAccess::poison(*old);
+    {
+        RejectBinding reject(oldSurface);
+        EXPECT_FALSE(renderer->beginFrame(old.get()));
+        // Texture upload must not need the unusable window.
+        const uint8_t pixel[4] = {255, 0, 0, 255};
+        auto texture = renderer->createTexture({1, 1}, pixel);
+        EXPECT_TRUE(texture);
+        renderer->releaseTarget(old.get());
+        EXPECT_NE(eglGetCurrentSurface(EGL_DRAW), oldSurface);
+        EXPECT_NE(eglGetCurrentSurface(EGL_READ), oldSurface);
+        EXPECT_EQ(rejectedBindCount, 0u);
+        old.reset();
+    }
+    auto next = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(next);
+    ASSERT_TRUE(renderer->beginFrame(next.get()));
+    renderer->clear({0, 1, 0, 1});
+    uint8_t pixel[4] {};
+    glReadPixels(10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    EXPECT_EQ(pixel[0], 0);
+    EXPECT_EQ(pixel[1], 255);
+    EXPECT_EQ(pixel[2], 0);
+    EXPECT_EQ(pixel[3], 255);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    EXPECT_TRUE(renderer->endFrame());
+    renderer->releaseTarget(next.get());
+}
+
 TEST(DamagePixels, PartialFramesMatchCompleteCaptureAcrossScaleAndRotation)
 {
     auto renderer = render::EglRendererTestAccess::create();
@@ -522,4 +595,133 @@ TEST(DamagePixels, ABlurOverChildrenBelowKeepsToItsShapeAndToSnapshots)
     EXPECT_EQ(frame(), sharp);
     renderer->cancelFrame();
     renderer->releaseTarget(target.get());
+}
+
+TEST(DamagePixels, OpaqueSubsurfacePreservesTheParentsRoundedEdges)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const EGLint attributes[] = {EGL_WIDTH, 160, EGL_HEIGHT, 160, EGL_NONE};
+    const auto surface =
+            eglCreatePbufferSurface(renderer->eglDisplay(), renderer->eglConfig(), attributes);
+    ASSERT_NE(surface, EGL_NO_SURFACE);
+    const base::Size size(160, 160);
+    render::EglRenderTarget target(renderer->eglDisplay(), surface, nullptr, size);
+    render::TargetRetirement retire {renderer.get(), &target};
+    const base::Rect bounds(4, 4, 72, 72);
+    for (double scale : {1.0, 1.25, 1.5, 2.0}) {
+        renderer->setOutputContext({"test", base::Rect(0, 0, 80, 80), size, scale});
+        ASSERT_TRUE(renderer->beginFrame(&target));
+        scene::SurfaceNode parent;
+        parent.setGeometry(bounds);
+        auto *child = static_cast<scene::SurfaceNode *>(
+                parent.addChild(std::make_unique<scene::SurfaceNode>()));
+        child->setGeometry({0, 0, 72, 72});
+        std::vector<uint8_t> pixels(144 * 144 * 4, 255);
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            pixels[i] = uint8_t(i / 4);
+            pixels[i + 1] = 0;
+        }
+        parent.setTexture(renderer->createTexture({144, 144}, pixels.data(), 144 * 4,
+                                                   render::PixelFormat::Rgba8888));
+        child->setTexture(renderer->createTexture({72, 72}, pixels.data(), 72 * 4,
+                                                   render::PixelFormat::Rgba8888));
+        ASSERT_TRUE(parent.texture());
+        ASSERT_TRUE(child->texture());
+        // Prove the positive case actually omits the parent draw, not just
+        // that the unoptimized fallback produces the same final pixels.
+        child->setOpaque(true);
+        renderer->clear({0, 1, 0, 1});
+        EXPECT_TRUE(renderer->drawCoveredTexture(parent.texture(), child->texture(),
+                                                  bounds, 1, {})) << scale;
+        uint8_t untouched[4] {};
+        glReadPixels(40, 119, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, untouched);
+        EXPECT_EQ(untouched[0], 0);
+        EXPECT_EQ(untouched[1], 255);
+        EXPECT_EQ(untouched[2], 0);
+        const auto paint = [&](bool opaque) {
+            child->setOpaque(opaque);
+            renderer->clear({0, 1, 0, 1});
+            parent.render(*renderer);
+            ui::Bitmap image(size, ui::Bitmap::Format::Rgba8888Premultiplied);
+            glReadPixels(0, 0, 160, 160, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+            return image;
+        };
+        EXPECT_EQ(paint(false), paint(true));
+        renderer->pushRoundedClip({base::RectF(bounds), 10});
+        child->setOpaque(true);
+        renderer->clear({0, 1, 0, 1});
+        EXPECT_TRUE(renderer->drawCoveredTexture(parent.texture(), child->texture(),
+                                                  bounds, 1, {})) << scale;
+        glReadPixels(40, 119, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, untouched);
+        EXPECT_EQ(untouched[0], 0);
+        EXPECT_EQ(untouched[1], 255);
+        EXPECT_EQ(untouched[2], 0);
+        EXPECT_EQ(paint(false), paint(true));
+        child->setAlpha(0.5f);
+        EXPECT_EQ(paint(false), paint(true));
+        child->setAlpha(1);
+        child->setPosition({1, 0});
+        EXPECT_EQ(paint(false), paint(true));
+        renderer->popRoundedClip();
+        renderer->cancelFrame();
+    }
+}
+
+TEST(DamagePixels, DisjointRepaintDoesNotTouchGapOrClipOffscreenTextureAndCapture)
+{
+    auto renderer = render::EglRendererTestAccess::create();
+    ASSERT_TRUE(renderer);
+    const base::Size size(32, 32);
+    const base::Rect full(base::Point(), size);
+    auto target = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), size);
+    ASSERT_TRUE(target);
+    render::TargetRetirement retirement {renderer.get(), target.get()};
+    renderer->setOutputContext({"test", full, size, 1});
+    ASSERT_TRUE(renderer->beginFrame(target.get()));
+    renderer->clear({1, 0, 0, 1});
+
+    const base::Region damage {base::Rect(2, 2, 4, 5), base::Rect(25, 25, 4, 5)};
+    render::EglRendererTestAccess::applyRepaintRegion(*renderer, damage);
+    EXPECT_FALSE(renderer->drawsInto({14, 14, 2, 2}));
+    EXPECT_TRUE(renderer->drawsInto({2, 2, 2, 2}));
+
+    std::unique_ptr<render::Texture> texture;
+    ASSERT_TRUE(renderer->renderToTexture(texture, full, [&] {
+        // The offscreen pass must paint *every* pixel, even outside
+        // the two tiny regions of the output now being repaired.
+        renderer->clear({0, 1, 0, 1});
+    }));
+    ASSERT_TRUE(renderer->renderToTexture(texture, full, base::Rect(0, 0, 16, 32), [&] {
+        // Its own single-rect scissor, not the output's disjoint regions.
+        renderer->clear({0, 0, 1, 1});
+    }));
+    renderer->drawTexture(texture.get(), full, 1);
+    const auto capture = renderer->captureFrame([&] {
+        renderer->drawTexture(texture.get(), full, 1);
+    });
+    ASSERT_FALSE(capture.isNull());
+    EXPECT_EQ(capture.pixel(2, 2), 0xff0000ffu);
+    EXPECT_EQ(capture.pixel(15, 15), 0xff0000ffu);
+    EXPECT_EQ(capture.pixel(16, 16), 0xff00ff00u);
+    EXPECT_EQ(capture.pixel(30, 30), 0xff00ff00u);
+
+    std::vector<uint8_t> pixels(32 * 32 * 4);
+    glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    ASSERT_EQ(glGetError(), GL_NO_ERROR);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const auto *pixel = pixels.data() + ((31 - y) * 32 + x) * 4;
+            if (!damage.contains(base::Point(x, y))) {
+                EXPECT_EQ(pixel[0], 255u);
+                EXPECT_EQ(pixel[1], 0u);
+                EXPECT_EQ(pixel[2], 0u);
+            } else {
+                EXPECT_EQ(pixel[0], 0u);
+                EXPECT_EQ(pixel[1], x < 16 ? 0u : 255u);
+                EXPECT_EQ(pixel[2], x < 16 ? 255u : 0u);
+            }
+            EXPECT_EQ(pixel[3], 255u);
+        }
+    renderer->cancelFrame();
 }

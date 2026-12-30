@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "render/egl_renderer.h"
+#include "render/gl_damage_clip.h"
 
 #include <GLES3/gl3.h>
 // Extension declarations require the core GL types first.
@@ -99,6 +100,7 @@ bool EglRenderer::initPrograms(const char *fragmentOverride, const char *externa
     // A driver that cannot build blur and glass still gets a desktop without
     // them.
     auto backdrop = std::make_unique<BackdropFilter>(m_context);
+    backdrop->setScratchCacheCap(m_backdropScratchCacheCap);
     if (backdrop->initialize(backdropOverride))
         m_backdrop = std::move(backdrop);
     else
@@ -179,10 +181,11 @@ bool EglRenderer::makeContextCurrent()
 {
     if (m_current)
         return true;
-    if (m_lastTarget)
+    if (m_lastTarget && !m_lastTarget->requiresRecreation()
+        && !m_lastTarget->awaitingDiscardedBuffer())
         return makeCurrent(m_lastTarget);
-    // Uploads go surfaceless between a modeset retiring the target and the next
-    // frame.
+    // Context-only uploads can use the existing retirement binding before
+    // the unusable native target is retired, as between modesets.
     return m_context->makeCurrent();
 }
 
@@ -190,7 +193,12 @@ void EglRenderer::releaseTarget(EglRenderTarget *target)
 {
     if (!target || target != m_lastTarget)
         return;
-    if (!makeCurrent(target))
+    const bool failedPool = target->requiresRecreation() || target->awaitingDiscardedBuffer();
+    // Native retirement is the caller's responsibility. GL caches belong
+    // to the context, not this window surface: do not try to bind an
+    // exhausted GBM pool just to delete them.
+    const bool current = failedPool ? m_context->makeCurrent() : makeCurrent(target);
+    if (!current)
         CF_FATAL(cfRender) << "Cannot make EGL context current for output texture retirement";
     if (m_backdrop)
         m_backdrop->resetTextures();
@@ -199,7 +207,8 @@ void EglRenderer::releaseTarget(EglRenderTarget *target)
     m_lastTarget = nullptr;
     // Left current, the EGLSurface and its GBM buffers would outlive
     // gbm_surface_destroy.
-    m_context->makeCurrent();
+    if (!failedPool)
+        m_context->makeCurrent();
 }
 
 void EglRenderer::waitFence(const SyncFence &fence)
@@ -259,6 +268,8 @@ ui::Bitmap EglRenderer::captureFrame(const std::function<void()> &paint)
 {
     if (!m_current || m_pass.viewport().isEmpty())
         return {};
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     return m_pass.capture(*this, m_current->size(), paint);
 }
 
@@ -269,6 +280,8 @@ ui::Bitmap EglRenderer::captureImage(const OutputRenderContext &context, const b
         return {};
     ScopedValue clips(m_roundedClips);
     m_roundedClips.clear();
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     return m_pass.captureImage(*this, context, size, paint);
 }
 
@@ -276,6 +289,8 @@ std::shared_ptr<PendingImage> EglRenderer::captureFrameLater(const std::function
 {
     if (!m_current || m_pass.viewport().isEmpty())
         return nullptr;
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     return m_pass.readBack(*this, outputContext(), m_current->size(), paint);
 }
 
@@ -287,6 +302,8 @@ std::shared_ptr<PendingImage> EglRenderer::captureImageLater(const OutputRenderC
         return nullptr;
     ScopedValue clips(m_roundedClips);
     m_roundedClips.clear();
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     return m_pass.readBack(*this, context, size, paint);
 }
 
@@ -307,6 +324,8 @@ bool EglRenderer::captureToDmaBuf(const OutputRenderContext &context, const base
         return false;
     ScopedValue clips(m_roundedClips);
     m_roundedClips.clear();
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     const bool ok = m_pass.captureToImage(*this, context, size, image, paint);
     auto destroyImage =
             reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
@@ -438,6 +457,8 @@ ui::Bitmap EglRenderer::renderToImage(const base::Size &size, const std::functio
         return {};
     ScopedValue clips(m_roundedClips);
     m_roundedClips.clear();
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     return m_pass.renderToImage(*this, size, paint);
 }
 
@@ -452,6 +473,8 @@ bool EglRenderer::renderToTexture(std::unique_ptr<Texture> &texture, const base:
 {
     if (!m_current)
         return false;
+    ScopedValue offscreen(m_renderingOffscreen);
+    m_renderingOffscreen = true;
     return m_pass.render(*this, texture, bounds, paint, repaint);
 }
 
@@ -485,16 +508,32 @@ void EglRenderer::limitMipmapLevel(Texture *texture, int level)
 
 void EglRenderer::prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples)
 {
-    if (!m_current || capturing || m_current->damagePrepared())
+    prepareDamage(damage, samples, !samples.empty());
+}
+
+void EglRenderer::prepareDamage(const base::Region &damage, const std::vector<base::Rect> &samples,
+                                bool singleScissor)
+{
+    if (!m_current || capturing || m_renderingOffscreen || m_current->damagePrepared())
         return;
-    applyRepaint(m_current->prepareDamage(damage, samples, outputContext()));
+    applyRepaint(m_current->prepareDamageRegion(damage, samples, outputContext(), singleScissor));
 }
 
 bool EglRenderer::repaints(const base::Rect &logical) const
 {
     if (!m_current || capturing || !m_repaint)
         return true;
-    return m_repaint->intersects(physicalDamage(logical, outputContext(), m_current->size()));
+    // Nested window passes can ask about the *output's* backdrop. Keep the
+    // original mapping here instead of using the temporary offscreen context.
+    return m_repaint->intersects(physicalDamage(logical, m_repaintContext, m_current->size()));
+}
+
+bool EglRenderer::drawsInto(const base::Rect &logical) const
+{
+    // An offscreen texture can have its own, independent partial repaint.
+    if (!Renderer::drawsInto(logical))
+        return false;
+    return m_renderingOffscreen || !m_logicalRepaint || m_logicalRepaint->intersects(logical);
 }
 
 bool EglRenderer::endFrame()
@@ -510,9 +549,24 @@ bool EglRenderer::endFrame()
     }
     glDisable(GL_SCISSOR_TEST);
     m_repaint.reset();
+    m_logicalRepaint.reset();
     paintClip.reset();
     m_current = nullptr;
     return ok;
+}
+
+void EglRenderer::setBackdropScratchCacheCap(uint64_t bytes)
+{
+    m_backdropScratchCacheCap = bytes;
+    if (m_backdrop)
+        m_backdrop->setScratchCacheCap(bytes);
+}
+
+BackdropFilter::MemoryStats EglRenderer::backdropMemoryStats() const
+{
+    auto stats = m_backdrop ? m_backdrop->memoryStats() : BackdropFilter::MemoryStats();
+    stats.scratchCapBytes = m_backdropScratchCacheCap;
+    return stats;
 }
 
 void EglRenderer::scheduleBackdropRelease()
@@ -568,7 +622,16 @@ void EglRenderer::tintFrame(const ColorTransform &transform)
     glEnable(GL_BLEND);
     // The destination times the gains, its alpha kept.
     glBlendFuncSeparate(GL_ZERO, GL_SRC_COLOR, GL_ZERO, GL_ONE);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (m_repaint) {
+        // The normal color fallback invalidates the target before painting,
+        // so this is a full region. Do not write outside a declared damage
+        // region even if a caller supplied an already repaired partial image.
+        glEnable(GL_SCISSOR_TEST);
+        paintDamageRects(*m_repaint, m_current->size().height(),
+                         [] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); });
+    } else {
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
     glDisable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisableVertexAttribArray(GlProgram::kPositionAttribute);
@@ -581,9 +644,10 @@ void EglRenderer::cancelFrame()
 {
     glDisable(GL_SCISSOR_TEST);
     m_repaint.reset();
+    m_logicalRepaint.reset();
     paintClip.reset();
     if (m_current)
-        m_current->invalidate();
+        m_current->cancelFrame();
     m_current = nullptr;
 }
 
@@ -597,14 +661,26 @@ void EglRenderer::setOutputContext(OutputRenderContext context)
 bool EglRenderer::beginFrame(RenderTarget *target)
 {
     auto *eglTarget = static_cast<EglRenderTarget *>(target);
-    if (!makeCurrent(eglTarget))
+    if (!eglTarget)
         return false;
-
+    // A pool starved by an abandoned post must not require a successful
+    // eglMakeCurrent() just to observe its grace deadline or terminal fault.
+    const bool poolReady = eglTarget->checkDiscardedPool();
+    if (poolReady && !makeCurrent(eglTarget))
+        return false;
+    if (!poolReady || !eglTarget->beginFrame()) {
+        if (poolReady || m_current)
+            glDisable(GL_SCISSOR_TEST);
+        m_current = nullptr;
+        m_repaint.reset();
+        m_logicalRepaint.reset();
+        paintClip.reset();
+        return false;
+    }
     m_current = eglTarget;
     const base::Rect content = outputContext().nativeContentRect.isEmpty()
             ? base::Rect(base::Point(), eglTarget->size())
             : outputContext().nativeContentRect;
-    m_current->beginFrame();
     GLint framebuffer = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
     m_frameFramebuffer = static_cast<unsigned int>(framebuffer);
@@ -614,17 +690,24 @@ bool EglRenderer::beginFrame(RenderTarget *target)
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     m_repaint.reset();
+    m_logicalRepaint.reset();
     paintClip.reset();
     return true;
 }
 
-void EglRenderer::applyRepaint(const base::Rect &repaint)
+void EglRenderer::applyRepaint(const base::Region &repaint)
 {
     m_repaint = repaint;
-    paintClip = logicalRepaint(repaint, outputContext(), m_current->size());
+    m_repaintContext = outputContext();
+    m_logicalRepaint = logicalRepaintRegion(repaint, m_repaintContext, m_current->size());
+    paintClip = m_logicalRepaint ? std::optional<base::Rect>(m_logicalRepaint->boundingRect())
+                                 : std::nullopt;
+    // Leave the enclosing scissor as the GL pass restore point. Ordinary
+    // scene draws further restrict it to the exact disjoint rectangles.
+    const auto bounds = repaint.boundingRect();
     glEnable(GL_SCISSOR_TEST);
-    glScissor(repaint.x(), m_current->size().height() - repaint.y() - repaint.height(),
-              repaint.width(), repaint.height());
+    glScissor(bounds.x(), m_current->size().height() - bounds.bottom(),
+              bounds.width(), bounds.height());
 }
 
 } // namespace cutefish::render

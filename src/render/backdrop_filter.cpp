@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "render/backdrop_filter.h"
+#include "render/gl_damage_clip.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,50 @@
 #include "ui/geometry_conversions.h"
 
 namespace cutefish::render {
+
+namespace {
+
+// Only inspect textures owned by the filter's unique_ptrs; a draw's raw
+// result/frost/source aliases are not additional allocations. These fields
+// are created as ordinary 2D GL textures, not client DMA-BUF imports.
+uint64_t ownedBytes(const std::unique_ptr<Texture> &texture)
+{
+    const auto *gl = dynamic_cast<const GlTexture *>(texture.get());
+    return gl && gl->target() == GL_TEXTURE_2D ? gl->bytes() : 0;
+}
+
+} // namespace
+
+uint64_t BackdropFilter::Frost::bytes() const
+{
+    return ownedBytes(wide) + ownedBytes(reduced) + ownedBytes(temp) + ownedBytes(result);
+}
+
+uint64_t BackdropFilter::Scratch::bytes() const
+{
+    return ownedBytes(capture) + ownedBytes(opaqueCapture) + ownedBytes(source)
+            + ownedBytes(temp) + ownedBytes(result) + frost.bytes();
+}
+
+uint64_t BackdropFilter::scratchBytes() const
+{
+    uint64_t bytes = 0;
+    for (const Scratch &entry : m_scratch)
+        bytes += entry.bytes();
+    return bytes;
+}
+
+BackdropFilter::MemoryStats BackdropFilter::memoryStats() const
+{
+    MemoryStats result = m_memory;
+    result.scratchBytes = scratchBytes();
+    for (const Mask &mask : m_masks)
+        result.maskBytes += ownedBytes(mask.texture);
+    for (const Kept &entry : m_kept)
+        result.keptBytes += ownedBytes(entry.result) + entry.frost.bytes();
+    result.opaqueBytes = ownedBytes(m_opaque);
+    return result;
+}
 
 bool BackdropFilter::initialize(const char *fragmentOverride)
 {
@@ -62,6 +107,35 @@ void BackdropFilter::frameEnded()
     m_masks.remove_if(stale);
     if (m_kept.remove_if(stale))
         m_mayHoldUnshown = true;
+    trimScratchCache();
+}
+
+void BackdropFilter::trimScratchCache()
+{
+    uint64_t bytes = scratchBytes();
+    const uint64_t limit = m_memory.scratchCapBytes;
+    m_memory.frameCapEvictions = 0;
+    m_memory.frameCapEvictedBytes = 0;
+
+    // This list is ordered newest first. At frame end all draws/passes are
+    // done, and no scratch pointer is retained outside a draw. Preserve this
+    // frame and its predecessor, plus sets a retained backdrop (also on a
+    // different or idle output) might need for a partial redo.
+    // fitsKept also protects anonymous sets: their scope is not known.
+    for (auto it = m_scratch.end(); limit && bytes > limit && it != m_scratch.begin();) {
+        --it;
+        if (m_frame - it->used <= 2 || fitsKept(*it))
+            continue;
+        const uint64_t removed = it->bytes();
+        it = m_scratch.erase(it);
+        bytes -= removed;
+        ++m_memory.frameCapEvictions;
+        m_memory.frameCapEvictedBytes += removed;
+    }
+    m_memory.frameScratchBytes = bytes;
+    m_memory.frameProtectedOverageBytes = limit && bytes > limit ? bytes - limit : 0;
+    m_memory.capEvictions += m_memory.frameCapEvictions;
+    m_memory.capEvictedBytes += m_memory.frameCapEvictedBytes;
 }
 
 void BackdropFilter::releaseUnshown()
@@ -413,7 +487,8 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                           const std::function<void(const base::RectF &, float *)> &quadFor,
                           const std::function<void(const GlProgram &)> &applyRoundedClip,
                           uint64_t scope, uint64_t owner,
-                          const std::vector<BackdropItem> &items)
+                          const std::vector<BackdropItem> &items,
+                          const base::Region *outputDamage, int outputHeight)
 {
     assert(!sources.empty());
     const BackdropSource &target = sources.back();
@@ -430,7 +505,13 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     const float sigma =
             (glass.enabled ? std::max(glass.blurSigma, 0.05f) : std::max(glass.plainSigma, 0.05f))
             * scale;
-    const float quality = backdropQuality(glass, scale);
+    // Presented/transformed window draws have no owner; keep their old
+    // sampling. A fresh capture can have an owner but no retained scope.
+    // Sources of an unturned nested pass can still include a turned output.
+    const bool adaptive = owner && glass.enabled && adaptiveGlassQuality()
+            && std::none_of(sources.begin(), sources.end(),
+                            [](const BackdropSource &source) { return source.transform != 0; });
+    const float quality = backdropQuality(glass, scale, adaptive ? exactLens.size() : base::SizeF());
     const base::Rect output(sources.front().offset.toPoint(), sources.front().oriented());
     const base::Rect visibleBounds = bounds.intersected(clip).intersected(output);
     if (visibleBounds.isEmpty())
@@ -455,7 +536,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
     coverage.moveTop(std::clamp(coverage.top(), output.top(),
                                 std::max(output.top(), output.bottom() - coverage.height())));
     coverage = coverage.intersected(output);
-    const std::optional<Color> opaque = glass.ignoresOpaqueBackdrop ? std::nullopt : opaqueBackdrop();
+    const std::optional<Color> opaque = effectiveOpaqueBackdrop(glass);
     // Wide enough that the glass's sampling margin stays inside it.
     const base::Size reduced = opaque
             ? base::Size(kOpaqueSide, kOpaqueSide)
@@ -572,6 +653,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
                             sampledTexels))
         return;
 
+    bool writingResult = false;
     const auto drawQuad = [&](const GlProgram &program, Texture *input, const base::RectF &target,
                               bool inverted, const base::SizeF &share = {1, 1}) {
         const auto *texture = static_cast<GlTexture *>(input);
@@ -590,7 +672,15 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
         glVertexAttribPointer(coord, 2, GL_FLOAT, GL_FALSE, 0, inverted ? flipped : coordinates);
         glEnableVertexAttribArray(position);
         glEnableVertexAttribArray(coord);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        // The normal backdrop plan uses one conservative repair rectangle.
+        // Guard final writes even if a new/untracked painter calls this pass
+        // after planning a disjoint region. Never repeat the backdrop capture
+        // or its filter passes for the output scissors.
+        if (writingResult && outputDamage)
+            paintDamageRectsWithinScissor(*outputDamage, outputHeight,
+                                          [] { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); });
+        else
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(position);
         glDisableVertexAttribArray(coord);
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -727,6 +817,7 @@ void BackdropFilter::draw(Renderer &renderer, const base::RectF &exactLens, int 
             m_mayHoldUnshown = true;
         kept->maskId = maskId;
     }
+    writingResult = true;
     if (!items.empty()) {
         const base::Rect targetRect(target.offset.toPoint(), target.oriented());
         const float auraSpread = float(glass.auraSpread * scale);

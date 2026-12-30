@@ -56,6 +56,13 @@ private:
     base::Size m_size;
 };
 
+class TestSystemCursorNode : public scene::ColorNode
+{
+public:
+    TestSystemCursorNode() : ColorNode({1, 1, 1, .5f}) {}
+    bool isSystemCursorNode() const override { return true; }
+};
+
 scene::SurfaceNode *addSurface(scene::Node *parent, const base::Rect &geometry, bool opaque = true)
 {
     auto *node = static_cast<scene::SurfaceNode *>(
@@ -89,12 +96,320 @@ TEST_F(OverlayCandidateTest, AFullscreenOpaqueSurfaceTakesThePrimaryPlane)
     const scene::OverlayPlan plan = propose();
 
     ASSERT_TRUE(plan.hasDirectScanout());
-    EXPECT_EQ(plan.primary.node, surface);
+    EXPECT_EQ(plan.primary.node.get(), surface);
     EXPECT_EQ(plan.primary.zOrder, 0);
     EXPECT_TRUE(plan.primary.opaque);
     EXPECT_EQ(plan.primary.displayRect, base::Rect(base::Point(0, 0), kOutputSize));
     EXPECT_EQ(plan.primary.sourceRect, base::Rect(base::Point(0, 0), kOutputSize));
     EXPECT_TRUE(plan.overlays.empty());
+}
+
+TEST_F(OverlayCandidateTest, StretchedFullscreenQualifiesForTimingOnly)
+{
+    const base::Size buffer {1024, 768};
+    const base::Rect bounds {0, 0, 1536, 864};
+    auto *surface = addSurface(m_scene.root(), bounds);
+    surface->setTexture(std::make_shared<TestTexture>(buffer));
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(buffer));
+    const auto select = [&] {
+        return scene::proposeOverlays(*m_scene.root(), kOutputSize, 2, 1.25, bounds);
+    };
+    const auto plan = select();
+    EXPECT_TRUE(plan.qualifiesForVrr());
+    EXPECT_TRUE(plan.isEmpty());
+    EXPECT_FALSE(plan.hasDirectScanout());
+    surface->setOpaque(false);
+    EXPECT_FALSE(plan.qualifiesForVrr());
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setOpaque(true);
+    surface->setGeometry({0, 0, 1535, 864});
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setGeometry(bounds.adjusted(0, 0, 1, 0)); // clipped source is not a whole buffer
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setGeometry(bounds);
+    surface->setTextureMapping(base::AffineTransform::fromScale(0.5, 0.5));
+    EXPECT_FALSE(select().qualifiesForVrr());
+    surface->setTextureMapping({});
+    auto *above = m_scene.root()->addChild(std::make_unique<scene::ColorNode>(render::Color{1, 1, 1, 1}));
+    above->setGeometry({0, 0, 32, 32});
+    EXPECT_FALSE(select().qualifiesForVrr());
+    m_scene.root()->removeChild(above);
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(buffer, true));
+    EXPECT_FALSE(select().qualifiesForVrr());
+}
+
+TEST_F(OverlayCandidateTest, StretchedFullscreenWitnessDoesNotOwnOrOutliveTheAttachment)
+{
+    const base::Size buffer(1024, 768);
+    auto *surface = addSurface(m_scene.root(), base::Rect(kOutputSize));
+    auto attachment = std::make_shared<TestScanoutBuffer>(buffer);
+    std::weak_ptr<render::ScanoutBuffer> weak = attachment;
+    surface->setScanoutBuffer(std::move(attachment));
+    auto plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    const auto mutation = scene::Node::mutations();
+    surface->setAcquireFence({});
+    EXPECT_EQ(scene::Node::mutations(), mutation);
+    EXPECT_FALSE(plan.current());
+    EXPECT_FALSE(plan.qualifiesForVrr());
+
+    plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    surface->setPresentationContent(std::make_shared<render::PresentationContent>());
+    EXPECT_EQ(scene::Node::mutations(), mutation);
+    EXPECT_FALSE(plan.qualifiesForVrr());
+
+    plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(buffer));
+    EXPECT_EQ(scene::Node::mutations(), mutation);
+    EXPECT_TRUE(weak.expired()); // the timing observation is not a buffer owner
+    EXPECT_FALSE(plan.qualifiesForVrr());
+
+    plan = propose();
+    ASSERT_TRUE(plan.qualifiesForVrr());
+    m_scene.root()->removeChild(surface).reset();
+    EXPECT_FALSE(plan.current());
+    EXPECT_FALSE(plan.qualifiesForVrr());
+}
+
+TEST_F(OverlayCandidateTest, RetiredSceneNodeDoesNotRetireTheSelectedBufferObject)
+{
+    auto *surface = addSurface(m_scene.root(), base::Rect(kOutputSize));
+    const auto plan = propose();
+    ASSERT_TRUE(plan.hasDirectScanout());
+    ASSERT_TRUE(plan.current());
+    ASSERT_TRUE(plan.primary.nodeCurrent());
+    ASSERT_TRUE(plan.primary.buffer);
+    m_scene.root()->removeChild(surface).reset();
+    EXPECT_FALSE(plan.primary.node);
+    EXPECT_FALSE(plan.primary.nodeCurrent());
+    EXPECT_FALSE(plan.current());
+    EXPECT_TRUE(plan.primary.buffer); // Native ownership is not a scene pointer.
+}
+
+TEST_F(OverlayCandidateTest, IntentionalPromotionDoesNotInvalidateTheNodeAttachment)
+{
+    auto *surface = addSurface(m_scene.root(), base::Rect(kOutputSize));
+    const auto plan = propose();
+    ASSERT_TRUE(plan.primary.nodeCurrent());
+    surface->setPromotedToOverlay(true);
+    EXPECT_TRUE(plan.primary.nodeCurrent());
+    surface->setPromotedToOverlay(false);
+    EXPECT_TRUE(plan.primary.nodeCurrent());
+    // A new prepared attachment of the same storage is a different witness,
+    // even without an explicit fence or a different texture pointer.
+    const auto buffer = surface->scanoutBuffer();
+    surface->setAcquireFence({});
+    EXPECT_EQ(surface->scanoutBuffer(), buffer);
+    EXPECT_FALSE(plan.primary.nodeCurrent());
+}
+
+TEST_F(OverlayCandidateTest, AncestorMovementOrDetachmentInvalidatesTheSelection)
+{
+    auto *parent = m_scene.root()->addChild(std::make_unique<scene::Node>());
+    addSurface(parent, base::Rect(kOutputSize));
+    auto plan = propose();
+    ASSERT_TRUE(plan.primary.nodeCurrent());
+    parent->setPosition({1, 0});
+    EXPECT_FALSE(plan.primary.nodeCurrent());
+    EXPECT_FALSE(plan.current());
+    parent->setPosition({0, 0});
+    plan = propose();
+    ASSERT_TRUE(plan.primary.nodeCurrent());
+    auto detached = m_scene.root()->removeChild(parent);
+    ASSERT_TRUE(plan.primary.node);
+    EXPECT_FALSE(plan.primary.nodeCurrent());
+    EXPECT_FALSE(plan.current());
+}
+
+TEST_F(OverlayCandidateTest, IndependentOutputsUseTheirOwnLogicalOrigin)
+{
+    const base::Rect left(-300, 20, 300, 200);
+    const base::Rect right(0, 0, 200, 100);
+    auto *first = addSurface(m_scene.root(), left);
+    auto *second = addSurface(m_scene.root(), right);
+    second->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(300, 150)));
+    auto plan = scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left);
+    ASSERT_EQ(plan.primary.node.get(), first);
+    EXPECT_EQ(plan.primary.displayRect, base::Rect(left.size()));
+    auto other = scene::proposeOverlays(*m_scene.root(), {300, 150}, 1, 1.5, right);
+    ASSERT_EQ(other.primary.node.get(), second);
+    EXPECT_EQ(other.primary.displayRect, base::Rect(0, 0, 300, 150));
+
+    // A surface straddling the seam may not be scanned out uncropped on either head.
+    first->setGeometry({-299, 20, 300, 200});
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+}
+
+TEST_F(OverlayCandidateTest, NativeCursorCanBeOmittedOnlyFromTheOutputWithItsPlane)
+{
+    const base::Rect left(0, 0, 300, 200), right(300, 0, 300, 200);
+    auto* first = addSurface(m_scene.root(), left);
+    auto* second = addSurface(m_scene.root(), right);
+    auto* cursor = m_scene.root()->addChild(std::make_unique<TestSystemCursorNode>());
+    cursor->setGeometry({290, 20, 20, 20}); // The pointer straddles the seam.
+
+    const auto select = [&](const base::Rect& output, uint64_t nativeCursor = 0) {
+        return scene::proposeOverlays(*m_scene.root(), output.size(), 1, 1, output, nativeCursor);
+    };
+    EXPECT_TRUE(select(left).isEmpty());
+    EXPECT_TRUE(select(right).isEmpty());
+    const auto mutations = scene::Node::mutations();
+    EXPECT_EQ(select(left, cursor->damageId()).primary.node.get(), first);
+    EXPECT_EQ(select(right, cursor->damageId()).primary.node.get(), second);
+    EXPECT_TRUE(select(right).isEmpty()); // Unsupported peer still composites its cursor.
+    EXPECT_TRUE(select(left).isEmpty()); // Rejected native cursor falls back without omission.
+    EXPECT_EQ(scene::Node::mutations(), mutations);
+    EXPECT_TRUE(cursor->isVisible());
+}
+
+TEST_F(OverlayCandidateTest, NativeCursorExclusionNeverDropsClientCursorOrDragIcon)
+{
+    const base::Rect viewport(kOutputSize);
+    auto* video = addSurface(m_scene.root(), viewport);
+    auto* drag = m_scene.root()->addChild(std::make_unique<scene::ColorNode>(
+            render::Color {1, 1, 1, .5f}));
+    drag->setGeometry({40, 30, 20, 20});
+    auto* client = addSurface(m_scene.root(), {50, 40, 20, 20}, false);
+    auto* cursor = m_scene.root()->addChild(std::make_unique<TestSystemCursorNode>());
+    cursor->setGeometry({70, 50, 20, 20});
+
+    const auto select = [&](uint64_t nativeCursor) {
+        return scene::proposeOverlays(*m_scene.root(), kOutputSize, 1, 1, viewport, nativeCursor);
+    };
+    EXPECT_FALSE(select(cursor->damageId()).hasDirectScanout());
+    client->setVisible(false);
+    EXPECT_FALSE(select(cursor->damageId()).hasDirectScanout());
+    EXPECT_FALSE(select(drag->damageId()).hasDirectScanout());
+    drag->setVisible(false);
+    EXPECT_EQ(select(cursor->damageId()).primary.node.get(), video);
+}
+
+TEST_F(OverlayCandidateTest, OverlayRoundingUsesTheOutputsPixelPhase)
+{
+    const base::Rect view(-101, 11, 200, 100);
+    auto *surface = addSurface(m_scene.root(), {-100, 12, 20, 10});
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(30, 15)));
+    const auto proposeHere = [&] {
+        return scene::proposeOverlays(*m_scene.root(), {300, 150}, 1, 1.5, view);
+    };
+    auto plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(2, 2, 30, 15));
+    // The neighbouring translucent item touches the last pixel after raster rounding.
+    addSurface(m_scene.root(), {-80, 12, 2, 10}, false);
+    EXPECT_TRUE(proposeHere().isEmpty());
+}
+
+TEST_F(OverlayCandidateTest, OffOutputAnimationsStillRequireComposition)
+{
+    const base::Rect left(0, 0, 300, 200), right(300, 0, 300, 200);
+    auto *animation = static_cast<scene::WindowAnimation *>(
+            m_scene.root()->addChild(std::make_unique<scene::WindowAnimation>()));
+    animation->setGeometry({350, 50, 100, 100});
+    auto *video = addSurface(m_scene.root(), left);
+    auto *other = addSurface(m_scene.root(), right);
+    // The peer may be blanked, and a fullscreen window can occlude it.
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).isEmpty());
+    // No output covers this animation any longer, just as on unplug.
+    animation->setGeometry({-200, 50, 100, 100});
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).isEmpty());
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).isEmpty());
+    animation->finish();
+    EXPECT_EQ(scene::proposeOverlays(*m_scene.root(), left.size(), 1, 1, left).primary.node.get(), video);
+    EXPECT_EQ(scene::proposeOverlays(*m_scene.root(), right.size(), 1, 1, right).primary.node.get(), other);
+}
+
+namespace {
+
+struct RestoreBackdropPolicy {
+    std::optional<render::Color> color = render::opaqueBackdrop();
+    bool mandatory = [] {
+        render::GlassParams exempt;
+        exempt.ignoresOpaqueBackdrop = true;
+        return render::effectiveOpaqueBackdrop(exempt).has_value();
+    }();
+
+    ~RestoreBackdropPolicy() { render::setOpaqueBackdrop(color, mandatory); }
+};
+
+void setOwnEffect(scene::SurfaceNode &surface, int effect)
+{
+    const base::Rect lens(20, 20, 100, 100);
+    render::GlassParams glass;
+    glass.enabled = true;
+    // Even a surface whose glass normally exempts itself must remain
+    // composited when the power saver imposes an opaque replacement.
+    glass.ignoresOpaqueBackdrop = true;
+    surface.setBackgroundBlur(effect == 0 ? lens : base::Rect(), effect == 0 ? 12 : 0, glass);
+    surface.setSubsurfaceBlur(effect == 1 ? lens : base::Rect(), effect == 1 ? 12 : 0, {}, glass);
+    std::vector<render::BackdropItem> items;
+    if (effect == 2) {
+        render::BackdropItem item;
+        item.rect = base::RectF(lens);
+        item.radius = 12;
+        items.push_back(item);
+    }
+    surface.setContentGlass(items, glass);
+}
+
+} // namespace
+
+TEST_F(OverlayCandidateTest, FullscreenOwnEffectsRequireCompositionEvenWithMandatoryOpaqueBackdrop)
+{
+    const RestoreBackdropPolicy restore;
+    auto *surface = addSurface(m_scene.root(), base::Rect(base::Point(), kOutputSize));
+    surface->setPrefersMediaOverlay(true);
+    for (const bool saver : {false, true}) {
+        SCOPED_TRACE(saver);
+        render::setOpaqueBackdrop(saver ? std::optional(render::Color {0.5f, 0.5f, 0.5f, 1})
+                                       : std::nullopt, saver);
+        ASSERT_EQ(propose().primary.node.get(), surface);
+        for (int effect = 0; effect < 3; ++effect) {
+            SCOPED_TRACE(effect);
+            setOwnEffect(*surface, effect);
+            if (saver) {
+                EXPECT_FALSE(surface->readsBackgroundBlur());
+                EXPECT_FALSE(surface->readsSubsurfaceBlur());
+                EXPECT_FALSE(surface->readsContentGlass());
+            }
+            // Neither primary nor fallback overlay may lose the own effect.
+            EXPECT_TRUE(propose().isEmpty());
+            setOwnEffect(*surface, -1);
+            EXPECT_EQ(propose().primary.node.get(), surface);
+        }
+    }
+}
+
+TEST_F(OverlayCandidateTest, OverlayOwnEffectsRemainCompositedWithoutBlockingDisjointPlainSurface)
+{
+    const RestoreBackdropPolicy restore;
+    auto *plain = addSurface(m_scene.root(), {100, 100, 240, 200});
+    auto *effectSurface = addSurface(m_scene.root(), {1400, 500, 240, 200});
+    effectSurface->setPrefersMediaOverlay(true);
+    for (const bool saver : {false, true}) {
+        SCOPED_TRACE(saver);
+        render::setOpaqueBackdrop(saver ? std::optional(render::Color {0.5f, 0.5f, 0.5f, 1})
+                                       : std::nullopt, saver);
+        ASSERT_EQ(propose().overlays.size(), 2u);
+        for (int effect = 0; effect < 3; ++effect) {
+            SCOPED_TRACE(effect);
+            setOwnEffect(*effectSurface, effect);
+            if (saver) {
+                EXPECT_FALSE(effectSurface->readsBackgroundBlur());
+                EXPECT_FALSE(effectSurface->readsSubsurfaceBlur());
+                EXPECT_FALSE(effectSurface->readsContentGlass());
+            }
+            const auto plan = propose();
+            EXPECT_FALSE(plan.hasDirectScanout());
+            ASSERT_EQ(plan.overlays.size(), 1u);
+            EXPECT_EQ(plan.overlays.front().node.get(), plain);
+            setOwnEffect(*effectSurface, -1);
+            EXPECT_EQ(propose().overlays.size(), 2u);
+        }
+    }
 }
 
 TEST_F(OverlayCandidateTest, ATranslucentFullscreenSurfaceIsNotScannedOut)
@@ -171,7 +486,7 @@ TEST_F(OverlayCandidateTest, AnUnoccludedSurfaceGoesOnAnOverlayPlane)
 
     EXPECT_FALSE(plan.hasDirectScanout());
     ASSERT_EQ(plan.overlays.size(), 1u);
-    EXPECT_EQ(plan.overlays[0].node, video);
+    EXPECT_EQ(plan.overlays[0].node.get(), video);
     EXPECT_EQ(plan.overlays[0].zOrder, 1);
     EXPECT_EQ(plan.overlays[0].displayRect, base::Rect(200, 200, 640, 480));
 }
@@ -186,7 +501,7 @@ TEST_F(OverlayCandidateTest, AnOccludedSurfaceStaysComposited)
     const scene::OverlayPlan plan = propose();
 
     for (const scene::OverlayCandidate &candidate : plan.overlays)
-        EXPECT_NE(candidate.node, lower);
+        EXPECT_NE(candidate.node.get(), lower);
 }
 
 TEST_F(OverlayCandidateTest, OverlaysAreCappedAtTheAvailablePlaneCount)
@@ -200,6 +515,90 @@ TEST_F(OverlayCandidateTest, OverlaysAreCappedAtTheAvailablePlaneCount)
     EXPECT_TRUE(propose(/*maxOverlays=*/0).overlays.empty());
 }
 
+TEST_F(OverlayCandidateTest, MediaHintOnlyRanksAlreadyEligiblePlanesAndPreservesStacking)
+{
+    auto *video = addSurface(m_scene.root(), {0, 0, 100, 100});
+    auto *game = addSurface(m_scene.root(), {200, 0, 100, 100});
+    auto *ordinary = addSurface(m_scene.root(), {400, 0, 100, 100});
+    auto only = propose(1);
+    ASSERT_EQ(only.overlays.size(), 1u);
+    EXPECT_EQ(only.overlays[0].node.get(), ordinary);
+    video->setPrefersMediaOverlay(true);
+    only = propose(1);
+    ASSERT_EQ(only.overlays.size(), 1u);
+    EXPECT_EQ(only.overlays[0].node.get(), video);
+    game->setPrefersMediaOverlay(true);
+    only = propose(1);
+    ASSERT_EQ(only.overlays.size(), 1u);
+    EXPECT_EQ(only.overlays[0].node.get(), game); // Existing topmost order breaks ties.
+    auto both = propose(2);
+    ASSERT_EQ(both.overlays.size(), 2u);
+    EXPECT_EQ(both.overlays[0].node.get(), video);
+    EXPECT_EQ(both.overlays[0].zOrder, 1);
+    EXPECT_EQ(both.overlays[1].node.get(), game);
+    EXPECT_EQ(both.overlays[1].zOrder, 2);
+    auto all = propose(3);
+    ASSERT_EQ(all.overlays.size(), 3u);
+    EXPECT_EQ(all.overlays[0].node.get(), video);
+    EXPECT_EQ(all.overlays[1].node.get(), game);
+    EXPECT_EQ(all.overlays[2].node.get(), ordinary);
+    EXPECT_EQ(all.overlays[2].zOrder, 3);
+}
+
+TEST_F(OverlayCandidateTest, MediaPreferenceKeepsIndependentOutputRoundingAndOcclusion)
+{
+    const base::Rect view(-101, 11, 200, 100);
+    auto *video = addSurface(m_scene.root(), {-100, 12, 20, 10});
+    video->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(30, 15)));
+    auto *ordinary = addSurface(m_scene.root(), {-20, 12, 40, 20});
+    ordinary->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(base::Size(60, 30)));
+    const auto proposeHere = [&] {
+        return scene::proposeOverlays(*m_scene.root(), {300, 150}, 1, 1.5, view);
+    };
+    auto plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().node.get(), ordinary);
+
+    video->setPrefersMediaOverlay(true);
+    plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().node.get(), video);
+    EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(2, 2, 30, 15));
+
+    // Media preference cannot bypass the neighbour touching the last native
+    // pixel after raster rounding at this output's nonzero origin.
+    addSurface(m_scene.root(), {-80, 12, 2, 10}, false);
+    plan = proposeHere();
+    ASSERT_EQ(plan.overlays.size(), 1u);
+    EXPECT_EQ(plan.overlays.front().node.get(), ordinary);
+}
+
+TEST_F(OverlayCandidateTest, MediaHintCannotBypassOverlapBlurShapeAlphaOrImportRequirements)
+{
+    auto *video = addSurface(m_scene.root(), {0, 0, 640, 480});
+    video->setPrefersMediaOverlay(true);
+    auto *ordinary = addSurface(m_scene.root(), {1200, 100, 300, 200});
+    auto *popup = addSurface(m_scene.root(), {450, 400, 100, 100}, false);
+    const auto expectOrdinary = [&] {
+        const auto plan = propose(1);
+        ASSERT_EQ(plan.overlays.size(), 1u);
+        EXPECT_EQ(plan.overlays[0].node.get(), ordinary);
+    };
+    expectOrdinary();
+    popup->setGeometry({660, 100, 100, 100});
+    popup->setBackgroundBlur({0, 0, 100, 100}, 12);
+    expectOrdinary(); // Disjoint pixels, but backdrop halo reads them.
+    popup->setVisible(false);
+    video->setContentShape(base::Region(base::Rect(0, 0, 620, 480)));
+    expectOrdinary();
+    video->setContentShape(std::nullopt);
+    video->setAlpha(0.5f);
+    expectOrdinary();
+    video->setAlpha(1.0f);
+    video->setScanoutBuffer(nullptr);
+    expectOrdinary();
+}
+
 TEST_F(OverlayCandidateTest, OverlaysAreProposedInAscendingZOrder)
 {
     scene::SurfaceNode *lower = addSurface(m_scene.root(), base::Rect(0, 0, 100, 100));
@@ -208,9 +607,9 @@ TEST_F(OverlayCandidateTest, OverlaysAreProposedInAscendingZOrder)
     const scene::OverlayPlan plan = propose();
 
     ASSERT_EQ(plan.overlays.size(), 2u);
-    EXPECT_EQ(plan.overlays[0].node, lower);
+    EXPECT_EQ(plan.overlays[0].node.get(), lower);
     EXPECT_EQ(plan.overlays[0].zOrder, 1);
-    EXPECT_EQ(plan.overlays[1].node, upper);
+    EXPECT_EQ(plan.overlays[1].node.get(), upper);
     EXPECT_EQ(plan.overlays[1].zOrder, 2);
 }
 
@@ -237,7 +636,7 @@ TEST_F(OverlayCandidateTest, ScanoutIsGivenUpAndTakenBackAsTheSceneChanges)
     m_scene.root()->removeChild(notification);
     const scene::OverlayPlan plan = propose();
     ASSERT_TRUE(plan.hasDirectScanout());
-    EXPECT_EQ(plan.primary.node, surface);
+    EXPECT_EQ(plan.primary.node.get(), surface);
 }
 
 TEST_F(OverlayCandidateTest, PromotedContentIsSkippedByComposition)
@@ -271,7 +670,7 @@ TEST_F(OverlayCandidateTest, OpaqueBackdropBlurDoesNotBlockOverlaysUnlessExempt)
     render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
     const auto opaquePlan = propose();
     ASSERT_EQ(opaquePlan.overlays.size(), 1u);
-    EXPECT_EQ(opaquePlan.overlays[0].node, video);
+    EXPECT_EQ(opaquePlan.overlays[0].node.get(), video);
 
     render::GlassParams dock;
     dock.enabled = true;
@@ -292,7 +691,7 @@ TEST_F(OverlayCandidateTest, DisjointBackgroundBlurDoesNotBlockUnrelatedOverlay)
 
     const auto farPlan = propose();
     ASSERT_EQ(farPlan.overlays.size(), 1u);
-    EXPECT_EQ(farPlan.overlays[0].node, video);
+    EXPECT_EQ(farPlan.overlays[0].node.get(), video);
 
     video->setGeometry({400, 560, 640, 360});
     EXPECT_TRUE(propose().overlays.empty());
@@ -346,6 +745,17 @@ TEST_F(OverlayCandidateTest, AFullscreenBufferOfTheModeSizeScansOutAtAFractional
     const scene::OverlayPlan partial = scene::proposeOverlays(*m_scene.root(), pixels, 2, 1.5);
     EXPECT_FALSE(partial.hasDirectScanout());
     EXPECT_TRUE(partial.overlays.empty());
+
+    // 1920x1200 at 175% has a clipped final logical pixel. Scene classification
+    // still recognizes the fullscreen native-sized attachment; the display
+    // route separately refuses direct promotion on this non-exact projection.
+    const base::Size clippedPixels(1920, 1200);
+    const base::Rect clippedLogical(0, 0, 1098, 686);
+    m_scene.setSize(clippedLogical.size());
+    surface->setGeometry(clippedLogical);
+    surface->setTexture(std::make_shared<TestTexture>(clippedPixels));
+    surface->setScanoutBuffer(std::make_shared<TestScanoutBuffer>(clippedPixels));
+    EXPECT_TRUE(scene::proposeOverlays(*m_scene.root(), clippedPixels, 2, 1.75).hasDirectScanout());
 }
 
 TEST_F(OverlayCandidateTest, WindowVisualEffectsBlockOnlyTheirSubtreeAndRestoreEligibility)
@@ -367,12 +777,12 @@ TEST_F(OverlayCandidateTest, WindowVisualEffectsBlockOnlyTheirSubtreeAndRestoreE
     EXPECT_TRUE(propose().overlays.empty());
     auto *other = addSurface(m_scene.root(), {40, 40, 200, 100});
     ASSERT_EQ(propose().overlays.size(), 1u);
-    EXPECT_EQ(propose().overlays.front().node, other);
+    EXPECT_EQ(propose().overlays.front().node.get(), other);
     other->setVisible(false);
     state.clipContent = state.drawOutline = false;
     state.shape.radius = 0;
     body->setState(state);
-    EXPECT_EQ(propose().primary.node, surface);
+    EXPECT_EQ(propose().primary.node.get(), surface);
 }
 
 } // namespace cutefish
@@ -395,11 +805,11 @@ TEST_F(OverlayCandidateTest, ATranslucentWindowIsComposited)
     animation->setGeometry({base::Point(), kOutputSize});
     animation->finish();
     scene::SurfaceNode *surface = addSurface(animation, {base::Point(), kOutputSize});
-    ASSERT_EQ(propose().primary.node, surface);
+    ASSERT_EQ(propose().primary.node.get(), surface);
     animation->setOpacity(0);
     EXPECT_TRUE(propose().isEmpty());
     animation->setOpacity(1);
-    EXPECT_EQ(propose().primary.node, surface);
+    EXPECT_EQ(propose().primary.node.get(), surface);
 }
 } // namespace cutefish
 
@@ -449,7 +859,7 @@ TEST_F(OverlayCandidateTest, AnOverlayIsPlacedInDevicePixelsAtIntegerAndFraction
     const scene::OverlayPlan plan2x = scene::proposeOverlays(*m_scene.root(), pixels2x, 2, 2.0);
     EXPECT_FALSE(plan2x.hasDirectScanout());
     ASSERT_EQ(plan2x.overlays.size(), 1u);
-    EXPECT_EQ(plan2x.overlays.front().node, top2x);
+    EXPECT_EQ(plan2x.overlays.front().node.get(), top2x);
     EXPECT_EQ(plan2x.overlays.front().displayRect, base::Rect(200, 100, 800, 600));
     EXPECT_EQ(plan2x.overlays.front().sourceRect, base::Rect(0, 0, 800, 600));
 
@@ -469,7 +879,7 @@ TEST_F(OverlayCandidateTest, AnOverlayIsPlacedInDevicePixelsAtIntegerAndFraction
             scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale);
     EXPECT_FALSE(planFractional.hasDirectScanout());
     ASSERT_EQ(planFractional.overlays.size(), 1u);
-    EXPECT_EQ(planFractional.overlays.front().node, video);
+    EXPECT_EQ(planFractional.overlays.front().node.get(), video);
     EXPECT_EQ(planFractional.overlays.front().displayRect, base::Rect(167, 83, 1600, 900));
     EXPECT_EQ(planFractional.overlays.front().sourceRect, base::Rect(0, 0, 1600, 900));
 
@@ -494,7 +904,7 @@ TEST_F(OverlayCandidateTest, AnOverlayIsPlacedInDevicePixelsAtIntegerAndFraction
         const scene::OverlayPlan plan =
                 scene::proposeOverlays(*m_scene.root(), pixelsFractional, 1, fractionalScale);
         ASSERT_EQ(plan.overlays.size(), 1u);
-        EXPECT_EQ(plan.overlays.front().node, video);
+        EXPECT_EQ(plan.overlays.front().node.get(), video);
         EXPECT_EQ(plan.overlays.front().displayRect, base::Rect(expectedDeviceX, 83, 1602, 900));
         EXPECT_EQ(plan.overlays.front().sourceRect, base::Rect(0, 0, 1602, 900));
     }

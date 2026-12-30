@@ -29,13 +29,16 @@
 #include "backend/session/libseat_session.h"
 #include "base/dbus.h"
 #include "base/event_loop.h"
+#include "base/settings.h"
 #include "compositor/surface.h"
 #include "computer_control/controller.h"
 #include "computer_control/permission_consent.h"
 #include "computer_control/remembered_apps.h"
 #include "base/uuid.h"
+#include "core/client_work.h"
 #include "core/computer_control_environment.h"
 #include "core/logging.h"
+#include "core/idle_display_controller.h"
 #include "core/main_loop.h"
 #include "core/preferences.h"
 #include "core/process_environment.h"
@@ -155,7 +158,7 @@ double mib(uint64_t bytes)
     return double(bytes) / (1 << 20);
 }
 
-std::vector<std::string> memoryStats(shell::Wallpaper *wallpaper)
+std::vector<std::string> memoryStats(shell::Wallpaper *wallpaper, render::EglRenderer *renderer)
 {
     std::vector<std::string> lines;
     const struct mallinfo2 heap = mallinfo2();
@@ -191,6 +194,20 @@ std::vector<std::string> memoryStats(shell::Wallpaper *wallpaper)
     if (wallpaper) {
         const auto [images, bytes] = wallpaper->cache().memory();
         lines.push_back(formatted("wallpaper decodes: %d, %.1f MiB", images, mib(bytes)));
+    }
+    if (renderer) {
+        const auto backdrop = renderer->backdropMemoryStats();
+        lines.push_back("backdrop owned estimate bytes: scratch=" + std::to_string(backdrop.scratchBytes)
+                        + " mask=" + std::to_string(backdrop.maskBytes)
+                        + " kept=" + std::to_string(backdrop.keptBytes)
+                        + " opaque=" + std::to_string(backdrop.opaqueBytes));
+        lines.push_back("backdrop scratch cap: bytes=" + std::to_string(backdrop.scratchCapBytes)
+                        + " last_frame_bytes=" + std::to_string(backdrop.frameScratchBytes)
+                        + " protected_overage_bytes=" + std::to_string(backdrop.frameProtectedOverageBytes)
+                        + " last_frame_evicted_sets=" + std::to_string(backdrop.frameCapEvictions)
+                        + " last_frame_evicted_bytes=" + std::to_string(backdrop.frameCapEvictedBytes)
+                        + " total_evicted_sets=" + std::to_string(backdrop.capEvictions)
+                        + " total_evicted_bytes=" + std::to_string(backdrop.capEvictedBytes));
     }
     return lines;
 }
@@ -308,6 +325,10 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
     m_windowManager.setFrameProvider(&m_decorationProvider);
     m_windowManager.setVisualStyle(m_decorationTheme.visualStyle());
     m_decorationTheme.addObserver(this);
+    m_powerQualityChanged = m_powerQuality.levelChanged.connect([this](PowerQuality) {
+        applyPowerQuality();
+    });
+    applyPowerQuality();
     m_compositorSubscriptions.push_back(
             m_compositor.frameStarted.connect([this](double frameTimeMs) {
                 m_dockLayout.advance(frameTimeMs);
@@ -661,7 +682,9 @@ bool CompositorShell::init()
             }
             return lines;
         });
-        m_windowDebugService->setMemoryStats([this] { return memoryStats(m_wallpaper); });
+        m_windowDebugService->setMemoryStats([this] {
+            return memoryStats(m_wallpaper, m_backend ? m_backend->renderer() : nullptr);
+        });
         if (!m_windowDebugService->registerService())
             CF_WARNING(cfWayland) << "The window debug service is unavailable";
     }
@@ -716,6 +739,17 @@ bool CompositorShell::init()
 
     if (!initDisplay())
         return false;
+    if (m_backend && m_options.statsIntervalMs) {
+        // Diagnostic polling is opt-in. Pick up the current outputs at each
+        // tick, rather than retaining pointers across a hotplug.
+        m_statsTimer.onTimeout = [this] {
+            if (m_backend) {
+                for (const auto *output : m_backend->allOutputs())
+                    output->reportStats();
+            }
+        };
+        m_statsTimer.start(std::chrono::milliseconds(m_options.statsIntervalMs));
+    }
     // After the ready byte, so the session does not wait for the toolkit's start.
     mainLoop()->post([this] { initShell(); });
     return true;
@@ -1002,7 +1036,10 @@ bool CompositorShell::initWayland()
                                  if (child->isExcludedFromCapture() && drawsAnything(*child))
                                      return Composited::Unusable;
                              }
-                             // A software or client cursor; a hardware one is on its own plane.
+                             // Ordinary compositing: a software or client cursor;
+                             // a hardware one is on its own plane. ImageCaptureManager
+                             // rejects reuse itself when the actual output plan excludes
+                             // the system cursor, even if the node is globally visible.
                              const auto &cursors = m_cursorContainer->children();
                              const bool cursor = std::any_of(
                                      cursors.begin(), cursors.end(),
@@ -1109,6 +1146,18 @@ void CompositorShell::probeCursor()
 
 void CompositorShell::releaseCursor()
 {
+    if (m_cursorHeld && m_backend) {
+        // The startup hold represents a previous master's native cursor, not
+        // a software fallback. A failed/TEST_ONLY private modeset has not
+        // detached it; wait for accepted clear or the ordinary fallback route.
+        const auto waiting = [](const auto &outputs) {
+            return std::any_of(outputs.begin(), outputs.end(), [](const auto *output) {
+                return output->waitingForPrivateNativeCursorClear();
+            });
+        };
+        if (waiting(m_backend->allOutputs()) || waiting(m_backend->allOutputs(true)))
+            return;
+    }
     if (!std::exchange(m_cursorHeld, false))
         return;
     m_cursorRelease.stop();
@@ -1124,6 +1173,16 @@ void CompositorShell::releaseCursor()
             m_inputManager.warpPointer(*position);
     }
     m_cursor.setHeld(false);
+}
+
+void CompositorShell::applyPowerQuality()
+{
+    // Theme notification invalidates scene-root keyed window snapshots and schedules
+    // repaint on every output. Never persist profile choices as appearance preferences.
+    m_decorationTheme.setPowerSaver(m_powerQuality.level() == PowerQuality::Saver);
+    if (m_backend)
+        m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()),
+                                   m_options.frameRateCapHz.value_or(m_powerQuality.interactiveFrameRateCapHz()));
 }
 
 void CompositorShell::applyScale()
@@ -1212,10 +1271,14 @@ bool CompositorShell::initDrm()
     m_backend = std::make_unique<backend::DrmBackend>(m_session.get());
     if (!m_backend->open(m_options.drmDevice))
         return false;
+    m_backend->setFrameRateCap(m_options.frameRateCapHz.value_or(m_powerQuality.frameRateCapHz()),
+                                   m_options.frameRateCapHz.value_or(m_powerQuality.interactiveFrameRateCapHz()));
+    m_backend->setExperimentalVrr(m_options.experimentalVrr && !m_options.login);
     if (!m_backend->createOutputs())
         return false;
     if (!m_backend->initRenderer() || !m_backend->refreshDevices())
         return false;
+    m_backend->renderer()->setBackdropScratchCacheCap(m_options.backdropScratchCacheCapBytes);
 
     // linux-dmabuf can only be advertised once the renderer exists: what it
     // advertises is exactly what this EGL/GBM stack can import.
@@ -1261,11 +1324,35 @@ bool CompositorShell::initDrm()
     applyScale();
     m_cursorRouter = std::make_unique<cursor::OutputCursorRouter>();
     if (m_backend->hasMonotonicPresentationClock())
-        wayland::createPresentationGlobal(m_server->display());
-    m_scene.root()->setChangeCallback([this] {
+        m_globals->enableCommitTiming(wayland::createPresentationGlobal(m_server->display()) != nullptr);
+    m_scene.root()->setScopedChangeCallback([this](const scene::WakeHint &hint) {
         scheduleSceneSync();
-        for (const auto &output : m_backend->allOutputs())
-            output->scheduleFrame(backend::DrmOutput::Reason::Scene);
+        // A client's commits are its own frames, except while the user drags
+        // its window: a resize is drawn by the client.
+        const bool drag = m_windowManager.eventHandler()->isDragging();
+        const bool client = core::ClientWorkScope::active();
+        const auto outputs = m_backend->allOutputs();
+        // Only cap an animation's next step requested while a frame is being
+        // drawn. An out-of-frame mutation might be a key press, pointer motion,
+        // software cursor or touch gesture; do not infer latency from its node.
+        const bool critical = client || drag
+                || std::none_of(outputs.begin(), outputs.end(), [](const auto *output) {
+                       return output->drawingFrame();
+                   });
+        if (m_displayRuntime) {
+            // Client work and interactive window movement have callbacks,
+            // presentation or WM debt outside a local paint footprint.
+            m_displayRuntime->scheduleSceneChange(client || drag ? scene::WakeHint{} : hint,
+                                                  critical);
+        } else {
+            // Native startup can notify before the runtime publishes a
+            // mapping. Preserve the original conservative broadcast.
+            for (const auto &output : outputs) {
+                output->scheduleFrame(hint.interactiveOn() && !client && !drag
+                                              ? backend::DrmOutput::Reason::InteractiveAnimation
+                                              : backend::DrmOutput::Reason::Scene, critical);
+            }
+        }
     });
 
     m_inputBackend = backend::LibinputBackend::create(m_session.get(), &m_inputManager);
@@ -1295,6 +1382,7 @@ bool CompositorShell::initDisplay()
             m_displayManager, m_backend.get(), outputModels(), m_outputGlobals, m_outputGlobal,
             m_server->display(), m_compositor, m_inputManager, m_windowManager, m_scene, m_cursor,
             m_cursorRouter.get(), m_updatingOutput);
+    m_displayRuntime->privateCursorReady = [this] { releaseCursor(); };
     m_displayRuntime->carryOverWhileSecure = m_options.login;
     m_displayRuntime->setStartupCover(
             m_startupCover,
@@ -1348,6 +1436,11 @@ bool CompositorShell::initDisplay()
             &m_displayManager, m_displayDelegate.get());
 
     if (m_backend) {
+        // A new layout published during reconciliation or a preview does
+        // not authorize pruning or waking until it is confirmed/restored.
+        m_backendSubscriptions.push_back(m_displayController->powerAuthorityChanged.connect([this] {
+            m_displayRuntime->setPowerLayoutStable(m_displayController->powerLayoutStable());
+        }));
         m_topologyCoordinator = std::make_unique<display::DisplayTopologyCoordinator>(
                 &m_displayManager, m_displayDelegate.get(), m_displayController.get(), [this] {
                     return m_displayRuntime->reprobe();
@@ -1362,13 +1455,46 @@ bool CompositorShell::initDisplay()
                         CF_WARNING(cfWayland) << "Display topology recovery failed; waiting for "
                                                 "another hardware event or seat activation";
                 }));
-        m_topologyCoordinator->start();
+        if (m_options.preferLowRefreshOnStartup && !m_options.experimentalVrr && !m_options.login) {
+            m_topologyCoordinator->start(
+                    [this](const auto &hardware, const auto &request,
+                           const auto &preferences, const auto &proof) {
+                        m_displayRuntime->prepareStartupLowRefresh(
+                                hardware, request, preferences, proof, [this] {
+                                    return m_powerQuality.startupSaverResolved()
+                                            && m_sessionController.state() == session::SessionState::Active
+                                            && !m_sessionController.isSleeping();
+                                });
+                    },
+                    [this] { m_displayRuntime->cancelStartupLowRefresh(); });
+        } else {
+            m_topologyCoordinator->start();
+        }
     } else {
         display::DisplayPreferences preferences;
         auto restored = preferences.restore(*m_displayManager.hardware(),
                                             m_displayManager.applied()->revision);
         if (restored)
             m_displayController->apply(*restored, "internal", 0);
+    }
+
+    if (m_backend && m_session && m_globals && m_globals->idleInhibition()) {
+        std::chrono::seconds timeout {0};
+        if (!m_options.login) {
+            const base::Settings settings(preferencesFile("compositor"));
+            const auto configured = display::IdlePowerPolicy::parseTimeout(
+                    settings.stringValue("Power/IdleDisplayTimeoutSec", "0"));
+            if (!configured)
+                CF_WARNING(cfWayland) << "Invalid [Power] IdleDisplayTimeoutSec; expected 0 through 86400";
+            else
+                timeout = *configured;
+        }
+        // External all-display power-off already supports wake on input, even
+        // when automatic idle blanking is disabled. Keep its guarded wake
+        // intent across a provisional layout or busy native transaction.
+        m_idleDisplayController = std::make_unique<IdleDisplayController>(
+                *m_displayRuntime, *m_displayController, m_displayManager, *m_session,
+                m_sessionController, *m_globals->idleInhibition(), timeout);
     }
 
     m_nightLight = std::make_unique<display::NightLight>(
@@ -1391,6 +1517,7 @@ bool CompositorShell::initDisplay()
 
 void CompositorShell::stop()
 {
+    m_statsTimer.stop();
     if (m_server)
         m_server->stop();
 }
@@ -1414,11 +1541,14 @@ bool CompositorShell::notifyReady()
 
 CompositorShell::~CompositorShell()
 {
+    m_statsTimer.stop();
+    m_powerQualityChanged.reset();
     m_decorationTheme.removeObserver(this);
     m_seat.removeObserver(this);
     // Input stops before the clients do: a pointer or keyboard must not be
     // dispatched to while its client is being torn down.
     m_inputBackend.reset();
+    m_idleDisplayController.reset();
     m_topologyCoordinator.reset();
     m_displayService.reset();
     m_nightLight.reset();

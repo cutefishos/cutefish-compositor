@@ -134,6 +134,11 @@ public:
     void setReduceTransparency(bool reduce);
     bool reduceTransparency() const { return m_reduceTransparency; }
 
+    // The power profile's: a backdrop is not captured or blurred while it is
+    // set, whatever the theme asks for.
+    void setPowerSaver(bool saver);
+    bool powerSaver() const { return m_powerSaver; }
+
     void setColoredWindowControls(bool colored);
     bool coloredWindowControls() const { return m_coloredWindowControls; }
 
@@ -166,6 +171,7 @@ private:
     bool m_darkMode = false;
     int m_accentColor = 0;
     bool m_reduceTransparency = false;
+    bool m_powerSaver = false;
     bool m_coloredWindowControls = false;
     Look m_look;
     std::vector<ThemeObserver *> m_observers;

@@ -17,6 +17,23 @@
 
 using namespace cutefish;
 
+TEST(Damage, ChangingSiblingRangeInvalidatesAnUnconsumedProbe)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 160, 100);
+    auto *a = root.addChild(std::make_unique<scene::Node>());
+    auto *b = root.addChild(std::make_unique<scene::Node>());
+    a->setGeometry({5, 5, 10, 10});
+    b->setGeometry({40, 20, 10, 10});
+    scene::DamageTracker tracker(true);
+    tracker.setChildRange(0, 1);
+    tracker.update(root, viewport);
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    tracker.setChildRange(1, 2);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(a->geometry()) + b->geometry());
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+}
+
 TEST(Damage, OldNewRemovedAndRestoredCoverage)
 {
     scene::Scene scene;
@@ -325,6 +342,9 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     EXPECT_EQ(tracker.update(root, viewport),
               base::Region(base::Rect(20, 20, 10, 10)) + base::Rect(30, 20, 10, 10));
     EXPECT_TRUE(tracker.samples(kept).empty());
+    // An opaque or retained backdrop still paints with the single-scissor
+    // filter, despite not requiring any framebuffer sample reads now.
+    EXPECT_TRUE(tracker.usesBackdropPaint());
     EXPECT_EQ(tracker.keptBackdrops(kept),
               (std::vector<render::KeptBackdrop> {{exempt->damageId()}}));
 
@@ -332,6 +352,31 @@ TEST(Damage, OpaqueBackdropSkipsBlurDamageUnlessExempt)
     const base::Region exemptDamage = tracker.update(root, viewport);
     EXPECT_TRUE(exemptDamage.intersects(base::Rect(300, 0, 100, 100)));
     EXPECT_FALSE(tracker.samples(kept).empty());
+    render::setOpaqueBackdrop(std::nullopt);
+}
+
+TEST(Damage, ChangingBackdropPrecedenceInvalidatesACachedEmptyFrame)
+{
+    scene::Node root;
+    auto *surface = static_cast<scene::SurfaceNode *>(
+            root.addChild(std::make_unique<scene::SurfaceNode>()));
+    const base::Rect viewport(0, 0, 80, 80);
+    surface->setGeometry(viewport);
+    render::GlassParams exempt;
+    exempt.ignoresOpaqueBackdrop = true;
+    surface->setBackgroundBlur(viewport, 8, exempt);
+    const render::Color color {0.9f, 0.9f, 0.9f, 1};
+    render::setOpaqueBackdrop(color);
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    render::setOpaqueBackdrop(color, true);
+    EXPECT_TRUE(tracker.hasDamage(root, viewport));
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    EXPECT_TRUE(tracker.samples().empty());
+    render::setOpaqueBackdrop(color);
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(viewport));
+    EXPECT_FALSE(tracker.samples().empty());
     render::setOpaqueBackdrop(std::nullopt);
 }
 
@@ -505,6 +550,263 @@ TEST(Damage, CheckingForDamageLeavesTheHistoryAlone)
     EXPECT_TRUE(scene.hasDamage(context));
     scene.render(renderer);
     EXPECT_FALSE(scene.hasDamage(context));
+}
+
+TEST(Damage, AdjacentOutputCannotInvalidateAnOutputBackdrop)
+{
+    scene::Scene scene;
+    // 1920x1200 at 175% has round-up logical extent 1098x686, followed
+    // directly by a separate output. The target's backdrop samples only
+    // pixels from its own framebuffer, not from the adjacent display.
+    const render::OutputRenderContext panel {"eDP", {0, 0, 1098, 686}, {1920, 1200}, 1.75};
+    const render::OutputRenderContext desktop {"HDMI", {1098, 0, 1920, 1080}, {1920, 1080}, 1};
+    scene.setSize({3018, 1080});
+    auto *client = static_cast<scene::ColorNode *>(scene.root()->addChild(
+            std::make_unique<scene::ColorNode>(render::Color {1, 0, 0, 1})));
+    client->setGeometry(panel.logicalViewport);
+    auto *glass = static_cast<scene::SurfaceNode *>(
+            scene.root()->addChild(std::make_unique<scene::SurfaceNode>()));
+    glass->setGeometry({1098, 0, 1920, 40});
+    glass->setBackgroundBlur({0, 0, 1920, 40}, 12);
+
+    testsupport::FakeRenderer renderer;
+    const uint8_t pixel[4] = {};
+    glass->setTexture(renderer.createTexture({1, 1}, pixel, 4, render::PixelFormat::Rgba8888));
+    renderer.setOutputContext(panel);
+    scene.render(renderer);
+    renderer.setOutputContext(desktop);
+    scene.render(renderer);
+    ASSERT_FALSE(scene.hasDamage(desktop));
+    for (int i = 0; i < 3; ++i) {
+        client->setColor({0, i % 2 ? 0.0f : 1.0f, 1, 1});
+        EXPECT_TRUE(scene.hasDamage(panel));
+        EXPECT_FALSE(scene.hasDamage(desktop));
+        renderer.setOutputContext(panel);
+        scene.render(renderer);
+    }
+
+    // Movement across the boundary is not suppressed: real pixels on HDMI
+    // and their removal must damage that output, as must spanning content.
+    client->setGeometry({0, 0, 1110, 686});
+    ASSERT_TRUE(scene.hasDamage(desktop));
+    renderer.setOutputContext(desktop);
+    scene.render(renderer);
+    client->notifyDamage(base::Rect(1098, 0, 12, 20));
+    EXPECT_TRUE(scene.hasDamage(desktop));
+    scene.render(renderer);
+    client->setGeometry(panel.logicalViewport);
+    EXPECT_TRUE(scene.hasDamage(desktop));
+    scene.render(renderer);
+    EXPECT_FALSE(scene.hasDamage(desktop));
+}
+
+TEST(Damage, AcceptedScanoutDoesNotConsumeAnotherOutputsHistory)
+{
+    scene::Scene scene;
+    scene.setSize({200, 100});
+    const render::OutputRenderContext left {"left", {0, 0, 100, 100}, {100, 100}, 1};
+    const render::OutputRenderContext right {"right", {100, 0, 100, 100}, {100, 100}, 1};
+    auto *node = scene.root()->addChild(std::make_unique<scene::Node>());
+    node->setGeometry({0, 0, 200, 100});
+    testsupport::FakeRenderer renderer;
+    renderer.setOutputContext(left);
+    scene.render(renderer);
+    renderer.setOutputContext(right);
+    scene.render(renderer);
+    auto snapshot = scene.snapshotScanout(left);
+    node->notifyDamage(base::Rect(90, 0, 20, 10));
+    // Accept precisely the selected (older) image, not later scene changes.
+    scene.acceptScanout(std::move(snapshot));
+    ASSERT_TRUE(scene.hasDamage(left));
+    ASSERT_TRUE(scene.hasDamage(right));
+
+    // A rejected proposal leaves the old image's history intact.
+    { auto rejected = scene.snapshotScanout(left); }
+    ASSERT_TRUE(scene.hasDamage(left));
+    scene.acceptScanout(scene.snapshotScanout(left));
+    EXPECT_FALSE(scene.hasDamage(left));
+    EXPECT_TRUE(scene.hasDamage(right));
+    node->notifyDamage(base::Rect(150, 30, 1, 1));
+    EXPECT_FALSE(scene.hasDamage(left));
+    EXPECT_TRUE(scene.hasDamage(right));
+
+    auto changed = left;
+    changed.frame = 99; // Only the image's native/logical mapping matters.
+    EXPECT_FALSE(scene.hasDamage(changed));
+    changed.nativeTargetSize = {110, 100};
+    EXPECT_TRUE(scene.hasDamage(changed));
+    changed = left;
+    changed.nativeContentRect = {5, 0, 95, 100};
+    EXPECT_TRUE(scene.hasDamage(changed));
+}
+
+TEST(Damage, ReturningFromScanoutRepaintsGpuTargetUntilAcceptance)
+{
+    class RecordingRenderer : public testsupport::FakeRenderer
+    {
+    public:
+        void prepareDamage(const base::Region &damage, const std::vector<base::Rect> &) override
+        {
+            repaint = damage;
+        }
+        base::Region repaint;
+    } renderer;
+    scene::Scene scene;
+    const base::Rect viewport(0, 0, 100, 100);
+    scene.setSize(viewport.size());
+    const render::OutputRenderContext context {"output", viewport, viewport.size(), 1};
+    renderer.setOutputContext(context);
+    auto *node = scene.root()->addChild(std::make_unique<scene::Node>());
+    node->setGeometry({10, 10, 20, 20});
+    scene.render(renderer);
+    node->notifyDamage(base::Rect(2, 2, 1, 1));
+    scene.acceptScanout(scene.snapshotScanout(context));
+    ASSERT_FALSE(scene.hasDamage(context));
+
+    // Clearing native scanout without a GPU draw reveals unchanged GPU history.
+    scene.clearScanout(context.outputId);
+    ASSERT_TRUE(scene.hasDamage(context));
+    scene.acceptScanout(scene.snapshotScanout(context));
+    scene.render(renderer);
+    EXPECT_EQ(renderer.repaint, base::Region(viewport));
+    EXPECT_FALSE(scene.hasDamage(context));
+    // A speculative draw or failed swap does not remove the bypass's full
+    // repaint requirement; only acceptance of the replacement clears it.
+    scene.render(renderer);
+    EXPECT_EQ(renderer.repaint, base::Region(viewport));
+    scene.clearScanout(context.outputId);
+    scene.render(renderer);
+    EXPECT_TRUE(renderer.repaint.isEmpty());
+}
+
+TEST(Damage, AcceptedScanoutKeepsSceneDamageSeparateFromSurfaceDemand)
+{
+    scene::Scene scene;
+    scene.setSize({100, 100});
+    compositor::Compositor compositor(scene.root());
+    auto surface = compositor.createSurface();
+    const base::Rect viewport(0, 0, 100, 100);
+    const render::OutputRenderContext context {"output", viewport, viewport.size(), 1};
+    testsupport::FakeRenderer renderer;
+    auto pool = testsupport::makePool(800);
+    auto first = pool->createBuffer({10, 10}, 0, 40, render::PixelFormat::Bgra8888, nullptr);
+    auto second = pool->createBuffer({10, 10}, 400, 40, render::PixelFormat::Bgra8888, nullptr);
+    surface->attach(first, {});
+    surface->commit();
+    compositor.updateTextures(renderer);
+    scene.acceptScanout(scene.snapshotScanout(context));
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::None);
+    std::vector<std::optional<uint32_t>> fired;
+    surface->requestFrameCallback([&](auto timestamp) { fired.push_back(timestamp); });
+    surface->commit();
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::CallbacksOnly);
+    compositor.finishIdleFrameCallbacks(viewport, 12, 1);
+    EXPECT_EQ(fired, std::vector<std::optional<uint32_t>> {12});
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::None);
+    // Even an attachment with no damage still needs preparing before it
+    // may be accepted. The scanout history must not turn it into an idle slot.
+    surface->attach(second, {});
+    surface->commit();
+    EXPECT_FALSE(scene.hasDamage(context));
+    EXPECT_EQ(compositor.frameDemand(viewport), render::FrameDemand::Draw);
+}
+
+namespace {
+class DamageCursor final : public scene::Node
+{
+public:
+    using scene::Node::Node;
+    bool isSystemCursorNode() const override { return true; }
+    Content content() const override { return Content::Translucent; }
+    void paint(render::Renderer &renderer, const base::Rect &geometry) const override
+    {
+        renderer.fillRect(geometry, render::Color {});
+    }
+};
+}
+
+TEST(Damage, NativeCursorMotionDoesNotDamageGpuButPolicyTransitionsDo)
+{
+    scene::Node root;
+    const base::Rect viewport(0, 0, 100, 100);
+    auto *cursor = root.addChild(std::make_unique<DamageCursor>());
+    auto *client = root.addChild(std::make_unique<scene::Node>());
+    const base::Rect software(10, 10, 5, 5), moved(40, 40, 5, 5);
+    cursor->setGeometry(software);
+    client->setGeometry({80, 80, 5, 5});
+    scene::DamageTracker tracker;
+    tracker.update(root, viewport);
+    const auto id = cursor->damageId();
+    EXPECT_FALSE(tracker.hasDamage(root, viewport));
+    // The old software pixels need erasure; the new hardware location is
+    // supplied by the native plane, not the GPU.
+    cursor->setGeometry(moved);
+    EXPECT_TRUE(tracker.hasDamage(root, viewport, 1, 0, id));
+    EXPECT_EQ(tracker.update(root, viewport, 1, 0, {}, id), base::Region(software));
+    cursor->setPosition({42, 42});
+    EXPECT_FALSE(tracker.hasDamage(root, viewport, 1, 0, id));
+    EXPECT_TRUE(tracker.update(root, viewport, 1, 0, {}, id).isEmpty());
+
+    // Do not accidentally drop an ordinary client by passing its identity.
+    client->notifyDamage(base::Rect(0, 0, 1, 1));
+    EXPECT_TRUE(tracker.hasDamage(root, viewport, 1, 0, id));
+    EXPECT_EQ(tracker.update(root, viewport, 1, 0, {}, id),
+              base::Region(base::Rect(80, 80, 1, 1)));
+    EXPECT_FALSE(tracker.hasDamage(root, viewport, 1, 0, id));
+
+    // A cached hardware probe must not be reused for the software fallback.
+    EXPECT_EQ(tracker.update(root, viewport), base::Region(cursor->geometry()));
+    client->setPosition({82, 80});
+    EXPECT_TRUE(tracker.hasDamage(root, viewport, 1, 0, client->damageId()));
+    EXPECT_EQ(tracker.update(root, viewport, 1, 0, {}, client->damageId()),
+              base::Region(base::Rect(80, 80, 7, 5)));
+}
+
+TEST(Damage, NativeCursorExclusionIsPerOutputAndDoesNotAdvanceDuringCapture)
+{
+    scene::Scene scene;
+    scene.setSize({200, 100});
+    auto *cursor = scene.root()->addChild(std::make_unique<DamageCursor>());
+    cursor->setGeometry({98, 20, 5, 5});
+    render::OutputRenderContext hardware {"hardware", {0, 0, 100, 100}, {100, 100}, 1};
+    hardware.nativeCursorNode = cursor->damageId();
+    const render::OutputRenderContext software {"software", {100, 0, 100, 100}, {100, 100}, 1};
+    testsupport::FakeRenderer renderer;
+    renderer.setOutputContext(hardware);
+    scene.render(renderer);
+    renderer.setOutputContext(software);
+    scene.render(renderer);
+    scene.acceptScanout(scene.snapshotScanout(hardware));
+
+    cursor->setPosition({99, 21});
+    EXPECT_FALSE(scene.hasDamage(hardware));
+    EXPECT_TRUE(scene.hasDamage(software));
+    renderer.setOutputContext(hardware);
+    renderer.capturing = true;
+    renderer.calls.clear();
+    scene.render(renderer);
+    // Capture includes the cursor, not merely its native-excluded scene.
+    EXPECT_TRUE(std::ranges::any_of(renderer.calls, [&](const auto &call) {
+        return call.kind == "fill" && call.rect == cursor->geometry();
+    }));
+    EXPECT_FALSE(scene.hasDamage(hardware));
+    EXPECT_TRUE(scene.hasDamage(software));
+
+    // Returning this destination to software must include the cursor even
+    // though its hardware-only movements never entered GPU damage history.
+    renderer.capturing = false;
+    auto fallback = hardware;
+    fallback.nativeCursorNode = 0;
+    EXPECT_TRUE(scene.hasDamage(fallback));
+    scene.clearScanout(hardware.outputId);
+    EXPECT_TRUE(scene.hasDamage(fallback));
+    renderer.calls.clear();
+    renderer.setOutputContext(fallback);
+    scene.render(renderer);
+    EXPECT_FALSE(scene.hasDamage(fallback));
 }
 
 TEST(Damage, FractionalTranslatedAndRotatedPhysicalCoverage)

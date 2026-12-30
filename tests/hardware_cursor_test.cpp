@@ -146,6 +146,83 @@ TEST_F(DrmCursorTest, TheHotspotIsSubtractedFromThePointerPosition)
     EXPECT_EQ(m_device->cursorPosition, base::Point(95, 87));
 }
 
+TEST_F(DrmCursorTest, DuplicateAcceptedNativePositionsDoNotIssueIoctls)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    ASSERT_TRUE(cursor->setImage(pixels.data(), size, size.width() * 4, base::Point(5, 3)));
+    const base::Point first(100, 90);
+    cursor->move(first);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+    for (int i = 0; i < 100; ++i)
+        cursor->move(first);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(95, 87));
+    cursor->move({101, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 2);
+    cursor->move(first);
+    EXPECT_EQ(m_device->moveCursorCalls, 3); // Last accepted position, not a history of seen positions.
+}
+
+TEST_F(DrmCursorTest, AFailedNativeMoveIsNotADuplicateOfTheNextAttempt)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    ASSERT_TRUE(cursor->setImage(pixels.data(), size, size.width() * 4, base::Point()));
+    cursor->move({90, 80});
+    ASSERT_EQ(m_device->cursorPosition, base::Point(90, 80));
+    m_device->moveCursorFails = true;
+    cursor->move({100, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 2);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(90, 80));
+    m_device->moveCursorFails = false;
+    cursor->move({100, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(100, 90));
+    cursor->move({100, 90});
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+}
+
+TEST_F(DrmCursorTest, ImageHotspotTintHideAndModesetInvalidateNativePosition)
+{
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    const auto setImage = [&](const auto &image, const base::Point &hotspot) {
+        return cursor->setImage(image.data(), size, size.width() * 4, hotspot);
+    };
+    ASSERT_TRUE(setImage(pixels, {5, 3}));
+    const base::Point position(100, 90);
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+
+    auto changed = pixels;
+    changed[0] ^= 1;
+    ASSERT_TRUE(setImage(changed, {5, 3}));
+    EXPECT_EQ(m_device->moveCursorCalls, 2); // Same coordinates, replaced native image.
+    ASSERT_TRUE(setImage(changed, {6, 4}));
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(94, 86));
+    cursor->setTint({1.0f, 0.5f, 0.25f});
+    EXPECT_EQ(m_device->moveCursorCalls, 4);
+
+    cursor->hide();
+    ASSERT_TRUE(setImage(changed, {6, 4}));
+    EXPECT_EQ(m_device->moveCursorCalls, 5);
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 5);
+    cursor->invalidatePosition();
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 6);
+    cursor->move(position);
+    EXPECT_EQ(m_device->moveCursorCalls, 6);
+}
+
 TEST_F(DrmCursorTest, AnImageChangeRepositionsForTheNewHotspot)
 {
     auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
@@ -316,6 +393,36 @@ TEST_F(DrmCursorTest, AWaitingDriverTakesOnlyTheNewestPositionOnceTheFlipLands)
     EXPECT_EQ(m_device->moveCursorCalls, 2);
 }
 
+TEST_F(DrmCursorTest, DeferredMovesDeduplicateOnlyAgainstTheLastAcceptedPosition)
+{
+    m_device->cursorWaits = true;
+    auto cursor = backend::DrmCursor::create(m_device.get(), kCrtcId);
+    ASSERT_TRUE(cursor);
+    const base::Size size(24, 24);
+    const auto pixels = opaquePixels(size);
+    ASSERT_TRUE(cursor->setImage(pixels.data(), size, size.width() * 4, base::Point(5, 3)));
+    cursor->move({100, 90});
+    ASSERT_EQ(m_device->moveCursorCalls, 1);
+    cursor->setFlipPending(true);
+    cursor->move({110, 95});
+    cursor->move({100, 90}); // Last deferred request returns to the accepted position.
+    cursor->setFlipPending(false);
+    EXPECT_EQ(m_device->moveCursorCalls, 1);
+
+    cursor->setFlipPending(true);
+    cursor->move({110, 95});
+    m_device->moveCursorFails = true;
+    cursor->setFlipPending(false);
+    EXPECT_EQ(m_device->moveCursorCalls, 2);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(95, 87));
+    m_device->moveCursorFails = false;
+    cursor->setFlipPending(true);
+    cursor->move({110, 95}); // Same desired position as the failed ioctl, not accepted.
+    cursor->setFlipPending(false);
+    EXPECT_EQ(m_device->moveCursorCalls, 3);
+    EXPECT_EQ(m_device->cursorPosition, base::Point(105, 92));
+}
+
 TEST_F(DrmCursorTest, AWaitingDriverTakesOnlyTheNewestImageOnceTheFlipLands)
 {
     m_device->cursorWaits = true;
@@ -412,6 +519,42 @@ TEST(HardwareCursorFallback, AnAcceptingSinkTakesTheCursorOutOfTheScene)
     EXPECT_FALSE(fixture.node->isVisible());
     EXPECT_EQ(fixture.sink.setImageCalls, 1);
     EXPECT_EQ(fixture.sink.lastSize, base::Size(24, 24));
+}
+
+TEST(HardwareCursorFallback, SnapshotRetainsTheImageWithoutChangingVisibilityOrSink)
+{
+    CursorFixture fixture;
+    ASSERT_TRUE(fixture.node->isVisible());
+    const auto first = fixture.cursor->snapshot();
+    ASSERT_TRUE(first.image);
+    EXPECT_EQ(fixture.cursor->systemNode(), fixture.node);
+    EXPECT_TRUE(fixture.node->isVisible());
+    fixture.input.warpPointer({100, 90});
+    const auto moved = fixture.cursor->snapshot();
+    ASSERT_TRUE(moved.image);
+    EXPECT_EQ(first.image, moved.image);
+    EXPECT_EQ(moved.logicalPosition, base::PointF(100, 90));
+    EXPECT_EQ(moved.logicalBounds, fixture.cursor->captureBounds());
+    EXPECT_EQ(fixture.sink.setImageCalls, 0);
+
+    fixture.cursor->setSink(&fixture.sink);
+    ASSERT_TRUE(fixture.cursor->isHardware());
+    EXPECT_FALSE(fixture.node->isVisible());
+    EXPECT_EQ(fixture.cursor->snapshot().image, moved.image);
+    EXPECT_EQ(fixture.sink.setImageCalls, 1);
+
+    fixture.seat.setCompositorCursorShape(input::CursorShape::EwResize);
+    const auto changed = fixture.cursor->snapshot();
+    ASSERT_TRUE(changed.image);
+    EXPECT_NE(changed.image, moved.image);
+    EXPECT_FALSE(moved.image->pixels.empty()); // Old shape retained by the sampled plan.
+    fixture.cursor->setHeld(true);
+    EXPECT_TRUE(fixture.cursor->snapshot().logicalBounds.isEmpty());
+    EXPECT_FALSE(fixture.cursor->snapshot().image);
+    fixture.seat.setCompositorCursorShape(input::CursorShape::Hidden);
+    fixture.cursor->setHeld(false);
+    EXPECT_TRUE(fixture.cursor->snapshot().logicalBounds.isEmpty());
+    fixture.cursor->setSink(nullptr);
 }
 
 TEST(HardwareCursorFallback, AnUnchangedThemeDoesNotReprogramThePlane)
@@ -523,6 +666,58 @@ TEST(CursorScaling, EveryScaleUsesThePlaneWithDeviceImageAndHotspot)
     EXPECT_FALSE(cursor.isHardware());
     EXPECT_FALSE(sink.visible);
     cursor.setSink(nullptr);
+}
+
+TEST(HardwareCursorFallback, RestoringHardwareAfterVerifiedSoftwareUsesTheCurrentSeatTarget)
+{
+    CursorFixture fixture;
+    RecordingSink left;
+    RecordingSink right;
+    cursor::OutputCursorRouter router;
+    router.setTargets({{{0, 0, 100, 100}, &left}, {{100, 0, 100, 100}, &right}});
+    fixture.seat.updateCursorPosition({40, 50});
+    fixture.cursor->setSink(&router);
+    ASSERT_TRUE(fixture.cursor->isHardware());
+    ASSERT_EQ(left.setImageCalls, 1);
+
+    // Native VRR policy detaches the legacy planes and selects software for
+    // every verified output. The pointer can move while the router is idle.
+    fixture.cursor->setSink(nullptr);
+    fixture.seat.updateCursorPosition({150, 60});
+    EXPECT_TRUE(fixture.node->isVisible());
+    EXPECT_FALSE(fixture.cursor->isHardware());
+    const int leftImages = left.setImageCalls, leftHides = left.hideCalls;
+    const int rightImages = right.setImageCalls, rightMoves = right.moveCalls;
+    router.setTargetsWhileDetached({{{0, 0, 100, 100}, &left}, {{100, 0, 100, 100}, &right}});
+    EXPECT_EQ(left.setImageCalls, leftImages);
+    EXPECT_EQ(left.hideCalls, leftHides);
+    EXPECT_EQ(right.setImageCalls, rightImages);
+    EXPECT_EQ(right.moveCalls, rightMoves);
+
+    // A stale left target would refuse the first upload. Restoring ordinary
+    // hardware must instead use the latest seat position on the right.
+    left.accept = false;
+    const auto capture = fixture.cursor->captureBounds();
+    fixture.cursor->setSink(&router);
+    EXPECT_TRUE(fixture.cursor->isHardware());
+    EXPECT_FALSE(fixture.node->isVisible());
+    EXPECT_EQ(left.setImageCalls, leftImages);
+    EXPECT_EQ(right.setImageCalls, rightImages + 1);
+    EXPECT_EQ(right.lastPosition, base::PointF(50, 60));
+    EXPECT_EQ(fixture.cursor->captureBounds(), capture);
+
+    // Restore again on a destination without a working native plane. The
+    // existing whole-scene fallback must be at the actual seat position.
+    fixture.cursor->setSink(nullptr);
+    fixture.seat.updateCursorPosition({50, 55});
+    router.setTargetsWhileDetached({{{0, 0, 100, 100}, &left}, {{100, 0, 100, 100}, &right}});
+    fixture.cursor->setSink(&router);
+    EXPECT_FALSE(fixture.cursor->isHardware());
+    EXPECT_TRUE(fixture.node->isVisible());
+    EXPECT_EQ(fixture.node->position(),
+              base::Point(50, 55) - cursor::load(input::CursorShape::Default, 24).front().hotspot);
+    EXPECT_FALSE(right.visible);
+    fixture.cursor->setSink(nullptr);
 }
 
 TEST(CursorScaling, AScaledOutputGetsTheScaleOnce)

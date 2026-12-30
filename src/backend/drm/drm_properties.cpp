@@ -21,6 +21,10 @@ DrmPropertyMap DrmPropertyMap::fromObject(int fd, uint32_t objectId, uint32_t ob
         if (!prop)
             continue;
         map.insert(prop->name, prop->prop_id, props->prop_values[i]);
+        if (prop->flags & DRM_MODE_PROP_ENUM) {
+            for (int j = 0; j < prop->count_enums; ++j)
+                map.insertEnum(prop->name, prop->enums[j].name, prop->enums[j].value);
+        }
         drmModeFreeProperty(prop);
     }
 
@@ -30,7 +34,25 @@ DrmPropertyMap DrmPropertyMap::fromObject(int fd, uint32_t objectId, uint32_t ob
 
 void DrmPropertyMap::insert(const std::string& name, uint32_t id, uint64_t value)
 {
+    if (const auto current = m_properties.find(name);
+        current != m_properties.end() && current->second.id != id)
+        m_enums.erase(name);
     m_properties.insert_or_assign(name, Property{id, value});
+}
+
+void DrmPropertyMap::insertEnum(const std::string &property, const std::string &label, uint64_t value)
+{
+    m_enums[property].insert_or_assign(label, value);
+}
+
+std::optional<uint64_t> DrmPropertyMap::enumValue(const std::string &property,
+                                                   const std::string &label) const
+{
+    const auto map = m_enums.find(property);
+    if (map == m_enums.end())
+        return std::nullopt;
+    const auto value = map->second.find(label);
+    return value == map->second.end() ? std::nullopt : std::optional(value->second);
 }
 
 std::optional<DrmPropertyMap::Property> DrmPropertyMap::find(const std::string& name) const

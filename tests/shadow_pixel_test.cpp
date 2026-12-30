@@ -21,6 +21,7 @@
 #include "decoration/shadow.h"
 #include "decoration/shadow_node.h"
 #include "render/egl_renderer.h"
+#include "render/rounded_shape.h"
 #include "scene/scene.h"
 #include "scene/window_animation.h"
 #include "shm_test_util.h"
@@ -167,6 +168,67 @@ TEST_F(ShadowPixelTest, SlicesSampleTheRenderedSourceAtBothScalesAndTinySizes)
             }
         }
     }
+}
+
+TEST_F(ShadowPixelTest, RoundedNodeWarmAndFreshShadowPixelsMatchThroughStyleAndScaleChanges)
+{
+    struct RestoreCorners {
+        bool previous = render::continuousCorners();
+        ~RestoreCorners() { render::setContinuousCorners(previous); }
+    } restore;
+    render::setContinuousCorners(true);
+    Theme theme;
+    ShadowNode node(&theme);
+    base::Rect content(115, 104, 180, 126);
+    base::Point surfaceOrigin(3, 11);
+    node.setSurfaceOrigin(surfaceOrigin);
+    node.setOpacity(0.65f);
+    node.update(content, wm::ShadowElevation::Dock, Corners::all(), 10);
+
+    const auto check = [&](double scale) {
+        renderer->setRasterScale(scale);
+        renderer->clear({0, 0, 0, 0});
+        node.render(*renderer);
+        const auto first = pixels();
+        // Confirm that the comparison contains an actual shadow.
+        bool anyAlpha = false;
+        for (size_t i = 3; i < first.size(); i += 4)
+            anyAlpha |= first[i] != 0;
+        EXPECT_TRUE(anyAlpha);
+        renderer->clear({0, 0, 0, 0});
+        node.render(*renderer);
+        EXPECT_EQ(pixels(), first);
+
+        // Independent fresh geometry and a fresh renderer asset. This
+        // catches a stale key/geometry even if both warm draws matched.
+        renderer->clearTextureCache();
+        renderer->clear({0, 0, 0, 0});
+        const ShadowGeometry fresh(content.size(), node.radius(), theme.metrics().shadowFor(node.elevation()),
+                                   int(std::ceil(scale)), node.corners(), node.silhouette());
+        const auto bounds = node.absoluteGeometry();
+        const base::PointF surface(bounds.origin() + surfaceOrigin);
+        paintShadow(*renderer, fresh, bounds.origin() + base::Point(node.margins().left(), node.margins().top()),
+                    node.opacity(), renderer->pixelAligned(surface) - surface);
+        EXPECT_EQ(pixels(), first);
+    };
+
+    check(1.0);
+    check(1.25);
+    check(1.0);
+    Look look;
+    look.style.dock.shadow = 0.8;
+    theme.setLook(look); // No node update.
+    check(1.25);
+    theme.setContinuousCorners(false);
+    check(1.25);
+    // Invalidate position/snap and geometry, including a different scale.
+    content = base::Rect(108, 96, 164, 104);
+    surfaceOrigin = base::Point(7, -5);
+    node.setSurfaceOrigin(surfaceOrigin);
+    node.update(content, wm::ShadowElevation::Active, Corners::top(), 15);
+    check(1.5);
+    node.releaseRenderResources();
+    check(1.5);
 }
 
 TEST_F(ShadowPixelTest, AShadowStretchedFromANearbySizeStaysCloseToTheExactOne)

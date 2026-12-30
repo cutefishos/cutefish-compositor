@@ -87,6 +87,7 @@ backend::DrmPlane makePlane(uint32_t id, uint32_t type,
     plane.type = type;
     plane.possibleCrtcs = 0b1;
     plane.properties = planeProperties();
+    plane.properties.insert("type", kType, type);
     plane.properties.insert("zpos", 100, id);
     plane.formats = std::move(formats);
     return plane;
@@ -892,7 +893,8 @@ TEST_F(ScanoutTest, PresentationWaitsForAcceptedDirectScanoutCompletion)
     node.setPresentationContent(feedback);
     scene::OverlayPlan plan;
     plan.primary = makeCandidate(buffer, base::Rect(base::Point(), kOutputSize), 0);
-    plan.primary.node = &node;
+    node.setScanoutBuffer(buffer);
+    plan.primary.captureNode(node);
     auto planes = m_controller->validate(plan, compositedContent(), 0);
     ASSERT_EQ(planes.size(), 1u);
     ASSERT_TRUE(planes[0].isDirectScanout());
@@ -903,7 +905,7 @@ TEST_F(ScanoutTest, PresentationWaitsForAcceptedDirectScanoutCompletion)
     render::PresentationSubmission submission;
     for (const auto &plane : planes)
         if (plane.node)
-            submission.add(plane.node->presentationContent(), true);
+            submission.add(plane.presentation, true);
     tracker.submitted(1, std::move(submission));
     buffer->onScanoutAcquired();
     EXPECT_TRUE(results.empty());
@@ -914,6 +916,74 @@ TEST_F(ScanoutTest, PresentationWaitsForAcceptedDirectScanoutCompletion)
     EXPECT_EQ(buffer->scanoutCount, 1);
     buffer->onScanoutReleased({});
     EXPECT_EQ(buffer->scanoutCount, 0);
+}
+
+TEST_F(ScanoutTest, SceneNodeDestroyedByPlaneTestInvalidatesTheWholePromotion)
+{
+    auto buffer = std::make_shared<TestBuffer>(kOutputSize);
+    auto node = std::make_unique<scene::SurfaceNode>();
+    node->setGeometry(base::Rect(kOutputSize));
+    node->setScanoutBuffer(buffer);
+    scene::OverlayPlan plan;
+    plan.primary = makeCandidate(buffer, base::Rect(kOutputSize), 0);
+    plan.primary.captureNode(*node);
+    m_device->commitFilter = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        node.reset();
+        return true;
+    };
+    const auto planes = m_controller->validate(plan, compositedContent(), 0);
+    ASSERT_EQ(planes.size(), 1u);
+    EXPECT_FALSE(planes.front().isDirectScanout());
+    EXPECT_FALSE(plan.primary.nodeCurrent());
+    EXPECT_EQ(m_device->testCommitCount(), 1u);
+    EXPECT_EQ(m_device->realCommitCount(), 0u);
+}
+
+TEST_F(ScanoutTest, ExactNativeTestDetectsReplacedSelectionButAcceptedIoctlKeepsItsOwner)
+{
+    using Result = backend::ScanoutController::CommitResult;
+    auto buffer = std::make_shared<TestBuffer>(kOutputSize);
+    auto node = std::make_unique<scene::SurfaceNode>();
+    node->setGeometry(base::Rect(kOutputSize));
+    node->setScanoutBuffer(buffer);
+    auto feedback = std::make_shared<render::PresentationContent>();
+    node->setPresentationContent(feedback);
+    scene::OverlayPlan plan;
+    plan.primary = makeCandidate(buffer, base::Rect(kOutputSize), 0);
+    plan.primary.captureNode(*node);
+    auto set = m_controller->planeSet(m_controller->validate(plan, compositedContent(), 0));
+    ASSERT_TRUE(set && set->primary.isDirectScanout());
+    ASSERT_EQ(set->primary.presentation, feedback);
+    int token = 1;
+    m_device->commitFilter = [&](const auto &commit) {
+        EXPECT_TRUE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+        node->setAcquireFence({}); // New attachment of the same storage.
+        return true;
+    };
+    EXPECT_EQ(m_controller->commitFrame(*set, false, &token, 0, nullptr,
+                                       false, {}, [] { return true; }), Result::Invalidated);
+    EXPECT_EQ(m_device->realCommitCount(), 0u);
+
+    // The next selection is fresh. Destruction during an accepted real
+    // ioctl cannot turn it into a rejection or release its native buffer.
+    m_device->commitFilter = {};
+    plan.primary.captureNode(*node);
+    set = m_controller->planeSet(m_controller->validate(plan, compositedContent(), 0));
+    ASSERT_TRUE(set && set->primary.isDirectScanout());
+    m_device->commitFilter = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            node.reset();
+        return true;
+    };
+    EXPECT_EQ(m_controller->commitFrame(*set, false, &token, 0, nullptr,
+                                       false, {}, [] { return true; }), Result::Accepted);
+    EXPECT_EQ(m_device->realCommitCount(), 1u);
+    EXPECT_FALSE(set->primary.nodeCurrent());
+    EXPECT_EQ(set->primary.buffer, buffer);
+    EXPECT_EQ(set->primary.presentation, feedback);
+    set->primary.clearNodeWitness();
+    EXPECT_TRUE(set->primary.nodeCurrent()); // Retained native owner, not a scene selection.
 }
 
 TEST_F(ScanoutTest, RejectedPromotionRetriesCompositionWithoutZeroCopy)
@@ -963,14 +1033,15 @@ TEST_F(ScanoutTest, MixedOverlayCompletionAndInitialModesetEventToken)
     node.setPresentationContent(promoted);
     scene::OverlayPlan plan;
     plan.overlays.push_back(makeCandidate(buffer, base::Rect(0, 0, 320, 240), 1));
-    plan.overlays.back().node = &node;
+    node.setScanoutBuffer(buffer);
+    plan.overlays.back().captureNode(node);
     auto planes = m_controller->validate(plan, compositedContent(), 0);
     ASSERT_EQ(planes.size(), 2u);
     int token = 1;
     ASSERT_TRUE(m_controller->commit(planes, false, &token, 0, nullptr));
     render::PresentationSubmission submission;
     submission.add(composed, false);
-    submission.add(planes[1].node->presentationContent(), true);
+    submission.add(planes[1].presentation, true);
     tracker.submitted(1, std::move(submission));
     tracker.complete(1, 123, 456789, 42, true, 60, nullptr);
     ASSERT_EQ(results.size(), 2u);

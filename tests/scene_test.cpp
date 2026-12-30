@@ -35,6 +35,14 @@ protected:
     }
 };
 
+class TestSystemCursorNode : public NamedNode
+{
+public:
+    using NamedNode::NamedNode;
+    bool isSystemCursorNode() const override { return true; }
+    bool occludesOutput(const render::Renderer&) const override { return true; }
+};
+
 NamedNode* addNamed(Node* parent, const std::string& name, std::vector<std::string>* log)
 {
     auto node = std::make_unique<NamedNode>(name);
@@ -43,6 +51,77 @@ NamedNode* addNamed(Node* parent, const std::string& name, std::vector<std::stri
 }
 
 } // namespace
+
+TEST(SceneNode, BoundedLeafWakeCoversBothExtentsWithoutTheGap)
+{
+    Node root;
+    auto *container = root.addChild(std::make_unique<Node>());
+    container->setPosition({100, 20});
+    auto *leaf = static_cast<ColorNode *>(container->addChild(
+            std::make_unique<ColorNode>(render::Color{1, 1, 1, 1})));
+    leaf->setGeometry({10, 10, 20, 20});
+    std::vector<WakeHint> hints;
+    root.setScopedChangeCallback([&](const WakeHint &hint) { hints.push_back(hint); });
+
+    leaf->setPosition({210, 10});
+    ASSERT_EQ(hints.size(), 1u);
+    ASSERT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().intersects({100, 0, 80, 100}));
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+    EXPECT_FALSE(hints.back().intersects({180, 0, 100, 100}));
+
+    hints.clear();
+    leaf->setVisible(false);
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().after.isEmpty());
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+    EXPECT_FALSE(hints.back().intersects({100, 0, 80, 100}));
+
+    hints.clear();
+    leaf->setVisible(true);
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().before.isEmpty());
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+
+    hints.clear();
+    container->removeChild(leaf);
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_TRUE(hints.back().bounded);
+    EXPECT_TRUE(hints.back().intersects({300, 0, 80, 100}));
+    EXPECT_TRUE(hints.back().after.isEmpty());
+}
+
+TEST(SceneNode, UnknownSubtreeAndExplicitDemandNeverBecomeScopedWake)
+{
+    Node root;
+    auto *leaf = static_cast<ColorNode *>(root.addChild(
+            std::make_unique<ColorNode>(render::Color{1, 1, 1, 1})));
+    leaf->setGeometry({10, 10, 20, 20});
+    std::vector<WakeHint> hints;
+    root.setScopedChangeCallback([&](const WakeHint &hint) { hints.push_back(hint); });
+
+    leaf->requestFrame();
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+    hints.clear();
+    leaf->notifyDamage(base::Region(base::Rect(0, 0, 1, 1)));
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+    // An upper custom node can read the lower result or paint beyond
+    // geometry. Its presence invalidates the narrow proof.
+    root.addChild(std::make_unique<NamedNode>());
+    hints.clear();
+    leaf->setColor({1, 0, 0, 1});
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+
+    hints.clear();
+    root.setPosition({100, 0});
+    ASSERT_EQ(hints.size(), 1u);
+    EXPECT_FALSE(hints.back().bounded);
+}
 
 TEST(SceneNode, TracksParentAndChildren)
 {
@@ -196,6 +275,66 @@ TEST(SceneNode, InvisibleSubtreesAreSkipped)
     root.render(renderer);
 
     EXPECT_EQ(log, std::vector<std::string>({"shown"}));
+}
+
+TEST(SceneNode, NativeCursorExclusionIsScopedToTheOutputPaintAndSystemCursorLeaf)
+{
+    std::vector<std::string> log;
+    Node root;
+    NamedNode* drag = addNamed(&root, "drag", &log);
+    auto cursor = std::make_unique<TestSystemCursorNode>("cursor");
+    cursor->log = &log;
+    auto* system = root.addChild(std::move(cursor));
+
+    RecordingRenderer renderer;
+    render::OutputRenderContext hardware, software;
+    hardware.outputId = "hardware";
+    software.outputId = "software";
+    hardware.nativeCursorNode = system->damageId();
+
+    const auto mutations = Node::mutations();
+    renderer.setOutputContext(hardware);
+    EXPECT_FALSE(root.subtreeOccludesOutput(renderer));
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"drag"}));
+    EXPECT_TRUE(system->isVisible());
+    EXPECT_EQ(Node::mutations(), mutations);
+
+    log.clear();
+    renderer.setOutputContext(software);
+    EXPECT_TRUE(root.subtreeOccludesOutput(renderer));
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor"}));
+
+    // A wrong ID cannot suppress a client/drag node, even when it is the top
+    // painted leaf. Only the explicit system-cursor type can be omitted.
+    log.clear();
+    root.raise(drag);
+    renderer.setNativeCursorNode(drag->damageId());
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor", "drag"}));
+
+    // Capture and the software fallback must still paint the same artwork.
+    root.removeChild(drag);
+    log.clear();
+    renderer.setOutputContext(hardware);
+    renderer.capturing = true;
+    EXPECT_EQ(renderer.nativeCursorNode(), 0u);
+    root.renderForCapture(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor"}));
+    renderer.capturing = false;
+
+    log.clear();
+    renderer.setNativeCursorNode(0); // A rejected hardware plane retries with composition.
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor"}));
+
+    // The exclusion contract is leaf-only; descendants must never disappear.
+    log.clear();
+    addNamed(system, "child", &log);
+    renderer.setNativeCursorNode(system->damageId());
+    root.render(renderer);
+    EXPECT_EQ(log, std::vector<std::string>({"cursor", "child"}));
 }
 
 TEST(SceneNode, ACaptureLeavesOutChildrenExcludedFromCapture)

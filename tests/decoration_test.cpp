@@ -104,6 +104,27 @@ TEST(DecorationThemeTest, ReduceTransparencySetsTheModesOpaqueBackdrop)
     theme.removeObserver(&observer);
 }
 
+TEST(DecorationThemeTest, SaverOverridesMaterialExemptionsWithoutChangingUserPreference)
+{
+    decoration::Theme theme;
+    render::GlassParams dock;
+    dock.ignoresOpaqueBackdrop = true;
+    theme.setReduceTransparency(true);
+    EXPECT_FALSE(render::usesOpaqueBackdrop(dock));
+    const auto before = render::backdropPolicyRevision();
+    theme.setPowerSaver(true);
+    EXPECT_EQ(render::effectiveOpaqueBackdrop(dock), theme.palette().opaqueBackdrop);
+    EXPECT_NE(render::backdropPolicyRevision(), before);
+    const auto forced = render::backdropPolicyRevision();
+    theme.setPowerSaver(true);
+    EXPECT_EQ(render::backdropPolicyRevision(), forced);
+    theme.setPowerSaver(false);
+    EXPECT_TRUE(theme.reduceTransparency());
+    EXPECT_FALSE(render::usesOpaqueBackdrop(dock));
+    EXPECT_TRUE(render::usesOpaqueBackdrop({}));
+    theme.setReduceTransparency(false);
+}
+
 TEST(DecorationRasterTest, WindowSilhouetteCornersAreContinuous)
 {
     decoration::Image window({20, 20});
@@ -1211,6 +1232,99 @@ TEST_F(DecorationTest, TheFrameIsSceneContentOfItsOwn)
     renderer.calls.clear();
     scene.render(renderer);
     EXPECT_FALSE(renderer.calls.empty());
+}
+
+TEST_F(DecorationTest, OrdinaryClientCommitsDoNotInvalidateTheFrame)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeToplevel({400, 300}, true, &recorder);
+    Window *window = shell->window();
+    scene::Node *frameNode = window->visualNode()->children().front();
+    ASSERT_EQ(frameNode->name(), "decoration");
+    const auto revision = frameNode->revision();
+    for (int i = 0; i < 120; ++i) {
+        shell->rootSurface()->damage(base::Rect(1, 1, 1, 1));
+        shell->rootSurface()->commit();
+        compositor.updateTextures(renderer);
+    }
+    EXPECT_EQ(frameNode->revision(), revision);
+    shell->setTitle("Changed title");
+    EXPECT_GT(frameNode->revision(), revision);
+    const auto titleRevision = frameNode->revision();
+    window->setSurfaceOrigin(base::Point(7, 9));
+    EXPECT_EQ(frameNode->geometry(), window->presentedBounds());
+    EXPECT_GT(frameNode->revision(), titleRevision);
+    const auto oldSize = frameNode->geometry().size();
+    window->setBounds(base::Rect(window->bounds().topLeft(),
+                                insets().outset(base::Size(440, 330))));
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    const auto beforeNewSize = frameNode->revision();
+    attach(shell->rootSurface(), {440, 330});
+    shell->rootSurface()->commit();
+    compositor.updateTextures(renderer);
+    EXPECT_EQ(frameNode->geometry(), window->presentedBounds());
+    EXPECT_NE(frameNode->geometry().size(), oldSize);
+    EXPECT_GT(frameNode->revision(), beforeNewSize);
+}
+
+TEST_F(DecorationTest, ArtworkAndStateChangesStillInvalidateTheFrame)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeToplevel({400, 300}, true, &recorder);
+    Window *window = shell->window();
+    scene::Node *frameNode = window->visualNode()->children().front();
+    ASSERT_EQ(frameNode->name(), "decoration");
+    auto *other = makeToplevel({300, 200})->window();
+    ASSERT_TRUE(other->isActive());
+    ASSERT_FALSE(window->isActive());
+    auto revision = frameNode->revision();
+    manager.activation()->activate(window);
+    EXPECT_TRUE(frameOf(window)->isActive());
+    EXPECT_GT(frameNode->revision(), revision);
+
+    const auto frameGeometry = frameNode->geometry();
+    revision = frameNode->revision();
+    theme.setCaptionPointSize(28);
+    EXPECT_EQ(frameNode->geometry(), frameGeometry);
+    EXPECT_GT(frameNode->revision(), revision);
+
+    revision = frameNode->revision();
+    window->maximize();
+    EXPECT_TRUE(frameOf(window)->isRestoreButton());
+    EXPECT_GT(frameNode->revision(), revision);
+    ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+    attach(shell->rootSurface(), window->contentBounds().size());
+    shell->rootSurface()->commit();
+    compositor.updateTextures(renderer);
+
+    revision = frameNode->revision();
+    ASSERT_TRUE(manager.eventHandler()->beginMove(window, base::PointF(500, 10)));
+    manager.eventHandler()->onPointerMotion(base::PointF(500, 300));
+    EXPECT_TRUE(window->isRestoringFromDrag());
+    EXPECT_GT(frameNode->revision(), revision);
+    manager.eventHandler()->completeDrag(ToplevelEventHandler::DragResult::Revert);
+
+    revision = frameNode->revision();
+    window->restore();
+    EXPECT_FALSE(frameOf(window)->isRestoreButton());
+    EXPECT_GT(frameNode->revision(), revision);
+    revision = frameNode->revision();
+    window->setFullscreen(true);
+    EXPECT_FALSE(frameNode->isVisible());
+    EXPECT_GT(frameNode->revision(), revision);
+    revision = frameNode->revision();
+    window->setFullscreen(false);
+    EXPECT_TRUE(frameNode->isVisible());
+    EXPECT_GT(frameNode->revision(), revision);
+
+    shell->setRequestedDecorationMode(ShellSurface::DecorationMode::ClientSide);
+    EXPECT_EQ(window->frame(), nullptr);
+    shell->setRequestedDecorationMode(ShellSurface::DecorationMode::ServerSide);
+    ASSERT_NE(window->frame(), nullptr);
+    frameNode = window->visualNode()->children().front();
+    ASSERT_EQ(frameNode->name(), "decoration");
+    EXPECT_TRUE(frameNode->isVisible());
+    EXPECT_EQ(frameNode->geometry(), window->presentedBounds());
 }
 
 TEST_F(DecorationTest, CaptionButtonsAreDrawnOneTexelPerPixelOnTheirGeometry)

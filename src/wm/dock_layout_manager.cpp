@@ -443,9 +443,14 @@ void DockLayoutManager::applyAutoHideState(Window *dock, Dock &entry, DockAutoHi
     entry.autoHide = state;
     m_manager->setDockHidden(dock, state == DockAutoHideState::Hidden);
     const base::Rect output = m_manager->outputBoundsFor(dock);
+    // Revealing in response to the pointer is interactive even when the
+    // edge dwell timer has elapsed. Timer-only hiding/startup/layout slides
+    // use decorative cadence; the initial state change remains immediate.
+    const bool interactive = state == DockAutoHideState::Shown && entry.pointerOver
+            && entry.visibility == DockVisibilityState::AutoHide;
     slideTo(dock, entry,
             state == DockAutoHideState::Hidden ? hiddenOffset(reachedBounds(dock, entry.edge), output, entry.edge)
-                                               : base::Point());
+                                               : base::Point(), interactive);
     updateReveal(dock, entry);
     present(dock, entry);
 }
@@ -489,13 +494,14 @@ void DockLayoutManager::updateReveal(Window *dock, Dock &entry)
     present(dock, entry);
 }
 
-void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &offset)
+void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &offset, bool interactive)
 {
     if (entry.sliding ? offset == entry.slideTo : offset == entry.offset)
         return;
     entry.slideFrom = entry.offset;
     entry.slideStarted = -1;
     entry.sliding = true;
+    entry.interactiveSlide = interactive;
     entry.slideTo = offset;
     // A parked dock comes back into the scene before it moves.
     entry.parked = false;
@@ -530,7 +536,8 @@ void DockLayoutManager::advance(double frameTimeMs)
     const double overview = m_manager->overview()->shownProgress(frameTimeMs);
     const bool overviewMoved = overview != m_overviewProgress;
     m_overviewProgress = overview;
-    bool sliding = false;
+    bool sliding = false, interactive = false;
+    base::Region interactiveArea;
     for (auto &[dock, entry] : m_docks) {
         if (!entry->sliding) {
             if (overviewMoved)
@@ -547,11 +554,27 @@ void DockLayoutManager::advance(double frameTimeMs)
             entry->parked = entry->autoHide == DockAutoHideState::Hidden;
         } else {
             sliding = true;
+            if (entry->interactiveSlide) {
+                interactive = true;
+                const auto bounds = dock->bounds();
+                interactiveArea += bounds.translated(entry->slideFrom).united(bounds.translated(entry->slideTo));
+                if (const auto *pushed = m_manager->windowById(entry->pushed))
+                    interactiveArea += pushed->bounds().united(pushed->bounds().translated(pushed->presentationOffset()));
+            }
         }
         present(dock, *entry);
     }
-    if (sliding)
-        requestFrame();
+    if (sliding) {
+        auto *compositor = m_manager->compositor();
+        if (auto *root = compositor ? compositor->surfaceContainer() : nullptr) {
+            if (interactive)
+                root->requestInteractiveFrame(std::move(interactiveArea));
+            else
+                root->requestFrame();
+        } else {
+            requestFrame();
+        }
+    }
 }
 
 void DockLayoutManager::requestFrame()
