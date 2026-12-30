@@ -23,6 +23,7 @@
 #include "toolkit/compositor_colors.h"
 #include "toolkit/toolkit_host.h"
 #include "ui/embedded_window.h"
+#include "ui/icon.h"
 #include "ui/icon_image.h"
 #include "ui/label.h"
 #include "ui/theme.h"
@@ -357,11 +358,20 @@ void SwitcherView::warmNext()
 ApplicationInfo SwitcherView::applicationInfo(const wm::Window *window)
 {
     const auto bundle = m_bundleLookup ? m_bundleLookup(window->id()) : std::nullopt;
-    ApplicationInfo info = bundle ? *bundle : m_applications.lookup(window->applicationId(), window->title());
+    ApplicationInfo info = bundle ? *bundle
+                                  : m_applications.lookup(window->applicationId(), window->title(),
+                                                          window->processId());
     if (info.icon.empty())
         info.icon = kFallbackIcon;
     if (info.icon == kFallbackIcon && !window->iconFile().empty())
         info.icon = window->iconFile();
+    else if (!info.icon.starts_with('/') && info.icon != kFallbackIcon) {
+        // Bare names can miss in IconImage's lookup where themeIconPath
+        // finds the file (e.g. scalable-only icons); the path always loads.
+        if (const std::string path = ui::themeIconPath(info.icon, int(kCellSize * kIconRatio));
+            !path.empty())
+            info.icon = path;
+    }
     return info;
 }
 

@@ -12,6 +12,7 @@
 #include "compositor/compositor.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
+#include "wm/window_state.h"
 
 namespace cutefish::wayland {
 
@@ -260,6 +261,7 @@ void ForeignToplevelList::updateGeometry(Entry &entry)
         source.bounds = bounds;
         source.scale = scale;
         source.outputName = outputName;
+        source.minimized = entry.window->state()->isMinimized();
         if (source.pixelSize() != before)
             source.changed();
     };

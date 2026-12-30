@@ -24,6 +24,58 @@ sudo make install
 
 Pass `-DBUILD_TESTING=ON` to build the tests.
 
+### One-line install
+
+On a Debian/Ubuntu-based Cutefish system, this fork can be built and
+installed with a single command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/install.sh | bash
+```
+
+The script downloads the published prebuilt release when available
+(falling back to cloning and building from source, using the system
+build dependencies when they are present or a local sysroot otherwise —
+nothing is installed system-wide for building) and installs to `/usr`
+with sudo, then holds the
+`cutefish-compositor` apt package so upgrades do not overwrite the fork
+build. Re-running it updates in place. To uninstall later (removing the
+apt hold, reinstalling the distro package and deleting the work
+directory):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/selahaddinFurkanYildirim/cutefish-compositor-CustomRes/main/uninstall.sh | bash
+```
+
+## Custom resolutions
+
+Modes the monitor does not advertise can be generated with VESA CVT
+reduced blanking and offered beside the EDID modes on every connector:
+
+```bash
+cutefish-compositor --custom-mode 1920x1200@60 --custom-mode 2560x1440@144
+# or, comma-separated:
+CUTEFISH_CUSTOM_MODES="1920x1200@60,2560x1440@144" cutefish-compositor
+```
+
+To offer custom modes at every login, export the variable from the session
+launcher before it hands over to the session supervisor. With sudo, add this
+line to `/usr/bin/cutefish-wayland-session` right before its `exec` line:
+
+```sh
+export CUTEFISH_CUSTOM_MODES="1920x1200@60,2560x1440@144"
+exec /usr/bin/cutefish-session "$@"
+```
+
+Then start a new session for the modes to be offered.
+
+They appear in the display settings and in `displayctl list` like native
+modes.
+## Shortcuts and gestures
+
+- **Three- or four-finger swipe** left/right switches desks; swipe up
+  opens the overview and swipe down closes it again.
+
 ## Open-source references
 
 Parts of the compositor were written with an open-source project as their

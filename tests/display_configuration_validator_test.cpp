@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "display/custom_mode.h"
 #include "display/display_configuration_validator.h"
 
 using namespace cutefish;
@@ -109,6 +110,44 @@ TEST(DisplayConfigurationValidator, RejectsStaleUnknownUnsupportedAndAllDisabled
     EXPECT_EQ(display::DisplayConfigurationValidator::validateExtended(hardware, 7, requested)
                   .error.code,
               display::DisplayErrorCode::NoEnabledOutput);
+}
+
+TEST(DisplayConfigurationValidator, AcceptsWellFormedCustomModeNoConnectorAdvertised)
+{
+    const display::HardwareSnapshot hardware {"instance", "seat0", 3,
+                                              {output("internal", {1920, 1080}),
+                                               output("external", {2560, 1440})}};
+    auto requested = configuration(hardware);
+    const auto custom = display::makeCustomDisplayMode(1680, 1050, 60000);
+    ASSERT_TRUE(custom.has_value());
+    requested.displays[1].mode = *custom;
+    const auto result =
+        display::DisplayConfigurationValidator::validateExtended(hardware, 7, requested);
+    ASSERT_TRUE(result.succeeded) << result.error.message;
+    EXPECT_EQ(result.logicalBounds.at(id("external")), base::Rect(1920, 0, 840, 1344));
+}
+
+TEST(DisplayConfigurationValidator, RejectsMalformedCustomModes)
+{
+    const display::HardwareSnapshot hardware {"instance", "seat0", 3,
+                                              {output("internal", {1920, 1080}),
+                                               output("external", {2560, 1440})}};
+    const auto custom = display::makeCustomDisplayMode(1680, 1050, 60000);
+    ASSERT_TRUE(custom.has_value());
+
+    auto requested = configuration(hardware);
+    requested.displays[1].mode = *custom;
+    requested.displays[1].mode.refreshMilliHz = 30000;
+    EXPECT_EQ(display::DisplayConfigurationValidator::validateExtended(hardware, 7, requested)
+                  .error.code,
+              display::DisplayErrorCode::UnsupportedMode);
+
+    requested = configuration(hardware);
+    requested.displays[1].mode = *custom;
+    requested.displays[1].mode.flags |= display::kModeFlagInterlace;
+    EXPECT_EQ(display::DisplayConfigurationValidator::validateExtended(hardware, 7, requested)
+                  .error.code,
+              display::DisplayErrorCode::UnsupportedMode);
 }
 
 TEST(DisplayConfigurationValidator, AcceptsDifferentModeSoftwareMirrorDestinations)

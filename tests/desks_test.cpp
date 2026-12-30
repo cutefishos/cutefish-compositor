@@ -23,6 +23,7 @@
 #include "scene/desk_switch_node.h"
 #include "scene/node.h"
 #include "scene/scene.h"
+#include "scene/wallpaper_node.h"
 #include "scene/slide_out_node.h"
 #include "scene/window_animation.h"
 #include "shm_test_util.h"
@@ -31,6 +32,7 @@
 #include "wm/desks/desk_animation.h"
 #include "wm/desks/desk_preferences.h"
 #include "wm/desks/desks_controller.h"
+#include "wm/dock_layout_manager.h"
 #include "wm/gestures/wm_gesture_handler.h"
 #include "wm/mru_window_tracker.h"
 #include "wm/toplevel_event_handler.h"
@@ -195,18 +197,38 @@ protected:
 
 } // namespace
 
-TEST_F(DesksTest, ThereIsAlwaysOneActiveDeskAndAtMostEight)
+TEST_F(DesksTest, ThereIsAlwaysOneActiveDeskAndAsManyMoreAsAnyoneMakes)
 {
     ASSERT_EQ(1u, desks->desks().size());
     EXPECT_TRUE(desk(0)->isActive());
     EXPECT_FALSE(desks->canRemoveDesks());
-    addDesks(DesksController::kMaxDesks - 1);
-    EXPECT_FALSE(desks->canCreateDesks());
-    EXPECT_EQ(nullptr, desks->newDesk(DesksCreationRemovalSource::Keyboard));
+    addDesks(20);
+    EXPECT_EQ(21u, desks->desks().size());
+    EXPECT_TRUE(desks->canCreateDesks());
     EXPECT_TRUE(desk(0)->isActive());
     EXPECT_FALSE(desk(1)->isActive());
     EXPECT_NE(desk(0)->id(), desk(1)->id());
     EXPECT_EQ(desk(3), desks->deskById(desk(3)->id()));
+    EXPECT_EQ(desk(20), desks->deskById(desk(20)->id()));
+}
+
+TEST_F(DesksTest, LeavingTheDesktopWindowFocusesTheTargetDesksWindow)
+{
+    Window *desktop = makeWindow("desktop");
+    desktop->setRole(WindowRole::Desktop);
+    addDesks(1);
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    manager.activation()->activate(desktop);
+    ASSERT_EQ(desktop, active());
+    ASSERT_EQ(nullptr, desks->deskOf(desktop));
+
+    // Focus held by a non-desk window (the desktop on an empty desk) must
+    // not stop the target desk's window from taking focus on arrival.
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    EXPECT_EQ(second, active());
+    EXPECT_EQ(second->rootSurface(), seat.focusedSurface());
 }
 
 TEST_F(DesksTest, ADeskReorderedTakesItsWindowsAndActivationAlong)
@@ -320,6 +342,16 @@ TEST_F(DesksTest, CyclingKeepsTheParentOfAModalDialog)
 
     EXPECT_EQ((std::vector<Window *> {parent}), manager.mruWindowTracker()->buildWindowListForCycling());
     EXPECT_EQ(dialog, manager.activation()->activatableFor(parent));
+}
+
+TEST_F(DesksTest, AWindowWithAModalDialogStillAppearsInTheSwitcher)
+{
+    Window *parent = makeWindow("parent");
+    Window *dialog = manager.createWindow(makeSurface({100, 100}),
+                                          {.requestedSize = {100, 100}, .transientParent = parent, .modal = true});
+    manager.activation()->activate(dialog);
+    EXPECT_EQ(dialog, active());
+    EXPECT_EQ((std::vector<Window *> {parent}), manager.mruWindowTracker()->buildWindowListForCycling());
 }
 
 TEST_F(DesksTest, NextActivationStaysOnTheActiveDesk)
@@ -508,13 +540,14 @@ TEST_F(DesksTest, PreferencesKeepTheDesksAcrossSessions)
     std::filesystem::remove_all(directory);
 }
 
-TEST_F(DeskAnimationTest, ASwitchActivatesTheDeskBehindTheStartingFrame)
+TEST_F(DeskAnimationTest, ASwitchActivatesTheEndingDeskBehindTheLiveStrip)
 {
     addDesks(1);
     Window *first = makeWindow();
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
-    EXPECT_EQ(1, screenshots);
+    EXPECT_TRUE(node->isLive());
+    EXPECT_EQ(0, screenshots);
     EXPECT_TRUE(node->isActive());
     EXPECT_TRUE(desk(1)->isActive());
     EXPECT_FALSE(first->isVisible());
@@ -546,26 +579,34 @@ TEST_F(DeskAnimationTest, TheNodeDrawsRightAboveTheDesksWindows)
     EXPECT_LT(at(slideOut), at(dock->node()));
 }
 
-TEST_F(DeskAnimationTest, WithoutScreenshotsTheDeskSwitchesAtOnce)
+TEST_F(DeskAnimationTest, WithoutScreenshotsTheDeskStillSwitchesLive)
 {
     addDesks(1);
     screenshotsFail = true;
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     flush();
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
     EXPECT_TRUE(desk(1)->isActive());
+    finish();
     EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_TRUE(desk(1)->isActive());
     EXPECT_FALSE(node->isActive());
 }
 
-TEST_F(DeskAnimationTest, AnOutputThatNeverDrawsDoesNotHoldTheSwitchUp)
+TEST_F(DeskAnimationTest, ALiveSwitchDoesNotWaitForAnEndingCapture)
 {
     addDesks(1);
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
     ASSERT_NE(nullptr, desks->animation());
+    // No output ever draws an ending frame for the switch to copy, and none
+    // is needed: the strip starts sliding on the next main-loop turn.
     test::runFor(std::chrono::milliseconds(DeskAnimationBase::kEndingScreenshotTimeoutMs + 100));
     flush();
-    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_TRUE(node->isAnimating());
     EXPECT_TRUE(desk(1)->isActive());
+    finish();
+    EXPECT_EQ(nullptr, desks->animation());
     EXPECT_FALSE(node->isActive());
 }
 
@@ -574,13 +615,51 @@ TEST_F(DeskAnimationTest, PressingAgainTakesTheAnimationOneDeskFurther)
     addDesks(2);
     desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut);
     paint();
+    // A repeat this early is ignored: the strip is still mostly on the
+    // starting desk, so bending on would whip past the ending one.
+    EXPECT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    EXPECT_EQ(1, desks->animation()->endingDeskIndex());
+    now += 150;
+    paint();
+    // Past halfway, the next press bends the slide one desk further.
     EXPECT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
     EXPECT_EQ(2, desks->animation()->endingDeskIndex());
     EXPECT_EQ(desk(2), desks->activeDesk());
+    flush();
+    // Past the last desk the press is ignored instead of landing the
+    // slide on the spot.
+    EXPECT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isAnimating());
     finish();
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(2, desks->activeDeskIndex());
-    EXPECT_EQ(1, screenshots);
+    EXPECT_EQ(0, screenshots);
+}
+
+TEST_F(DeskAnimationTest, ASwitchLandsWithKeyboardFocusOnTheEndingDesksWindow)
+{
+    addDesks(1);
+    Window *first = makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+    ASSERT_EQ(first, active());
+    ASSERT_EQ(first->rootSurface(), seat.focusedSurface());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    compositor.frameStarted(double(now));
+    flush();
+    paint();
+    EXPECT_EQ(second, active());
+    EXPECT_EQ(second->rootSurface(), seat.focusedSurface());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(second, active());
+    EXPECT_EQ(second->rootSurface(), seat.focusedSurface());
 }
 
 TEST_F(DeskAnimationTest, AtTheEndTheDeskHitsTheWall)
@@ -624,7 +703,8 @@ TEST_F(DeskAnimationTest, ASwipeFollowsTheFingersAndLandsOnTheNearestDesk)
         input.onPointerGestureUpdate(at(now), input::GestureType::Swipe, travel * 5, travel, 1, 0);
     };
 
-    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
+    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 2));
+    EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
     EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Pinch, 3));
 
     input.onPointerGestureBegin(at(now), input::GestureType::Swipe, 3);
@@ -749,11 +829,11 @@ TEST_F(DeskAnimationTest, ASwipeWarmsUpAsItStartsUnlessItIsIgnored)
 
     EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 3));
     EXPECT_EQ(1, warmUps);
-    EXPECT_FALSE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
-    EXPECT_EQ(1, warmUps);
+    EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 4));
+    EXPECT_EQ(2, warmUps);
     dragging = true;
     EXPECT_TRUE(gestures.claimGesture(input::Timestamp(), input::GestureType::Swipe, 3));
-    EXPECT_EQ(1, warmUps);
+    EXPECT_EQ(2, warmUps);
 }
 
 TEST_F(DeskAnimationTest, ASingleDeskIgnoresTheSwipe)
@@ -1009,14 +1089,13 @@ TEST_F(DesksTest, AWindowBeingDraggedComesAlong)
     EXPECT_TRUE(dragged->isVisible());
 }
 
-TEST_F(DeskAnimationTest, EveryOutputHasItsEndingFrameBeforeTheStripMoves)
+TEST_F(DeskAnimationTest, ALiveSwitchMovesWithoutEndingFrames)
 {
     outputs = {"a", "b"};
     addDesks(1);
     desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
-    paint("a");
-    EXPECT_FALSE(node->isAnimating());
-    paint("b");
+    flush();
+    EXPECT_TRUE(node->isLive());
     EXPECT_TRUE(node->isAnimating());
     renderer.setOutputContext({"c", kOutput, kOutput.size(), 1, 0, 0, {}});
     EXPECT_FALSE(node->occludesOutput(renderer));
@@ -1026,12 +1105,713 @@ TEST_F(DeskAnimationTest, EveryOutputHasItsEndingFrameBeforeTheStripMoves)
     EXPECT_TRUE(desk(1)->isActive());
 }
 
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesBothDesksRealWindows)
+{
+    addDesks(1);
+    Window *first = makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *second = makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    // One warm-up capture of the incoming desk, no starting frame.
+    EXPECT_EQ(1, screenshots);
+
+    // The first frame of the slide: both desks' real windows are shown,
+    // the ending desk offset one slot to the right.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_TRUE(second->isVisible());
+    EXPECT_EQ(base::Point(0, 0), first->presentationOffset());
+    EXPECT_EQ(base::Point(1050, 0), second->presentationOffset());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), second->presentationOffset());
+    EXPECT_TRUE(second->isVisible());
+    EXPECT_FALSE(first->isVisible());
+    EXPECT_TRUE(first->isDeskHidden());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchToALowerDeskStartsOnTheStartingDesk)
+{
+    addDesks(2);
+    desks->activateDesk(desk(2), DesksSwitchSource::DeskRestored);
+    Window *starting = makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *ending = makeWindow();
+    desks->activateDesk(desk(2), DesksSwitchSource::DeskRestored);
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // The first frame still shows the starting desk in place, with the
+    // ending desk one slot to its left, not the other way round.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_TRUE(starting->isVisible());
+    EXPECT_TRUE(ending->isVisible());
+    EXPECT_EQ(base::Point(0, 0), starting->presentationOffset());
+    EXPECT_EQ(base::Point(-1050, 0), ending->presentationOffset());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(1, desks->activeDeskIndex());
+    EXPECT_EQ(base::Point(0, 0), ending->presentationOffset());
+    EXPECT_FALSE(starting->isVisible());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheWallpaperWithItsDesks)
+{
+    addDesks(1);
+    makeWindow();
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    auto *wallpaper = static_cast<scene::WallpaperNode *>(
+            surfaceContainer->addChild(std::make_unique<scene::WallpaperNode>()));
+    wallpaper->setGeometry(kOutput);
+    surfaceContainer->lower(wallpaper);
+    manager.setWallpaperNodes({wallpaper});
+    const auto wallpapers = [&] {
+        std::vector<scene::WallpaperNode *> nodes;
+        for (scene::Node *child : surfaceContainer->children()) {
+            if (auto *node = dynamic_cast<scene::WallpaperNode *>(child))
+                nodes.push_back(node);
+        }
+        return nodes;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    // First frame: the original layer stays with the starting desk and a
+    // copy of the same picture sits one slot over, ready to slide in. The
+    // gap between the layers is the line between the desks.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(kOutput, wallpaper->geometry());
+    ASSERT_EQ(2u, wallpapers().size());
+    scene::WallpaperNode *clone = wallpapers()[0] == wallpaper ? wallpapers()[1] : wallpapers()[0];
+    EXPECT_EQ(base::Rect(1050, 0, 1000, 800), clone->geometry());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(kOutput, wallpaper->geometry());
+    EXPECT_EQ(1u, wallpapers().size());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchSlidesTheDesktopIconsWithTheirDesks)
+{
+    addDesks(1);
+    Window *desktop = makeWindow();
+    desktop->setBounds(kOutput);
+    desktop->setRole(WindowRole::Desktop);
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch desktop clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // First frame: the real icons still sit with the starting desk, and
+    // their copy waits one slot over, ready to slide in with the ending
+    // desk instead of popping in at the landing.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), desktop->presentationOffset());
+    ASSERT_EQ(1u, clones().size());
+    EXPECT_EQ(base::Rect(1050, 0, 1000, 800), clones()[0]->geometry());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), desktop->presentationOffset());
+    EXPECT_TRUE(clones().empty());
+}
+
+TEST_F(DeskAnimationTest, TheMenuBarSlidesWithTheDeskInsteadOfHiding)
+{
+    addDesks(1);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    makeWindow();
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_FALSE(panel->isPresentationHidden());
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch desktop clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    // Both desks show the captured bar; the real window stays hidden
+    // for the whole strip and takes over at the landing.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    EXPECT_TRUE(panel->isPresentationHidden());
+    ASSERT_EQ(2u, clones().size());
+    bool starting = false;
+    bool ending = false;
+    for (const scene::Node *clone : clones()) {
+        starting |= clone->geometry() == panel->contentBounds();
+        ending |= clone->geometry() == panel->contentBounds().translated(base::Point(1050, 0));
+    }
+    EXPECT_TRUE(starting);
+    EXPECT_TRUE(ending);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_TRUE(clones().empty());
+}
+
+TEST_F(DeskAnimationTest, TheMenuBarSlidesThroughIntermediateDesksWhenBending)
+{
+    addDesks(2);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    makeWindow();
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_FALSE(panel->isPresentationHidden());
+
+    const auto clones = [&] {
+        std::vector<scene::Node *> found;
+        for (scene::Node *child : surfaceContainer->children())
+            if (child->name() == "desk switch desktop clone")
+                found.push_back(child);
+        return found;
+    };
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    ASSERT_EQ(2u, clones().size());
+    bool starting = false;
+    for (const scene::Node *clone : clones())
+        starting |= clone->geometry() == panel->contentBounds();
+    EXPECT_TRUE(starting);
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+
+    // Bend through to the next desk: the intermediate desk keeps its
+    // own (copied) bar sliding past while the real bar heads on.
+    ASSERT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    bool intermediateVisible = false;
+    for (const scene::Node *clone : clones())
+        intermediateVisible |= clone->geometry().x() > 0 && clone->geometry().x() < 1050;
+    EXPECT_TRUE(intermediateVisible);
+
+    now += 2000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(2, desks->activeDeskIndex());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_TRUE(clones().empty());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreen)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // Fully sunk at the strip's first frame, rising from there.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    const int dockFirstY = dock->presentationOffset().y();
+
+    // On the way over they rise the rest of the way home.
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), dockFirstY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_FALSE(dockLayout.hasStripRise(panel));
+
+    // The layout taking back over must not replay its slide from the
+    // stale hidden offset: the bar stays home, no blink at the landing.
+    dockLayout.update();
+    dockLayout.advance(double(now));
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(panel->isPresentationHidden());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchRisesTheDockWhenLeavingTheMaximizedDesk)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *maximized = makeWindow();
+    maximized->activate();
+    maximized->maximize();
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    // The maximized window hides the dock but not the menu bar.
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    EXPECT_FALSE(dockLayout.hasStripRise(panel));
+    const int dockFirstY = dock->presentationOffset().y();
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), dockFirstY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchRisesTheBarsWhenLeavingFullscreenForAWindowedDesk)
+{
+    addDesks(1);
+    // The ending desk holds a maximized window; with the default dock
+    // behavior the bars are shown there, so they still rise.
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *maximized = makeWindow();
+    maximized->maximize();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    const int dockFirstY = dock->presentationOffset().y();
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), dockFirstY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchSinksTheBarsWhenArrivingAtFullscreen)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
+    ASSERT_EQ(base::Point(0, 0), dock->presentationOffset());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+    EXPECT_TRUE(node->isLive());
+
+    // Home at the start, sunk by the landing.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    // The fullscreen desk has no menu bar at any point of the approach.
+    EXPECT_TRUE(panel->isPresentationHidden());
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LT(dock->presentationOffset().y(), 40);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+    EXPECT_GT(panel->presentationOffset().x(), 0);
+    EXPECT_LT(panel->presentationOffset().x(), 1050);
+    EXPECT_TRUE(panel->isPresentationHidden());
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 40), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+    EXPECT_TRUE(panel->isPresentationHidden());
+    EXPECT_TRUE(dock->isPresentationHidden());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+    EXPECT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(panel));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchStaysShownAboveAnInactiveFullscreenWindow)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+    makeWindow();
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(panel));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchDoesNotSinkForAnInactiveFullscreenWindow)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskRestored);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+    makeWindow();
+    desks->activateDesk(desk(0), DesksSwitchSource::DeskRestored);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(DockAutoHideState::Shown, dockLayout.autoHideState(dock));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchKeepsTheBarsRisenWhileBendingAcrossEmptyDesks)
+{
+    addDesks(2);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    manager.onPointerMotion(input::Timestamp(std::chrono::milliseconds(0)), base::PointF(500, 400));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(DockAutoHideState::Hidden, dockLayout.autoHideState(dock));
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    ASSERT_EQ(base::Point(0, 40), dock->presentationOffset());
+
+    now += 150;
+    compositor.frameStarted(double(now));
+    flush();
+    const int risenY = dock->presentationOffset().y();
+    EXPECT_LT(risenY, 40);
+    EXPECT_GT(risenY, 0);
+
+    // A held shortcut bends the strip to the next empty desk: the dock
+    // must not dive back down and rise again.
+    ASSERT_TRUE(desks->activateAdjacentDesk(false, DesksSwitchSource::DeskSwitchShortcut));
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_LE(dock->presentationOffset().y(), risenY);
+    EXPECT_GT(dock->presentationOffset().y(), 0);
+
+    now += 2000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(2, desks->activeDeskIndex());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheDockAloneWhileThePointerRestsAtTheBottom)
+{
+    addDesks(1);
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *fullscreen = makeWindow();
+    fullscreen->setBounds(kOutput);
+    fullscreen->setFullscreen(true);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    // The pointer rests at the very bottom, holding the dock up by itself.
+    input.onPointerMotionLogical(input::Timestamp(std::chrono::milliseconds(0)),
+                                 base::PointF(500, 799));
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(base::Point(0, 0), dock->presentationOffset());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    // No rise for the dock; the menu bar still rises as usual.
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+}
+
+TEST_F(DeskAnimationTest, ALiveSwitchLeavesTheBarsAloneWithoutFullscreen)
+{
+    addDesks(1);
+    makeWindow();
+    Window *dock = makeWindow();
+    dock->setBounds(base::Rect(0, 760, 1000, 40));
+    dock->setRole(WindowRole::Dock);
+    dock->setFocusPolicy(FocusPolicy::NoFocus);
+    Window *panel = makeWindow();
+    panel->setBounds(base::Rect(0, 0, 1000, 32));
+    panel->setRole(WindowRole::Panel);
+    panel->setFocusPolicy(FocusPolicy::NoFocus);
+
+    DockLayoutManager dockLayout(&manager);
+    manager.setDockLayoutManager(&dockLayout);
+    dockLayout.update();
+    dockLayout.advance(1000);
+    dockLayout.advance(1000 + DockLayoutManager::kSlideDurationMs);
+    ASSERT_EQ(base::Point(0, 0), dock->presentationOffset());
+    ASSERT_EQ(base::Point(0, 0), panel->presentationOffset());
+
+    desks->activateDesk(desk(1), DesksSwitchSource::DeskSwitchShortcut);
+    ASSERT_NE(nullptr, desks->animation());
+
+    compositor.frameStarted(double(now));
+    flush();
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_GT(panel->presentationOffset().x(), 1000);
+    EXPECT_FALSE(dockLayout.hasStripRise(dock));
+    EXPECT_FALSE(dockLayout.hasStripRise(panel));
+
+    now += 1000;
+    compositor.frameStarted(double(now));
+    paint();
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(base::Point(0, 0), dock->presentationOffset());
+    EXPECT_EQ(base::Point(0, 0), panel->presentationOffset());
+}
+
 namespace {
 
 std::string checkInvariants(WindowManager &manager, DesksController *desks)
 {
     const auto &list = desks->desks();
-    if (list.empty() || list.size() > size_t(DesksController::kMaxDesks))
+    if (list.empty())
         return "desk count " + std::to_string(list.size());
     int active = 0;
     std::set<const Window *> seen;

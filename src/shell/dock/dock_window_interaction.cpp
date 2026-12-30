@@ -43,14 +43,19 @@ constexpr double kMenuArrowLength = 8;
 void DockWindow::iconHovered(DockIcon *icon, bool hovered)
 {
     if (hovered) {
+        m_hoveredIcon = icon;
         m_tooltipHide.stop();
         showTooltip(icon);
         return;
     }
-    // The next item's enter arrives before this leave now that the slots
-    // touch, and it already owns the tooltip.
-    if (m_tooltipOwner == icon)
-        m_tooltipHide.start();
+    if (m_hoveredIcon == icon)
+        m_hoveredIcon = nullptr;
+    // Leaving one icon for the next hands the tooltip over on enter.
+    // Hiding on icon leave alone made the text vanish on the slightest
+    // movement over an icon (slots shift under the pointer as the
+    // magnification settles, and the tooltip window itself sits in the
+    // pointer's path); the tooltip now hides when the pointer leaves
+    // the dock window instead (see DockWindow::pointerLeft).
 }
 
 void DockWindow::showTooltip(DockIcon *icon)

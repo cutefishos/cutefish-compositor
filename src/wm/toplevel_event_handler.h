@@ -9,8 +9,10 @@
 #ifndef CUTEFISH_WM_TOPLEVEL_EVENT_HANDLER_H_
 #define CUTEFISH_WM_TOPLEVEL_EVENT_HANDLER_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "base/geometry.h"
 #include "base/signal.h"
@@ -73,6 +75,15 @@ private:
     // Called with the drag already detached from the handler.
     void settleDrag(WindowResizer *resizer, SnapType snapped, const base::Rect &initialRestoreBounds);
     void applyMotion(const base::PointF &location);
+    // Windows on the dragged edge's line, chained along it by overlapping
+    // spans on either side of the line.
+    std::vector<Window *> edgeNeighbors(Window *window, ResizeEdge edge) const;
+    // Moves a dragged window so an edge landing within the pin threshold of
+    // another window's edge coincides with it exactly.
+    base::Rect pinnedForMove(Window *window, const base::Rect &bounds) const;
+    // Resizes every pinned neighbour along with the dragged edge. False when
+    // a neighbour's bounds change ended the drag.
+    bool applySharedEdges(Window *window);
     void holdResize();
     void releaseHeldResize();
 
@@ -87,6 +98,14 @@ private:
     // Empty unless the drag started from a tiled state.
     base::Rect m_initialRestoreBounds;
     WindowStateType m_initialStateType = WindowStateType::Normal;
+    // The neighbours pinned to the dragged edge: their ids and bounds when
+    // the drag began, so every window on the shared edge resizes together
+    // and an Escape puts them all back.
+    struct ResizeNeighbor {
+        uint64_t id = 0;
+        base::Rect initialBounds;
+    };
+    std::vector<ResizeNeighbor> m_resizeNeighbors;
 };
 
 } // namespace cutefish::wm

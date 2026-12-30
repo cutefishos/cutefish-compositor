@@ -1237,6 +1237,26 @@ TEST_F(DisplayRuntimeTest, RecoveryCommitFailureDoesNotPublishOrRetryLowerModes)
     EXPECT_FALSE(std::filesystem::exists(filePath("display.json")));
 }
 
+TEST_F(DisplayRuntimeTest, CustomModeAppliesAndPersistsWithoutConnectorEnumeration)
+{
+    const auto custom = display::makeCustomDisplayMode(1600, 1200, 60000);
+    ASSERT_TRUE(custom.has_value());
+    auto requested = request();
+    for (auto &display : requested.displays)
+        display.mode = *custom;
+    ASSERT_TRUE(apply(requested).succeeded);
+    EXPECT_EQ(manager.applied()->physicalDisplays.front().currentMode->pixelSize,
+              base::Size(1600, 1200));
+    EXPECT_EQ(first.pixelSize, base::Size(1600, 1200));
+    expectPublished();
+
+    // The saved intent restores a mode in neither connector's list.
+    const auto restored = display::DisplayPreferences(filePath("display.json"))
+                                  .restore(*manager.hardware(), manager.applied()->revision);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->displays.front().mode, *custom);
+}
+
 TEST(DisplayIdentity, ReorderPortMigrationDuplicatesMissingEdidAndVirtualModes)
 {
     display::DisplayIdentity identity;

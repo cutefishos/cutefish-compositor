@@ -4,6 +4,11 @@
 
 #include "core/compositor_options.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <limits.h>
+#include <unistd.h>
 #include <fcntl.h>
 
 #include "base/command_line.h"
@@ -51,6 +56,10 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     parser.addOption({"display-config-service",
                       "Session D-Bus name for native display configuration.", "name",
                       "org.cutefish.DisplayConfig"});
+    parser.addOption({"custom-mode",
+                      "Offer a generated CVT resolution beside the EDID modes, e.g. "
+                      "1920x1200@60 (repeatable; or CUTEFISH_CUSTOM_MODES).",
+                      "mode"});
 #ifdef CUTEFISH_ENABLE_XWAYLAND
     parser.addOption({"xwayland", "Enable the X11 frontend (enabled by default)."});
     parser.addOption({"no-xwayland", "Disable the X11 frontend; overrides --xwayland."});
@@ -127,12 +136,44 @@ std::optional<CompositorOptions> CompositorOptions::parse(int argc, char **argv)
     options.xwaylandReadyFile = parser.value("xwayland-ready-file");
     options.logRules = parser.value("log-rules");
 
+    // A flag the user typed must parse; the environment variable is
+    // best-effort, as one typo there must not keep the session from starting.
+    const auto customModes = parser.values("custom-mode");
+    if (!customModes.empty()) {
+        for (const std::string &value : customModes) {
+            const auto spec = display::parseCustomModeSpec(value);
+            if (!spec) {
+                CF_CRITICAL(base::LogCategory::defaultCategory())
+                        << "Invalid --custom-mode '" << value
+                        << "'; expected WIDTHxHEIGHT[@Hz], e.g. 1920x1200@60";
+                return std::nullopt;
+            }
+            options.customModes.push_back(*spec);
+        }
+    } else if (const char *environment = std::getenv("CUTEFISH_CUSTOM_MODES")) {
+        options.customModes = display::parseCustomModeSpecs(environment);
+    }
+
     return options;
 }
 
 std::vector<std::string> captureExecutables(const CompositorOptions &options)
 {
     std::vector<std::string> executables {CUTEFISH_PORTAL_BACKEND};
+    // The compiled-in path follows the install prefix this build was
+    // configured with; the portal backend that ships alongside this binary
+    // sits in libexec next to its bin directory whatever that prefix was,
+    // so allow that location too.
+    char exe[PATH_MAX];
+    const ssize_t length = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (length > 0) {
+        exe[length] = '\0';
+        const std::string portal = (std::filesystem::path(exe).parent_path().parent_path()
+                                    / "libexec" / "xdg-desktop-portal-cutefish")
+                                       .string();
+        if (std::find(executables.begin(), executables.end(), portal) == executables.end())
+            executables.push_back(portal);
+    }
     executables.insert(executables.end(), options.captureClients.begin(), options.captureClients.end());
     return executables;
 }

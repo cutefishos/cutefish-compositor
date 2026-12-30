@@ -135,8 +135,10 @@ Wallpaper::~Wallpaper()
     m_appearanceChanged.reset();
     m_outputsChanged.reset();
     m_themeChanged.reset();
-    if (wm::WindowManager *manager = m_shell->windowManager())
+    if (wm::WindowManager *manager = m_shell->windowManager()) {
         manager->overview()->setWallpaperNodes({});
+        manager->setWallpaperNodes({});
+    }
     for (const std::unique_ptr<Screen> &screen : m_screens) {
         if (screen->captureSource) {
             screen->captureSource->node = nullptr;
@@ -265,8 +267,15 @@ void Wallpaper::updateOutputs()
         reload(*screen);
     updateGradient();
 
-    if (wm::WindowManager *manager = m_shell->windowManager())
+    if (wm::WindowManager *manager = m_shell->windowManager()) {
         manager->overview()->setWallpaperNodes(nodes());
+        std::vector<scene::WallpaperNode *> wallpaperNodes;
+        for (const std::unique_ptr<Screen> &screen : m_screens) {
+            if (screen->node)
+                wallpaperNodes.push_back(screen->node);
+        }
+        manager->setWallpaperNodes(std::move(wallpaperNodes));
+    }
     updateShownPictures();
 }
 

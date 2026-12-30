@@ -17,7 +17,7 @@ function(cutefish_add_test name)
 endfunction()
 
 cutefish_add_test(main_loop_test cutefish-toolkit-host)
-cutefish_add_test(core_test)
+cutefish_add_test(core_test cutefish-display)
 target_sources(core_test PRIVATE ${PROJECT_SOURCE_DIR}/src/core/compositor_options.cpp)
 target_compile_definitions(core_test PRIVATE
     CUTEFISH_PORTAL_BACKEND="${CMAKE_INSTALL_FULL_LIBEXECDIR}/xdg-desktop-portal-cutefish"
@@ -63,6 +63,7 @@ add_executable(keyboard_settings_test keyboard_settings_test.cpp)
 target_include_directories(keyboard_settings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(keyboard_settings_test PRIVATE cutefish-keyboard-settings GTest::gtest_main)
 add_test(NAME keyboard_settings_test COMMAND keyboard_settings_test)
+cutefish_add_test(custom_mode_test cutefish-display cutefish-backend)
 cutefish_add_test(drm_selection_test cutefish-backend)
 cutefish_add_test(drm_properties_test cutefish-backend)
 cutefish_add_test(drm_configuration_planner_test cutefish-fake-drm)

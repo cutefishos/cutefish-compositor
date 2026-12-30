@@ -47,7 +47,7 @@ DeskPreferences::~DeskPreferences()
 void DeskPreferences::restore()
 {
     const base::AutoReset restoring(m_restoring, true);
-    const int count = std::clamp(int(m_settings.intValue(kCount, 1)), 1, DesksController::kMaxDesks);
+    const int count = std::max(1, int(m_settings.intValue(kCount, 1)));
     const std::vector<std::string> names = m_settings.stringListValue(kNames);
     while (int(m_desks->desks().size()) < count)
         m_desks->newDesk(DesksCreationRemovalSource::DesksRestore);

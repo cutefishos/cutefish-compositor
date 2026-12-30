@@ -5,7 +5,6 @@
 #include "shell/screenshot/capture_toolbar.h"
 
 #include <algorithm>
-#include <cmath>
 
 #include "base/event_loop.h"
 #include "base/i18n.h"
@@ -13,6 +12,8 @@
 #include "cutefish/audio/audio_model.h"
 #include "cutefish/audio/audio_object.h"
 #include "cutefish/audio/backend.h"
+
+#include <cmath>
 #include "shell/screenshot/capture_overlay.h"
 #include "shell/screenshot/capture_settings.h"
 #include "shell/screenshot/screen_capture.h"
@@ -241,7 +242,7 @@ CaptureToolbar::CaptureToolbar(CaptureOverlay *overlay, ScreenCapture *capture, 
     , m_capture(capture)
     , m_shell(shell)
 {
-    setTouchBehavior(ui::TouchBehavior::Drag);
+
     m_tooltip = std::make_unique<CaptureTooltip>(this, overlay, shell);
 
     const auto add = [this](std::unique_ptr<ToolbarButton> button) {

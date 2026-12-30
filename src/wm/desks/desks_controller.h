@@ -68,8 +68,6 @@ public:
 class DesksController : public ActivationObserver, public WindowObserver
 {
 public:
-    static constexpr int kMaxDesks = 8;
-
     using Screenshotter = std::function<scene::DeskSwitchNode::Frames(
             const std::function<void(render::Renderer &)> &paint)>;
 
@@ -142,6 +140,7 @@ public:
     {
         m_screenshotter = std::move(screenshotter);
     }
+    bool hasScreenshotter() const { return bool(m_screenshotter); }
 
     DeskAnimationBase *animation() const { return m_animation.get(); }
 

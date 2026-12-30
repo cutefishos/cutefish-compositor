@@ -6,6 +6,7 @@
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
 
 #include "display/display_preferences.h"
+#include "display/custom_mode.h"
 #include "display/recommended_scale.h"
 
 #include <sys/stat.h>
@@ -127,6 +128,13 @@ std::optional<DisplayMode> modeFromJson(const DisplaySnapshot &display, const Va
     for (const auto &mode : display.modes) {
         if (mode.stableKey() == requested.stableKey())
             return mode;
+    }
+    // A custom mode saved by an earlier session is no less saved for not
+    // being in this connector's list; well-formedness is still required, and
+    // the boot-time test commit falls back when the hardware rejects it.
+    if (isWellFormedCustomMode(requested)) {
+        requested.preferred = false;
+        return requested;
     }
     return std::nullopt;
 }

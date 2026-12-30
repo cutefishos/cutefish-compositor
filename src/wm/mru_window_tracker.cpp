@@ -63,6 +63,8 @@ MruWindowTracker::WindowList MruWindowTracker::buildMruWindowList() const
 MruWindowTracker::WindowList MruWindowTracker::buildWindowListForCycling() const
 {
     WindowList windows = buildMruWindowList();
+    // A window with a modal dialog over it cannot be activated itself, but
+    // activating it lands on the dialog, so it still belongs in the switcher.
     std::erase_if(windows, [this](Window *window) {
         return !window->state()->isMinimized() && !window->isHidden()
                 && !m_manager->activation()->activatableFor(window);

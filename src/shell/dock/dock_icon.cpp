@@ -203,7 +203,7 @@ DockIcon::~DockIcon() = default;
 void DockIcon::setDraggable(bool draggable)
 {
     m_draggable = draggable;
-    setTouchBehavior(draggable ? ui::TouchBehavior::HoldToDrag : ui::TouchBehavior::Automatic);
+
 }
 
 void DockIcon::setDragHidden(bool hidden)
@@ -626,7 +626,11 @@ void DockIcon::pointerPress(const ui::PointerEvent &event)
 
 bool DockIcon::gesture(const ui::GestureEvent &event)
 {
-    if (event.type != ui::GestureEvent::Type::LongPress || !m_draggable)
+    // A resting touchpad finger reports HoldBegin with no button down:
+    // starting a drag for it hides the icon and its tooltip, then the
+    // never-started drag finishes and restores them, flickering on
+    // every small movement. A real hold-to-drag has the button down.
+    if (event.type != ui::GestureEvent::Type::HoldBegin || !m_draggable || !m_pressed)
         return false;
     m_dock->iconDragRequested(this);
     return true;

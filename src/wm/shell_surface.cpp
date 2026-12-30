@@ -34,6 +34,9 @@ namespace cutefish::wm {
 namespace {
 
 constexpr std::chrono::milliseconds kContentAwaitTimeout(100);
+// As in the XWayland frontend: a bounds cross-fade whose resized content
+// never arrives ends after this long instead of repainting forever.
+constexpr std::chrono::milliseconds kBoundsContentTimeout(1000);
 
 } // namespace
 
@@ -67,12 +70,18 @@ ShellSurface::ShellSurface(WindowManager *manager, compositor::Surface *surface)
     , m_manager(manager)
     , m_surface(surface)
     , m_contentAwaitTimer(core::mainLoop())
+    , m_boundsContentTimer(core::mainLoop())
 {
     if (m_surface)
         m_surface->addSurfaceObserver(this);
     m_contentAwaitTimer.setSingleShot(true);
     m_contentAwaitTimer.setInterval(kContentAwaitTimeout);
     m_contentAwaitTimer.onTimeout = [this] {
+        finishAwaitingContent();
+    };
+    m_boundsContentTimer.setSingleShot(true);
+    m_boundsContentTimer.setInterval(kBoundsContentTimeout);
+    m_boundsContentTimer.onTimeout = [this] {
         finishAwaitingContent();
     };
 }
@@ -531,6 +540,12 @@ void ShellSurface::onSurfaceCommit(compositor::Surface *surface)
             || !m_boundsTransitionOldContentSize.isEmpty();
     if (acknowledged && newContent && resized)
         markBoundsContentReady();
+    else if (acknowledged && ack && !ack->size.isEmpty()
+             && surface->contentSize() == m_window->contentBounds().size())
+        // An explicit-size configure at the size the surface already has
+        // (an acknowledgement-only commit, or a viewport resize to it)
+        // needs no new buffer either.
+        markBoundsContentReady();
     else if (acknowledged && ack && ack->size.isEmpty())
         awaitSizeChoice();
     updateChildPopupPositions();
@@ -593,6 +608,7 @@ void ShellSurface::stopAwaitingContent()
     for (compositor::Surface *surface : std::exchange(m_awaitedContent, {}))
         surface->removeSurfaceObserver(this);
     m_contentAwaitTimer.stop();
+    m_boundsContentTimer.stop();
 }
 
 void ShellSurface::onWindowBoundsChanged(Window *window, const base::Rect &)
@@ -666,12 +682,21 @@ void ShellSurface::onWindowStateTypeChanged(Window *window, WindowStateType oldT
                     && window->contentBounds().size() != m_surface->contentSize()
             ? m_surface->contentSize()
             : base::Size();
+    // Already at the target size (snapping between halves, say): the current
+    // buffer satisfies the configure however the client commits it, so there
+    // is no resized content to wait for. A client-chosen size still awaits
+    // the choice.
+    const bool alreadySized = !m_surface->contentSize().isEmpty()
+            && m_surface->contentSize() == targetSize
+            && !(m_clientChoosesNormalSize && window->state()->isNormal());
     stopAwaitingContent();
     if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node())) {
-        animation->setBoundsContentReady(!m_configureCallback);
+        animation->setBoundsContentReady(!m_configureCallback || alreadySized);
         // A client may coalesce the last drag configure without attaching another frame.
         if (window->state()->isSnapped() && animation->isWaitingForBoundsContent())
             m_contentAwaitTimer.start();
+        else if (animation->isWaitingForBoundsContent())
+            m_boundsContentTimer.start();
     }
     configure();
 }

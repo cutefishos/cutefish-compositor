@@ -11,6 +11,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <optional>
 #include <vector>
 
@@ -78,6 +79,22 @@ public:
     void advance(double frameTimeMs);
     bool isSliding(const Window *dock) const;
 
+    // A desk switch crossing a fullscreen or maximized desk drives the
+    // rise itself: 0 is sunk past the edge, 1 is home. While a rise is
+    // active it, not the slide below, places the dock; ending it syncs
+    // the slide state to wherever the rise had reached.
+    void setStripRise(Window *dock, double fraction);
+    // While strip-driven (the menu bar during a live desk switch) the
+    // layout does not touch the window's presentation at all: the
+    // strip alone places it, so its slide never fights the layout's.
+    void setStripDriven(Window *dock, bool driven);
+    // Ends strip driving, syncing the entry to the placement the strip
+    // landed on (shown home, or sunk hidden) so the layout's next
+    // present does not replay its slide from a stale offset.
+    void endStripDriven(Window *dock, bool shown);
+    void endStripRise(Window *dock);
+    bool hasStripRise(const Window *dock) const;
+
     void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
     void onWindowFullscreenBarsChanged(Window *) override { update(); }
     void onWindowStateTypeChanged(Window *window, WindowStateType oldType) override;
@@ -132,6 +149,17 @@ private:
     bool m_sessionStarting = false;
     bool m_sessionEnding = false;
     std::map<Window *, std::unique_ptr<Dock>> m_docks;
+    std::map<Window *, double> m_stripRise;
+    std::set<Window *> m_stripDriven;
+    // While the overview is opening or closing, each dock's offset is
+    // interpolated between where it was before the overview and its
+    // empty-desk target, by the overview's own progress: a touchpad
+    // swipe half-way shows the dock half-way, 1:1.
+    struct OverviewDrive {
+        base::Point from;
+        base::Point to;
+    };
+    std::map<Window *, OverviewDrive> m_overviewDrives;
     std::optional<base::PointF> m_pointer;
     double m_overviewProgress = 0;
     std::vector<base::Subscription> m_managerSignals;

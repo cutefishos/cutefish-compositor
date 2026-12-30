@@ -108,7 +108,7 @@ void Compositor::updateTextures(render::Renderer &renderer)
 void Compositor::frameSubmitted(uint64_t generation)
 {
     for (Surface *surface : m_surfaces)
-        surface->frameSubmitted(generation);
+        surface->frameSubmitted(generation, m_captureDriven && m_captureDriven(surface));
 }
 
 void Compositor::frameSubmittedForOutput(const base::Rect &viewport, uint64_t generation)
@@ -116,7 +116,7 @@ void Compositor::frameSubmittedForOutput(const base::Rect &viewport, uint64_t ge
     for (Surface *surface : m_surfaces) {
         const auto *node = surface->node();
         if (node && node->absoluteGeometry().intersects(viewport))
-            surface->frameSubmitted(generation);
+            surface->frameSubmitted(generation, m_captureDriven && m_captureDriven(surface));
     }
 }
 
@@ -208,7 +208,10 @@ bool Compositor::awaitsFrame(const base::Rect &viewport) const
         return true;
     return std::any_of(m_surfaces.begin(), m_surfaces.end(), [&](const Surface *surface) {
         const auto *node = surface->node();
-        return node && node->absoluteGeometry().intersects(viewport) && surface->awaitsFrame();
+        return node && node->absoluteGeometry().intersects(viewport)
+                && (surface->awaitsFrame()
+                    || (m_captureDriven && m_captureDriven(surface)
+                        && surface->committedFrameCallbackCount() > 0));
     });
 }
 

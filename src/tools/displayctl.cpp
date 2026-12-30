@@ -17,6 +17,7 @@
 #include "base/json.h"
 #include "base/strings.h"
 #include "base/timer.h"
+#include "display/custom_mode.h"
 #include "ipc/display_dbus_types.h"
 
 namespace ipc = cutefish::display::ipc;
@@ -175,12 +176,42 @@ int main(int argc, char **argv)
     base::CommandLineParser parser;
     parser.addHelpOption();
     parser.addOption({"service", "D-Bus service name", "name", "org.cutefish.DisplayConfig"});
-    parser.addPositionalArgument("command", "list, test, apply, confirm, revert, reset, or power");
+    parser.addPositionalArgument(
+            "command", "list, test, apply, confirm, revert, reset, power, or custom");
     parser.addPositionalArgument("arguments", "Command arguments", "[arguments...]");
     parser.process(argc, argv);
     const std::vector<std::string> args = parser.positionalArguments();
     if (args.empty())
         parser.showHelp(2);
+
+    const std::string &command = args.front();
+    // Offline: generate the CVT timing for a mode the monitor did not
+    // advertise, as the "mode" object an apply file carries per display.
+    // No session bus is needed, so this runs before connecting to one.
+    if (command == "custom") {
+        const auto spec = args.size() == 2
+                ? cutefish::display::parseCustomModeSpec(args[1])
+                : std::nullopt;
+        const auto mode = spec ? cutefish::display::makeCustomDisplayMode(
+                                         spec->width, spec->height, spec->refreshMilliHz)
+                               : std::nullopt;
+        if (!mode) {
+            fail("Invalid custom mode; expected WIDTHxHEIGHT[@Hz], e.g. 1920x1200@60");
+            return 2;
+        }
+        const Value snippet = Value::object(
+                {{"width", mode->pixelSize.width()},
+                 {"height", mode->pixelSize.height()},
+                 {"refreshMilliHz", mode->refreshMilliHz},
+                 {"pixelClockKHz", mode->pixelClockKHz},
+                 {"horizontalTotal", mode->horizontalTotal},
+                 {"verticalTotal", mode->verticalTotal},
+                 {"flags", int(mode->flags)},
+                 {"preferred", mode->preferred},
+                 {"name", mode->name}});
+        std::printf("%s\n", snippet.serialize(false).c_str());
+        return 0;
+    }
 
     base::EventLoop loop;
     dbus::Connection *bus = dbus::Connection::session(&loop);
@@ -191,7 +222,6 @@ int main(int argc, char **argv)
     const dbus::Proxy service(bus, parser.value("service"),
                               "/org/cutefish/DisplayConfig1", "org.cutefish.DisplayConfig1");
 
-    const std::string &command = args.front();
     std::string powerToken;
     std::map<std::string, std::pair<bool, std::string>> powerResults;
     const auto finishPower = [&loop](const std::pair<bool, std::string> &result) {

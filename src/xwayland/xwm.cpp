@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <variant>
 #include <xcb/composite.h>
+#include <xcb/render.h>
 #include <xcb/shape.h>
 #include <xcb/sync.h>
 #include <xcb/xcbext.h>

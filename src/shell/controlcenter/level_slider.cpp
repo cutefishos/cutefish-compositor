@@ -55,7 +55,7 @@ static double angleNotches(const ui::ScrollEvent &event)
 
 LevelSlider::LevelSlider()
 {
-    setTouchBehavior(ui::TouchBehavior::Drag);
+
     m_track = addChild<LevelTrack>();
     m_track->setSunken(true);
     m_settle.setSingleShot(true);

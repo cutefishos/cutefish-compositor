@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <set>
+#include <unordered_map>
 #include <utility>
 
 #include "base/geometry.h"
@@ -117,12 +119,30 @@ std::pair<std::string, uintptr_t> previewKey(const OverviewDeskBarNode::Bar &bar
             desk};
 }
 
-std::vector<OverviewDeskBarNode::Desk>::const_iterator
-findDesk(const std::vector<OverviewDeskBarNode::Desk> &desks, uintptr_t id)
+bool sameDesk(const OverviewDeskBarNode::Desk &a, const OverviewDeskBarNode::Desk &b)
 {
-    return std::find_if(desks.begin(), desks.end(), [id](const OverviewDeskBarNode::Desk &desk) {
-        return desk.id == id;
-    });
+    return a.bounds == b.bounds && a.name == b.name && a.active == b.active
+            && a.highlighted == b.highlighted && a.pressed == b.pressed && a.dragged == b.dragged
+            && a.closeShown == b.closeShown && a.closeHovered == b.closeHovered
+            && a.closePressed == b.closePressed && a.id == b.id;
+}
+
+bool sameBars(const std::vector<OverviewDeskBarNode::Bar> &a,
+              const std::vector<OverviewDeskBarNode::Bar> &b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto &x = a[i];
+        const auto &y = b[i];
+        if (x.output != y.output || x.bounds != y.bounds || x.newDesk != y.newDesk
+            || x.newDeskHighlighted != y.newDeskHighlighted || x.desks.size() != y.desks.size())
+            return false;
+        for (size_t d = 0; d < x.desks.size(); ++d)
+            if (!sameDesk(x.desks[d], y.desks[d]))
+                return false;
+    }
+    return true;
 }
 
 base::RectF snappedFrom(const base::RectF &rect, const base::RectF &rest, double scale)
@@ -386,6 +406,21 @@ void OverviewNode::setItems(std::vector<Item> items, bool animate)
     notifyChanged();
 }
 
+void OverviewNode::setDeskTransition(std::vector<Item> outgoing, std::vector<Item> incoming,
+                                     double slide)
+{
+    m_deskTransition = DeskTransition {std::move(outgoing), std::move(incoming), slide};
+    notifyChanged();
+}
+
+void OverviewNode::clearDeskTransition()
+{
+    if (!m_deskTransition)
+        return;
+    m_deskTransition.reset();
+    notifyChanged();
+}
+
 void OverviewNode::setDragged(int index, const base::RectF &rect)
 {
     m_dragged = index >= 0 && index < int(m_items.size()) ? index : -1;
@@ -618,15 +653,30 @@ void OverviewNode::render(render::Renderer &renderer) const
     }
     renderer.opacityScale = opacity;
 
-    const int raised = m_raised < int(m_items.size()) && m_raised != m_dragged ? m_raised : -1;
-    for (int index = 0; index < int(m_items.size()); ++index) {
-        if (index != m_dragged && index != raised)
-            renderItem(renderer, index, progress, now);
-    }
-    if (raised >= 0)
-        renderItem(renderer, raised, progress, now);
+    if (m_deskTransition) {
+        const auto drawSet = [&](const std::vector<Item> &items, double dx) {
+            for (const Item &item : items) {
+                if (item.windows.empty())
+                    continue;
+                base::RectF rect = transitionRect(item, progress).translated(base::PointF(dx, 0));
+                if (progress > 0)
+                    rect = snapped(rect, renderer.rasterScale());
+                renderItem(renderer, item, rect, progress, now);
+            }
+        };
+        drawSet(m_deskTransition->outgoing, -m_deskTransition->slide);
+        drawSet(m_deskTransition->incoming, viewport.width() - m_deskTransition->slide);
+    } else {
+        const int raised = m_raised < int(m_items.size()) && m_raised != m_dragged ? m_raised : -1;
+        for (int index = 0; index < int(m_items.size()); ++index) {
+            if (index != m_dragged && index != raised)
+                renderItem(renderer, index, progress, now);
+        }
+        if (raised >= 0)
+            renderItem(renderer, raised, progress, now);
 
-    renderChrome(renderer, viewport, now);
+        renderChrome(renderer, viewport, now);
+    }
 
     if (!renderer.capturing)
         advance(now);
@@ -655,6 +705,13 @@ void OverviewNode::advance(double now) const
         notifyChanged();
 }
 
+base::RectF OverviewNode::transitionRect(const Item &item, double progress) const
+{
+    if (item.windows.empty())
+        return item.to;
+    return lerp(item.windows.front()->absoluteGeometry(), item.to, progress);
+}
+
 void OverviewNode::renderItem(render::Renderer &renderer, int index, double progress,
                               double now) const
 {
@@ -664,6 +721,14 @@ void OverviewNode::renderItem(render::Renderer &renderer, int index, double prog
     base::RectF rect = presentedRect(index, progress, now);
     if (progress > 0)
         rect = snapped(rect, renderer.rasterScale());
+    renderItem(renderer, item, rect, progress, now);
+}
+
+void OverviewNode::renderItem(render::Renderer &renderer, const Item &item, const base::RectF &rect,
+                              double progress, double now) const
+{
+    if (item.windows.empty())
+        return;
     const base::Rect reach = viewportOf(renderer, *this)
                                 .adjusted(-kShadowMargin, -kShadowMargin, kShadowMargin,
                                           kShadowMargin);
@@ -822,6 +887,12 @@ void OverviewDeskBarNode::Placement::moveTo(const base::RectF &oldTo, const base
 
 void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
 {
+    // Called on every hover update; with many desks the diff below
+    // (and its preview-key formatting) per mouse event saturates the
+    // main loop and input lags behind the hand. Identical bars are
+    // the overwhelmingly common case here.
+    if (sameBars(m_bars, bars))
+        return;
     const double now = m_overview->clockTime();
     std::vector<BarMotion> motions(bars.size());
     for (size_t index = 0; index < bars.size(); ++index) {
@@ -843,10 +914,16 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
             return leaving;
         };
 
+        std::unordered_map<uintptr_t, const Desk *> oldById;
+        for (const Desk &desk : old->desks)
+            oldById.emplace(desk.id, &desk);
+        std::unordered_map<uintptr_t, const Desk *> newById;
+        for (const Desk &desk : bar.desks)
+            newById.emplace(desk.id, &desk);
         for (const Desk &desk : bar.desks) {
-            const auto before = findDesk(old->desks, desk.id);
+            const auto before = oldById.find(desk.id);
             Placement &placement = motion.desks[desk.id];
-            if (before == old->desks.end()) {
+            if (before == oldById.end()) {
                 placement = Placement::appearing(now);
                 continue;
             }
@@ -854,10 +931,10 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
             if (desk.dragged)
                 placement = {};
             else
-                placement.moveTo(before->bounds, desk.bounds, now);
+                placement.moveTo(before->second->bounds, desk.bounds, now);
         }
         for (const Desk &desk : old->desks) {
-            if (findDesk(bar.desks, desk.id) != bar.desks.end())
+            if (newById.count(desk.id))
                 continue;
             Leaving leaving = leave(was.desks[desk.id], desk.bounds);
             leaving.desk = desk;
@@ -885,13 +962,12 @@ void OverviewDeskBarNode::setBars(std::vector<Bar> bars)
         });
     });
     if (!bars.empty()) {
-        std::erase_if(m_previews, [&](const auto &entry) {
-            return std::none_of(bars.begin(), bars.end(), [&](const Bar &bar) {
-                return std::any_of(bar.desks.begin(), bar.desks.end(), [&](const Desk &desk) {
-                    return previewKey(bar, desk.id) == entry.first;
-                });
-            });
-        });
+        std::set<std::pair<std::string, uintptr_t>> wanted;
+        for (const Bar &bar : bars)
+            for (const Desk &desk : bar.desks)
+                wanted.insert(previewKey(bar, desk.id));
+        std::erase_if(m_previews,
+                      [&](const auto &entry) { return !wanted.contains(entry.first); });
     }
     m_bars = std::move(bars);
     m_motions = std::move(motions);
@@ -1063,6 +1139,7 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
     const double density = renderer.rasterScale();
     const double offset = snap(slideOffset(bar, progress), density);
     const float opacity = float(std::clamp(progress, 0.0, 1.0));
+    const base::Rect viewport = viewportOf(renderer, *this);
     bool moving = false;
 
     for (const Leaving &leaving : m_leaving) {
@@ -1070,6 +1147,8 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
             continue;
         moving = true;
         const base::RectF rect = snapped(leaving.rect.translated(0, offset), density);
+        if (!rect.intersects(viewport))
+            continue;
         const float fade = opacity * float(leaving.fade.value(now));
         if (leaving.desk)
             renderDesk(renderer, *leaving.desk, rect, leaving.scale, leaving.preview.get(), fade);
@@ -1104,6 +1183,11 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
                 placement = &it->second;
         }
         const base::RectF rect = place(placement, desk.bounds);
+        // Offscreen thumbnails (a long strip scrolled past) neither
+        // capture previews nor paint: with a hundred desks that is
+        // most of the bar's work, every frame.
+        if (!rect.intersects(viewport))
+            continue;
         updatePreview(renderer, bar, index, now);
         const auto preview = m_previews.find(previewKey(bar, desk.id));
         renderDesk(renderer, desk, rect, placement ? placement->scaleAt(now) : 1,
@@ -1114,10 +1198,12 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
     if (!bar.newDesk.isEmpty()) {
         const Placement *placement = motion ? &motion->newDesk : nullptr;
         const base::RectF rect = place(placement, bar.newDesk);
-        const double scale = placement ? placement->scaleAt(now) : 1;
-        renderNewDesk(renderer, snapped(scaledFromTop(rect, scale), density),
-                      bar.newDeskHighlighted,
-                      opacity * (placement ? placement->opacity(now) : 1));
+        if (rect.intersects(viewport)) {
+            const double scale = placement ? placement->scaleAt(now) : 1;
+            renderNewDesk(renderer, snapped(scaledFromTop(rect, scale), density),
+                          bar.newDeskHighlighted,
+                          opacity * (placement ? placement->opacity(now) : 1));
+        }
     }
     if (moving)
         notifyChanged();

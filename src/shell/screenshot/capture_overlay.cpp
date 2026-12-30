@@ -108,7 +108,7 @@ public:
         : m_overlay(overlay)
         , m_capture(capture)
     {
-        setTouchBehavior(ui::TouchBehavior::Drag);
+
         setTracksHover(true);
         m_coordinates = addChild<OutlinedLabel>();
         m_coordinates->setFontSize(11);

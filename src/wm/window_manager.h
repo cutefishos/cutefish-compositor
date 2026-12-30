@@ -48,11 +48,13 @@ class DisplayManager;
 
 namespace cutefish::scene {
 class Node;
+class WallpaperNode;
 }
 
 namespace cutefish::wm {
 
 class DesksController;
+class DockLayoutManager;
 class MruWindowTracker;
 class OverviewController;
 class ShowDesktopController;
@@ -148,6 +150,10 @@ public:
     DesksController *desks() const { return m_desks.get(); }
 
     OverviewController *overview() const { return m_overview.get(); }
+
+    // Owned by the shell; the desk strip drives its rise on fullscreen exits.
+    void setDockLayoutManager(DockLayoutManager *layout) { m_dockLayout = layout; }
+    DockLayoutManager *dockLayoutManager() const { return m_dockLayout; }
 
     ShowDesktopController *showDesktop() const { return m_showDesktop.get(); }
 
@@ -253,6 +259,14 @@ public:
     scene::Node *dragOverlay() const { return m_dragOverlay; }
 
     void setDeskOverlays(std::vector<scene::Node *> overlays);
+
+    // The shell's per-output wallpaper layers, which a live desk switch
+    // slides with their desks. Not owned by the window manager.
+    void setWallpaperNodes(std::vector<scene::WallpaperNode *> nodes)
+    {
+        m_wallpaperNodes = std::move(nodes);
+    }
+    const std::vector<scene::WallpaperNode *> &wallpaperNodes() const { return m_wallpaperNodes; }
 
     void setDockTransitionsAbovePanels(bool above);
     scene::MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
@@ -401,9 +415,11 @@ private:
     std::unique_ptr<MruWindowTracker> m_mruTracker;
     std::unique_ptr<DesksController> m_desks;
     std::unique_ptr<OverviewController> m_overview;
+    DockLayoutManager *m_dockLayout = nullptr;
     std::unique_ptr<ShowDesktopController> m_showDesktop;
     std::unique_ptr<StatusItems> m_statusItems;
     std::vector<scene::Node *> m_deskOverlays;
+    std::vector<scene::WallpaperNode *> m_wallpaperNodes;
     bool m_dockTransitionsAbovePanels = true;
     scene::MinimizeEffect m_minimizeEffect = scene::MinimizeEffect::Scale;
     // Windows lifted over the dock whose pointer targeting restackScene() blocked.

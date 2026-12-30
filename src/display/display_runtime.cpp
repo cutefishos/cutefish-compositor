@@ -4,6 +4,7 @@
 
 #include "display/display_runtime.h"
 #include "backend/drm/drm_backend.h"
+#include "backend/drm/drm_custom_mode.h"
 #include "backend/drm/drm_mode_fallback_planner.h"
 #include "backend/drm/drm_output.h"
 #include "backend/drm/drm_selection.h"
@@ -64,9 +65,11 @@ DisplayRuntime::DisplayRuntime(DisplayManager &manager, backend::DrmBackend *nat
                                wl_display *display, compositor::Compositor &compositor,
                                input::InputManager &input, wm::WindowManager &wm,
                                scene::Scene &scene, cursor::Cursor &cursor,
-                               cursor::OutputCursorRouter *router, bool &updating)
+                               cursor::OutputCursorRouter *router, bool &updating,
+                               const std::vector<CustomModeSpec> &customModes)
     : displayManager(manager)
     , backend(nativeBackend)
+    , customModeSpecs(customModes)
     , outputModels(std::move(models))
     , outputGlobals(globals)
     , outputGlobal(primaryGlobal)
@@ -139,7 +142,8 @@ DisplayRuntime::~DisplayRuntime()
 HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
                                           const std::vector<compositor::Output *> &models,
                                           const std::string &instance, uint64_t generation,
-                                          DisplayIdentity &identity)
+                                          DisplayIdentity &identity,
+                                          const std::vector<CustomModeSpec> &customModes)
 {
     std::vector<cutefish::display::DisplaySnapshot> physicalDisplays;
     for (size_t index = 0; index < models.size(); ++index) {
@@ -189,6 +193,10 @@ HardwareSnapshot DisplayRuntime::discover(backend::DrmBackend *backend,
                 if (alternative.stableKey() != mode.stableKey())
                     modes.push_back(alternative);
             }
+            // A virtual output has no EDID to offer customs beside, so the
+            // same generated timings are listed here; with a DRM backend
+            // they already arrive in the connector's modes.
+            appendCustomDisplayModes(modes, customModes);
         }
         cutefish::display::DisplaySnapshot physical;
         EdidInfo edid;
@@ -262,12 +270,13 @@ void DisplayRuntime::initialize(DisplayManager &displayManager, backend::DrmBack
                                 const std::vector<compositor::Output *> &outputModels,
                                 const std::string &compositorInstanceId,
                                 compositor::Compositor &compositor,
-                                input::InputManager &inputManager)
+                                input::InputManager &inputManager,
+                                const std::vector<CustomModeSpec> &customModes)
 {
     const auto &models = outputModels;
     DisplayIdentity identity;
     identity.rememberPersistentKeys(DisplayPreferences().persistentKeys());
-    const auto snapshot = discover(backend, models, compositorInstanceId, 1, identity);
+    const auto snapshot = discover(backend, models, compositorInstanceId, 1, identity, customModes);
     if (!displayManager.installHardware(snapshot))
         return;
 
@@ -354,8 +363,9 @@ std::optional<HardwareSnapshot> DisplayRuntime::reprobe()
         models.push_back(model.get());
         replacement.push_back(std::move(model));
     }
-    const auto hardware = discover(backend, models, displayManager.hardware()->compositorInstanceId,
-                                   displayManager.hardware()->topologyGeneration + 1, identity);
+    const auto hardware =
+            discover(backend, models, displayManager.hardware()->compositorInstanceId,
+                     displayManager.hardware()->topologyGeneration + 1, identity, customModeSpecs);
     replaceOutputs(models);
     ownedModels = std::move(replacement);
     // A display that went away takes its power state along, or every later
@@ -934,6 +944,14 @@ ConfigurationResult DisplayRuntime::configureExact(const DisplayConfiguration &c
                         break;
                     }
                 }
+                // A custom mode nobody enumerated gets its sync pulses here;
+                // the atomic test commit still decides whether it scans out.
+                if (!found && request.enabled) {
+                    if (const auto custom = backend::drmModeFromDisplayMode(request.mode)) {
+                        selected = *custom;
+                        found = true;
+                    }
+                }
                 if (!found)
                     return cutefish::display::ConfigurationResult {
                             false,
@@ -1050,6 +1068,15 @@ ConfigurationResult DisplayRuntime::setPower(const std::vector<DisplayId> &displ
                         selected = native;
                         found = true;
                         break;
+                    }
+                }
+                // As in configureExact, a custom applied mode is rebuilt
+                // rather than failing the power change.
+                if (!found) {
+                    if (const auto custom =
+                                backend::drmModeFromDisplayMode(*physical.currentMode)) {
+                        selected = *custom;
+                        found = true;
                     }
                 }
                 if (active && !found)

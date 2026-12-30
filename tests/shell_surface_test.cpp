@@ -299,6 +299,43 @@ TEST_F(ShellSurfaceTest, ARevertedDragOutOfAWindowMappedMaximizedStillLeavesItsS
     EXPECT_EQ(base::Size(0, 0), recorder->last().size);
 }
 
+TEST_F(ShellSurfaceTest, AClientRoundingItsSizeDownKeepsItsSharedRightEdgeFlush)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeMappedToplevel({400, 300}, &recorder);
+    Recorder *otherRecorder = nullptr;
+    ShellSurface *other = makeMappedToplevel({400, 300}, &otherRecorder);
+    shell->window()->setBounds(base::Rect(0, 0, 400, 300));
+    other->window()->setBounds(base::Rect(400, 0, 400, 300));
+    if (shell->hasPendingConfigures())
+        ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+
+    // A terminal committing a buffer rounded down to whole cells.
+    attach(shell->rootSurface(), {392, 300});
+    shell->rootSurface()->commit();
+
+    EXPECT_EQ(base::Rect(8, 0, 392, 300), shell->window()->bounds());
+    EXPECT_EQ(base::Rect(400, 0, 400, 300), other->window()->bounds());
+}
+
+TEST_F(ShellSurfaceTest, AClientRoundingItsSizeDownKeepsItsSharedBottomEdgeFlush)
+{
+    Recorder *recorder = nullptr;
+    ShellSurface *shell = makeMappedToplevel({400, 300}, &recorder);
+    Recorder *otherRecorder = nullptr;
+    ShellSurface *other = makeMappedToplevel({400, 300}, &otherRecorder);
+    shell->window()->setBounds(base::Rect(0, 0, 400, 300));
+    other->window()->setBounds(base::Rect(0, 300, 400, 300));
+    if (shell->hasPendingConfigures())
+        ASSERT_TRUE(shell->acknowledgeConfigure(recorder->serials.back()));
+
+    attach(shell->rootSurface(), {400, 292});
+    shell->rootSurface()->commit();
+
+    EXPECT_EQ(base::Rect(0, 8, 400, 292), shell->window()->bounds());
+    EXPECT_EQ(base::Rect(0, 300, 400, 300), other->window()->bounds());
+}
+
 TEST_F(ShellSurfaceTest, AWindowKeepingItsSizeOnRestoreIsTakenToHaveChosenIt)
 {
     Recorder *recorder = nullptr;

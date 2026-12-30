@@ -408,7 +408,7 @@ TEST_F(ForeignToplevelListTest, AWindowSourceIsPaintedOnItsOwnAtItsScale)
     windowRenderer.setOutputContext(
             {"eDP-1", kOutput, {2000, 1600}, 2, 0, 17, base::Rect(0, 0, 2000, 1600)});
 
-    makeWindow(base::Rect(100, 50, 300, 200));
+    auto *window = makeWindow(base::Rect(100, 50, 300, 200));
     ASSERT_TRUE(roundtrip());
     ASSERT_EQ(handles.size(), 1u);
     ASSERT_NE(toplevelSources, nullptr);
@@ -465,6 +465,10 @@ TEST_F(ForeignToplevelListTest, AWindowSourceIsPaintedOnItsOwnAtItsScale)
     painters.scene = [](bool) {
         FAIL() << "a window source must not paint the whole scene";
     };
+    // Mid desk-switch slide and hidden on another desk: the capture
+    // still paints the window complete, at its own bounds.
+    window->setPresentationOffset(base::Point(150, 0));
+    window->setDeskHidden(true);
     capture->renderPending(windowRenderer, painters);
     capture->presented(17, 1000000123);
     ASSERT_TRUE(roundtrip());

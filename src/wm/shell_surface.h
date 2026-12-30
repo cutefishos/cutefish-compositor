@@ -341,6 +341,9 @@ private:
 
     std::vector<compositor::Surface *> m_awaitedContent;
     base::Timer m_contentAwaitTimer;
+    // Backstop for the cross-fade wait: a client that never commits at the
+    // new size must not hold the animation (and its full repaints) forever.
+    base::Timer m_boundsContentTimer;
 
     ShellSurface *m_parentShell = nullptr;
     ShellSurface *m_transientParentShell = nullptr;

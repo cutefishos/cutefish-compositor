@@ -112,10 +112,34 @@ void DeskSwitchNode::startRemoval(int desks, int removedDesk, int endingDesk, Fr
     notifyChanged();
 }
 
+void DeskSwitchNode::startLive(Type type, int desks, int startingDesk, int endingDesk, int width)
+{
+    stop();
+    m_type = type;
+    m_desks = desks;
+    m_startingDesk = startingDesk;
+    m_endingDesk = endingDesk;
+    m_width = std::max(1, width);
+    m_live = true;
+    // Like start(): only the starting desk is on the strip until the ending
+    // desk joins through takeEndingScreenshot(), whose shift keeps the
+    // strip position on the starting desk. Inserting it here would leave
+    // the position on the wrong slot when it sorts before the starting desk.
+    m_strip = {startingDesk};
+    notifyChanged();
+}
+
 void DeskSwitchNode::takeEndingScreenshot(int endingDesk)
 {
     m_endingDesk = endingDesk;
     addDesk(endingDesk);
+    if (m_live) {
+        // Nothing to copy: the desk joins the strip as it is.
+        m_captureDesk = -1;
+        if (m_endingScreenshotTaken)
+            m_endingScreenshotTaken();
+        return;
+    }
     for (auto &[output, frames] : m_frames)
         frames.erase(endingDesk);
     m_captureDesk = endingDesk;
@@ -262,6 +286,11 @@ bool DeskSwitchNode::replaceAnimation(int endingDesk)
 {
     m_startingDesk = m_endingDesk;
     m_endingDesk = endingDesk;
+    if (m_live) {
+        // A desk off the strip still has to be activated and joined live;
+        // one already on it needs nothing copied.
+        return !m_strip.count(endingDesk);
+    }
     if (!m_strip.count(endingDesk))
         return true;
     return std::any_of(m_frames.begin(), m_frames.end(), [endingDesk](const auto &entry) {
@@ -398,6 +427,7 @@ void DeskSwitchNode::hitTheWall(bool goingLeft, Frames frames, int width)
 void DeskSwitchNode::stop()
 {
     const bool wasActive = isActive();
+    m_live = false;
     m_frames.clear();
     m_stillFrames.clear();
     m_strip.clear();
@@ -581,8 +611,12 @@ void DeskSwitchNode::render(render::Renderer &renderer) const
         return;
     }
 
-    takeFrame(renderer, viewport);
-    renderStrip(renderer, viewport, now);
+    // Live mode draws nothing itself: the real desk windows are kept visible
+    // and offset by stripPosition() each frame.
+    if (!m_live) {
+        takeFrame(renderer, viewport);
+        renderStrip(renderer, viewport, now);
+    }
     if (renderer.capturing)
         return;
     if (m_motion == Motion::Tracking) {

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/file.h"
+#include "display/custom_mode.h"
 #include "display/display_preferences.h"
 
 using namespace cutefish;
@@ -102,6 +103,22 @@ TEST_F(DisplayPreferencesTest, RestoresWhatItSaved)
     EXPECT_EQ(restored->primary, display::DisplayId("output-a"));
     EXPECT_EQ(restored->base.appliedRevision, 4u);
     EXPECT_EQ(preferences.persistentKeys(), std::vector<std::string> {"edid-a"});
+}
+
+TEST_F(DisplayPreferencesTest, RestoresACustomModeTheConnectorNeverAdvertised)
+{
+    const auto snapshot = hardware();
+    auto savedConfiguration = configuration(snapshot);
+    const auto custom = display::makeCustomDisplayMode(1680, 1050, 60000);
+    ASSERT_TRUE(custom.has_value());
+    savedConfiguration.displays.front().mode = *custom;
+    display::DisplayPreferences preferences(path());
+    ASSERT_TRUE(preferences.save(snapshot, savedConfiguration));
+
+    const auto restored = preferences.restore(snapshot, 4);
+    ASSERT_TRUE(restored);
+    ASSERT_EQ(restored->displays.size(), 1u);
+    EXPECT_EQ(restored->displays.front().mode, *custom);
 }
 
 TEST_F(DisplayPreferencesTest, FractionalNumbersFallBack)

@@ -9,9 +9,19 @@
 #ifndef CUTEFISH_WM_DESKS_DESK_ANIMATION_H_
 #define CUTEFISH_WM_DESKS_DESK_ANIMATION_H_
 
+#include <map>
+#include <optional>
+#include <set>
+
+#include "base/signal.h"
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 #include "wm/desks/desks_controller.h"
+
+namespace cutefish::scene {
+class Node;
+class WallpaperNode;
+} // namespace cutefish::scene
 
 namespace cutefish::wm {
 
@@ -47,6 +57,24 @@ protected:
     virtual void onDeskSwitchAnimationFinishedInternal() = 0;
 
     void takeEndingScreenshot(int desk);
+    // Live strip: keeps every desk on the switch node's strip visible, each
+    // offset to its slot at the strip's current position, for each frame.
+    // In the overview the strip position instead slides the presented
+    // items of the two desks it straddles.
+    void beginLiveStrip(bool inOverview);
+    // Captures one desk's windows at their real geometry before it slides
+    // in, so its first visible frames blit ready textures instead of
+    // waking, uploading and blurring all at once.
+    void warmDesk(int deskIndex);
+    // Captures the desktop icons and menu bar windows once per live
+    // strip, so a copy of each can slide in with every desk but the
+    // starting one instead of popping in only when the strip lands.
+    void captureLiveDesktopWindows();
+    // Whether the desk's would-be active window is fullscreen, which is
+    // what hides the menu bar there (see the layout's own reading).
+    bool fullscreenOnDesk(const Desk *desk, const base::Rect &output) const;
+    void applyLiveStrip(double position);
+    void clearLiveStrip();
     void stopScreenshotTimeout() { m_screenshotTimeout.stop(); }
     void onEndingDeskScreenshotTaken();
     void onDeskSwitchAnimationFinished();
@@ -56,6 +84,29 @@ protected:
 
     DesksController *m_controller = nullptr;
     scene::DeskSwitchNode *m_node = nullptr;
+    std::optional<base::Subscription> m_liveSubscription;
+    std::set<int> m_liveDesks;
+    bool m_overviewStrip = false;
+    std::set<int> m_warmedDesks;
+    // The desk the strip started on: the original wallpaper layer and the
+    // desktop-icon window slide out with it, clones slide in for the rest.
+    int m_liveOriginDesk = -1;
+    struct LiveWallpaper {
+        base::Rect geometry;
+        std::map<int, scene::Node *> clones;
+    };
+    std::map<scene::WallpaperNode *, LiveWallpaper> m_liveWallpapers;
+    struct LiveDesktopWindow {
+        base::Rect bounds;
+        std::unique_ptr<render::Texture> texture;
+        std::map<int, scene::Node *> clones;
+    };
+    std::map<Window *, LiveDesktopWindow> m_liveDesktopWindows;
+    // Dock/menu-bar windows whose rise (leaving a desk where they sit
+    // sunk) or sink (arriving at one) the strip is driving this frame;
+    // released when the strip ends. Everywhere else the bars simply
+    // stay where they are.
+    std::set<Window *> m_liveShellWindows;
     int m_endingDesk = -1;
     int m_chosenDesk = -1;
     const bool m_isContinuousGestureAnimation;
@@ -72,7 +123,7 @@ class DeskActivationAnimation : public DeskAnimationBase
 {
 public:
     DeskActivationAnimation(DesksController *controller, int startingDesk, int endingDesk,
-                            DesksSwitchSource source, bool updateWindowActivation);
+                            DesksSwitchSource source, bool updateWindowActivation, bool live);
 
     bool replace(bool movingLeft, DesksSwitchSource source) override;
     bool updateSwipeAnimation(double deskDelta, double timeMs) override;
@@ -90,6 +141,7 @@ private:
     const bool m_updateWindowActivation;
     const int m_startingDesk;
     const scene::DeskSwitchNode::Type m_type;
+    const bool m_live;
 };
 
 class DeskRemovalAnimation : public DeskAnimationBase

@@ -110,7 +110,8 @@ bool DesksController::areDesksBeingModified() const
 
 bool DesksController::canCreateDesks() const
 {
-    return int(m_desks.size()) < kMaxDesks;
+    // Desks are a plain vector: as many as the user cares to make.
+    return true;
 }
 
 bool DesksController::canRemoveDesks() const
@@ -190,12 +191,24 @@ void DesksController::activateDesk(Desk *desk, DesksSwitchSource source)
 void DesksController::launchActivationAnimation(Desk *desk, DesksSwitchSource source)
 {
     Window *active = m_manager->activation()->activeWindow();
-    const bool updateWindowActivation =
-            source != DesksSwitchSource::WindowActivated && (!active || deskOf(active));
+    // A non-desk window holding focus (the desktop on an empty desk) must
+    // not stop the target desk's window from taking it on arrival.
+    const bool updateWindowActivation = source != DesksSwitchSource::WindowActivated
+            && (!active || deskOf(active) || !isDeskWindow(active));
 
+    // Continuous and glide switches slide the real windows; a quick switch
+    // cross-fades, which only a copied frame can do. Inside the overview
+    // every switch slides (the strip position drives its items), whatever
+    // the source.
+    OverviewController *overview = m_manager->overview();
+    const bool overviewActive = overview && overview->isActive();
+    const bool live = hasScreenshotter()
+            && (overviewActive || source == DesksSwitchSource::DeskSwitchShortcut
+                || source == DesksSwitchSource::DeskSwitchTouchpad
+                || source == DesksSwitchSource::MiniViewButton);
     m_animation = std::make_unique<DeskActivationAnimation>(this, activeDeskIndex(),
                                                             deskIndex(desk), source,
-                                                            updateWindowActivation);
+                                                            updateWindowActivation, live);
     m_animation->launch();
 }
 
@@ -557,6 +570,11 @@ void DesksController::performWindowMoveToDeskAnimation(Window *window, bool goin
 void DesksController::performHitTheWallAnimation(bool goingLeft)
 {
     if (!m_switchNode || m_switchNode->isActive())
+        return;
+    // The wall bounce is a snapshot of the desktop; while the overview is
+    // up (entering, shown or leaving) that snapshot would freeze its
+    // presented windows mid-flight and bounce them over the live ones.
+    if (OverviewController *overview = m_manager->overview(); overview && overview->isActive())
         return;
     auto frames = takeScreenshots([this](render::Renderer &renderer) {
         m_switchNode->paintCoveredContent(renderer);

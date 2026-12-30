@@ -283,7 +283,12 @@ bool DockLayoutManager::isLaunchpadShowing(const base::Rect &output) const
 DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
                                                          const base::Rect &output) const
 {
-    const WorkspaceState workspace = workspaceStateFor(output);
+    WorkspaceState workspace = workspaceStateFor(output);
+    // In overview the dock behaves as on an empty desktop: fullscreen
+    // and maximized windows no longer obstruct it, only the dock's own
+    // visibility preference decides (Never shown, Always hidden).
+    if (dock->role() == WindowRole::Dock && m_overviewProgress > 0)
+        workspace = WorkspaceState::Default;
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
     if (dock->role() == WindowRole::Panel)
@@ -491,8 +496,15 @@ void DockLayoutManager::updateReveal(Window *dock, Dock &entry)
 
 void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &offset)
 {
-    if (entry.sliding ? offset == entry.slideTo : offset == entry.offset)
+    if (entry.sliding ? offset == entry.slideTo : offset == entry.offset) {
+        // Already there and not moving: settle the parked flag instead
+        // of leaving a stale unparked state behind (e.g. after the
+        // overview handback synced the offset straight to the hidden
+        // placement).
+        if (!entry.sliding)
+            entry.parked = entry.autoHide == DockAutoHideState::Hidden;
         return;
+    }
     entry.slideFrom = entry.offset;
     entry.slideStarted = -1;
     entry.sliding = true;
@@ -503,11 +515,59 @@ void DockLayoutManager::slideTo(Window *dock, Dock &entry, const base::Point &of
     requestFrame();
 }
 
+void DockLayoutManager::setStripDriven(Window *dock, bool driven)
+{
+    if (driven)
+        m_stripDriven.insert(dock);
+    else
+        m_stripDriven.erase(dock);
+}
+
+void DockLayoutManager::endStripDriven(Window *dock, bool shown)
+{
+    m_stripDriven.erase(dock);
+    Dock *entry = dockFor(dock);
+    if (!entry || !m_manager->hasWindow(dock))
+        return;
+    entry->sliding = false;
+    entry->slideStarted = -1;
+    if (shown) {
+        entry->autoHide = DockAutoHideState::Shown;
+        entry->offset = base::Point();
+        entry->slideTo = base::Point();
+        entry->parked = false;
+    } else {
+        entry->autoHide = DockAutoHideState::Hidden;
+        entry->offset = hiddenOffset(reachedBounds(dock, entry->edge),
+                                     m_manager->outputBoundsFor(dock), entry->edge);
+        entry->slideTo = entry->offset;
+        entry->parked = true;
+    }
+    present(dock, *entry);
+}
+
 void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
+    if (m_stripDriven.count(dock))
+        return;
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
-    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
+    if (const auto rise = m_stripRise.find(dock); rise != m_stripRise.end()) {
+        // The desk strip is driving: place the dock between sunk past its
+        // edge and home, whatever the slide below currently says.
+        const base::Point sunk = hiddenOffset(reachedBounds(dock, entry.edge),
+                                              m_manager->outputBoundsFor(dock), entry.edge);
+        offset = (base::PointF(sunk) * (1.0 - rise->second)).toPoint();
+        hidden = rise->second <= 0.0;
+    }
+    if (const auto drive = m_overviewDrives.find(dock); drive != m_overviewDrives.end()) {
+        const base::Point sunk = hiddenOffset(reachedBounds(dock, entry.edge),
+                                              m_manager->outputBoundsFor(dock), entry.edge);
+        offset = (base::PointF(drive->second.from)
+                  + base::PointF(drive->second.to - drive->second.from) * m_overviewProgress)
+                         .toPoint();
+        hidden = offset == sunk;
+    } else if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
         const base::Point away =
                 hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
         offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
@@ -532,6 +592,48 @@ void DockLayoutManager::advance(double frameTimeMs)
     m_overviewProgress = overview;
     bool sliding = false;
     for (auto &[dock, entry] : m_docks) {
+        // Entering or leaving the overview changes what obstructs the
+        // dock (see computeVisibility): recompute now, not whenever
+        // the next activation or bounds signal happens along.
+        if (overviewMoved) {
+            // Handback first: at progress 0 the entry goes back to the
+            // offset it had before the overview, so the recompute below
+            // starts any slide from there instead of replaying its own
+            // slide from a stale home offset after the lerp already
+            // brought the dock back down.
+            if (dock->role() == WindowRole::Dock && overview <= 0) {
+                if (const auto drive = m_overviewDrives.find(dock);
+                    drive != m_overviewDrives.end()) {
+                    entry->offset = drive->second.from;
+                    entry->sliding = false;
+                    entry->slideStarted = -1;
+                    m_overviewDrives.erase(drive);
+                }
+            }
+            updateDock(dock, *entry);
+            if (dock->role() == WindowRole::Dock) {
+                if (overview > 0 && !m_overviewDrives.count(dock)) {
+                    const bool shown = entry->visibility == DockVisibilityState::Visible;
+                    m_overviewDrives[dock] = {entry->offset,
+                                              shown ? base::Point()
+                                                    : hiddenOffset(reachedBounds(dock, entry->edge),
+                                                                   m_manager->outputBoundsFor(dock),
+                                                                   entry->edge)};
+                }
+                if (overview >= 1) {
+                    // Sync the entry to the landed placement, but keep
+                    // the drive: closing the overview lerps back along
+                    // the same line instead of replaying a slide.
+                    if (const auto drive = m_overviewDrives.find(dock);
+                        drive != m_overviewDrives.end()) {
+                        entry->offset = drive->second.to;
+                        entry->sliding = false;
+                        entry->slideStarted = -1;
+                        entry->parked = drive->second.to != base::Point();
+                    }
+                }
+            }
+        }
         if (!entry->sliding) {
             if (overviewMoved)
                 present(dock, *entry);
@@ -552,6 +654,51 @@ void DockLayoutManager::advance(double frameTimeMs)
     }
     if (sliding)
         requestFrame();
+}
+
+void DockLayoutManager::setStripRise(Window *dock, double fraction)
+{
+    Dock *entry = dockFor(dock);
+    if (!entry || !m_manager->hasWindow(dock))
+        return;
+    // Kept even at 1: until the strip ends the layout state can still
+    // read obstructed (the starting desk's windows are still showing),
+    // and handing the placement back early would let the slide below
+    // sink the dock again before the strip lands.
+    m_stripRise[dock] = std::clamp(fraction, 0.0, 1.0);
+    present(dock, *entry);
+}
+
+void DockLayoutManager::endStripRise(Window *dock)
+{
+    const auto rise = m_stripRise.find(dock);
+    const double fraction = rise == m_stripRise.end() ? 1.0 : rise->second;
+    m_stripRise.erase(dock);
+    Dock *entry = dockFor(dock);
+    if (!entry || !m_manager->hasWindow(dock))
+        return;
+    entry->sliding = false;
+    entry->slideStarted = -1;
+    if (fraction > 0.5 || entry->autoHide == DockAutoHideState::Shown) {
+        // Arrived: sync home, state included, or a later update would
+        // find the stale Hidden and replay the slide against it.
+        entry->autoHide = DockAutoHideState::Shown;
+        entry->offset = base::Point();
+        entry->slideTo = base::Point();
+        entry->parked = false;
+    } else {
+        entry->autoHide = DockAutoHideState::Hidden;
+        entry->offset = hiddenOffset(reachedBounds(dock, entry->edge),
+                                     m_manager->outputBoundsFor(dock), entry->edge);
+        entry->slideTo = entry->offset;
+        entry->parked = true;
+    }
+    present(dock, *entry);
+}
+
+bool DockLayoutManager::hasStripRise(const Window *dock) const
+{
+    return m_stripRise.count(const_cast<Window *>(dock)) != 0;
 }
 
 void DockLayoutManager::requestFrame()
@@ -575,6 +722,9 @@ void DockLayoutManager::onWindowRemoved(Window *window)
             pushed->setPresentationOffset(base::Point());
     }
     m_docks.erase(window);
+    m_stripRise.erase(window);
+    m_stripDriven.erase(window);
+    m_overviewDrives.erase(window);
     m_manager->setDockHidden(window, false);
     update();
 }

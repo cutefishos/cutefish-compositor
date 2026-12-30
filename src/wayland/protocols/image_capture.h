@@ -90,6 +90,9 @@ public:
     wl_global *toplevelSourceGlobal() const;
     wl_global *copyGlobal() const;
     bool hasPending(const std::string &output) const;
+    // A window capture session is painting this node (or an ancestor of
+    // it): its surfaces keep getting frame callbacks while hidden.
+    bool capturesNode(const scene::Node *node) const;
     void renderPending(render::Renderer &renderer, const Painters &painters);
     void renderPending(render::Renderer &renderer, const std::function<void(bool)> &paint);
 

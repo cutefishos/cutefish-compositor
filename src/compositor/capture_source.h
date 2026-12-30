@@ -32,6 +32,9 @@ public:
     // Window sources only; bounds are logical, in global coordinates.
     const scene::Node *node = nullptr;
     base::Rect bounds;
+    // Window sources only: a minimized window holds its last captured
+    // picture instead of painting anew.
+    bool minimized = false;
     double scale = 1;
     std::string outputName;
     bool active = true;
