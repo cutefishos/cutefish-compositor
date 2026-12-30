@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/geometry.h"
+#include "base/region.h"
 #include "compositor/compositor.h"
 #include "compositor/shm_pool.h"
 #include "compositor/surface.h"
@@ -679,6 +680,25 @@ TEST_F(DecorationTest, AWindowUnderAnotherOneDoesNotGetTheFrameHit)
     manager.raise(upper->window());
 
     EXPECT_EQ(upper->window(), manager.frameAt(onTitleBar(upper->window())));
+}
+
+TEST_F(DecorationTest, AnInputTransparentWindowDoesNotTakeTheFrameBelow)
+{
+    ShellSurface *lower = makeToplevel(base::Size(400, 300));
+    lower->window()->setBounds(base::Rect(base::Point(100, 100), lower->window()->bounds().size()));
+    ShellSurface *cover = makeUndecoratedToplevel(base::Size(200, 60));
+    cover->window()->setBounds(base::Rect(100, 100, 200, 60));
+    const base::PointF point = onFrame(
+            lower->window(), {150, theme.metrics().titleBarHeight / 2});
+
+    EXPECT_EQ(nullptr, manager.frameAt(point));
+
+    cover->rootSurface()->setInputRegion(base::Region());
+    cover->rootSurface()->commit();
+
+    FrameArea area = FrameArea::None;
+    EXPECT_EQ(lower->window(), manager.frameAt(point, &area));
+    EXPECT_EQ(FrameArea::TitleBar, area);
 }
 
 TEST_F(DecorationTest, PressingTheTitleBarStartsAMove)
