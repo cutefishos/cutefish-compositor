@@ -7,7 +7,7 @@
 
 namespace cutefish::core {
 
-// Scene changes made inside the scope are the clients' work, not the compositor's.
+// Client-driven scene changes can owe callbacks outside their paint footprint.
 class ClientWorkScope
 {
 public:

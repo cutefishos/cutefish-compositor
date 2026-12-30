@@ -85,7 +85,7 @@ public:
     void replaceOutputs(std::vector<compositor::Output *> models);
     // Called for scene-root notifications, with independent client/capture
     // repaint requests still using their existing unscoped route.
-    void scheduleSceneChange(const scene::WakeHint &hint, bool critical, bool compositorChange);
+    void scheduleSceneChange(const scene::WakeHint &hint, bool critical);
 
     ConfigurationResult configure(const DisplayConfiguration &configuration,
                                   NativeDisplayDelegate::ConfigureMode mode);

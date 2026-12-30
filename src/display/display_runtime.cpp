@@ -908,8 +908,7 @@ void DisplayRuntime::reevaluateVrrLocalResumes()
             output->reevaluateVrrLocalResume();
 }
 
-void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool critical,
-                                         bool compositorChange)
+void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool critical)
 {
     if (!backend)
         return;
@@ -995,8 +994,6 @@ void DisplayRuntime::scheduleSceneChange(const scene::WakeHint &hint, bool criti
         const auto viewport = mapped ? logicalBounds(*outputModels[index]) : base::Rect{};
         if (!hint.intersects(viewport))
             continue;
-        if (compositorChange)
-            outputs[index]->noteCompositorChange();
         const auto reason = hint.interactiveOn(viewport) ? backend::DrmOutput::Reason::InteractiveAnimation
                                                          : backend::DrmOutput::Reason::Scene;
         outputs[index]->scheduleFrame(reason, critical);

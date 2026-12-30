@@ -4,8 +4,6 @@
 
 #pragma once
 
-#include <functional>
-
 #include "base/dbus.h"
 #include "base/timer.h"
 #include "session/session_state.h"
@@ -13,9 +11,8 @@
 namespace cutefish::session {
 class SessionController;
 
-// A logind delay inhibitor holds sleep back until the lock is on every output
-// and the optional display preparation is ready (or its bounded timeout).
-// The preparation deadline never bypasses the lock.
+// A logind delay inhibitor holds sleep back until the lock is on every output, so
+// waking never shows the desktop.
 class SleepLock : public SessionObserver
 {
 public:
@@ -30,18 +27,12 @@ public:
 
     bool holdsInhibitor() const { return m_inhibitor.isValid(); }
 
-    // Set before start(). Preparation readiness is always queried on the main
-    // loop, never trusted from a possibly stale worker completion.
-    void setDisplayPreparationReady(std::function<bool()> ready);
-    void displayPreparationChanged();
-
     void onSessionStateChanged(SessionState state) override;
 
 private:
     void prepareForSleep(bool sleeping);
     void inhibit();
-    bool displayPreparationReady() const;
-    void releaseWhenPrepared();
+    void releaseWhenLocked();
     void updateLockedHint(SessionState state);
 
     SessionController *m_session;
@@ -53,9 +44,6 @@ private:
     base::dbus::UnixFd m_inhibitor;
     // Not from inside the controller's own state change.
     base::Timer m_relock;
-    base::Timer m_displayPreparationDeadline;
-    std::function<bool()> m_displayPreparationReady;
-    bool m_displayPreparationTimedOut = false;
     bool m_sleeping = false;
     bool m_lockedHint = false;
     bool m_started = false;

@@ -95,7 +95,7 @@ std::shared_ptr<EglContext> EglContext::create(gbm_device *device, uint32_t form
     if (!getDisplay)
         return nullptr;
     auto context = std::shared_ptr<EglContext>(new EglContext);
-    if (!context->initialize(getDisplay(EGL_PLATFORM_GBM_KHR, device, nullptr), format, -1))
+    if (!context->initialize(getDisplay(EGL_PLATFORM_GBM_KHR, device, nullptr), format, -1, true))
         return nullptr;
     return context;
 }
@@ -105,13 +105,13 @@ std::shared_ptr<EglContext> EglContext::createSurfaceless(int alphaSize)
     auto context = std::shared_ptr<EglContext>(new EglContext);
     if (!context->initialize(
                 eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr),
-                0, alphaSize)
+                0, alphaSize, false)
         || !context->makeCurrent())
         return nullptr;
     return context;
 }
 
-bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize)
+bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize, bool highPriority)
 {
     m_displayOwner = EglDisplay::acquire(display);
     if (!m_displayOwner)
@@ -149,13 +149,32 @@ bool EglContext::initialize(EGLDisplay display, uint32_t format, int alphaSize)
     }
     if (!m_config)
         return false;
-    const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, contextAttributes);
-    if (m_context == EGL_NO_CONTEXT)
-        return false;
     m_extensions = eglString(m_display, EGL_EXTENSIONS);
     m_eglVendor = eglString(m_display, EGL_VENDOR);
     m_eglVersion = eglString(m_display, EGL_VERSION);
+    if (highPriority && hasExtension(m_extensions, "EGL_IMG_context_priority")) {
+        const EGLint highPriorityAttributes[] = {
+            EGL_CONTEXT_CLIENT_VERSION, 2,
+            EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_HIGH_IMG,
+            EGL_NONE
+        };
+        m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, highPriorityAttributes);
+    }
+    if (m_context == EGL_NO_CONTEXT) {
+        const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+        m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, contextAttributes);
+    }
+    if (m_context == EGL_NO_CONTEXT)
+        return false;
+    if (highPriority && hasExtension(m_extensions, "EGL_IMG_context_priority")) {
+        EGLint priority = EGL_CONTEXT_PRIORITY_MEDIUM_IMG;
+        if (eglQueryContext(m_display, m_context, EGL_CONTEXT_PRIORITY_LEVEL_IMG, &priority)) {
+            CF_INFO(cfRender).printf("EGL context priority: %s",
+                                     priority == EGL_CONTEXT_PRIORITY_HIGH_IMG ? "high"
+                                             : priority == EGL_CONTEXT_PRIORITY_LOW_IMG ? "low"
+                                             : "medium");
+        }
+    }
     CF_INFO(cfRender).printf("EGL vendor: %s", m_eglVendor.c_str());
     CF_INFO(cfRender).printf("EGL version: %s", m_eglVersion.c_str());
     return true;

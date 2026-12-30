@@ -3881,7 +3881,6 @@ void DrmOutput::wakeup()
     const uint64_t fifoRequestRoute = m_fifoRouteSerial;
     const bool fifoRequest = frame && !m_vrrPrivatePath
             && std::exchange(m_fifoOpportunityPending, false);
-    const bool compositorChange = frame && std::exchange(m_compositorChange, false);
     const auto deferConfiguration = [&] {
         if (!frame || nativeEpoch != m_nativeEpoch || !canScheduleImages()
             || !m_configuring || !m_scheduler.isRendering(frame))
@@ -3889,7 +3888,6 @@ void DrmOutput::wakeup()
         // TEST_ONLY or a rejected configuration may leave the old layout in
         // place. A nested wake must retain its demand, not consume it as an
         // idle frame while the transaction is in progress.
-        m_compositorChange |= compositorChange;
         if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch && fifoRequestRoute == m_fifoRouteSerial)
             m_fifoOpportunityPending = true;
         m_scheduler.failed(frame); // no image attempted; bounded rearm, no notifications
@@ -3923,7 +3921,6 @@ void DrmOutput::wakeup()
         // A nested event arrived during beginFrame. Keep its older
         // accepted image and do not turn this selection into callbacks or
         // an ioctl before that phase has completed.
-        m_compositorChange |= compositorChange;
         if (fifoRequest && fifoRequestEpoch == m_fifoClockEpoch && fifoRequestRoute == m_fifoRouteSerial)
             m_fifoOpportunityPending = true;
         m_scheduler.failed(frame);
@@ -4065,10 +4062,6 @@ void DrmOutput::wakeup()
                     }
                 } else if (current()) {
                     frameDrawn(frame, aimedNs());
-                }
-                if (current() && !cursorOnly && compositorChange && compositorFrameDrawn) {
-                    auto drawn = compositorFrameDrawn;
-                    drawn();
                 }
             }
             if (!weak)

@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 #include "backend/drm/drm_backend.h"
-#include "backend/drm/amdgpu_boost.h"
 #include "backend/drm/drm_mode_fallback_planner.h"
 #include "backend/session/session.h"
 #include "cursor/output_cursor_router.h"
@@ -34,7 +33,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <future>
 #include <filesystem>
 #include <map>
 #include <cstdlib>
@@ -80,18 +78,6 @@ public:
     static void adopt(DrmBackend &backend, std::unique_ptr<DrmOutput> output)
     {
         backend.m_outputs.push_back(std::move(output));
-    }
-
-    // Inject a worker and a session-owned fake device identity. Neither the
-    // worker nor the session opens an actual DRM node.
-    static void attachBoost(DrmBackend &backend, std::unique_ptr<AmdgpuBoost> boost,
-                            base::Subscription subscription, int deviceId)
-    {
-        for (const auto &output : backend.m_outputs)
-            output->compositorFrameDrawn = [worker = boost.get()] { worker->compositorFrame(); };
-        backend.m_boost = std::move(boost);
-        backend.m_boostSleepChanged = std::move(subscription);
-        backend.m_deviceId = deviceId;
     }
 
     static void attachDeviceIdentity(DrmBackend &backend, int deviceId)
@@ -5513,7 +5499,7 @@ TEST_F(RuntimeVrrRoutesTest, ScopedSceneWakeQueuesOnlyNativeDestinationsWithOldO
         ~ResetCallback() { root->setChangeCallback({}); }
     } reset {scene.root()};
     scene.root()->setScopedChangeCallback([this](const scene::WakeHint &hint) {
-        runtime->scheduleSceneChange(hint, true, true);
+        runtime->scheduleSceneChange(hint, true);
     });
     const auto counts = [&] {
         return std::pair(statCounter(*panel, "requests"), statCounter(*external, "requests"));
@@ -5565,7 +5551,7 @@ TEST_F(RuntimeVrrRoutesTest, AnimationUrgencyIsLocalEvenWhenFrameDemandIsGlobal)
         ~ResetCallback() { root->setChangeCallback({}); }
     } reset {scene.root()};
     scene.root()->setScopedChangeCallback([this](const scene::WakeHint &hint) {
-        runtime->scheduleSceneChange(hint, false, true);
+        runtime->scheduleSceneChange(hint, false);
     });
     const auto counts = [&](const char *label) {
         return std::pair(statCounter(*panel, label), statCounter(*external, label));
@@ -5671,7 +5657,7 @@ TEST_F(RuntimeVrrRoutesWithDisabledTest, ConfirmedDisabledDestinationDoesNotPois
                            const std::array<uint64_t, 3> &interactive) {
         const auto before = counts("requests");
         const auto raised = counts("interactive-animation-requests");
-        runtime->scheduleSceneChange(hint, false, true);
+        runtime->scheduleSceneChange(hint, false);
         const auto after = counts("requests");
         const auto afterRaised = counts("interactive-animation-requests");
         for (size_t index = 0; index < before.size(); ++index) {
@@ -6492,38 +6478,13 @@ TEST_F(ExperimentalVrrOutputTest, RejectedConfigurationRearmsOrdinaryPrivateFram
     actual(count);
 }
 
-TEST_F(ExperimentalVrrOutputTest, UncertainPrivateRetirementJoinsWorkerBeforeRevocation)
+TEST_F(ExperimentalVrrOutputTest, UncertainPrivateRetirementRetainsOwnersUntilRevocation)
 {
     ASSERT_NO_FATAL_FAILURE(activate());
     drawNext(); // both previous and pending private GBM/FB owners retained
     auto *route = drm.get();
     const auto liveRoute = route->weakPtr();
     const int oldReleased = released;
-    std::atomic<bool> entered = false, workerReturned = false, contextDropped = false;
-    std::promise<void> releaseWorker;
-    const auto gate = releaseWorker.get_future().share();
-    auto owner = std::shared_ptr<void>(nullptr, [&](void *) { contextDropped = true; });
-    auto worker = std::make_unique<backend::AmdgpuBoost>(
-            [&, gate, owner = std::move(owner)](bool peak) {
-                if (peak) {
-                    entered = true;
-                    // Bounded fake stall; the subscription reset will release
-                    // it before the destructor has to join this worker.
-                    const bool signaled = gate.wait_for(std::chrono::seconds(2))
-                            == std::future_status::ready;
-                    workerReturned = true;
-                    return signaled;
-                }
-                return true;
-            });
-    bool disconnectedBeforeWorker = false;
-    auto forwarded = std::make_shared<base::Subscription>(
-            worker->sleepReleaseChanged.connect([] {}));
-    base::Subscription disconnect([&] {
-        disconnectedBeforeWorker = !contextDropped.load();
-        forwarded->reset();
-        releaseWorker.set_value();
-    });
     class Session final : public backend::Session {
     public:
         std::string seatName() const override { return "test"; }
@@ -6536,21 +6497,14 @@ TEST_F(ExperimentalVrrOutputTest, UncertainPrivateRetirementJoinsWorkerBeforeRev
     bool revoked = false;
     session.onClose = [&](int id) {
         EXPECT_EQ(id, 88);
-        EXPECT_TRUE(disconnectedBeforeWorker);
-        EXPECT_TRUE(workerReturned.load());
-        EXPECT_TRUE(contextDropped.load()); // callable/context destroyed only after thread join
         EXPECT_TRUE(liveRoute);
-        if (liveRoute)
-            EXPECT_FALSE(liveRoute->compositorFrameDrawn); // no captured pointer into freed worker
         EXPECT_EQ(released, oldReleased); // uncertain native owners survive until revoke
         active = false; // the fake session no longer has native authority
         revoked = true;
     };
     auto backend = std::make_unique<backend::DrmBackend>(&session);
     backend::DrmBackendTestAccess::adopt(*backend, std::move(drm));
-    backend::DrmBackendTestAccess::attachBoost(*backend, std::move(worker), std::move(disconnect), 88);
-    backend->expectAnimation();
-    ASSERT_TRUE(test::runUntil([&] { return entered.load(); }));
+    backend::DrmBackendTestAccess::attachDeviceIdentity(*backend, 88);
     accept = [&](const auto &commit) {
         bool found = false;
         const uint64_t state = propertyValue(commit.request, route->crtcId(), 21, &found);
@@ -9995,39 +9949,6 @@ TEST_F(DrmOutputTest, FifoRejectedRealCommitAndTestOnlyDoNotAcceptAnImage)
     *frozenClock += nativePeriod();
     flipAt(1, *frozenClock, 43);
     EXPECT_EQ(accepted.size(), 1u);
-}
-
-TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
-{
-    int counted = 0;
-    drm->compositorFrameDrawn = [&] {
-        ++counted;
-    };
-    bool needed = true;
-    drm->setBeginFrameCallback([&](double) {
-        return needed ? render::FrameDemand::Draw : render::FrameDemand::None;
-    });
-    update();
-    ASSERT_TRUE(drm->enable());
-    flip(0);
-    drm->scheduleFrame(Output::Reason::Surface);
-    ASSERT_TRUE(waitEvents(2));
-    flip(1);
-    EXPECT_EQ(counted, 0);
-    drm->noteCompositorChange();
-    drm->scheduleFrame();
-    ASSERT_TRUE(waitEvents(3));
-    flip(2);
-    EXPECT_EQ(counted, 1);
-    needed = false;
-    drm->noteCompositorChange();
-    drm->scheduleFrame();
-    test::runFor(std::chrono::milliseconds(60));
-    EXPECT_EQ(events.size(), 3u);
-    needed = true;
-    drm->scheduleFrame(Output::Reason::Surface);
-    ASSERT_TRUE(waitEvents(4));
-    EXPECT_EQ(counted, 1);
 }
 
 TEST_F(DrmOutputTest, ATintFlipsWithNothingNewToDrawAndSurvivesAWake)

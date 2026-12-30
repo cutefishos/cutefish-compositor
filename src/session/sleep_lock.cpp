@@ -7,8 +7,6 @@
 #include "session/session_controller.h"
 #include "base/logging.h"
 
-#include <utility>
-
 namespace cutefish::session {
 
 namespace {
@@ -17,10 +15,6 @@ const base::LogCategory &logs()
 {
     return base::LogCategory::defaultCategory();
 }
-
-// Preserve the existing maximum extra delay for the display/clock release,
-// without blocking the event loop or allowing it to bypass the lock gate.
-constexpr auto kDisplayPreparationTimeout = std::chrono::seconds(1);
 
 const char *const service = "org.freedesktop.login1";
 const char *const path = "/org/freedesktop/login1";
@@ -36,22 +30,11 @@ SleepLock::SleepLock(SessionController *session, base::dbus::Connection *bus)
     , m_manager(m_bus, service, path, manager)
     , m_logindSession(m_bus, service, sessionPath, sessionInterface)
     , m_relock(core::mainLoop())
-    , m_displayPreparationDeadline(core::mainLoop())
 {
     m_relock.setSingleShot(true);
     m_relock.onTimeout = [this] {
         if (m_sleeping && !m_session->isBlocked())
             m_session->requestLock();
-    };
-    m_displayPreparationDeadline.setSingleShot(true);
-    m_displayPreparationDeadline.onTimeout = [this] {
-        if (!m_sleeping)
-            return;
-        if (!displayPreparationReady()) {
-            m_displayPreparationTimedOut = true;
-            CF_WARNING(logs()) << "Display clock release was not confirmed before sleep";
-        }
-        releaseWhenPrepared();
     };
     m_session->addObserver(this);
 }
@@ -108,25 +91,6 @@ void SleepLock::inhibit()
                                 : "Prepare the display before sleeping"), std::string("delay"));
 }
 
-void SleepLock::setDisplayPreparationReady(std::function<bool()> ready)
-{
-    m_displayPreparationReady = std::move(ready);
-}
-
-bool SleepLock::displayPreparationReady() const
-{
-    return !m_displayPreparationReady || m_displayPreparationReady();
-}
-
-void SleepLock::displayPreparationChanged()
-{
-    if (!m_sleeping)
-        return;
-    if (displayPreparationReady())
-        m_displayPreparationDeadline.stop();
-    releaseWhenPrepared();
-}
-
 void SleepLock::prepareForSleep(bool sleeping)
 {
     if (m_sleeping == sleeping) {
@@ -135,23 +99,18 @@ void SleepLock::prepareForSleep(bool sleeping)
         return;
     }
     m_sleeping = sleeping;
-    m_displayPreparationDeadline.stop();
-    m_displayPreparationTimedOut = false;
     // Mark sleeping before locking so the lock screen does not start the
-    // fingerprint reader while the system is suspending. Observers initiate
-    // display preparation without waiting for its worker.
+    // fingerprint reader while the system is suspending.
     m_session->setSleeping(sleeping);
     if (!sleeping) {
         inhibit();
         return;
     }
-    if (!displayPreparationReady())
-        m_displayPreparationDeadline.start(kDisplayPreparationTimeout);
     // An unlock from the login screen finishes first; onSessionStateChanged
-    // locks after it. The lock can now draw while the GPU release is pending.
+    // locks after it.
     if (m_locks)
         m_session->requestLock();
-    releaseWhenPrepared();
+    releaseWhenLocked();
 }
 
 void SleepLock::onSessionStateChanged(SessionState state)
@@ -164,20 +123,16 @@ void SleepLock::onSessionStateChanged(SessionState state)
         m_relock.start();
         return;
     }
-    releaseWhenPrepared();
+    releaseWhenLocked();
 }
 
-void SleepLock::releaseWhenPrepared()
+void SleepLock::releaseWhenLocked()
 {
     if (!m_sleeping)
         return;
     const SessionState state = m_session->state();
-    if (m_locks && state != SessionState::Locked && state != SessionState::Login)
-        return;
-    if (!m_displayPreparationTimedOut && !displayPreparationReady())
-        return;
-    m_displayPreparationDeadline.stop();
-    m_inhibitor = base::dbus::UnixFd();
+    if (!m_locks || state == SessionState::Locked || state == SessionState::Login)
+        m_inhibitor = base::dbus::UnixFd();
 }
 
 void SleepLock::updateLockedHint(SessionState state)

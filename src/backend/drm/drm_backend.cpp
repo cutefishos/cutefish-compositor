@@ -26,7 +26,6 @@
 #include "base/file.h"
 #include "base/strings.h"
 
-#include "backend/drm/amdgpu_boost.h"
 #include "backend/drm/drm_configuration_planner.h"
 #include "backend/drm/drm_device.h"
 #include "backend/drm/drm_framebuffer.h"
@@ -170,8 +169,6 @@ DrmBackend::~DrmBackend()
 
 void DrmBackend::closeDevice()
 {
-    m_boostSleepChanged.reset();
-    m_boost.reset();
     stopWatching();
 
     if (m_gbm) {
@@ -283,13 +280,6 @@ bool DrmBackend::open(const std::string &devicePath)
     }
 
     m_device = std::make_unique<DrmDevice>(m_fd, m_gbm);
-    if (!m_renderBackend && m_driverName == "amdgpu") {
-        m_boost = AmdgpuBoost::create(m_fd);
-        if (m_boost)
-            m_boostSleepChanged = m_boost->sleepReleaseChanged.connect([this] {
-                sleepPreparationChanged();
-            });
-    }
 
     m_watch = core::mainLoop()->watch(m_fd, EPOLLIN, [this](uint32_t) { onDrmEvent(); });
 
@@ -652,9 +642,6 @@ bool DrmBackend::createOutputsImpl()
                     auto output = std::make_unique<DrmOutput>(this, std::move(config));
                     output->setFrameRateCap(m_frameRateCap, m_interactiveFrameRateCap);
                     bindVrrFaultRoute(*output);
-                    const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
-                    if (AmdgpuBoost *boost = rendering->m_boost.get())
-                        output->compositorFrameDrawn = [boost] { boost->compositorFrame(); };
                     m_outputs.push_back(std::move(output));
                 }
             }
@@ -835,16 +822,11 @@ void DrmBackend::revokeNativeDevice()
     m_hotplugSubscriptions.clear();
     m_hotplugMonitor.reset();
     for (const auto &output : m_outputs) {
-        output->compositorFrameDrawn = {};
         output->invalidateNativeAuthority();
     }
     for (const auto &output : m_retiringOutputs) {
-        output->compositorFrameDrawn = {};
         output->invalidateNativeAuthority();
     }
-    // Join the boost worker before revoking the descriptor it could use.
-    m_boostSleepChanged.reset();
-    m_boost.reset();
 
     // The old device API must not address another incarnation if the fd
     // number is reused. The session closes this exact descriptor once;
@@ -959,18 +941,6 @@ void DrmBackend::onDrmEvent()
         });
 }
 
-void DrmBackend::expectAnimation()
-{
-    if (m_boost)
-        m_boost->expectAnimation();
-}
-
-void DrmBackend::setSessionBlocked(bool blocked)
-{
-    if (m_boost)
-        m_boost->setSessionBlocked(blocked);
-}
-
 void DrmBackend::setFrameRateCap(double hz, std::optional<double> interactiveHz)
 {
     const double interactive = interactiveHz.value_or(hz);
@@ -1011,21 +981,8 @@ void DrmBackend::bindVrrFaultRoute(DrmOutput &output)
                               faults.deviceAuthority);
 }
 
-void DrmBackend::setSleeping(bool sleeping)
-{
-    if (m_boost)
-        m_boost->setSleeping(sleeping);
-}
-
-bool DrmBackend::sleepPreparationReady() const
-{
-    return !m_boost || m_boost->sleepReleaseConfirmed();
-}
-
 void DrmBackend::onSessionActiveChanged(bool active)
 {
-    if (m_boost)
-        m_boost->setActive(active);
     if (!active) {
         // The seat is about to go away; stop touching KMS before acknowledging.
         // A release observer may request a reprobe; keep the output lists

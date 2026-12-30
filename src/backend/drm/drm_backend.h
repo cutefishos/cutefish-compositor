@@ -26,7 +26,6 @@ namespace cutefish::testing { struct NativeOutputFixture; }
 
 namespace cutefish::backend {
 
-class AmdgpuBoost;
 class DrmDevice;
 class DrmDeviceApi;
 class DrmOutput;
@@ -98,15 +97,10 @@ public:
         return m_retiringOutputs;
     }
 
-    void expectAnimation();
-    void setSleeping(bool sleeping);
-    bool sleepPreparationReady() const;
-    base::Signal<> sleepPreparationChanged;
     // Applies to this device and any present or future secondary devices.
     void setFrameRateCap(double hz, std::optional<double> interactiveHz = std::nullopt);
     // Set before creating outputs (including secondary devices).
     void setExperimentalVrr(bool enabled);
-    void setSessionBlocked(bool blocked);
 
     base::Signal<> outputsInvalidated;
     // Optional predicate is evaluated on the same posted turn as the actual
@@ -156,8 +150,6 @@ private:
     std::string m_driverName;
 
     std::unique_ptr<DrmDevice> m_device;
-    std::unique_ptr<AmdgpuBoost> m_boost;
-    base::Subscription m_boostSleepChanged;
     gbm_device *m_gbm = nullptr;
     uint32_t m_format = 0;
 
