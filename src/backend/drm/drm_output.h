@@ -261,8 +261,6 @@ public:
     void onPageFlip(uint64_t frame, uint32_t seconds, uint32_t microseconds, uint32_t sequence);
     std::shared_ptr<render::PresentationOutput> presentationOutput;
     std::function<void(const render::PresentationSubmission &)> presentationSubmitted;
-    void noteCompositorChange() { m_compositorChange = true; }
-    std::function<void()> compositorFrameDrawn;
     void reportStats() const;
     std::string statsLine() const;
 
@@ -351,7 +349,6 @@ private:
     std::function<bool(double)> m_beginFrameCallback;
     std::function<bool()> m_fullRepaintQuery;
     bool m_forceFrame = true;
-    bool m_compositorChange = false;
     std::function<scene::OverlayPlan(const base::Size &, size_t)> m_scanoutPlanner;
 
     std::unique_ptr<ScanoutController> m_scanout;

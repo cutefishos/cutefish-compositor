@@ -44,7 +44,7 @@ public:
 
 private:
     EglContext() = default;
-    bool initialize(EGLDisplay display, uint32_t format, int alphaSize);
+    bool initialize(EGLDisplay display, uint32_t format, int alphaSize, bool highPriority);
     std::shared_ptr<EglDisplay> m_displayOwner;
     EGLDisplay m_display = EGL_NO_DISPLAY;
     EGLConfig m_config = nullptr;
