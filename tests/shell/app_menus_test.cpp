@@ -468,6 +468,35 @@ TEST_F(AppMenusTest, TheUserEntryAloneWithNothingFocusedAndNoDesktopMenu)
     EXPECT_EQ(3, view->entry(1)->leftInset());
 }
 
+TEST_F(AppMenusTest, TheDesktopOffersOnlyToHideTheOthers)
+{
+    ASSERT_TRUE(view->model().isDesktop());
+    click(entryCentre(1).x(), 16);
+    ASSERT_EQ(1, view->currentIndex());
+    const auto desktop = menuBounds();
+    ASSERT_TRUE(desktop);
+    chooseFirstRow();
+    ASSERT_FALSE(windows->requests.empty());
+    EXPECT_EQ("hideOthers 0", windows->requests.back());
+
+    // An application has two more entries and a separator, also after the desktop.
+    shell::TaskWindow terminal;
+    terminal.appId = "terminal";
+    terminal.title = "Terminal window";
+    terminal.pid = 4242;
+    const uint64_t id = windows->add(terminal);
+    windows->setActive(id);
+    ASSERT_TRUE(test::runUntil([&] { return !view->model().isDesktop(); }));
+    frame();
+    click(entryCentre(1).x(), 16);
+    ASSERT_EQ(1, view->currentIndex());
+    const auto application = menuBounds();
+    ASSERT_TRUE(application);
+    EXPECT_GT(application->height(), desktop->height() + 40);
+    chooseFirstRow();
+    EXPECT_EQ("hideApplication " + std::to_string(id), windows->requests.back());
+}
+
 TEST_F(AppMenusTest, TheUserMenuOpensUnderItsPlateAndClosesOnASecondClick)
 {
     click(entryCentre(0).x(), 16);
