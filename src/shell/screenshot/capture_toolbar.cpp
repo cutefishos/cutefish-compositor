@@ -572,6 +572,8 @@ void CaptureToolbar::buildMenu()
     });
     choice(tr("Remember Last Selection"), settings.rememberSelection(),
            [&settings] { settings.setRememberSelection(!settings.rememberSelection()); });
+    choice(tr("Also Copy to Clipboard"), settings.copyToClipboard(),
+           [&settings] { settings.setCopyToClipboard(!settings.copyToClipboard()); });
 }
 
 void CaptureToolbar::openOptions()
