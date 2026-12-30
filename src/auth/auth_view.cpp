@@ -16,6 +16,7 @@
 #include "base/i18n.h"
 #include "base/locale.h"
 #include "cutefish/accounts/account_picture.h"
+#include "shell/menubar/clock_format.h"
 #include "ui/animation.h"
 #include "ui/application.h"
 #include "ui/image_view.h"
@@ -1579,8 +1580,8 @@ void AuthScreen::tick()
     std::tm local {};
     localtime_r(&seconds, &local);
     const base::Locale &locale = base::Locale::system();
-    m_date->setText(locale.toString(
-            base::CalendarDate {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday}, "ddd MMM d"));
+    m_date->setText(shell::clock_format::longDate(
+            locale.name(), base::CalendarDate {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday}));
     const bool twentyFourHour = m_twentyFourHour.value_or(locale.usesTwentyFourHourTime());
     const int hour = twentyFourHour ? local.tm_hour : (local.tm_hour + 11) % 12 + 1;
     m_time->setText(locale.toString(base::ClockTime {hour, local.tm_min}, twentyFourHour ? "HH:mm" : "H:mm"));

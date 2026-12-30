@@ -748,6 +748,10 @@ TEST(ClockFormatTest, FollowsTheLocalesOrderWithoutCommas)
     EXPECT_EQ(shell::clock_format::toLocaleFormat("d 'de' MMMM"), "d' de 'MMMM");
     EXPECT_EQ(shell::clock_format::toLocaleFormat("G y"), "");
 
+    EXPECT_EQ(shell::clock_format::longDate("de_DE", {2026, 12, 30}), "Mittwoch, 30. Dezember");
+    EXPECT_EQ(shell::clock_format::longDate("en_US", {2026, 12, 30}), "Wednesday, December 30");
+    EXPECT_EQ(shell::clock_format::longDate("fr_FR", {2026, 12, 30}), "mercredi 30 d\u00e9cembre");
+
     EXPECT_FALSE(shell::clock_format::showsSeconds(shell::clock_format::pattern("en_US", false)));
     EXPECT_FALSE(shell::clock_format::showsSeconds("H:mm' Uhr 'ddd"));
     EXPECT_FALSE(shell::clock_format::showsSeconds("H:mm' secs'"));

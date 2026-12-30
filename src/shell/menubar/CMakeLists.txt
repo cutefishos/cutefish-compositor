@@ -1,3 +1,7 @@
+# On its own, because the login and lock screens write their date with it too.
+add_library(cutefish-shell-clock-format STATIC clock_format.cpp clock_format.h)
+target_link_libraries(cutefish-shell-clock-format PUBLIC cutefish-shell-common)
+
 add_library(cutefish-shell-menubar STATIC
     app_menu_registrar.cpp
     app_menu_registrar.h
@@ -7,8 +11,6 @@ add_library(cutefish-shell-menubar STATIC
     battery.h
     brightness.cpp
     brightness.h
-    clock_format.cpp
-    clock_format.h
     dbus_menu.cpp
     dbus_menu.h
     gtk_menu.cpp
@@ -32,5 +34,5 @@ add_library(cutefish-shell-menubar STATIC
     wireless_status.cpp
     wireless_status.h
 )
-target_link_libraries(cutefish-shell-menubar PUBLIC cutefish-shell-common Cutefish::UPowerClient
+target_link_libraries(cutefish-shell-menubar PUBLIC cutefish-shell-clock-format cutefish-shell-common Cutefish::UPowerClient
     Cutefish::PowerProfilesClient Cutefish::NetworkManagerClient)

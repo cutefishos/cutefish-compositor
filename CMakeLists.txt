@@ -900,7 +900,8 @@ target_include_directories(cutefish-auth PUBLIC src)
 # defined further down.
 find_package(CutefishClients REQUIRED COMPONENTS accounts)
 target_link_libraries(cutefish-auth PUBLIC cutefish-session cutefish-toolkit-host
-    cutefish-shell-bar-items cutefish-shell-wallpaper PRIVATE PkgConfig::TitleText Cutefish::AccountsClient)
+    cutefish-shell-bar-items cutefish-shell-wallpaper
+    PRIVATE cutefish-shell-clock-format PkgConfig::TitleText Cutefish::AccountsClient)
 target_compile_definitions(cutefish-auth PRIVATE
     CUTEFISH_AUTH_HELPER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/cutefish-auth-helper")
 
