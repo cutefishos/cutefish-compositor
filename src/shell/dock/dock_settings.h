@@ -62,10 +62,12 @@ public:
     void setMinimizedArea(bool enabled);
     MinimizeEffect minimizeEffect() const { return m_minimizeEffect; }
     void setMinimizeEffect(MinimizeEffect effect);
-    // 0 for none.
+    // 0 for none. This is the size at kBaseIconSize; the dock scales it with
+    // its own size, so a larger dock magnifies by the same ratio.
     int magnifiedIconSize() const { return m_magnifiedIconSize; }
     bool magnification() const { return m_magnifiedIconSize > 0; }
     void setMagnifiedIconSize(int size);
+    static int scaledMagnifiedSize(int iconSize, int magnifiedSize);
 
     base::Signal<> ready;
     base::Signal<> iconSizeChanged;

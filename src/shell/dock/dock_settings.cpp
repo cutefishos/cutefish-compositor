@@ -179,6 +179,14 @@ void DockSettings::setMinimizeEffect(MinimizeEffect effect)
     minimizeEffectChanged();
 }
 
+int DockSettings::scaledMagnifiedSize(int iconSize, int magnifiedSize)
+{
+    if (magnifiedSize <= 0)
+        return iconSize;
+    const double scale = double(std::max(1, iconSize)) / kBaseIconSize;
+    return std::max(iconSize, int(std::lround(magnifiedSize * scale)));
+}
+
 void DockSettings::setMagnifiedIconSize(int size)
 {
     size = std::clamp(size, 0, kLargestMagnifiedIconSize);

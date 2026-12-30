@@ -558,7 +558,7 @@ int DockWindow::windowThickness() const
         return restWindowThickness();
     const DockMetrics metrics = DockMetrics::forIconSize(windowIconSize());
     const int magnified = metrics.dotAreaSize()
-            + std::max(metrics.iconSize, DockSettings::kLargestMagnifiedIconSize)
+            + DockSettings::scaledMagnifiedSize(metrics.iconSize, DockSettings::kLargestMagnifiedIconSize)
             + std::max(metrics.outerPadding, metrics.bounceHeight());
     return std::max(restWindowThickness(), magnified);
 }
@@ -576,7 +576,8 @@ int DockWindow::windowIconSize() const
 
 int DockWindow::magnifiedIconSize() const
 {
-    return std::max(m_metrics.iconSize, m_dock->settings().magnifiedIconSize());
+    return DockSettings::scaledMagnifiedSize(m_metrics.iconSize,
+                                             m_dock->settings().magnifiedIconSize());
 }
 
 int DockWindow::magnifiedReach() const
@@ -745,7 +746,7 @@ DockMagnification DockWindow::magnification(double slotsStart, double slotsEnd) 
     if (m_magnifier.amount() <= 0 || m_drawn.iconSize <= 0 || slotsEnd <= slotsStart)
         return {};
     const double size = m_drawn.iconSize;
-    const double peak = std::max(size, double(m_dock->settings().magnifiedIconSize())) / size;
+    const double peak = std::max(size, double(magnifiedIconSize())) / size;
     const double icon = m_metrics.iconSize;
     const double gap = m_drawn.iconGap;
     const double slotPeak = (peak * icon + gap) / (icon + gap);

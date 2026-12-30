@@ -423,6 +423,23 @@ TEST_F(ShellComponentsTest, TheDockStatusDoesNotMagnifyTheApplications)
     shell::waitForFileThread();
 }
 
+TEST_F(ShellComponentsTest, TheDockMagnificationScalesWithTheDockSize)
+{
+    auto *dock = openDock("[Dock]\nPinned=files, terminal\nIconSize=108\nMagnifiedIconSize=96\n");
+    frame();
+    shell::DockIcon *files = dock->applicationIcon("files");
+    ASSERT_NE(nullptr, files);
+
+    const base::PointF centre = centreOf(dock, files);
+    move(1, centre.x(), centre.y());
+    settleMagnification(dock);
+    ASSERT_TRUE(dock->magnifier().isTracking());
+
+    // 96 at the 54 px baseline becomes 192 at a 108 px dock.
+    const ui::RectF magnified = files->magnifiedIconRect();
+    EXPECT_NEAR(192, magnified.width, 1e-6);
+}
+
 TEST_F(ShellComponentsTest, TheDockBatteryFollowsThePercentageSetting)
 {
     auto *dock = openDock("[Dock]\nPinned=files\n");

@@ -275,7 +275,9 @@ void DockWindow::layoutItems()
     m_minimizeField = field;
     const int rasterSize = field.isIdentity() ? 0 : magnifiedIconSize();
     const int reach = m_dock->settings().magnification()
-            ? std::max(0, DockSettings::kLargestMagnifiedIconSize - m_metrics.iconSize)
+            ? std::max(0, DockSettings::scaledMagnifiedSize(m_metrics.iconSize,
+                                                            DockSettings::kLargestMagnifiedIconSize)
+                                - m_metrics.iconSize)
             : 0;
     const double panelAlong = bottom ? panel.x() : panel.y();
     const auto drawnAlong = [&](double position) {
