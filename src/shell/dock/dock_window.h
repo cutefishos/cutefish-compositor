@@ -178,6 +178,7 @@ private:
     DockMagnification magnification(double slotsStart, double slotsEnd) const;
     void pointerMoved(const ui::PointerEvent &event);
     void pointerLeft();
+    bool overApplications(double along) const;
     void resumeMagnification(bool tracking);
     void magnificationMoved();
     bool stepMagnification(double nowMs);

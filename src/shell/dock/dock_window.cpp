@@ -760,7 +760,12 @@ void DockWindow::pointerMoved(const ui::PointerEvent &event)
         return;
     }
     const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
-    if (m_magnifier.track(bottom ? event.position.x : event.position.y))
+    const double along = bottom ? event.position.x : event.position.y;
+    if (!overApplications(along)) {
+        pointerLeft();
+        return;
+    }
+    if (m_magnifier.track(along))
         magnificationMoved();
 }
 
@@ -768,6 +773,16 @@ void DockWindow::pointerLeft()
 {
     if (m_magnifier.leave())
         magnificationMoved();
+}
+
+bool DockWindow::overApplications(double along) const
+{
+    if (m_restPanelRect.isEmpty())
+        return false;
+    const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
+    const double start = bottom ? m_restPanelRect.x() : m_restPanelRect.y();
+    const double end = bottom ? m_restPanelRect.right() : m_restPanelRect.bottom();
+    return along >= start && along <= end;
 }
 
 void DockWindow::resumeMagnification(bool tracking)
@@ -780,8 +795,10 @@ void DockWindow::resumeMagnification(bool tracking)
     const base::PointF location = seat->pointerLocation() - base::PointF(m_windowRect.topLeft());
     const base::Point point(int(std::floor(location.x())), int(std::floor(location.y())));
     const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
-    if (!seat->cursorHiddenByTouch() && inputBand(tracking).contains(point))
-        m_magnifier.track(bottom ? location.x() : location.y());
+    const double along = bottom ? location.x() : location.y();
+    if (!seat->cursorHiddenByTouch() && inputBand(tracking).contains(point)
+        && overApplications(along))
+        m_magnifier.track(along);
     else
         m_magnifier.leave();
     magnificationMoved();

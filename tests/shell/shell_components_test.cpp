@@ -387,6 +387,42 @@ TEST_F(ShellComponentsTest, TheDockStatusTakesClicksAndOpensItsPanels)
     shell::waitForFileThread();
 }
 
+TEST_F(ShellComponentsTest, TheDockStatusDoesNotMagnifyTheApplications)
+{
+    auto *dock = openDock("[Dock]\nPinned=files, terminal\nMagnifiedIconSize=96\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    ASSERT_TRUE(dock->statusShown());
+    shell::StatusIcon *user = statusIcon(dock->status(), "user");
+    ASSERT_NE(nullptr, user);
+    ASSERT_TRUE(user->isVisible());
+    shell::DockIcon *files = dock->applicationIcon("files");
+    ASSERT_NE(nullptr, files);
+
+    const base::Rect window = dock->window()->geometry();
+    const ui::PointF point = user->mapToWindow({user->geometry().width / 2, user->geometry().height / 2});
+    const base::PointF profile {window.x() + point.x, window.y() + point.y};
+    move(1, profile.x(), profile.y());
+    settleMagnification(dock);
+    EXPECT_FALSE(dock->magnifier().isTracking());
+    EXPECT_EQ(1, files->magnification());
+
+    const base::PointF icon = centreOf(dock, files);
+    move(2, icon.x(), icon.y());
+    settleMagnification(dock);
+    EXPECT_TRUE(dock->magnifier().isTracking());
+    EXPECT_GT(files->magnification(), 1);
+
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
 TEST_F(ShellComponentsTest, TheDockBatteryFollowsThePercentageSetting)
 {
     auto *dock = openDock("[Dock]\nPinned=files\n");
