@@ -484,7 +484,7 @@ TEST(AuthControllerTest, AMisreadFingerAsksForThePasswordAndFiveEndTheReader)
     EXPECT_EQ(controller.state(), AuthController::Succeeded);
 }
 
-TEST(AuthControllerTest, SleepingStopsTheReaderAndBlocksStartingUntilWake)
+TEST(AuthControllerTest, SleepingKeepsARunningReaderAndBlocksStartingUntilWake)
 {
     // A lock that opens while the machine is already entering sleep must not
     // claim the fingerprint reader until wake.
@@ -504,11 +504,12 @@ TEST(AuthControllerTest, SleepingStopsTheReaderAndBlocksStartingUntilWake)
     EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 1);
     EXPECT_TRUE(sleepLockBackend.readerRunning);
 
-    // Entering sleep while already locked stops the running reader and keeps it
-    // stopped until wake.
+    // Entering sleep while already locked leaves the running reader to fprintd
+    // and starts no other until wake.
+    const int stops = sleepLockBackend.fingerprintStopCount;
     sleepLock.setSleeping(true);
-    EXPECT_FALSE(sleepLockBackend.readerRunning);
-    EXPECT_EQ(sleepLockBackend.fingerprintStopCount, 2);
+    EXPECT_TRUE(sleepLockBackend.readerRunning);
+    EXPECT_EQ(sleepLockBackend.fingerprintStopCount, stops);
 
     sleepLock.userActive();
     EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 1);
@@ -516,4 +517,29 @@ TEST(AuthControllerTest, SleepingStopsTheReaderAndBlocksStartingUntilWake)
     sleepLock.setSleeping(false);
     EXPECT_EQ(sleepLockBackend.fingerprintStartCount, 2);
     EXPECT_TRUE(sleepLockBackend.readerRunning);
+}
+
+TEST(AuthControllerTest, AFingerMatchedWhileSleepingDoesNotUnlock)
+{
+    FakeBackend backend;
+    backend.hasReader = true;
+    backend.enrolled = true;
+    AuthController controller(AuthController::Lock, &backend);
+    int unlocks = 0;
+    const auto subscription =
+            controller.authenticationSucceeded.connect([&unlocks] { ++unlocks; });
+    controller.start();
+
+    controller.setSleeping(true);
+    backend.touch();
+    EXPECT_EQ(unlocks, 0);
+    EXPECT_EQ(backend.acceptCount, 0);
+
+    controller.setSleeping(false);
+    EXPECT_EQ(unlocks, 0);
+    EXPECT_TRUE(backend.readerRunning);
+
+    backend.touch();
+    EXPECT_EQ(unlocks, 1);
+    EXPECT_EQ(controller.state(), AuthController::Succeeded);
 }

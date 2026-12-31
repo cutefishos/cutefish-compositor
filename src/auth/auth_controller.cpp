@@ -93,7 +93,9 @@ AuthController::AuthController(Mode mode, AuthBackend *backend)
     // The reader can verify while nothing is being typed, so this is not tied
     // to Authenticating; it only needs the session not to be open yet.
     m_backendSubscriptions.push_back(m_backend->fingerprintSucceeded.connect([this] {
-        if (m_accepted || m_state == Succeeded || fingerprintLockedOut())
+        // A finger that matched on the way into sleep must not open the session
+        // for whoever wakes the machine.
+        if (m_sleeping || m_accepted || m_state == Succeeded || fingerprintLockedOut())
             return;
         m_accepted = true;
         setState(Succeeded);
@@ -311,9 +313,7 @@ void AuthController::setSleeping(bool sleeping)
     if (m_sleeping == sleeping)
         return;
     m_sleeping = sleeping;
-    if (sleeping)
-        m_backend->stopFingerprint();
-    else
+    if (!sleeping)
         startFingerprint();
 }
 
