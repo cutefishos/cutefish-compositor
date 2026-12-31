@@ -855,3 +855,46 @@ TEST_F(AcceleratorTest, HeldKeysMatchChromiumsZoomEntriesAsTheMenuBarAsks)
     EXPECT_EQ("-", entryFor(command, {KEY_LEFTMETA}, KEY_SLASH));
     EXPECT_EQ("", entryFor(command, {KEY_LEFTMETA}, KEY_EQUAL));
 }
+
+// Meta+V is Meta+V under a layout of another script, where the key itself
+// types no Latin letter.
+TEST_F(AcceleratorTest, ALayoutWithoutLatinLettersKeepsTheShortcuts)
+{
+    const auto slot = configuration->setCustomCommand(std::nullopt, "Launcher", "launcher --toggle");
+    ASSERT_TRUE(slot);
+    ASSERT_EQ(AcceleratorConfigResult::Success,
+              configuration->addUserAccelerator(*slot, Accelerator(XKB_KEY_q, ControlDown | AltDown)));
+
+    int toggles = 0;
+    size_t commands = 0;
+    // The Hebrew layout types a slash on the Q key.
+    for (const char *layout : {"il", "ru", "us"}) {
+        SCOPED_TRACE(layout);
+        ASSERT_TRUE(seat.xkbTracker()->updateKeyboardLayout(layout));
+        chord({KEY_LEFTMETA}, KEY_V);
+        EXPECT_EQ(++toggles, delegate.clipboardHistoryToggles);
+        chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_Q);
+        EXPECT_EQ(++commands, delegate.commands.size());
+        tap(KEY_V);
+        EXPECT_EQ(toggles, delegate.clipboardHistoryToggles);
+    }
+
+    // A layout with Latin letters keeps them where it has them.
+    ASSERT_TRUE(seat.xkbTracker()->updateKeyboardLayout("fr"));
+    chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_Q);
+    EXPECT_EQ(commands, delegate.commands.size());
+    chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_A);
+    EXPECT_EQ(++commands, delegate.commands.size());
+}
+
+// The keypad keeps its own keys, and AltGr types under such a layout too.
+TEST(ShortcutKeysymTest, OnlyShortcutsBorrowTheUsKey)
+{
+    input::XkbTracker tracker;
+    ASSERT_TRUE(tracker.updateKeyboardLayout("il"));
+    EXPECT_EQ(uint32_t(XKB_KEY_v), shortcutKeysym(tracker, KEY_V, MetaDown));
+    EXPECT_EQ(tracker.baseKeysym(KEY_V), shortcutKeysym(tracker, KEY_V, ShiftDown));
+    EXPECT_EQ(tracker.baseKeysym(KEY_V), shortcutKeysym(tracker, KEY_V, ControlDown | AltGrDown));
+    EXPECT_EQ(tracker.baseKeysym(KEY_KP1), shortcutKeysym(tracker, KEY_KP1, MetaDown));
+    EXPECT_EQ(uint32_t(XKB_KEY_Left), shortcutKeysym(tracker, KEY_LEFT, MetaDown));
+}
