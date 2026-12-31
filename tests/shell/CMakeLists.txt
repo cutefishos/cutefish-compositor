@@ -10,6 +10,7 @@ cutefish_add_shell_test(shell_common_test cutefish-shell-common cutefish-toolkit
 cutefish_add_shell_test(notification_service_test cutefish-shell-notification)
 cutefish_add_shell_test(menubar_test cutefish-shell-menubar)
 cutefish_add_shell_test(dock_test cutefish-shell-dock)
+cutefish_add_shell_test(recent_documents_test cutefish-shell-dock)
 cutefish_add_shell_test(dock_magnification_test cutefish-shell-dock-view)
 cutefish_add_shell_test(launchpad_test cutefish-shell-launchpad)
 cutefish_add_shell_test(clipboard_history_test cutefish-shell-clipboard)
