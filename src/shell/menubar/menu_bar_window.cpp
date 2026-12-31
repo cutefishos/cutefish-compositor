@@ -208,6 +208,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         updateIndicators();
     }));
 
+    m_subscriptions.push_back(m_menuBar->visibilityChanged.connect([this] { updateGeometry(); }));
     m_subscriptions.push_back(m_menuBar->backgroundChanged.connect([this] {
         updateLook();
         updatePlateBlur();
@@ -260,7 +261,9 @@ void MenuBarWindow::updateGeometry()
         return;
     m_window->setOutput(output->name);
     m_window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(), output->bounds.width(), kHeight));
-    m_window->setExclusiveZone(wm::ScreenEdge::Top, kHeight);
+    const auto mode = m_menuBar->visibility();
+    const int height = mode == MenuBar::Visibility::AlwaysHide ? 0 : kHeight;
+    m_window->setExclusiveZone(wm::ScreenEdge::Top, height, mode == MenuBar::Visibility::SmartHide);
     updateStatusItemLimits();
     updatePlateBlur();
 }

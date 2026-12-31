@@ -36,6 +36,9 @@ public:
     base::Rect apply(const base::Rect& outputBounds) const;
     base::Rect apply(const base::Rect& outputBounds, const std::string& outputName, bool primary,
                      bool maximized = false) const;
+    // The top menu bar and the dock on another edge reveal independently.
+    base::Rect applyForPlacement(const base::Rect& outputBounds, const std::string& outputName,
+                                 bool primary, bool dockHidden, bool panelHidden) const;
 
 private:
     std::map<const void*, Zone> m_zones;

@@ -421,21 +421,27 @@ base::Rect WindowManager::restingWorkAreaForOutput(const base::Rect &outputBound
 
 base::Rect WindowManager::placementWorkAreaForOutput(const base::Rect &outputBounds) const
 {
-    const bool dockHidden =
-            std::any_of(m_hiddenDocks.begin(), m_hiddenDocks.end(), [&](const Window *dock) {
-                return outputBoundsFor(dock) == outputBounds;
-            });
+    bool dockHidden = false;
+    bool panelHidden = false;
+    for (const Window *window : m_hiddenDocks) {
+        if (outputBoundsFor(window) != outputBounds)
+            continue;
+        if (window->role() == WindowRole::Panel)
+            panelHidden = true;
+        else
+            dockHidden = true;
+    }
     if (m_displayManager && m_displayManager->applied()) {
         for (const auto &logical : m_displayManager->applied()->logicalDisplays) {
             if (logical.bounds == outputBounds) {
-                return m_exclusiveZones.apply(logical.workArea, logical.waylandName,
-                                              logical.primary, dockHidden);
+                return m_exclusiveZones.applyForPlacement(logical.workArea, logical.waylandName,
+                                                          logical.primary, dockHidden, panelHidden);
             }
         }
     }
     if (outputBounds != m_outputBounds)
         return base::Rect();
-    return m_exclusiveZones.apply(m_outputBounds, std::string(), true, dockHidden)
+    return m_exclusiveZones.applyForPlacement(m_outputBounds, {}, true, dockHidden, panelHidden)
             .intersected(m_outputBounds);
 }
 

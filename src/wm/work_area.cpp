@@ -48,6 +48,12 @@ base::Rect ExclusiveZones::apply(const base::Rect& outputBounds) const
 base::Rect ExclusiveZones::apply(const base::Rect& outputBounds, const std::string& outputName,
                             bool primary, bool maximized) const
 {
+    return applyForPlacement(outputBounds, outputName, primary, maximized, maximized);
+}
+
+base::Rect ExclusiveZones::applyForPlacement(const base::Rect& outputBounds, const std::string& outputName,
+                                              bool primary, bool dockHidden, bool panelHidden) const
+{
     int top = 0;
     int bottom = 0;
     int left = 0;
@@ -58,7 +64,7 @@ base::Rect ExclusiveZones::apply(const base::Rect& outputBounds, const std::stri
             (zone.outputName.empty() && !primary)) {
             continue;
         }
-        if (maximized && zone.yieldsToMaximized)
+        if (zone.yieldsToMaximized && (zone.edge == ScreenEdge::Top ? panelHidden : dockHidden))
             continue;
         switch (zone.edge) {
         case ScreenEdge::Top:

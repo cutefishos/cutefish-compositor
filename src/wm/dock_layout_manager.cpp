@@ -178,6 +178,14 @@ void DockLayoutManager::setBehavior(DockAutoHideBehavior behavior)
     update();
 }
 
+void DockLayoutManager::setPanelBehavior(DockAutoHideBehavior behavior)
+{
+    if (behavior == m_panelBehavior)
+        return;
+    m_panelBehavior = behavior;
+    update();
+}
+
 void DockLayoutManager::setSessionStarting(bool starting)
 {
     if (starting == m_sessionStarting)
@@ -286,9 +294,7 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
     const WorkspaceState workspace = workspaceStateFor(output);
     if (isAwayForSession() || workspace == WorkspaceState::Fullscreen)
         return DockVisibilityState::AutoHide;
-    if (dock->role() == WindowRole::Panel)
-        return DockVisibilityState::Visible;
-    switch (m_behavior) {
+    switch (dock->role() == WindowRole::Panel ? m_panelBehavior : m_behavior) {
     case DockAutoHideBehavior::Never:
         return DockVisibilityState::Visible;
     case DockAutoHideBehavior::Always:
@@ -322,16 +328,18 @@ DockAutoHideState DockLayoutManager::computeAutoHideState(const Window *dock, co
     if (dock->role() == WindowRole::Dock && fullscreenCapturesPointer(output))
         return DockAutoHideState::Hidden;
 
-    if (isTopBar(dock, entry, output)) {
+    // Only fullscreen clients need to opt into revealing their own bars.
+    int extraHeight = 0;
+    if (isTopBar(dock, entry, output) && workspaceStateFor(output) == WorkspaceState::Fullscreen) {
         const Window *fullscreen = fullscreenWindowFor(output);
         if (!fullscreen || !fullscreen->rootSurface() || !fullscreen->rootSurface()->hasFullscreenBars())
             return DockAutoHideState::Hidden;
+        extraHeight = fullscreen->rootSurface()->fullscreenBarsHeight();
     }
 
     if (m_pointer) {
         base::Rect region = shownRegion(reachedBounds(dock, entry.edge), output, entry.edge);
-        if (isTopBar(dock, entry, output))
-            region.setBottom(region.bottom() + fullscreenWindowFor(output)->rootSurface()->fullscreenBarsHeight());
+        region.setBottom(region.bottom() + extraHeight);
         if (revealing && region.contains(m_pointer->toPoint()))
             return DockAutoHideState::Shown;
         if (revealStrip(output, entry.edge).contains(m_pointer->toPoint()))
