@@ -33,7 +33,8 @@ public:
 
 private:
     void run(const HardwareSnapshot& hardware, uint64_t revision,
-             const DisplayConfiguration& request, bool commit, Completion completion);
+             const DisplayConfiguration& request, bool commit, Completion completion,
+             int retries = 0);
 
     NativeDisplayDelegate* m_delegate = nullptr;
     bool m_busy = false;

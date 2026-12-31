@@ -28,9 +28,10 @@ constexpr uint64_t kMaxCursorSize = 256;
 
 } // namespace
 
-DrmDevice::DrmDevice(int fd, gbm_device *gbm)
+DrmDevice::DrmDevice(int fd, gbm_device *gbm, bool atomic)
     : m_fd(fd)
     , m_gbm(gbm)
+    , m_legacy(atomic ? nullptr : new LegacyModeset(this))
 {
     uint64_t width = 0;
     uint64_t height = 0;
@@ -149,6 +150,9 @@ void DrmDevice::destroyPropertyBlob(uint32_t id)
 
 bool DrmDevice::atomicCommit(const AtomicRequest& request, uint32_t flags, void* userData)
 {
+    if (m_legacy)
+        return m_legacy->commit(request, flags, userData);
+
     drmModeAtomicReq* atomic = drmModeAtomicAlloc();
     if (!atomic)
         return false;
@@ -165,7 +169,34 @@ bool DrmDevice::atomicCommit(const AtomicRequest& request, uint32_t flags, void*
 
     const int result = built ? drmModeAtomicCommit(m_fd, atomic, flags, userData) : -EINVAL;
     drmModeAtomicFree(atomic);
+    errno = -result;
     return result == 0;
+}
+
+bool DrmDevice::setCrtc(uint32_t crtcId, uint32_t framebufferId, const base::Point& offset,
+                        std::vector<uint32_t> connectors, const drmModeModeInfo* mode)
+{
+    return drmModeSetCrtc(m_fd, crtcId, framebufferId, static_cast<uint32_t>(offset.x()),
+                          static_cast<uint32_t>(offset.y()),
+                          connectors.empty() ? nullptr : connectors.data(),
+                          static_cast<int>(connectors.size()),
+                          const_cast<drmModeModeInfo*>(mode))
+        == 0;
+}
+
+bool DrmDevice::pageFlip(uint32_t crtcId, uint32_t framebufferId, void* userData)
+{
+    return drmModePageFlip(m_fd, crtcId, framebufferId, DRM_MODE_PAGE_FLIP_EVENT, userData) == 0;
+}
+
+bool DrmDevice::readMode(uint32_t blobId, drmModeModeInfo* mode)
+{
+    drmModePropertyBlobRes* blob = drmModeGetPropertyBlob(m_fd, blobId);
+    const bool valid = blob && blob->length == sizeof(*mode);
+    if (valid)
+        std::memcpy(mode, blob->data, sizeof(*mode));
+    drmModeFreePropertyBlob(blob);
+    return valid;
 }
 
 bool DrmDevice::setCursor(uint32_t crtcId, uint32_t handle, const base::Size& size,

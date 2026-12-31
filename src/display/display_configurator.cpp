@@ -10,6 +10,13 @@
 
 namespace cutefish::display {
 
+namespace {
+
+// As many configurations as DisplayRuntime tries before it gives up.
+constexpr int kMaxCommitRetries = 8;
+
+} // namespace
+
 DisplayConfigurator::DisplayConfigurator(NativeDisplayDelegate *delegate)
     : m_delegate(delegate)
 {
@@ -33,7 +40,7 @@ void DisplayConfigurator::apply(const HardwareSnapshot &hardware, uint64_t revis
 
 void DisplayConfigurator::run(const HardwareSnapshot &hardware, uint64_t revision,
                               const DisplayConfiguration &request, bool commit,
-                              Completion completion)
+                              Completion completion, int retries)
 {
     if (m_busy) {
         completion({false,
@@ -55,7 +62,7 @@ void DisplayConfigurator::run(const HardwareSnapshot &hardware, uint64_t revisio
     const std::weak_ptr<bool> guard = m_alive;
     m_delegate->configure(
             validated.normalized, NativeDisplayDelegate::ConfigureMode::TestOnly,
-            [this, guard, hardware, revision, validated, commit,
+            [this, guard, hardware, revision, validated, commit, retries,
              completion = std::move(completion)](ConfigurationResult tested) mutable {
                 if (guard.expired())
                     return;
@@ -93,11 +100,21 @@ void DisplayConfigurator::run(const HardwareSnapshot &hardware, uint64_t revisio
                 selected.allowModeFallback = false;
                 m_delegate->configure(
                         selected, NativeDisplayDelegate::ConfigureMode::Commit,
-                        [this, guard, selected, tested,
+                        [this, guard, hardware, revision, validated, retries, selected, tested,
                          completion = std::move(completion)](ConfigurationResult result) mutable {
                             if (guard.expired())
                                 return;
                             m_busy = false;
+                            // The commit found out what testing could not, and
+                            // testing knows it now.
+                            if (!result.succeeded && !m_invalidated
+                                && result.error.code == DisplayErrorCode::TestFailed
+                                && validated.normalized.allowModeFallback
+                                && retries < kMaxCommitRetries) {
+                                run(hardware, revision, validated.normalized, true,
+                                    std::move(completion), retries + 1);
+                                return;
+                            }
                             if (result.succeeded && tested.selected) {
                                 result.selected = selected;
                                 result.degraded = tested.degraded;

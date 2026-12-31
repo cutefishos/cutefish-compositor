@@ -8,15 +8,20 @@
 #ifndef CUTEFISH_BACKEND_DRM_DRM_DEVICE_H_
 #define CUTEFISH_BACKEND_DRM_DRM_DEVICE_H_
 
+#include <functional>
+#include <memory>
+
 #include "backend/drm/drm_device_api.h"
+#include "backend/drm/legacy_modeset.h"
 
 namespace cutefish::backend {
 
 // The fd is owned by the session and the GBM device by DrmBackend.
-class DrmDevice final : public DrmDeviceApi
+class DrmDevice final : public DrmDeviceApi, private LegacyKms
 {
 public:
-    DrmDevice(int fd, gbm_device *gbm);
+    // `atomic` says whether the file took DRM_CLIENT_CAP_ATOMIC.
+    DrmDevice(int fd, gbm_device *gbm, bool atomic);
     ~DrmDevice() override;
 
     int fd() const override { return m_fd; }
@@ -50,9 +55,22 @@ public:
 
     void invalidate() { m_fd = -1; }
 
+    // Null on a driver with atomic modesetting.
+    LegacyModeset *legacy() const { return m_legacy.get(); }
+    // See LegacyKms::waitForFlip().
+    void setFlipWaiter(std::function<bool()> waiter) { m_flipWaiter = std::move(waiter); }
+
 private:
+    bool setCrtc(uint32_t crtcId, uint32_t framebufferId, const base::Point &offset,
+                 std::vector<uint32_t> connectors, const drmModeModeInfo *mode) override;
+    bool pageFlip(uint32_t crtcId, uint32_t framebufferId, void *userData) override;
+    bool readMode(uint32_t blobId, drmModeModeInfo *mode) override;
+    bool waitForFlip() override { return m_flipWaiter && m_flipWaiter(); }
+
     int m_fd = -1;
     gbm_device *m_gbm = nullptr;
+    std::unique_ptr<LegacyModeset> m_legacy;
+    std::function<bool()> m_flipWaiter;
     base::Size m_maxCursorSize;
     // Without drmModeSetCursor2 the caller folds the hotspot into the position.
     bool m_hasCursor2 = true;

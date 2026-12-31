@@ -606,10 +606,21 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                                  errno = 0;
                                  batch->committed = batch->device->atomicCommit(
                                          batch->candidate, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
-                                 if (!batch->committed)
+                                 if (batch->committed)
+                                     return true;
+                                 outcome = DrmCommitCoordinator::failure(
+                                         DrmCommitStatus::CommitFailed);
+                                 // A legacy driver tests only by trying, and
+                                 // fails the test from then on.
+                                 if (outcome == DrmCommitStatus::CommitFailed
+                                     && !batch->device->atomicCommit(
+                                             batch->candidate,
+                                             DRM_MODE_ATOMIC_ALLOW_MODESET
+                                                     | DRM_MODE_ATOMIC_TEST_ONLY,
+                                             nullptr))
                                      outcome = DrmCommitCoordinator::failure(
-                                             DrmCommitStatus::CommitFailed);
-                                 return batch->committed;
+                                             DrmCommitStatus::TestFailed);
+                                 return false;
                              },
                              [batch] {
                                  batch->restored = batch->device->atomicCommit(
@@ -1340,7 +1351,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
 
     FlipEvent *token = nullptr;
     if (frame) {
-        auto event = std::make_unique<FlipEvent>(FlipEvent {weakPtr(), frame});
+        auto event = std::make_unique<FlipEvent>(FlipEvent {weakPtr(), frame, false, m_backend});
         token = event.get();
         m_events.emplace(frame, std::move(event));
     }

@@ -617,6 +617,22 @@ TEST_F(DrmOutputTest, JointRealCommitFailurePreservesBothRoutesAndCanRetry)
     EXPECT_EQ(second->size(), base::Size(12, 16));
 }
 
+TEST_F(DrmOutputTest, ARefusalTheTestLearnsFromIsATestFailure)
+{
+    bool refused = false;
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            refused = true;
+        return !refused;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), drm->mode(), true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::TestFailed);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_FALSE(drm->isEnabled());
+    accept = {};
+}
+
 TEST_F(DrmOutputTest, LaterTargetAllocationFailureReleasesPreparedResourcesWithoutIoctl)
 {
     auto second = secondOutput(true);

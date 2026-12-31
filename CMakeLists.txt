@@ -839,6 +839,8 @@ add_library(cutefish-backend STATIC
     src/backend/drm/drm_properties.h
     src/backend/drm/drm_selection.cpp
     src/backend/drm/drm_selection.h
+    src/backend/drm/legacy_modeset.cpp
+    src/backend/drm/legacy_modeset.h
     src/backend/input/libinput_backend.cpp
     src/backend/input/libinput_backend.h
     src/backend/input/touchpad_contacts.cpp

@@ -247,6 +247,7 @@ public:
         base::WeakPtr<DrmOutput> output;
         uint64_t frame;
         bool delivered = false;
+        DrmBackend *backend = nullptr;
     };
 
     void setEventRetirementHandler(std::function<void(std::unique_ptr<FlipEvent>)> handler)
