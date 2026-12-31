@@ -302,7 +302,10 @@ void Pointer::onPointerMotion(Timestamp timestamp, const base::PointF &rootLocat
             needsFrame = true;
         }
     }
-    if (!sameLocation) {
+    // Xwayland adds a relative motion that comes without an absolute one to its own position. After
+    // an enter, which already carries the new position, the next click would miss the window. Only
+    // a locked pointer wants relative motion alone.
+    if (!sameLocation || (needsFrame && !m_seat->pointerConstraints()->isLocked())) {
         m_delegate->onPointerMotion(timestamp, locationInTarget);
         m_locationInSurface = locationInTarget;
         m_hasLocation = true;

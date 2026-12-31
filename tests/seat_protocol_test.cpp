@@ -1357,6 +1357,30 @@ TEST_F(SeatProtocolTest, NormalWindowManagerDeliversEveryFunctionKeyPair)
     });
 }
 
+TEST_F(SeatProtocolTest, ARelativeMotionThatEntersComesWithTheLocation)
+{
+    run([&](Client& c) {
+        c.getPointer();
+        c.getRelativePointer();
+        c.makeSurface(base::Size(100, 100));
+        c.sync();
+        const base::Rect content = activateWindow(0, base::Point(100, 100));
+        check([&] {
+            manager.onPointerMotionAbsolute(at(1), content.topLeft() - base::PointF(50, 50));
+        });
+        c.sync();
+        c.observed.pointerEvents.clear();
+        c.observed.motions.clear();
+        check([&] { manager.onPointerMotion(at(2), base::PointF(80, 70), base::PointF(80, 70)); });
+        c.sync();
+        EXPECT_EQ(std::vector<std::string>({"enter", "frame", "relative_motion", "motion", "frame"}),
+                  c.observed.pointerEvents);
+        ASSERT_EQ(1u, c.observed.motions.size());
+        EXPECT_EQ(30, wl_fixed_to_double(c.observed.motions[0].first));
+        EXPECT_EQ(20, wl_fixed_to_double(c.observed.motions[0].second));
+    });
+}
+
 TEST_F(SeatProtocolTest, ALockHoldsThePointerAndRelativeMotionGoesOn)
 {
     run([&](Client& c) {
