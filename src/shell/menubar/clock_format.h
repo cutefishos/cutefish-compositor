@@ -7,9 +7,14 @@
 
 #include <string>
 
+#include "base/locale.h"
+
 namespace cutefish::shell::clock_format {
 
 std::string pattern(const std::string &localeName, bool twentyFourHour);
+
+// The day in full, in the locale's order: "Mittwoch, 30. Dezember".
+std::string longDate(const std::string &localeName, const base::CalendarDate &date);
 
 // Empty when the pattern has a field that format cannot show.
 std::string toLocaleFormat(const std::string &icuPattern);

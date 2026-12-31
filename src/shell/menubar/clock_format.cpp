@@ -8,7 +8,9 @@
 #include <memory>
 
 #include <unicode/dtptngen.h>
+#include <unicode/gregocal.h>
 #include <unicode/locid.h>
+#include <unicode/smpdtfmt.h>
 
 #include "base/strings.h"
 
@@ -133,6 +135,32 @@ std::string pattern(const std::string &localeName, bool twentyFourHour)
             return date + "  " + time;
     }
     return twentyFourHour ? "ddd MMM d  HH:mm" : "ddd MMM d  h:mm AP";
+}
+
+std::string longDate(const std::string &localeName, const base::CalendarDate &date)
+{
+    // ICU writes it itself: toLocaleFormat() drops the commas, which belong here.
+    UErrorCode status = U_ZERO_ERROR;
+    const icu::Locale icuLocale(localeName.c_str());
+    std::unique_ptr<icu::DateTimePatternGenerator> generator(
+            icu::DateTimePatternGenerator::createInstance(icuLocale, status));
+    if (U_SUCCESS(status)) {
+        const icu::UnicodeString pattern = generator->getBestPattern(icu::UnicodeString("EEEEMMMMd"), status);
+        icu::SimpleDateFormat format(pattern, icuLocale, status);
+        icu::GregorianCalendar calendar(*icu::TimeZone::getGMT(), status);
+        if (U_SUCCESS(status)) {
+            format.setTimeZone(*icu::TimeZone::getGMT());
+            calendar.clear();
+            calendar.set(date.year, date.month - 1, date.day, 12, 0);
+            icu::UnicodeString text;
+            format.format(calendar.getTime(status), text);
+            std::string result;
+            text.toUTF8String(result);
+            if (U_SUCCESS(status) && !result.empty())
+                return result;
+        }
+    }
+    return base::Locale(localeName).toString(date, "dddd, d MMMM");
 }
 
 } // namespace cutefish::shell::clock_format
