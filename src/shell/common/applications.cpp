@@ -13,7 +13,7 @@
 #include "base/locale.h"
 #include "base/paths.h"
 #include "base/timer.h"
-#include "ui/icon.h"
+#include "shell/common/file_theme_icon.h"
 
 namespace cutefish::shell {
 
@@ -26,14 +26,14 @@ RegistryApplications::RegistryApplications()
         m_iconReloadTimer->setSingleShot(true);
         m_iconReloadTimer->onTimeout = [this] {
             watchIconDirectories();
-            ui::reloadThemeIcons();
+            FileThemeIcon::reloadThemeIcons();
             changed();
         };
         watchIconDirectories();
     }
     m_changed = m_registry.changed.connect([this] {
         // A new application's icons arrive with its desktop entry.
-        ui::reloadThemeIcons();
+        FileThemeIcon::reloadThemeIcons();
         update();
         changed();
     });
