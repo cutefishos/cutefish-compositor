@@ -7,6 +7,7 @@
 
 #include "input/mouse_settings.h"
 #include "input/seat_observer.h"
+#include "input/touchpad_scroll_filter.h"
 #include "input/touchpad_settings.h"
 #include "input/touchscreen_settings.h"
 #include "input/types.h"
@@ -90,6 +91,7 @@ private:
     std::set<libinput_device *> m_touchpads;
     std::set<libinput_device *> m_touchscreens;
     std::map<libinput_device *, std::unique_ptr<TouchpadContacts>> m_touchpadContacts;
+    std::map<libinput_device *, input::TouchpadScrollFilter> m_touchpadScrollFilters;
     // Touchpad presses sent as another button, so their releases follow.
     std::map<std::pair<libinput_device *, uint32_t>, uint32_t> m_touchpadButtons;
     std::map<libinput_device *, input::KeyboardModifierLayout> m_keyboardLayouts;

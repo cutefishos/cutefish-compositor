@@ -378,6 +378,8 @@ add_library(cutefish-mouse-settings STATIC
     src/input/pointer_acceleration.h
     src/input/touchpad_click.cpp
     src/input/touchpad_click.h
+    src/input/touchpad_scroll_filter.cpp
+    src/input/touchpad_scroll_filter.h
     src/input/touchpad_settings.cpp
     src/input/touchpad_settings.h
     src/input/touchscreen_settings.cpp
