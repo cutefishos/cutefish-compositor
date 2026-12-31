@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "auth/auth_controller.h"
+#include "auth/auth_helper_status.h"
 #include "fake_backend.h"
 #include "temporary_directory.h"
 
@@ -13,6 +14,24 @@
 
 using namespace cutefish::auth;
 using cutefish::test::TemporaryDirectory;
+
+TEST(AuthHelperTest, PasswordRequiresBothPamSuccessAndAnAnswer)
+{
+    EXPECT_EQ(passwordStatus(PAM_SUCCESS, true), Authenticated);
+    EXPECT_EQ(passwordStatus(PAM_SUCCESS, false), Rejected);
+    EXPECT_EQ(passwordStatus(PAM_AUTH_ERR, true), Rejected);
+    EXPECT_EQ(passwordStatus(PAM_MAXTRIES, true), Rejected);
+    EXPECT_EQ(passwordStatus(PAM_ACCT_EXPIRED, true), Rejected);
+    EXPECT_EQ(passwordStatus(PAM_PERM_DENIED, true), Rejected);
+}
+
+TEST(AuthHelperTest, ServiceFailureIsNotAPasswordVerdict)
+{
+    EXPECT_EQ(passwordStatus(PAM_AUTHINFO_UNAVAIL, true), ServiceUnavailable);
+    EXPECT_EQ(passwordStatus(PAM_SYSTEM_ERR, false), ServiceUnavailable);
+    EXPECT_EQ(passwordStatus(PAM_ABORT, true), ServiceUnavailable);
+    EXPECT_EQ(passwordStatus(PAM_OPEN_ERR, false), ServiceUnavailable);
+}
 
 TEST(AuthControllerTest, LoginStartsTheChosenSession)
 {

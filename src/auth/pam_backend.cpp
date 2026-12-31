@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "auth/pam_backend.h"
+#include "auth/auth_helper_status.h"
 #include "base/i18n.h"
 #include "core/main_loop.h"
 #include <glob.h>
@@ -37,9 +38,6 @@ const char *const fprintService = "net.reactivated.Fprint";
 // Kept across locks, so the next lock opens on the right prompt before fprintd
 // has answered again.
 bool lastKnownEnrolled = false;
-
-// cutefish-auth-helper's exit status for a finger that was read and did not match.
-constexpr int kFingerprintNoMatch = 2;
 
 // Soon enough after a finger that did not match that a second touch is not lost.
 constexpr std::chrono::milliseconds kFingerprintRetryDelay(500);
@@ -101,7 +99,12 @@ void PamBackend::authenticate(const std::string &userName, Secret secret)
     if (m_pending || (m_process && m_process->isRunning()))
         return;
     // A wrong password is told by the field shaking, not in words.
-    if (userName != defaultUserName() || secret.size() > 4096 || secret.isEmpty()) {
+    const std::string user = defaultUserName();
+    if (user.empty()) {
+        failed(tr("Authentication service unavailable"));
+        return;
+    }
+    if (userName != user || secret.size() > 4096 || secret.isEmpty()) {
         failed({});
         return;
     }
@@ -113,9 +116,9 @@ void PamBackend::authenticate(const std::string &userName, Secret secret)
             return;
         m_pending = false;
         m_timeout.stop();
-        if (crashed)
+        if (crashed || (code != Authenticated && code != Rejected))
             failed(tr("Authentication service unavailable"));
-        else if (code == 0)
+        else if (code == Authenticated)
             succeeded();
         else
             failed({});
@@ -240,11 +243,11 @@ void PamBackend::launchFingerprint()
         // Out of m_fingerprint before anything a handler might stop.
         m_lastFingerprint = std::move(m_fingerprint);
         const auto now = std::chrono::steady_clock::now();
-        if (!crashed && code == 0) {
+        if (!crashed && code == Authenticated) {
             fingerprintSucceeded();
             return;
         }
-        if (!crashed && code == kFingerprintNoMatch) {
+        if (!crashed && code == FingerprintNoMatch) {
             // Someone is at the reader.
             m_fingerprintWantedUntil = now + kFingerprintKeepAlive;
             m_fingerprintRetry.start(kFingerprintRetryDelay);

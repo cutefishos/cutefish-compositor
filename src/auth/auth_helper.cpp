@@ -2,12 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "auth_helper_status.h"
+
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <pwd.h>
-#include <security/pam_appl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -65,6 +66,8 @@ int conversation(int count, const pam_message **messages, pam_response **respons
 
 int main(int argc, char **argv)
 {
+    using namespace cutefish::auth;
+
     // Without a password on stdin, authenticate the reader instead. This is
     // what lets the lock screen start an attempt before anything is typed.
     bool fingerprint = false;
@@ -79,7 +82,7 @@ int main(int argc, char **argv)
     alarm(35);
     const passwd *user = getpwuid(getuid());
     if (!user)
-        return 1;
+        return ServiceUnavailable;
     Credential credential;
     size_t size = 0;
     if (!fingerprint) {
@@ -87,15 +90,15 @@ int main(int argc, char **argv)
             const ssize_t n =
                     read(STDIN_FILENO, credential.bytes.data() + size, credential.bytes.size() - size);
             if (n < 0)
-                return 1;
+                return ServiceUnavailable;
             if (!n)
                 break;
             size += size_t(n);
             if (size >= credential.bytes.size())
-                return 1;
+                return Rejected;
         }
         if (!size || memchr(credential.bytes.data(), 0, size))
-            return 1;
+            return Rejected;
     }
     pam_conv conv {conversation, &credential};
     pam_handle_t *handle = nullptr;
@@ -113,6 +116,7 @@ int main(int argc, char **argv)
     // PAM_MAXTRIES is a finger that was read and did not match, which the
     // caller tells apart (2) to try again while the user is at the reader.
     if (fingerprint)
-        return result == PAM_SUCCESS ? 0 : result == PAM_MAXTRIES ? 2 : 1;
-    return result == PAM_SUCCESS && credential.answered ? 0 : 1;
+        return result == PAM_SUCCESS ? Authenticated
+                                     : result == PAM_MAXTRIES ? FingerprintNoMatch : Rejected;
+    return passwordStatus(result, credential.answered);
 }
