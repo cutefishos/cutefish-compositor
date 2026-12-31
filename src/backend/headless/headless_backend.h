@@ -33,9 +33,9 @@ public:
     // A toolkit client with no output has nowhere to place itself.
     std::vector<std::unique_ptr<compositor::Output>> createOutputs(compositor::Output *primary);
 
-    // A client that never gets a frame callback stops drawing, so a 60 Hz timer
-    // stands in for the flip.
+    // The timer stands in for the flip, but only while a frame is requested.
     void startClock();
+    void requestFrame();
 
     // Emitted before the compositor is told, so session state settles first.
     base::Signal<> aboutToPresent;
@@ -44,6 +44,7 @@ private:
     compositor::Compositor *const m_compositor;
     const int m_outputCount;
     base::Timer m_clock;
+    base::Subscription m_repaint;
     uint64_t m_generation = 0;
 };
 

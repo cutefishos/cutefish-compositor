@@ -44,13 +44,23 @@ HeadlessBackend::createOutputs(compositor::Output *primary)
 
 void HeadlessBackend::startClock()
 {
+    m_clock.setSingleShot(true);
+    m_repaint = m_compositor->repaintNeeded.connect([this](bool) { requestFrame(); });
     m_clock.onTimeout = [this] {
         const uint64_t generation = ++m_generation;
         aboutToPresent();
         m_compositor->frameSubmitted(generation);
         m_compositor->frameDrawn(wayland::nowInMilliseconds(), generation);
     };
-    m_clock.start(std::chrono::milliseconds(16));
+    requestFrame();
+}
+
+void HeadlessBackend::requestFrame()
+{
+    // Coalesce requests without moving the due time. Requesting a subsequent
+    // callback from frameDrawn can arm the next tick as this one is single-shot.
+    if (!m_clock.isActive())
+        m_clock.start(std::chrono::milliseconds(16));
 }
 
 } // namespace cutefish::backend
