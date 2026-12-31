@@ -11,6 +11,7 @@
 #include "core/main_loop.h"
 #include "display/display_manager.h"
 #include "shell/common/application_badges.h"
+#include "shell/common/file_theme_icon.h"
 #include "shell/common/task_windows.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
@@ -176,14 +177,43 @@ void DockWindow::resize(bool animate)
     updateInputRegion();
     if (!m_drop.gap)
         updateStrut();
-    if (m_windowRect.isEmpty())
+    if (m_windowRect.isEmpty() || !m_initialItemsReady)
+        return;
+    // The first frame has every icon in it.
+    loadInitialIcons();
+    if (!m_initialIconsReady)
         return;
     m_window->show();
     updateMinimizeTargets();
-    if (m_initialItemsReady) {
-        m_applications->setAnimationsEnabled(true);
-        m_minimized->setAnimationsEnabled(true);
+    m_applications->setAnimationsEnabled(true);
+    m_minimized->setAnimationsEnabled(true);
+}
+
+// Icons named by a path are read on the pool; the rest load as they are painted.
+void DockWindow::loadInitialIcons()
+{
+    if (m_initialIconsReady || m_initialIconsRequested)
+        return;
+    m_initialIconsRequested = true;
+    std::vector<std::string> files;
+    for (const auto &[key, icon] : m_applicationIcons) {
+        // The launchpad's drawing is read as it is painted.
+        if (key != DockModel::kLaunchpadId && icon->iconName().starts_with('/'))
+            files.push_back(icon->iconName());
     }
+    // Nothing to read calls back before this returns.
+    auto inCall = std::make_shared<bool>(true);
+    m_initialIconsWait.start();
+    FileThemeIcon::preload(std::move(files), m_metrics.iconSize, m_window->scale(),
+                           [this, alive = m_alive, inCall] {
+                               if (!*alive || m_initialIconsReady)
+                                   return;
+                               m_initialIconsReady = true;
+                               m_initialIconsWait.stop();
+                               if (!*inCall)
+                                   resize(false);
+                           });
+    *inCall = false;
 }
 
 double DockWindow::place(double position, double rest) const

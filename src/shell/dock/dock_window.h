@@ -201,6 +201,7 @@ private:
     void announceGeometry();
     DockIcon *iconAt(const ui::PointF &position) const;
     void reorderMinimized();
+    void loadInitialIcons();
     void retire(DockIcon *icon);
     void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu);
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
@@ -214,6 +215,9 @@ private:
     std::unique_ptr<DockPresentation> m_applications;
     std::unique_ptr<DockPresentation> m_minimized;
     bool m_initialItemsReady = false;
+    bool m_initialIconsRequested = false;
+    bool m_initialIconsReady = false;
+    base::Timer m_initialIconsWait;
     std::map<std::string, DockIcon *> m_applicationIcons;
     std::map<uint64_t, DockIcon *> m_minimizedIcons;
     std::map<uint64_t, MinimizedWindows::Entry> m_minimizedStates;

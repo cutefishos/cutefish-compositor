@@ -24,6 +24,7 @@
 #include "render/renderer.h"
 #include "shell/common/app_launcher.h"
 #include "shell/common/count_badge.h"
+#include "shell/common/file_theme_icon.h"
 #include "shell/common/task_manager.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
@@ -416,6 +417,33 @@ TEST_F(ShellComponentsTest, TheOsdAndTheDockServeTheirNames)
     EXPECT_TRUE(test::runUntil([dockService] {
         return dockService->settings().minimizeEffect() == shell::DockSettings::Genie;
     }));
+}
+
+TEST_F(ShellComponentsTest, TheDockFirstShowsWithAllItsIcons)
+{
+    const std::string picture = directory.filePath("picture.svg");
+    directory.write("picture.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+                                   "<rect width='8' height='8'/></svg>");
+    applications->addSimple("files", "Files", picture);
+    applications->setLoading(true);
+    directory.write("shell.conf", "[Dock]\nPinned=files, terminal\n");
+    auto dock = std::make_unique<shell::Dock>(nullptr, shell->tasks(), shell->launcher(),
+                                              directory.filePath("shell.conf"),
+                                              std::make_unique<shell::TrashMonitor>(directory.filePath("mountinfo"),
+                                                                                    directory.filePath("Trash")));
+    shell::Dock *backend = dock.get();
+    auto *view = shell->addComponent(std::make_unique<shell::DockWindow>(shell.get(), std::move(dock)));
+    ASSERT_TRUE(test::runUntil([backend] { return backend->settings().isReady(); }));
+    test::processPendingEvents();
+    EXPECT_FALSE(view->window()->isShown());
+
+    applications->scan();
+    ASSERT_TRUE(test::runUntil([view] { return view->window()->isShown(); }));
+    ASSERT_NE(nullptr, view->applicationIcon("files"));
+    EXPECT_NE(nullptr, view->applicationIcon("terminal"));
+    EXPECT_EQ(picture, view->applicationIcon("files")->iconName());
+    EXPECT_TRUE(shell::FileThemeIcon::isReady(picture, view->applicationIcon("files")->iconRect().width,
+                                              view->window()->scale(), {}));
 }
 
 TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStrip)
