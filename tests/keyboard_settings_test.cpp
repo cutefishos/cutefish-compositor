@@ -94,7 +94,7 @@ TEST(KeyboardSettings, LayoutIsSavedOnlyWhenItApplies)
     ASSERT_TRUE(directory.isValid());
     const std::string file = directory.filePath("compositor.conf");
     std::vector<std::string> applied;
-    const auto applier = [&applied](const std::string &name) {
+    const auto applier = [&applied](const std::string &name, const std::string &) {
         if (name == "broken")
             return false;
         applied.push_back(name);
@@ -128,6 +128,86 @@ TEST(KeyboardSettings, LayoutIsSavedOnlyWhenItApplies)
     EXPECT_FALSE(stored.contains("Keyboard/layout"));
 }
 
+TEST(KeyboardSettings, ModelAndLayoutOrderSurviveRestartAndFailures)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string file = directory.filePath("compositor.conf");
+    std::string appliedLayout;
+    std::string appliedModel;
+    const auto apply = [&](const std::string &name, const std::string &model) {
+        if (name == "broken" || model == "pc104")
+            return false;
+        appliedLayout = name;
+        appliedModel = model;
+        return true;
+    };
+    {
+        KeyboardSettings settings(file);
+        settings.setLayoutApplier(apply);
+        EXPECT_FALSE(settings.nextLayout());
+        EXPECT_FALSE(settings.removeLayout("us"));
+        ASSERT_TRUE(settings.setModel("pc105"));
+        EXPECT_FALSE(settings.setModel("not-a-real-model"));
+        EXPECT_FALSE(settings.setModel("pc104"));
+        EXPECT_EQ("pc105", settings.model());
+        ASSERT_TRUE(settings.addLayout("ru"));
+        ASSERT_TRUE(settings.addLayout("de-nodeadkeys"));
+        EXPECT_FALSE(settings.addLayout("ru"));
+        EXPECT_FALSE(settings.addLayout("ru,de"));
+        EXPECT_FALSE(settings.addLayout("broken"));
+        EXPECT_EQ("de-nodeadkeys", settings.layout());
+        EXPECT_EQ("pc105", appliedModel);
+        ASSERT_TRUE(settings.removeLayout("us"));
+    }
+
+    KeyboardSettings restored(file);
+    restored.setLayoutApplier(apply);
+    EXPECT_EQ((std::vector<std::string>{"ru", "de-nodeadkeys"}), restored.layouts());
+    EXPECT_EQ("de-nodeadkeys", appliedLayout);
+    EXPECT_EQ("pc105", appliedModel);
+    ASSERT_TRUE(restored.nextLayout());
+    EXPECT_EQ("ru", appliedLayout);
+    ASSERT_TRUE(restored.nextLayout());
+    EXPECT_EQ("de-nodeadkeys", appliedLayout);
+    ASSERT_TRUE(restored.removeLayout("de-nodeadkeys"));
+    EXPECT_EQ("ru", appliedLayout);
+    EXPECT_FALSE(restored.removeLayout("ru"));
+    ASSERT_TRUE(restored.setModel({}));
+    EXPECT_TRUE(appliedModel.empty());
+    EXPECT_TRUE(restored.setLayout({}));
+    EXPECT_EQ("us", restored.layout());
+    Settings stored(file);
+    EXPECT_FALSE(stored.contains("Keyboard/layouts"));
+    EXPECT_FALSE(stored.contains("Keyboard/model"));
+}
+
+TEST(KeyboardSettings, MigratesOneLayoutAndSkipsMissingVariants)
+{
+    SystemKeyboardFilesGuard noSystemKeyboard;
+    TemporaryDirectory directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::string file = directory.filePath("compositor.conf");
+    {
+        Settings stored(file);
+        stored.setValue("Keyboard/layout", "ru");
+    }
+    {
+        KeyboardSettings settings(file);
+        EXPECT_EQ((std::vector<std::string>{"ru"}), settings.layouts());
+        settings.setLayoutApplier([](const auto &, const auto &) { return true; });
+        ASSERT_TRUE(settings.addLayout("missing"));
+        ASSERT_TRUE(settings.addLayout("de"));
+    }
+    KeyboardSettings restored(file);
+    restored.setLayoutApplier([](const auto &name, const auto &) { return name != "missing"; });
+    ASSERT_TRUE(restored.nextLayout());
+    EXPECT_EQ("ru", restored.layout());
+    ASSERT_TRUE(restored.nextLayout());
+    EXPECT_EQ("de", restored.layout());
+}
+
 TEST(KeyboardSettings, ASavedLayoutThatNoLongerAppliesFallsBack)
 {
     SystemKeyboardFilesGuard noSystemKeyboard;
@@ -142,7 +222,7 @@ TEST(KeyboardSettings, ASavedLayoutThatNoLongerAppliesFallsBack)
     EXPECT_EQ(settings.layout(), "broken");
     int changes = 0;
         auto changesCounter = settings.layoutChanged.connect([&changes] { ++changes; });
-    settings.setLayoutApplier([](const std::string &) {
+    settings.setLayoutApplier([](const std::string &, const std::string &) {
         return false;
     });
     EXPECT_EQ(changes, 1);
@@ -180,7 +260,7 @@ TEST(KeyboardSettings, DBusPropertiesAndMethods)
     TemporaryDirectory directory;
     ASSERT_TRUE(directory.isValid());
     KeyboardSettings settings(directory.filePath("compositor.conf"));
-    settings.setLayoutApplier([](const std::string &name) {
+    settings.setLayoutApplier([](const std::string &name, const std::string &) {
         return name != "broken";
     });
     ASSERT_TRUE(settings.registerService());
@@ -203,6 +283,14 @@ TEST(KeyboardSettings, DBusPropertiesAndMethods)
     EXPECT_EQ(proxy.property<int32_t>("repeatInterval"), 25);
     EXPECT_EQ(proxy.property<std::string>("layout"), "fr");
     EXPECT_EQ(proxy.property<std::string>("shortcutConvention"), "pc");
+    EXPECT_EQ(invoke("setModel", std::string("pc105")).value<bool>(), true);
+    EXPECT_EQ(proxy.property<std::string>("model"), "pc105");
+    EXPECT_EQ(invoke("addLayout", std::string("ru")).value<bool>(), true);
+    EXPECT_EQ(invoke("addLayout", std::string("de")).value<bool>(), true);
+    EXPECT_EQ(proxy.property<std::vector<std::string>>("layouts"),
+              (std::vector<std::string>{"fr", "ru", "de"}));
+    EXPECT_EQ(invoke("removeLayout", std::string("de")).value<bool>(), true);
+    EXPECT_EQ(proxy.property<std::string>("layout"), "fr");
 }
 
 // sd-bus names all arguments or none, so return values are "result".
@@ -298,7 +386,7 @@ TEST(KeyboardSettings, SystemKeyboardLayoutAppliesWhenNoUserLayoutIsSaved)
 
     const std::string file = directory.filePath("compositor.conf");
     std::vector<std::string> applied;
-    const auto applier = [&applied](const std::string &name) {
+    const auto applier = [&applied](const std::string &name, const std::string &) {
         applied.push_back(name);
         return true;
     };
@@ -335,7 +423,7 @@ TEST(KeyboardSettings, InvalidSystemKeyboardLayoutFallsBackToDefault)
     EXPECT_EQ(settings.layout(), "broken");
     int changes = 0;
     auto changesCounter = settings.layoutChanged.connect([&changes] { ++changes; });
-    settings.setLayoutApplier([](const std::string &name) { return name != "broken"; });
+    settings.setLayoutApplier([](const std::string &name, const std::string &) { return name != "broken"; });
     EXPECT_EQ(changes, 1);
     EXPECT_EQ(settings.layout(), "us");
 }

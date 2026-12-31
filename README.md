@@ -8,7 +8,8 @@ management are designed after Chromium's Exo and Ash.
 
 ## Dependencies
 
-cutefish-toolkit, the cutefish-framework clients and libwayland 1.23 or newer.
+cutefish-toolkit, the cutefish-framework clients, libwayland 1.23 or newer
+and xkbregistry (libxkbregistry-dev on Debian).
 At runtime it needs `adwaita-icon-theme` and `xwayland`. Tests also need
 `libgtest-dev`.
 

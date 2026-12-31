@@ -35,6 +35,7 @@ struct AcceleratorData {
 inline constexpr auto kAcceleratorData = std::to_array<AcceleratorData>({
         {false, XKB_KEY_Super_L, NoModifier, AcceleratorAction::ToggleAppList},
         {true, XKB_KEY_l, MetaDown, AcceleratorAction::LockScreen},
+        {true, XKB_KEY_space, ControlDown, AcceleratorAction::NextKeyboardLayout},
 
         {true, XKB_KEY_Tab, AltDown, AcceleratorAction::CycleForwardMru},
         {true, XKB_KEY_Tab, AltDown | ShiftDown, AcceleratorAction::CycleBackwardMru},
@@ -96,6 +97,7 @@ inline constexpr auto kAcceleratorData = std::to_array<AcceleratorData>({
 // Command reaches the compositor as Meta, so MetaDown reads as Command.
 inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
         {true, XKB_KEY_q, ControlDown | MetaDown, AcceleratorAction::LockScreen},
+        {true, XKB_KEY_space, ControlDown, AcceleratorAction::NextKeyboardLayout},
 
         {true, XKB_KEY_Tab, MetaDown, AcceleratorAction::CycleForwardMru},
         {true, XKB_KEY_Tab, MetaDown | ShiftDown, AcceleratorAction::CycleBackwardMru},
@@ -166,6 +168,7 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
 // Switching applications always switches, over a fullscreen game too, and
 // the overview comes up over one.
 inline constexpr std::array kPreferredActions = {
+        AcceleratorAction::NextKeyboardLayout,
         AcceleratorAction::CycleBackwardMru,
         AcceleratorAction::CycleForwardMru,
         AcceleratorAction::ToggleOverview,
@@ -176,6 +179,7 @@ inline constexpr std::array kReservedActions = {
 };
 
 inline constexpr std::array kActionsAllowedAtLockScreen = {
+        AcceleratorAction::NextKeyboardLayout,
         AcceleratorAction::MediaPlayPause,
         AcceleratorAction::MediaPause,
         AcceleratorAction::MediaPrevious,

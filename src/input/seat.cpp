@@ -79,14 +79,14 @@ void Seat::removeObserver(SeatObserver *observer)
                       m_observers.end());
 }
 
-bool Seat::setKeyboardLayout(const std::string &name)
+bool Seat::setKeyboardLayout(const std::string &name, const std::string &model)
 {
-    if (!m_xkbTracker->updateKeyboardLayout(name))
+    if (!m_xkbTracker->updateKeyboardLayout(name, model))
         return false;
     for (const auto &[code, state] : m_pressedKeys)
         m_xkbTracker->updateKey(code, true);
     // The same keymap compiled again cannot fail where the first did not.
-    m_clientXkbTracker->updateKeyboardLayout(name);
+    m_clientXkbTracker->updateKeyboardLayout(name, model);
     for (const uint32_t code : m_keyTranslator.deliveredKeys())
         m_clientXkbTracker->updateKey(code, true);
     for (SeatObserver *observer : std::vector<SeatObserver *>(m_observers)) {

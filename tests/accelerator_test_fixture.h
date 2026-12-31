@@ -36,6 +36,7 @@
 #include "input/input_manager.h"
 #include "input/key_translator.h"
 #include "input/keyboard.h"
+#include "input/keyboard_settings.h"
 #include "input/keyboard_delegate.h"
 #include "input/seat.h"
 #include "input/xkb_tracker.h"
@@ -156,6 +157,7 @@ protected:
     session::SessionController session {&secure, &teardown};
 
     input_test::TemporaryDirectory directory;
+    input::KeyboardSettings keyboardSettings {directory.filePath("keyboard.conf")};
     std::unique_ptr<AcceleratorConfiguration> configuration;
     RecordingDelegate delegate;
     std::unique_ptr<wm::MruWindowTracker> mru;
@@ -187,6 +189,7 @@ protected:
         context.windowCycle = cycle.get();
         context.session = &session;
         context.delegate = &delegate;
+        context.keyboard = &keyboardSettings;
         controller = std::make_unique<AcceleratorController>(configuration.get(), context,
                                                              [this] {
                                                                  return !seat.pressedKeys()

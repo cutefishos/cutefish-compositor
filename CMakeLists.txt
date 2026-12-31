@@ -39,6 +39,7 @@ pkg_check_modules(Gbm REQUIRED IMPORTED_TARGET gbm)
 pkg_check_modules(Egl REQUIRED IMPORTED_TARGET egl)
 pkg_check_modules(GlesV2 REQUIRED IMPORTED_TARGET glesv2)
 pkg_check_modules(Xkbcommon REQUIRED IMPORTED_TARGET xkbcommon)
+pkg_check_modules(Xkbregistry REQUIRED IMPORTED_TARGET xkbregistry)
 pkg_check_modules(Libinput REQUIRED IMPORTED_TARGET libinput)
 pkg_check_modules(Libudev REQUIRED IMPORTED_TARGET libudev)
 pkg_check_modules(WaylandProtocols REQUIRED wayland-protocols>=1.39)
@@ -391,7 +392,7 @@ add_library(cutefish-keyboard-settings STATIC
     src/input/keyboard_settings.h
 )
 target_include_directories(cutefish-keyboard-settings PUBLIC src)
-target_link_libraries(cutefish-keyboard-settings PUBLIC cutefish-input-dbus)
+target_link_libraries(cutefish-keyboard-settings PUBLIC cutefish-input-dbus PRIVATE PkgConfig::Xkbregistry)
 
 add_library(cutefish-input-method-settings STATIC
     src/input/input_method_settings.cpp
@@ -675,7 +676,8 @@ add_library(cutefish-accelerators STATIC
     src/accelerators/menu_shortcut.h
 )
 target_include_directories(cutefish-accelerators PUBLIC src)
-target_link_libraries(cutefish-accelerators PUBLIC cutefish-wm cutefish-session cutefish-input-dbus PkgConfig::Xkbcommon)
+target_link_libraries(cutefish-accelerators PUBLIC cutefish-wm cutefish-session cutefish-input-dbus
+    cutefish-keyboard-settings PkgConfig::Xkbcommon)
 set_target_properties(cutefish-accelerators PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(cutefish-wayland-shell STATIC
