@@ -1533,7 +1533,7 @@ Window *WindowManager::frameAt(const base::PointF &location, FrameArea *area) co
 
     for (auto it = m_stackingOrder.rbegin(); it != m_stackingOrder.rend(); ++it) {
         Window *window = *it;
-        if (!window->isVisible())
+        if (!window->isVisible() || (window->node() && !window->node()->acceptsInput(location)))
             continue;
 
         const base::Point drawn = location.toPoint() - window->presentationOffset();
@@ -1578,7 +1578,7 @@ Window *WindowManager::resizeHandleAt(const base::PointF &location, bool touch, 
 
     for (auto it = m_stackingOrder.rbegin(); it != m_stackingOrder.rend(); ++it) {
         Window *window = *it;
-        if (!window->isVisible())
+        if (!window->isVisible() || (window->node() && !window->node()->acceptsInput(location)))
             continue;
 
         // Checked before the window's own area: the handles reach a pixel in.
@@ -1603,7 +1603,7 @@ Window *WindowManager::drawnWindowAt(const base::PointF &location) const
 {
     for (auto it = m_stackingOrder.rbegin(); it != m_stackingOrder.rend(); ++it) {
         Window *window = *it;
-        if (!window->isVisible())
+        if (!window->isVisible() || (window->node() && !window->node()->acceptsInput(location)))
             continue;
 
         const base::Point drawn = location.toPoint() - window->presentationOffset();

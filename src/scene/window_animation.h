@@ -157,9 +157,16 @@ public:
             finish();
     }
 
+    void setDeskViewport(const base::Rect &viewport);
+    bool acceptsInput(const base::PointF &point) const override
+    {
+        return m_deskViewport.isEmpty() || m_deskViewport.contains(point.toPoint());
+    }
+
     bool paintsSubtree() const override
     {
-        return animating() || m_opacity < 1 || presentedScaled();
+        return animating() || m_opacity < 1 || presentedScaled()
+                || (!m_deskViewport.isEmpty() && !m_deskViewport.contains(absoluteGeometry()));
     }
 
     bool requiresFullRepaint() const override
@@ -213,6 +220,7 @@ private:
     bool morphsExterior() const;
     double morphedRadius(const Sample &sample) const;
     void drawExteriorMorph(render::Renderer &renderer, const Sample &value, float blend) const;
+    base::Rect m_deskViewport;
     mutable WindowVisualState m_visual;
     WindowVisualState m_oldVisual;
     static base::RectF targetRect(const base::Rect &coverage, const base::Rect &original,

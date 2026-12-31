@@ -56,11 +56,12 @@ public:
     WindowStateType restoreStateType() const;
 
     void updateMinimizeTarget();
+    void moveToOutput(const base::Rect &output);
 
 private:
     void requestMinimizedSnapshot(scene::WindowAnimation* animation);
     void enterState(WindowStateType next);
-    void updateBoundsFromState(WindowStateType previous);
+    void updateBoundsFromState(WindowStateType previous, const base::Rect &output = {});
     void updateVisibility(WindowStateType previous);
     void updateRestoreHistory(WindowStateType previous);
     void setBoundsDirect(const base::Rect& bounds);

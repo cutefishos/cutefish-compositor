@@ -8,11 +8,16 @@
 #include "wm/desks/desks_controller.h"
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 #include "base/auto_reset.h"
 #include "base/strings.h"
 #include "core/logging.h"
+#include "display/display_manager.h"
+#include "input/seat.h"
 #include "scene/slide_out_node.h"
+#include "scene/window_animation.h"
 #include "wm/desks/desk.h"
 #include "wm/desks/desk_animation.h"
 #include "wm/overview/overview_controller.h"
@@ -28,14 +33,16 @@ DesksController::DesksController(WindowManager *manager)
     : m_manager(manager)
 {
     // There is always an active desk.
-    m_desks.push_back(std::make_unique<Desk>(this));
-    m_activeDesk = m_desks.front().get();
-    m_activeDesk->m_active = true;
+    m_shared.desks.push_back(std::make_unique<Desk>(this));
+    m_shared.active = m_shared.desks.front().get();
+    m_shared.active->m_active = true;
     m_manager->activation()->addObserver(this);
+    m_outputsChanged = m_manager->outputsChanged.connect([this] { syncOutputs(); });
 }
 
 DesksController::~DesksController()
 {
+    m_outputsChanged.reset();
     m_animation.reset();
     m_finishedAnimation.reset();
     m_manager->activation()->removeObserver(this);
@@ -54,25 +61,214 @@ void DesksController::removeObserver(DesksObserver *observer)
     std::erase(m_observers, observer);
 }
 
+std::string DesksController::outputKey(const base::Rect &bounds) const
+{
+    if (!m_independent || bounds.isEmpty())
+        return {};
+    const auto *manager = m_manager->displayManager();
+    if (manager && manager->applied()) {
+        for (const auto &logical : manager->applied()->logicalDisplays) {
+            if (logical.bounds != bounds)
+                continue;
+            if (logical.destinations.size() == 1) {
+                const auto &displays = manager->applied()->physicalDisplays;
+                const auto physical = std::find_if(displays.begin(), displays.end(), [&](const auto &display) {
+                    return display.sessionId == logical.destinations.front();
+                });
+                if (physical != displays.end() && !physical->persistentKey.empty())
+                    return physical->persistentKey;
+            }
+            return logical.waylandName;
+        }
+    }
+    for (const auto &area : m_manager->outputAreas()) {
+        if (area.bounds == bounds)
+            return area.name;
+    }
+    return {};
+}
+
+base::Rect DesksController::boundsForGroup(const std::string &output) const
+{
+    for (const auto &area : m_manager->outputAreas()) {
+        if (outputKey(area.bounds) == output)
+            return area.bounds;
+    }
+    return {};
+}
+
+std::string DesksController::commandOutput() const
+{
+    return outputKey(m_manager->outputForNewWindow());
+}
+
+base::Rect DesksController::pointerOutput() const
+{
+    if (const auto *seat = m_manager->seat()) {
+        for (const auto &area : m_manager->outputAreas()) {
+            if (area.bounds.contains(seat->pointerLocation().toPoint()))
+                return area.bounds;
+        }
+    }
+    return m_manager->outputForNewWindow();
+}
+
+const DesksController::DeskGroup &DesksController::group(const std::string &output) const
+{
+    const auto it = m_outputGroups.find(output);
+    return it == m_outputGroups.end() ? m_shared : it->second;
+}
+
+DesksController::DeskGroup &DesksController::ensureGroup(const std::string &output)
+{
+    if (output.empty())
+        return m_shared;
+    auto [entry, inserted] = m_outputGroups.try_emplace(output);
+    DeskGroup &joined = entry->second;
+    if (inserted) {
+        for (const auto &desk : m_shared.desks) {
+            auto copy = std::make_unique<Desk>(this, output);
+            copy->m_name = desk->name();
+            copy->m_nameSetByUser = desk->isNameSetByUser();
+            if (desk.get() == m_shared.active) {
+                joined.active = copy.get();
+                copy->m_active = true;
+            }
+            joined.desks.push_back(std::move(copy));
+        }
+    }
+    return joined;
+}
+
+const std::vector<std::unique_ptr<Desk>> &DesksController::desks() const
+{
+    return group(commandOutput()).desks;
+}
+
+const std::vector<std::unique_ptr<Desk>> &DesksController::desksForOutput(const base::Rect &bounds) const
+{
+    return group(outputKey(bounds)).desks;
+}
+
+Desk *DesksController::activeDesk() const
+{
+    return group(commandOutput()).active;
+}
+
+Desk *DesksController::activeDeskForWindow(const Window *window) const
+{
+    return group(outputKey(m_manager->outputBoundsFor(transientRoot(window)))).active;
+}
+
+void DesksController::setIndependent(bool independent)
+{
+    if (m_independent == independent)
+        return;
+    if (m_animation)
+        m_animation->finishNow();
+    if (m_switchNode && m_switchNode->isActive())
+        m_switchNode->stop();
+    m_swipeOutput.reset();
+
+    const base::AutoReset modifying(m_modifying, true);
+    m_independent = independent;
+    if (independent) {
+        for (const auto &area : m_manager->outputAreas())
+            ensureGroup(outputKey(area.bounds));
+    }
+
+    const auto windows = std::vector<Window *>(m_manager->windows());
+    for (Window *window : windows) {
+        if (!m_manager->hasWindow(window) || transientRoot(window) != window)
+            continue;
+        Desk *old = deskOf(window);
+        if (!old)
+            continue;
+        applyDeskForMode(window, old, independent);
+    }
+    updateDeskVisibility();
+    notify([](DesksObserver *observer) { observer->onDeskModeChanged(); });
+}
+
+void DesksController::applyDeskForMode(Window *window, Desk *old, bool independent)
+{
+    auto &target = ensureGroup(outputKey(m_manager->outputBoundsFor(window)));
+    const int index = deskIndex(old);
+    if (!independent && index >= int(target.desks.size())) {
+        while (int(target.desks.size()) <= index)
+            target.desks.push_back(std::make_unique<Desk>(this));
+    }
+    Desk *desk = old->isActive() || index < 0
+            ? target.active : target.desks[std::min(size_t(index), target.desks.size() - 1)].get();
+    assignWindow(window, desk);
+}
+
+void DesksController::syncOutputs()
+{
+    if (!m_independent)
+        return;
+    for (const auto &area : m_manager->outputAreas())
+        ensureGroup(outputKey(area.bounds));
+    for (Window *window : std::vector<Window *>(m_manager->windows())) {
+        if (m_manager->hasWindow(window))
+            updateWindowOutput(window);
+    }
+}
+
+void DesksController::updateWindowOutput(Window *window)
+{
+    if (!m_independent || m_modifying || transientRoot(window) != window)
+        return;
+    Desk *desk = deskOf(window);
+    const std::string output = outputKey(m_manager->outputBoundsFor(window));
+    if (desk && output != desk->m_output)
+        assignWindow(window, ensureGroup(output).active);
+    else if (desk || isVisibleOnAllDesks(window))
+        updateDeskVisibility(window);
+}
+
+void DesksController::onWindowBoundsChanged(Window *window, const base::Rect &)
+{
+    updateWindowOutput(window);
+}
+
 int DesksController::deskIndex(const Desk *desk) const
 {
-    for (size_t i = 0; i < m_desks.size(); ++i) {
-        if (m_desks[i].get() == desk)
-            return int(i);
+    const auto indexIn = [desk](const DeskGroup &group) -> int {
+        const auto it = std::find_if(group.desks.begin(), group.desks.end(), [desk](const auto &item) {
+            return item.get() == desk;
+        });
+        return it == group.desks.end() ? -1 : int(it - group.desks.begin());
+    };
+    if (const int index = indexIn(m_shared); index >= 0)
+        return index;
+    for (const auto &[output, group] : m_outputGroups) {
+        if (const int index = indexIn(group); index >= 0)
+            return index;
     }
     return -1;
 }
 
 Desk *DesksController::deskAt(int index) const
 {
-    return index >= 0 && index < int(m_desks.size()) ? m_desks[index].get() : nullptr;
+    const auto &items = desks();
+    return index >= 0 && index < int(items.size()) ? items[index].get() : nullptr;
 }
 
 Desk *DesksController::deskById(uint32_t id) const
 {
-    for (const auto &desk : m_desks) {
-        if (desk->id() == id)
-            return desk.get();
+    const auto find = [id](const DeskGroup &desks) -> Desk * {
+        for (const auto &desk : desks.desks) {
+            if (desk->id() == id)
+                return desk.get();
+        }
+        return nullptr;
+    };
+    if (Desk *desk = find(m_shared))
+        return desk;
+    for (const auto &[output, desks] : m_outputGroups) {
+        if (Desk *desk = find(desks))
+            return desk;
     }
     return nullptr;
 }
@@ -83,14 +279,14 @@ Desk *DesksController::targetActiveDesk() const
         return deskAt(m_animation->endingDeskIndex());
     if (m_deskToActivate)
         return m_deskToActivate;
-    return m_activeDesk;
+    return activeDesk();
 }
 
 Desk *DesksController::chosenDesk() const
 {
     if (m_animation && m_animation->chosenDeskIndex() >= 0)
         return deskAt(m_animation->chosenDeskIndex());
-    return m_activeDesk;
+    return activeDesk();
 }
 
 Desk *DesksController::nextDesk() const
@@ -110,21 +306,24 @@ bool DesksController::areDesksBeingModified() const
 
 bool DesksController::canCreateDesks() const
 {
-    return int(m_desks.size()) < kMaxDesks;
+    return int(desks().size()) < kMaxDesks;
 }
 
 bool DesksController::canRemoveDesks() const
 {
-    return m_desks.size() > 1;
+    return desks().size() > 1;
 }
 
-Desk *DesksController::newDesk(DesksCreationRemovalSource, const std::string &name)
+Desk *DesksController::newDesk(DesksCreationRemovalSource, const std::string &name,
+                              std::optional<base::Rect> outputBounds)
 {
-    if (!canCreateDesks())
+    const auto output = outputBounds ? outputKey(*outputBounds) : commandOutput();
+    DeskGroup &target = ensureGroup(output);
+    if (target.desks.size() >= kMaxDesks)
         return nullptr;
     const base::AutoReset modifying(m_modifying, true);
-    m_desks.push_back(std::make_unique<Desk>(this));
-    Desk *desk = m_desks.back().get();
+    target.desks.push_back(std::make_unique<Desk>(this, output));
+    Desk *desk = target.desks.back().get();
     // Observers learn of the desk before its name.
     notify([desk](DesksObserver *observer) {
         observer->onDeskAdded(desk);
@@ -136,18 +335,18 @@ Desk *DesksController::newDesk(DesksCreationRemovalSource, const std::string &na
 
 void DesksController::removeDesk(Desk *desk, DesksCreationRemovalSource source)
 {
-    if (!canRemoveDesks() || deskIndex(desk) < 0)
+    if (deskIndex(desk) < 0 || group(desk->m_output).desks.size() < 2)
         return;
     // A running switch knows its desks by index, which the removal shifts, so it lands first.
     if (m_animation) {
         m_animation->finishNow();
-        if (!canRemoveDesks() || deskIndex(desk) < 0)
+        if (deskIndex(desk) < 0 || group(desk->m_output).desks.size() < 2)
             return;
     }
 
     const OverviewController *overview = m_manager->overview();
     const bool inOverview = overview && overview->isActive();
-    if (desk == m_activeDesk && !inOverview
+    if (!m_independent && desk == m_shared.active && !inOverview
         && source != DesksCreationRemovalSource::DesksRestore) {
         const int current = deskIndex(desk);
         const int target = current + (current > 0 ? -1 : 1);
@@ -161,12 +360,20 @@ void DesksController::removeDesk(Desk *desk, DesksCreationRemovalSource source)
 
 void DesksController::reorderDesk(int from, int to)
 {
-    const int count = int(m_desks.size());
-    if (m_animation || from == to || from < 0 || from >= count || to < 0 || to >= count)
+    reorderDesk(deskAt(from), to);
+}
+
+void DesksController::reorderDesk(const Desk *desk, int to)
+{
+    const int from = deskIndex(desk);
+    if (m_animation || from == to || from < 0 || to < 0)
         return;
-    std::unique_ptr<Desk> desk = std::move(m_desks[size_t(from)]);
-    m_desks.erase(m_desks.begin() + from);
-    m_desks.insert(m_desks.begin() + to, std::move(desk));
+    auto &items = ensureGroup(desk->m_output).desks;
+    if (to >= int(items.size()))
+        return;
+    std::unique_ptr<Desk> moving = std::move(items[size_t(from)]);
+    items.erase(items.begin() + from);
+    items.insert(items.begin() + to, std::move(moving));
     notify([from, to](DesksObserver *observer) {
         observer->onDeskReordered(from, to);
     });
@@ -174,13 +381,16 @@ void DesksController::reorderDesk(int from, int to)
 
 void DesksController::activateDesk(Desk *desk, DesksSwitchSource source)
 {
-    if (deskIndex(desk) < 0 || m_animation)
+    if (deskIndex(desk) < 0 || m_animation || (!m_independent && !desk->m_output.empty()))
         return;
-    if (desk == m_activeDesk)
+    if (desk->isActive())
         return;
 
-    if (source == DesksSwitchSource::DeskRestored) {
-        activateDeskInternal(desk, /*updateWindowActivation=*/true);
+    if (m_independent || source == DesksSwitchSource::DeskRestored) {
+        Window *focused = m_manager->activation()->activeWindow();
+        const bool focus = source != DesksSwitchSource::WindowActivated
+                && (!m_independent || !focused || deskOf(focused) == group(desk->m_output).active);
+        activateDeskInternal(desk, focus);
         return;
     }
 
@@ -217,11 +427,17 @@ bool DesksController::activateAdjacentDesk(bool goingLeft, DesksSwitchSource sou
     return true;
 }
 
-bool DesksController::startSwipeAnimation(bool moveLeft)
+bool DesksController::startSwipeAnimation(bool moveLeft, std::optional<base::Rect> output)
 {
-    if (!m_manager->allowsActivation() || m_desks.size() < 2)
+    const std::string key = outputKey(output.value_or(pointerOutput()));
+    if (!m_manager->allowsActivation() || group(key).desks.size() < 2)
         return false;
 
+    if (m_independent) {
+        m_swipeOutput = key;
+        m_swipeDistance = 0;
+        return true;
+    }
     constexpr auto source = DesksSwitchSource::DeskSwitchTouchpad;
     if (m_animation) {
         if (m_animation->replace(moveLeft, source))
@@ -229,56 +445,85 @@ bool DesksController::startSwipeAnimation(bool moveLeft)
         m_animation->finishNow();
     }
     Desk *desk = moveLeft ? previousDesk() : nextDesk();
-    launchActivationAnimation(desk ? desk : m_activeDesk, source);
+    launchActivationAnimation(desk ? desk : m_shared.active, source);
     return true;
 }
 
 void DesksController::updateSwipeAnimation(double deskDelta, double timeMs)
 {
+    if (m_swipeOutput && std::isfinite(deskDelta))
+        m_swipeDistance += deskDelta;
     if (m_animation)
         m_animation->updateSwipeAnimation(deskDelta, timeMs);
 }
 
-void DesksController::endSwipeAnimation(double timeMs)
+void DesksController::endSwipeAnimation(double timeMs, bool cancelled)
 {
+    if (auto output = std::exchange(m_swipeOutput, std::nullopt)) {
+        if (cancelled || std::abs(m_swipeDistance) < 0.25 || boundsForGroup(*output).isEmpty())
+            return;
+        const auto &target = group(*output);
+        const int index = deskIndex(target.active) + (m_swipeDistance > 0 ? -1 : 1);
+        if (index >= 0 && index < int(target.desks.size()))
+            activateDesk(target.desks[index].get(), DesksSwitchSource::DeskSwitchTouchpad);
+        return;
+    }
     if (m_animation && m_animation->endSwipeAnimation(timeMs))
         notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
 }
 
-bool DesksController::moveWindowFromActiveDeskTo(Window *window, Desk *target)
+bool DesksController::moveWindowFromActiveDeskTo(Window *window, Desk *target,
+                                               const base::Rect &output)
 {
-    return moveWindowFromSourceDeskTo(window, m_activeDesk, target);
+    return moveWindowFromSourceDeskTo(window, activeDeskForWindow(window), target, output);
 }
 
 void DesksController::sendToDeskAtIndex(Window *window, int index)
 {
-    Desk *target = deskAt(index);
-    if (!window || !target)
+    if (!window)
+        return;
+    const auto &targetGroup = group(outputKey(m_manager->outputBoundsFor(transientRoot(window))));
+    Desk *target = index >= 0 && index < int(targetGroup.desks.size()) ? targetGroup.desks[index].get() : nullptr;
+    if (!target)
         return;
     if (isVisibleOnAllDesks(window))
         setVisibleOnAllDesks(window, false);
-    if (target == m_activeDesk)
+    if (target == targetGroup.active)
         return;
-    const bool goingLeft = index < activeDeskIndex();
+    const bool goingLeft = index < deskIndex(targetGroup.active);
     if (!belongsToActiveDesk(window)) {
         if (Desk *source = deskOf(window))
             moveWindowFromSourceDeskTo(window, source, target);
         return;
     }
-    performWindowMoveToDeskAnimation(window, goingLeft);
+    if (!m_independent)
+        performWindowMoveToDeskAnimation(window, goingLeft);
     moveWindowFromActiveDeskTo(window, target);
 }
 
-bool DesksController::moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target)
+bool DesksController::moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target,
+                                               const base::Rect &output)
 {
-    if (!window || !source || !target || source == target)
+    if (!window || !source || !target)
         return false;
     Window *root = transientRoot(window);
     if (!source->contains(root))
         return false;
 
+    const base::Rect destination = target->m_output.empty() ? output : boundsForGroup(target->m_output);
+    if (destination.isEmpty() && !target->m_output.empty())
+        return false;
+    const bool changesOutput = !destination.isEmpty() && destination != m_manager->outputBoundsFor(root);
+    if (!changesOutput && source == target)
+        return false;
+
     const base::AutoReset modifying(m_modifying, true);
-    source->moveWindowToDesk(root, target);
+    if (changesOutput)
+        root->state()->moveToOutput(destination);
+    if (source != target)
+        source->moveWindowToDesk(root, target);
+    else
+        updateDeskVisibility(root);
     return true;
 }
 
@@ -292,7 +537,8 @@ Desk *DesksController::deskOf(const Window *window) const
 
 bool DesksController::belongsToActiveDesk(const Window *window) const
 {
-    return deskOf(window) == m_activeDesk && m_activeDesk;
+    const Desk *desk = deskOf(window);
+    return desk && desk->isActive();
 }
 
 bool DesksController::isVisibleOnAllDesks(const Window *window) const
@@ -313,7 +559,7 @@ void DesksController::setVisibleOnAllDesks(Window *window, bool visibleOnAllDesk
     } else {
         m_visibleOnAllDesks.erase(root);
         if (isDeskWindow(root))
-            assignWindow(root, m_activeDesk);
+            assignWindow(root, activeDeskForWindow(root));
     }
 }
 
@@ -385,7 +631,10 @@ void DesksController::updateWindow(Window *window)
         if (m_windowDesks.count(window))
             assignWindow(window, nullptr);
     } else if (!m_windowDesks.count(window) && !m_visibleOnAllDesks.count(window)) {
-        assignWindow(window, m_deskToActivate ? m_deskToActivate : m_activeDesk);
+        Desk *active = ensureGroup(outputKey(m_manager->outputBoundsFor(window))).active;
+        if (m_deskToActivate && m_deskToActivate->m_output == active->m_output)
+            active = m_deskToActivate;
+        assignWindow(window, active);
         return;
     }
     updateDeskVisibility(window);
@@ -419,10 +668,8 @@ void DesksController::assignWindow(Window *window, Desk *desk)
 void DesksController::updateDeskVisibility()
 {
     for (Window *window : std::vector<Window *>(m_manager->windows())) {
-        if (m_manager->hasWindow(window)) {
-            const Desk *desk = deskOf(window);
-            window->setDeskHidden(desk && !desk->isActive());
-        }
+        if (m_manager->hasWindow(window) && transientRoot(window) == window)
+            updateDeskVisibility(window);
     }
 }
 
@@ -430,6 +677,11 @@ void DesksController::updateDeskVisibility(Window *window)
 {
     const Desk *desk = deskOf(window);
     window->setDeskHidden(desk && !desk->isActive());
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(window->node())) {
+        const Window *root = transientRoot(window);
+        const bool local = m_independent && (desk || isVisibleOnAllDesks(root));
+        animation->setDeskViewport(local ? m_manager->outputBoundsFor(root) : base::Rect());
+    }
     for (Window *child : std::vector<Window *>(window->transientChildren())) {
         if (m_manager->hasWindow(child))
             updateDeskVisibility(child);
@@ -441,7 +693,7 @@ void DesksController::onWindowActivating(Window *gainingActive, Window *)
     if (m_modifying || !gainingActive)
         return;
     Desk *desk = deskOf(gainingActive);
-    if (!desk || desk == m_activeDesk)
+    if (!desk || desk->isActive())
         return;
     if (m_animation)
         m_animation->finishNow();
@@ -450,24 +702,30 @@ void DesksController::onWindowActivating(Window *gainingActive, Window *)
 
 void DesksController::activateDeskInternal(Desk *desk, bool updateWindowActivation)
 {
-    if (!desk || desk == m_activeDesk)
+    if (!desk || desk->isActive())
         return;
 
     const base::AutoReset modifying(m_modifying, true);
     const base::AutoReset toActivate(m_deskToActivate, desk);
 
-    m_manager->dismissPopupGrabs();
+    if (!m_independent || updateWindowActivation)
+        m_manager->dismissPopupGrabs();
 
-    Desk *old = m_activeDesk;
+    DeskGroup &target = ensureGroup(desk->m_output);
+    Desk *old = target.active;
     if (Window *dragged = transientRoot(m_manager->eventHandler()->draggedWindow());
         dragged && m_windowDesks.count(dragged) && m_windowDesks[dragged] == old)
         assignWindow(dragged, desk);
 
     // Active first, so windows losing activation on the old desk do not pass it on there.
-    m_activeDesk = desk;
+    target.active = desk;
     // The ending desk shows before the old one hides.
     desk->activate(updateWindowActivation);
-    old->deactivate(updateWindowActivation);
+    if (m_independent && updateWindowActivation
+        && deskOf(m_manager->activation()->activeWindow()) == old) {
+        m_manager->activation()->activate(nullptr);
+    }
+    old->deactivate(updateWindowActivation && !m_independent);
 
     CF_DEBUG(cfCompositor) << "desk" << deskIndex(desk) << "active";
     notify([desk, old](DesksObserver *observer) {
@@ -478,21 +736,25 @@ void DesksController::activateDeskInternal(Desk *desk, bool updateWindowActivati
 void DesksController::removeDeskInternal(Desk *desk, bool deskSwitched)
 {
     const int index = deskIndex(desk);
-    if (index < 0 || !canRemoveDesks())
+    if (index < 0)
+        return;
+    DeskGroup &group = ensureGroup(desk->m_output);
+    if (group.desks.size() < 2)
         return;
 
     const base::AutoReset modifying(m_modifying, true);
     const bool wasActive = desk->isActive() || deskSwitched;
-    std::unique_ptr<Desk> removed = std::move(m_desks[index]);
-    m_desks.erase(m_desks.begin() + index);
+    std::unique_ptr<Desk> removed = std::move(group.desks[index]);
+    group.desks.erase(group.desks.begin() + index);
 
     if (wasActive) {
-        Desk *target = m_desks[index > 0 ? index - 1 : 0].get();
+        Desk *target = group.desks[index > 0 ? index - 1 : 0].get();
         if (!deskSwitched)
-            activateDeskInternal(target, /*updateWindowActivation=*/true);
+            activateDeskInternal(target, !m_independent || !m_manager->activation()->activeWindow()
+                    || deskOf(m_manager->activation()->activeWindow()) == removed.get());
         removed->moveWindowsToDesk(target);
     } else {
-        removed->moveWindowsToDesk(m_activeDesk);
+        removed->moveWindowsToDesk(group.active);
     }
     for (auto it = m_windowDesks.begin(); it != m_windowDesks.end();)
         it = it->second == removed.get() ? m_windowDesks.erase(it) : std::next(it);
@@ -556,7 +818,7 @@ void DesksController::performWindowMoveToDeskAnimation(Window *window, bool goin
 
 void DesksController::performHitTheWallAnimation(bool goingLeft)
 {
-    if (!m_switchNode || m_switchNode->isActive())
+    if (m_independent || !m_switchNode || m_switchNode->isActive())
         return;
     auto frames = takeScreenshots([this](render::Renderer &renderer) {
         m_switchNode->paintCoveredContent(renderer);

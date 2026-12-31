@@ -35,9 +35,11 @@
 #include "ui/path.h"
 #include "render/renderer.h"
 #include "ui/theme.h"
+#include "wm/mru_window_tracker.h"
 #include "wm/status_items.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
+#include "wm/window_state.h"
 
 using cutefish::i18n::tr;
 
@@ -98,8 +100,15 @@ protected:
 };
 
 MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
+    : MenuBarWindow(shell, menuBar.get(), {})
+{
+    m_ownedMenuBar = std::move(menuBar);
+}
+
+MenuBarWindow::MenuBarWindow(Shell *shell, MenuBar *menuBar, const std::string &outputName)
     : m_shell(shell)
-    , m_menuBar(std::move(menuBar))
+    , m_menuBar(menuBar)
+    , m_outputName(outputName)
     , m_backdrop(std::make_unique<MenuBarBackdrop>())
 {
     base::dbus::Connection *bus = m_shell->bus();
@@ -213,7 +222,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
         updatePlateBlur();
     }));
     m_subscriptions.push_back(m_backdrop->changed.connect([this] { updateLook(); }));
-    if (bus)
+    if (bus && m_outputName.empty())
         setDeviceUsage(DeviceUsage::create(&m_shell->tasks()));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { updateGeometry(); }));
     m_subscriptions.push_back(m_window->mappedChanged.connect([this] { updateLook(); }));
@@ -224,7 +233,7 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
     updateLook();
     updateClock();
     m_window->show();
-    if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr) {
+    if (wm::StatusItems *items = nativeStatusItems()) {
         items->setBar(m_window->surface(), m_window->shellSurface());
         m_subscriptions.push_back(items->committed.connect([this] { m_window->requestFrame(); }));
         updateStatusItemLimits();
@@ -234,6 +243,8 @@ MenuBarWindow::MenuBarWindow(Shell *shell, std::unique_ptr<MenuBar> menuBar)
 
 MenuBarWindow::~MenuBarWindow()
 {
+    m_secondaryOutputsChanged.reset();
+    m_secondaryBars.clear();
     setLevelPopup(nullptr);
     if (m_controlMenu) {
         m_controlMenu->onClosed = nullptr;
@@ -244,7 +255,7 @@ MenuBarWindow::~MenuBarWindow()
     m_indicatorsChanged.reset();
     m_deviceUsageChanged.reset();
     m_backdrop->follow(nullptr);
-    if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr)
+    if (wm::StatusItems *items = nativeStatusItems())
         items->setBar(nullptr, nullptr);
     m_window.reset();
     if (m_clockWatch)
@@ -253,10 +264,56 @@ MenuBarWindow::~MenuBarWindow()
         close(m_clockFd);
 }
 
+void MenuBarWindow::setAppMenuFactory(AppMenuFactory factory)
+{
+    m_appMenuFactory = std::move(factory);
+    setAppMenus(m_appMenuFactory(appMenusHost()));
+    m_secondaryOutputsChanged = m_shell->outputsChanged.connect([this] { syncSecondaryBars(); });
+    syncSecondaryBars();
+}
+
+void MenuBarWindow::syncSecondaryBars()
+{
+    std::erase_if(m_secondaryBars, [this](const auto &bar) {
+        const Shell::Output *output = m_shell->output(bar->m_outputName);
+        if (output && output->name == bar->m_outputName && !output->primary)
+            return false;
+        bar->closePopups();
+        return true;
+    });
+
+    for (const Shell::Output &output : m_shell->outputs()) {
+        if (output.primary || output.name.empty()
+            || std::any_of(m_secondaryBars.begin(), m_secondaryBars.end(), [&](const auto &bar) {
+                   return bar->m_outputName == output.name;
+               })) {
+            continue;
+        }
+
+        auto bar = std::unique_ptr<MenuBarWindow>(new MenuBarWindow(m_shell, m_menuBar, output.name));
+        bar->m_backdrop->follow(m_wallpaper);
+        bar->setIndicators(m_indicators);
+        for (MenuBarPanels *panels : m_panels)
+            bar->addPanels(panels);
+        bar->setRecording(m_recording->isVisible());
+        bar->setAgentControl(m_agentControl->isVisible());
+        bar->onStopRecording = onStopRecording;
+        bar->onStopAgentControl = onStopAgentControl;
+        bar->setAppMenus(m_appMenuFactory(bar->appMenusHost()));
+        m_secondaryBars.push_back(std::move(bar));
+    }
+}
+
+wm::StatusItems *MenuBarWindow::nativeStatusItems() const
+{
+    return m_outputName.empty() && m_shell->windowManager()
+            ? m_shell->windowManager()->statusItems() : nullptr;
+}
+
 void MenuBarWindow::updateGeometry()
 {
-    const Shell::Output *output = m_shell->output({});
-    if (!output)
+    const Shell::Output *output = m_shell->output(m_outputName);
+    if (!output || (!m_outputName.empty() && output->name != m_outputName))
         return;
     m_window->setOutput(output->name);
     m_window->setGeometry(base::Rect(output->bounds.x(), output->bounds.y(), output->bounds.width(), kHeight));
@@ -267,7 +324,7 @@ void MenuBarWindow::updateGeometry()
 
 void MenuBarWindow::updateStatusItemLimits()
 {
-    wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr;
+    wm::StatusItems *items = nativeStatusItems();
     if (!items || !m_window)
         return;
     const base::Rect geometry = m_window->geometry();
@@ -328,7 +385,7 @@ void MenuBarWindow::updateLook()
         m_appMenus->barChanged();
     m_tray->barChanged();
     m_statusItems->barChanged();
-    if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr) {
+    if (wm::StatusItems *items = nativeStatusItems()) {
         items->setAppearance(light, textColor().argb());
     }
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
@@ -455,12 +512,16 @@ void MenuBarWindow::setDeviceUsage(std::unique_ptr<DeviceUsage> usage)
 void MenuBarWindow::setRecording(bool recording)
 {
     m_recording->setVisible(recording);
+    for (const auto &bar : m_secondaryBars)
+        bar->setRecording(recording);
     layoutRow();
 }
 
 void MenuBarWindow::setAgentControl(bool active)
 {
     m_agentControl->setVisible(active);
+    for (const auto &bar : m_secondaryBars)
+        bar->setAgentControl(active);
     layoutRow();
 }
 
@@ -647,7 +708,7 @@ void MenuBarWindow::toggleControlMenu(StatusIcon *icon, MenuBar::Control control
         menu.setItemChecked(percentage, battery.showPercentage());
         menu.addSeparator();
     }
-    menu.addItem(tr("Remove"), [menuBar = m_menuBar.get(), control] { menuBar->setControlShown(control, false); });
+    menu.addItem(tr("Remove"), [menuBar = m_menuBar, control] { menuBar->setControlShown(control, false); });
     menu.onClosed = [this] {
         if (StatusIcon *icon = std::exchange(m_controlMenuIcon, nullptr))
             icon->setContextMenuPressed(false);
@@ -676,11 +737,30 @@ void MenuBarWindow::closePopups()
     m_tray->closeMenu();
 }
 
+std::optional<uint64_t> MenuBarWindow::applicationWindow() const
+{
+    const wm::WindowManager *manager = m_shell->windowManager();
+    if (!manager || m_shell->outputs().size() < 2)
+        return std::nullopt;
+
+    const Shell::Output *output = m_shell->output(m_outputName);
+    if (!output || (!m_outputName.empty() && output->name != m_outputName))
+        return 0;
+    for (const wm::Window *window : manager->mruWindowTracker()->buildMruWindowList()) {
+        if (window->isVisible() && !window->isHidden() && !window->state()->isMinimized()
+            && manager->outputBoundsFor(window) == output->bounds) {
+            return window->id();
+        }
+    }
+    return 0;
+}
+
 MenuBarAppMenusHost MenuBarWindow::appMenusHost()
 {
     MenuBarAppMenusHost host;
     host.bar = this;
-    host.menuBar = m_menuBar.get();
+    host.menuBar = m_menuBar;
+    host.applicationWindow = [this] { return applicationWindow(); };
     host.closePanels = [this] {
         closePanels();
         closeControlMenu();

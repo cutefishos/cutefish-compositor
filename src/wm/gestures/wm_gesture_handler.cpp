@@ -41,6 +41,7 @@ bool WmGestureHandler::claimGesture(input::Timestamp timestamp, input::GestureTy
     if (type != input::GestureType::Swipe || fingers != kDeskSwitchFingers)
         return false;
     m_scroll = {};
+    m_swipeOutput = m_desks->pointerOutput();
     m_scroll.timeMs = milliseconds(timestamp);
     // Still claimed, so the client under the pointer does not get it either.
     m_scroll.ignored = m_dragging && m_dragging();
@@ -91,7 +92,7 @@ void WmGestureHandler::onGestureUpdate(input::Timestamp timestamp,
     }
     if (m_overview && m_overview->isTransitioning())
         m_overview->completeTransition();
-    if (!m_desks->startSwipeAnimation(/*moveLeft=*/m_scroll.scrollX > 0)) {
+    if (!m_desks->startSwipeAnimation(/*moveLeft=*/m_scroll.scrollX > 0, m_swipeOutput)) {
         m_scroll.ignored = true;
         return;
     }
@@ -117,13 +118,13 @@ double WmGestureHandler::catchUp(double delta)
     return delta + madeUp(m_scroll.owedTravel) - before;
 }
 
-void WmGestureHandler::onGestureEnd(input::Timestamp timestamp, bool)
+void WmGestureHandler::onGestureEnd(input::Timestamp timestamp, bool cancelled)
 {
     const bool horizontal = m_scroll.horizontalContinuousGestureStarted;
     const bool vertical = m_scroll.verticalContinuousGestureStarted;
     m_scroll = {};
     if (horizontal)
-        m_desks->endSwipeAnimation(milliseconds(timestamp));
+        m_desks->endSwipeAnimation(milliseconds(timestamp), cancelled);
     if (vertical)
         m_overview->endSwipe(milliseconds(timestamp));
 }

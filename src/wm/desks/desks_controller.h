@@ -12,10 +12,12 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "base/signal.h"
 #include "scene/desk_switch_node.h"
 #include "wm/activation.h"
 #include "wm/window_observer.h"
@@ -28,6 +30,7 @@ namespace cutefish::wm {
 
 class Desk;
 class DeskAnimationBase;
+class DeskPreferences;
 class Window;
 class WindowManager;
 
@@ -53,6 +56,7 @@ class DesksObserver
 {
 public:
     virtual ~DesksObserver() = default;
+    virtual void onDeskModeChanged() { }
     virtual void onDeskAdded(const Desk *desk) { }
     // After the desk left the list; it is destroyed right after.
     virtual void onDeskRemoved(const Desk *desk) { }
@@ -80,9 +84,15 @@ public:
 
     WindowManager *windowManager() const { return m_manager; }
 
-    const std::vector<std::unique_ptr<Desk>> &desks() const { return m_desks; }
-    Desk *activeDesk() const { return m_activeDesk; }
-    int activeDeskIndex() const { return deskIndex(m_activeDesk); }
+    bool independent() const { return m_independent; }
+    void setIndependent(bool independent);
+
+    const std::vector<std::unique_ptr<Desk>> &desks() const;
+    const std::vector<std::unique_ptr<Desk>> &desksForOutput(const base::Rect &bounds) const;
+    Desk *activeDesk() const;
+    int activeDeskIndex() const { return deskIndex(activeDesk()); }
+    Desk *activeDeskForWindow(const Window *window) const;
+    base::Rect pointerOutput() const;
     int deskIndex(const Desk *desk) const;
     Desk *deskAt(int index) const;
     Desk *deskById(uint32_t id) const;
@@ -96,12 +106,14 @@ public:
     bool canCreateDesks() const;
     bool canRemoveDesks() const;
 
-    Desk *newDesk(DesksCreationRemovalSource source, const std::string &name = {});
+    Desk *newDesk(DesksCreationRemovalSource source, const std::string &name = {},
+                  std::optional<base::Rect> output = std::nullopt);
 
     void removeDesk(Desk *desk, DesksCreationRemovalSource source);
 
     // Not while a desk animation runs.
     void reorderDesk(int from, int to);
+    void reorderDesk(const Desk *desk, int to);
 
     void activateDesk(Desk *desk, DesksSwitchSource source);
 
@@ -109,11 +121,12 @@ public:
     bool activateAdjacentDesk(bool goingLeft, DesksSwitchSource source);
 
     // Deltas are in desks, times in milliseconds on the steady clock.
-    bool startSwipeAnimation(bool moveLeft);
+    bool startSwipeAnimation(bool moveLeft, std::optional<base::Rect> output = std::nullopt);
     void updateSwipeAnimation(double deskDelta, double timeMs);
-    void endSwipeAnimation(double timeMs);
+    void endSwipeAnimation(double timeMs, bool cancelled = false);
 
-    bool moveWindowFromActiveDeskTo(Window *window, Desk *target);
+    bool moveWindowFromActiveDeskTo(Window *window, Desk *target,
+                                    const base::Rect &output = {});
     void sendToDeskAtIndex(Window *window, int index);
 
     // Null for a window on every desk.
@@ -148,10 +161,26 @@ public:
     void onWindowActivating(Window *gainingActive, Window *losingActive) override;
     void onWindowActivated(Window *, Window *) override { }
 
+    void onWindowBoundsChanged(Window *window, const base::Rect &oldBounds) override;
     void onWindowTransientParentChanged(Window *window, Window *oldParent) override;
 
 private:
+    struct DeskGroup {
+        std::vector<std::unique_ptr<Desk>> desks;
+        Desk *active = nullptr;
+    };
+
+    std::string outputKey(const base::Rect &bounds) const;
+    std::string commandOutput() const;
+    const DeskGroup &group(const std::string &output) const;
+    DeskGroup &ensureGroup(const std::string &output);
+    base::Rect boundsForGroup(const std::string &output) const;
+    void syncOutputs();
+    void applyDeskForMode(Window *window, Desk *old, bool independent);
+    void updateWindowOutput(Window *window);
+
     friend class Desk;
+    friend class DeskPreferences;
     friend class DeskAnimationBase;
     friend class DeskActivationAnimation;
     friend class DeskRemovalAnimation;
@@ -166,7 +195,8 @@ private:
     void launchActivationAnimation(Desk *desk, DesksSwitchSource source);
     void activateDeskInternal(Desk *desk, bool updateWindowActivation);
     void removeDeskInternal(Desk *desk, bool deskSwitched);
-    bool moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target);
+    bool moveWindowFromSourceDeskTo(Window *window, Desk *source, Desk *target,
+                                    const base::Rect &output = {});
     void performWindowMoveToDeskAnimation(Window *window, bool goingLeft);
 
     // Null puts it on every desk.
@@ -187,8 +217,12 @@ private:
     }
 
     WindowManager *m_manager = nullptr;
-    std::vector<std::unique_ptr<Desk>> m_desks;
-    Desk *m_activeDesk = nullptr;
+    DeskGroup m_shared;
+    std::map<std::string, DeskGroup> m_outputGroups;
+    bool m_independent = false;
+    std::optional<std::string> m_swipeOutput;
+    double m_swipeDistance = 0;
+    base::Subscription m_outputsChanged;
     Desk *m_deskToActivate = nullptr;
     std::map<const Window *, Desk *> m_windowDesks;
     std::set<const Window *> m_visibleOnAllDesks;

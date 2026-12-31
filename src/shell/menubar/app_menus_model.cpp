@@ -28,8 +28,10 @@ using cutefish::i18n::tr;
 
 namespace cutefish::shell {
 
-AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power)
+AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerActions *power,
+                             std::function<std::optional<uint64_t>()> applicationWindow)
     : m_shell(shell)
+    , m_applicationWindow(std::move(applicationWindow))
     , m_power(power)
     , m_userMenu(std::make_unique<ui::Menu>())
     , m_applicationRowMenu(std::make_unique<ui::Menu>())
@@ -48,6 +50,11 @@ AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerAct
     m_subscriptions.push_back(m_applicationMenu->activationRequested.connect([this](int32_t id) {
         if (m_shown != m_applicationMenu->menu())
             return;
+        if (m_applicationWindow) {
+            const auto window = m_applicationWindow();
+            if (window && *window != m_shell->taskWindows().activeWindow())
+                return;
+        }
         for (size_t i = 0; i < m_rows.size(); ++i) {
             if (m_rows[i].kind != Kind::User && m_rows[i].id == id)
                 activationRequested(i);
@@ -64,6 +71,7 @@ AppMenusModel::AppMenusModel(Shell *shell, AppMenuRegistrar *registrar, PowerAct
     if (wm::WindowManager *manager = shell->windowManager())
         m_subscriptions.push_back(manager->popupGrabsChanged.connect([this] { clearHeldKey(); }));
 
+    m_subscriptions.push_back(shell->outputsChanged.connect([this] { updateDesktop(); }));
     TaskWindows &windows = shell->taskWindows();
     m_subscriptions.push_back(windows.activeWindowChanged.connect([this](uint64_t) { updateDesktop(); }));
     m_subscriptions.push_back(windows.windowChanged.connect([this](uint64_t, uint32_t changes) {
@@ -168,8 +176,11 @@ void AppMenusModel::updateDesktop()
         }
     }
     TaskWindows &windows = m_shell->taskWindows();
-    const TaskWindow *active = windows.window(windows.activeWindow());
-    const bool desktop = !launchpad && !(active && active->isTaskListWindow());
+    const std::optional<uint64_t> applicationWindow = m_applicationWindow ? m_applicationWindow()
+                                                                          : std::nullopt;
+    m_applicationMenu->setWindow(applicationWindow);
+    const TaskWindow *active = windows.window(applicationWindow.value_or(windows.activeWindow()));
+    const bool desktop = (applicationWindow || !launchpad) && !(active && active->isTaskListWindow());
     if (desktop == m_desktop)
         return;
     m_desktop = desktop;
@@ -279,6 +290,11 @@ void AppMenusModel::onKeyPressed(uint32_t keysym, uint32_t modifiers, uint32_t e
 {
     if (!m_shown)
         return;
+    if (m_applicationWindow) {
+        const auto window = m_applicationWindow();
+        if (window && (*window == 0 || *window != m_shell->taskWindows().activeWindow()))
+            return;
+    }
     const wm::WindowManager *manager = m_shell->windowManager();
     if (manager && !manager->popupGrabs().empty())
         return;

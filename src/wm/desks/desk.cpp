@@ -27,9 +27,10 @@ uint32_t nextDeskId()
 
 } // namespace
 
-Desk::Desk(DesksController *controller)
+Desk::Desk(DesksController *controller, const std::string &output)
     : m_controller(controller)
     , m_id(nextDeskId())
+    , m_output(output)
 {
 }
 

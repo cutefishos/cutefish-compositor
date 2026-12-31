@@ -171,6 +171,7 @@ TaskWindow WmTaskWindows::describe(wm::Window *window) const
     info.maximized = state == wm::WindowStateType::Maximized;
     info.fullscreen = state == wm::WindowStateType::Fullscreen;
     info.hidden = window->isHidden();
+    info.deskHidden = window->isDeskHidden();
     info.responsive = window->isResponsive();
     if (compositor::Surface *surface = window->rootSurface()) {
         info.menuService = surface->menuAddress().service;
@@ -205,7 +206,7 @@ void WmTaskWindows::refresh(wm::Window *window)
     if (old.pid != info.pid)
         changes |= kPidChange;
     if (old.minimized != info.minimized || old.maximized != info.maximized || old.fullscreen != info.fullscreen
-        || old.hidden != info.hidden)
+        || old.hidden != info.hidden || old.deskHidden != info.deskHidden)
         changes |= kStateChange;
     if (old.skipTaskbar != info.skipTaskbar)
         changes |= kSkipTaskbarChange;
@@ -290,6 +291,11 @@ void WmTaskWindows::onWindowTitleChanged(wm::Window *window)
 }
 
 void WmTaskWindows::onWindowHiddenChanged(wm::Window *window)
+{
+    refresh(window);
+}
+
+void WmTaskWindows::onWindowDeskHiddenChanged(wm::Window *window)
 {
     refresh(window);
 }

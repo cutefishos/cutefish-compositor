@@ -736,9 +736,18 @@ bool WindowAnimation::occludesOutput(const render::Renderer &renderer) const
     return occludesViewport(root->geometry());
 }
 
+void WindowAnimation::setDeskViewport(const base::Rect &viewport)
+{
+    if (m_deskViewport == viewport)
+        return;
+    m_deskViewport = viewport;
+    notifyChanged();
+}
+
 bool WindowAnimation::occludesViewport(const base::Rect &viewport) const
 {
-    if (viewport.isEmpty() || !isVisible() || !settled() || m_style == Style::Popup)
+    if (viewport.isEmpty() || !isVisible() || !settled() || m_style == Style::Popup
+        || (!m_deskViewport.isEmpty() && !m_deskViewport.contains(viewport)))
         return false;
     // An animation steps only when drawn, so one below must stay drawn.
     if (const Node *container = parent()) {

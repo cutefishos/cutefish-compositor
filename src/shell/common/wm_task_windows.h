@@ -59,6 +59,7 @@ private:
     void onWindowIconChanged(wm::Window *window) override;
     void onWindowTitleChanged(wm::Window *window) override;
     void onWindowHiddenChanged(wm::Window *window) override;
+    void onWindowDeskHiddenChanged(wm::Window *window) override;
     void onWindowMinimizedSnapshotChanged(wm::Window *window) override;
     void onWindowMinimizeLanded(wm::Window *window) override;
     void onWindowRestoreFinished(wm::Window *window) override;
