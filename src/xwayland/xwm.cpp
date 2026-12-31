@@ -1035,6 +1035,8 @@ void Xwm::setup()
                         "_NET_WM_PING",
                         "_NET_FRAME_EXTENTS",
                         "_NET_REQUEST_FRAME_EXTENTS",
+                        // GTK draws a thick border instead of a shadow without it.
+                        "_GTK_FRAME_EXTENTS",
                         "_NET_WM_MOVERESIZE",
                         "_NET_DESKTOP_GEOMETRY",
                         "_NET_WORKAREA",
