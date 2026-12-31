@@ -256,3 +256,36 @@ TEST(XkbTrackerTest, TheShiftedKeysymDoesNotDependOnWhatIsHeld)
     EXPECT_EQ(uint32_t(XKB_KEY_plus), tracker.baseKeysym(KEY_RIGHTBRACE));
     EXPECT_EQ(uint32_t(XKB_KEY_asterisk), tracker.shiftedKeysym(KEY_RIGHTBRACE));
 }
+
+TEST(XkbTrackerTest, LayoutOptionsAndManualSelectionShareTheSameState)
+{
+    XkbTracker tracker;
+    ASSERT_TRUE(tracker.updateKeyboardLayout("us,ru", "grp:alt_shift_toggle,ctrl:nocaps"));
+    ASSERT_EQ(2u, tracker.layoutCount());
+    EXPECT_FALSE(tracker.layoutDescription(1).empty());
+    EXPECT_EQ(XKB_KEY_a, tracker.latinKeysym(KEY_A));
+    tracker.updateKey(KEY_LEFTALT, true);
+    tracker.updateKey(KEY_LEFTSHIFT, true);
+    tracker.updateKey(KEY_LEFTSHIFT, false);
+    tracker.updateKey(KEY_LEFTALT, false);
+    EXPECT_EQ(1u, tracker.modifiers().group);
+    EXPECT_EQ(XKB_KEY_Cyrillic_ef, tracker.keysym(KEY_A));
+    EXPECT_EQ(XKB_KEY_a, tracker.latinKeysym(KEY_A));
+    EXPECT_FALSE(tracker.setLayoutGroup(2));
+    EXPECT_EQ(1u, tracker.modifiers().group);
+    tracker.updateKey(KEY_CAPSLOCK, true);
+    ASSERT_TRUE(tracker.setLayoutGroup(0));
+    EXPECT_TRUE(tracker.modifierPressed(XKB_MOD_NAME_CTRL));
+    tracker.updateKey(KEY_CAPSLOCK, false);
+    EXPECT_EQ(0u, tracker.modifiers().group);
+    EXPECT_EQ(XKB_KEY_a, tracker.keysym(KEY_A));
+}
+
+TEST(XkbTrackerTest, VariantsStayWithTheirGroups)
+{
+    XkbTracker tracker;
+    ASSERT_TRUE(tracker.updateKeyboardLayout("us,us-dvorak"));
+    EXPECT_EQ(XKB_KEY_q, tracker.keysym(KEY_Q));
+    ASSERT_TRUE(tracker.setLayoutGroup(1));
+    EXPECT_EQ(XKB_KEY_apostrophe, tracker.keysym(KEY_Q));
+}

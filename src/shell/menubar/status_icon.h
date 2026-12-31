@@ -63,10 +63,11 @@ private:
     BarLabel *m_text = nullptr;
 };
 
-class ClockItem : public BarItem
+class BarTextItem : public BarItem
 {
 public:
-    explicit ClockItem(BarContext *bar);
+    explicit BarTextItem(BarContext *bar, bool atEdge = false);
+    const std::string &text() const;
 
     void setText(const std::string &text);
     double preferredWidth() const;

@@ -19,7 +19,7 @@ namespace cutefish::input {
 class DBusExport;
 
 // Parses XKBLAYOUT / XKBVARIANT from /etc/default/keyboard or /etc/vconsole.conf
-// (first entry when comma-separated); empty when unconfigured or "us".
+// as comma-separated layout[-variant] entries, empty for a plain US default.
 std::string readSystemKeyboardLayout();
 // std::nullopt restores /etc/default/keyboard and /etc/vconsole.conf;
 // an empty vector disables reading system files.
@@ -49,9 +49,9 @@ public:
 
     int repeatInterval() const { return m_repeatInterval; }
 
-    // "layout" or "layout-variant", e.g. "de-neo"; the system layout or xkb
-    // default when the user never picked one.
+    // Comma-separated layout[-variant] entries, in switching order.
     std::string layout() const;
+    const std::string &xkbOptions() const { return m_xkbOptions; }
     // The user's explicit override, or empty when inheriting the default.
     const std::string &savedLayout() const { return m_layout; }
 
@@ -67,6 +67,8 @@ public:
     void setRepeatInterval(int milliseconds);
     // An empty name goes back to the default.
     bool setLayout(const std::string &name);
+    std::string layoutSwitch() const;
+    bool setLayouts(const std::string &layouts, const std::string &shortcut);
     // False for a name that is not a convention.
     bool setShortcutConvention(const std::string &name);
     void setNumLock(bool enabled);
@@ -90,6 +92,8 @@ private:
     int m_repeatInterval = 0;
     std::string m_layout;
     std::string m_systemLayout;
+    std::string m_systemOptions;
+    std::string m_xkbOptions;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
     bool m_numLock = false;
     std::unique_ptr<DBusExport> m_object;

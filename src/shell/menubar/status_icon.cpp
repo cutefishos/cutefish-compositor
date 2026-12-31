@@ -194,18 +194,23 @@ void StatusIcon::layout()
     m_content->setGeometry(centred(size));
 }
 
-ClockItem::ClockItem(BarContext *bar)
+BarTextItem::BarTextItem(BarContext *bar, bool atEdge)
     : BarItem(bar)
 {
-    setName("clock");
     setInsets(BarContext::kHighlightGap / 2,
-              BarContext::kEdgeMargin - (BarContext::kItemGap - BarContext::kHighlightGap) / 2);
+              atEdge ? BarContext::kEdgeMargin - (BarContext::kItemGap - BarContext::kHighlightGap) / 2
+                     : BarContext::kHighlightGap / 2);
     m_label = addChild<BarLabel>();
     m_label->setFontFeatures({{"tnum", 1}});
     updateLook();
 }
 
-void ClockItem::setText(const std::string &text)
+const std::string &BarTextItem::text() const
+{
+    return m_label->text();
+}
+
+void BarTextItem::setText(const std::string &text)
 {
     if (text == m_label->text())
         return;
@@ -216,20 +221,20 @@ void ClockItem::setText(const std::string &text)
         onPreferredWidthChanged();
 }
 
-double ClockItem::preferredWidth() const
+double BarTextItem::preferredWidth() const
 {
     return BarContext::kItemGap / 2 + m_label->sizeHint().width + BarContext::kSmallSpacing * 2
-            + BarContext::kEdgeMargin;
+            + rightInset() + (BarContext::kItemGap - BarContext::kHighlightGap) / 2;
 }
 
-void ClockItem::updateLook()
+void BarTextItem::updateLook()
 {
     m_label->setTextColor(bar()->textColor());
     m_label->setDropShadow(bar()->lightContents());
     barChanged();
 }
 
-void ClockItem::layout()
+void BarTextItem::layout()
 {
     m_label->setGeometry(centred(m_label->sizeHint()));
 }

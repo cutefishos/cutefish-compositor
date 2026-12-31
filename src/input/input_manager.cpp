@@ -560,7 +560,7 @@ void InputManager::onKey(Timestamp timestamp, uint32_t physicalCode, bool presse
         m_positionalKeys.erase(it);
     }
     const bool suppressed = m_seat->keySuppressed(evdevCode);
-    if (!m_seat->updateKeyState(evdevCode, pressed))
+    if (!m_seat->updateKeyState(evdevCode, pressed, physicalCode))
         return;
     if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput()) {
         if ((!suppressed || m_secureKeys.contains(evdevCode))

@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <xkbcommon/xkbcommon.h>
@@ -33,11 +34,16 @@ public:
     XkbTracker &operator=(const XkbTracker &) = delete;
     ~XkbTracker();
 
-    // Everything after the first '-' is the variant; an empty name is the built-in default.
+    // Comma-separated layout[-variant] entries. An empty name uses the built-in default.
     // Returns false and keeps the previous keymap on failure; only Caps Lock and Num Lock carry over.
-    bool updateKeyboardLayout(const std::string &name);
+    bool updateKeyboardLayout(const std::string &name, const std::string &options = {});
+    uint32_t layoutCount() const;
+    std::string_view activeLayout() const;
+    std::string layoutDescription(uint32_t group) const;
+    bool setLayoutGroup(uint32_t group);
 
-    void updateKey(uint32_t evdevCode, bool pressed);
+    // Returns whether the effective layout changed.
+    bool updateKey(uint32_t evdevCode, bool pressed, std::optional<uint32_t> physicalCode = {});
 
     uint32_t keysym(uint32_t evdevCode) const;
 
@@ -104,6 +110,8 @@ private:
     std::unique_ptr<xkb_context, ContextDeleter> m_context;
     std::unique_ptr<xkb_keymap, KeymapDeleter> m_keymap;
     std::unique_ptr<xkb_state, StateDeleter> m_state;
+    // Group actions follow the physical keyboard even when Command swaps Alt and Meta.
+    std::unique_ptr<xkb_state, StateDeleter> m_physicalState;
     mutable std::unique_ptr<xkb_keymap, KeymapDeleter> m_latinKeymap;
     mutable bool m_latinKeymapFailed = false;
     // A state with only Shift down, made on first use for the current keymap.
