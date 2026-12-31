@@ -61,7 +61,7 @@ public:
     // A round close button `diameter` device pixels across, its drop shadow
     // `*padding` device pixels past it on every side.
     render::Texture *closeButton(render::Renderer &renderer, int diameter, ButtonState state,
-                                 int *padding);
+                                 bool dark, int *padding);
     void clear() { m_entries.clear(); }
 
 private:
@@ -97,12 +97,12 @@ public:
     // In progress per second.
     static constexpr double kFlickVelocity = 0.5;
     static constexpr double kChromeFadeMs = 150;
-    static constexpr float kDimOpacity = 0.35f;
 
     explicit OverviewNode(std::function<int64_t()> clock = {});
 
     void setTextPainter(OverviewTextPainter painter) { m_textPainter = std::move(painter); }
     void setWindowFrame(OverviewWindowFrame frame) { m_frame = std::move(frame); }
+    void setAccentColor(const render::Color &color);
 
     void setBackdrop(std::vector<const Node *> nodes);
     void setFadingBackdrop(std::vector<const Node *> nodes);
@@ -178,6 +178,7 @@ private:
     std::function<int64_t()> m_now;
     OverviewTextPainter m_textPainter;
     OverviewWindowFrame m_frame;
+    render::Color m_accent {26 / 255.f, 118 / 255.f, 1, 1};
     std::vector<const Node *> m_backdrop;
     std::vector<const Node *> m_fadingBackdrop;
     std::vector<Item> m_items;
@@ -222,6 +223,7 @@ public:
         std::vector<Desk> desks;
         base::RectF newDesk;
         bool newDeskHighlighted = false;
+        bool newDeskPressed = false;
     };
 
     struct DeskContent {
@@ -236,7 +238,7 @@ public:
     static base::RectF closeButtonRect(const base::RectF &preview);
 
     static constexpr double kPreviewRadius = 8;
-    static constexpr int kLabelPixelSize = 13;
+    static constexpr int kLabelPixelSize = 12;
     static constexpr double kPreviewRefreshMs = 500;
     static constexpr int kPreviewsPerFrame = 1;
 
@@ -254,6 +256,8 @@ public:
     void setBars(std::vector<Bar> bars);
     void setContent(std::vector<const Node *> backdrop, std::vector<DeskContent> desks);
     void invalidatePreviews();
+    void setDarkMode(bool dark);
+    void setAccentColor(const render::Color &color);
 
     static double slideOffset(const Bar &bar, double progress);
 
@@ -304,15 +308,18 @@ private:
         motion::Tween fade;
     };
 
+    void renderBackdrop(render::Renderer &renderer, const Bar &bar, double progress) const;
     void renderBar(render::Renderer &renderer, const Bar &bar, const BarMotion *motion,
                    double progress, double now) const;
     void renderDesk(render::Renderer &renderer, const Desk &desk, const base::RectF &rect,
                     double scale, render::Texture *preview, float opacity) const;
     void renderNewDesk(render::Renderer &renderer, const base::RectF &rect, bool highlighted,
-                       float opacity) const;
+                       bool pressed, float opacity) const;
     void updatePreview(render::Renderer &renderer, const Bar &bar, int desk, double now) const;
 
     const OverviewNode *m_overview = nullptr;
+    bool m_darkMode = false;
+    render::Color m_accent {26 / 255.f, 118 / 255.f, 1, 1};
     OverviewTextPainter m_textPainter;
     std::vector<Bar> m_bars;
     std::vector<BarMotion> m_motions;

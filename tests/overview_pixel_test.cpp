@@ -102,7 +102,7 @@ TEST_F(OverviewPixels, AtRestTheDeskIsAsItIs)
     EXPECT_EQ(test::kBlue, test::pixelAt(image, pixel(28, 8)));
 }
 
-TEST_F(OverviewPixels, TheWindowIsAtItsPlaceOverTheDimmedDesktop)
+TEST_F(OverviewPixels, TheWindowIsAtItsPlaceOverTheDesktop)
 {
     node->jumpTo(1);
     const ui::Bitmap image = paint();
@@ -110,13 +110,13 @@ TEST_F(OverviewPixels, TheWindowIsAtItsPlaceOverTheDimmedDesktop)
     EXPECT_EQ(test::kRed, test::pixelAt(image, pixel(20, 8)));
     EXPECT_EQ(test::kRed, image.pixel(32, 8));
     EXPECT_EQ(test::kRed, image.pixel(47, 23));
-    const uint32_t dimmed = test::pixelAt(image, pixel(4, 4));
-    EXPECT_EQ(0, test::red(dimmed));
-    EXPECT_NEAR(255 * (1 - scene::OverviewNode::kDimOpacity), test::blue(dimmed), 2);
-    EXPECT_EQ(dimmed, image.pixel(31, 8));
-    EXPECT_EQ(dimmed, image.pixel(48, 8));
-    EXPECT_EQ(dimmed, image.pixel(40, 7));
-    EXPECT_EQ(dimmed, image.pixel(40, 24));
+    const uint32_t desktopPixel = test::pixelAt(image, pixel(4, 4));
+    EXPECT_EQ(0, test::red(desktopPixel));
+    EXPECT_NEAR(255, test::blue(desktopPixel), 2);
+    EXPECT_EQ(desktopPixel, image.pixel(31, 8));
+    EXPECT_EQ(desktopPixel, image.pixel(48, 8));
+    EXPECT_EQ(desktopPixel, image.pixel(40, 7));
+    EXPECT_EQ(desktopPixel, image.pixel(40, 24));
 }
 
 TEST_F(OverviewPixels, HalfwayTheWindowIsHalfwayThere)
@@ -149,10 +149,10 @@ TEST_F(OverviewPixels, AnOpaqueRegionOverAnAlphaBufferReplacesTheLastFrame)
     node->jumpTo(1);
     const ui::Bitmap image = paint();
     ASSERT_FALSE(image.isNull());
-    const uint32_t dimmed = test::pixelAt(image, pixel(4, 4));
-    EXPECT_EQ(0, test::red(dimmed));
-    EXPECT_EQ(0, test::blue(dimmed));
-    EXPECT_EQ(255, test::alpha(dimmed));
+    const uint32_t desktopPixel = test::pixelAt(image, pixel(4, 4));
+    EXPECT_EQ(0, test::red(desktopPixel));
+    EXPECT_EQ(0, test::blue(desktopPixel));
+    EXPECT_EQ(255, test::alpha(desktopPixel));
 }
 
 TEST_F(OverviewPixels, ADesktopDrawnThroughItsSnapshotReplacesTheLastFrame)
@@ -175,14 +175,14 @@ TEST_F(OverviewPixels, ADesktopDrawnThroughItsSnapshotReplacesTheLastFrame)
     node->jumpTo(1);
     const ui::Bitmap image = paint();
     ASSERT_FALSE(image.isNull());
-    const uint32_t dimmed = test::pixelAt(image, pixel(4, 4));
-    EXPECT_EQ(test::green(dimmed), test::red(dimmed));
-    EXPECT_EQ(test::green(dimmed), test::blue(dimmed));
-    EXPECT_NEAR(255 * (1 - scene::OverviewNode::kDimOpacity), test::green(dimmed), 2);
-    EXPECT_EQ(255, test::alpha(dimmed));
+    const uint32_t desktopPixel = test::pixelAt(image, pixel(4, 4));
+    EXPECT_EQ(test::green(desktopPixel), test::red(desktopPixel));
+    EXPECT_EQ(test::green(desktopPixel), test::blue(desktopPixel));
+    EXPECT_NEAR(255, test::green(desktopPixel), 2);
+    EXPECT_EQ(255, test::alpha(desktopPixel));
 }
 
-TEST_F(OverviewPixels, AnOpaqueDesktopDarkenedInPlaceStaysOpaque)
+TEST_F(OverviewPixels, AnOpaqueDesktopDrawnInPlaceStaysOpaque)
 {
     auto *surface = static_cast<scene::SurfaceNode *>(
             container->addChild(std::make_unique<scene::SurfaceNode>()));
@@ -196,9 +196,9 @@ TEST_F(OverviewPixels, AnOpaqueDesktopDarkenedInPlaceStaysOpaque)
     node->jumpTo(1);
     const ui::Bitmap image = paint();
     ASSERT_FALSE(image.isNull());
-    const uint32_t dimmed = test::pixelAt(image, pixel(4, 4));
-    EXPECT_EQ(255, test::alpha(dimmed));
-    EXPECT_NEAR(255 * (1 - scene::OverviewNode::kDimOpacity), test::green(dimmed), 2);
+    const uint32_t desktopPixel = test::pixelAt(image, pixel(4, 4));
+    EXPECT_EQ(255, test::alpha(desktopPixel));
+    EXPECT_NEAR(255, test::green(desktopPixel), 2);
 }
 
 TEST_F(OverviewPixels, TheDesktopIconsFadeOutOnTheWayIn)
@@ -214,9 +214,8 @@ TEST_F(OverviewPixels, TheDesktopIconsFadeOutOnTheWayIn)
         ++now;
     const double progress = node->progress(double(now));
     const uint32_t halfway = test::pixelAt(paint(), pixel(4, 4));
-    const float dim = 1 - scene::OverviewNode::kDimOpacity * float(progress);
-    EXPECT_NEAR(255 * dim * (1 - progress), test::green(halfway), 3);
-    EXPECT_NEAR(255 * dim * (1 - dim * (1 - progress)), test::blue(halfway), 3);
+    EXPECT_NEAR(255 * (1 - progress), test::green(halfway), 3);
+    EXPECT_NEAR(255 * progress, test::blue(halfway), 3);
 
     node->jumpTo(1);
     const ui::Bitmap image = paint();

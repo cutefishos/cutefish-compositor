@@ -63,6 +63,7 @@ WindowVisualStyle::WindowVisualStyle(bool dark, int accentIndex)
     , dockOutline(dark ? kDarkDockOutlineColor : kDockOutlineColor)
     , dockHighlight(dark ? kDarkDockHighlightColor : kDockHighlightColor)
     , dimOpacity(dark ? kDarkDimOpacity : kDimOpacity)
+    , accent(accentColor(accentIndex))
     , snapPreviewOutline(kSnapPreviewOutline)
     , snapPreviewHighlight(dark ? kDarkSnapPreviewHighlight : kSnapPreviewHighlight)
 {

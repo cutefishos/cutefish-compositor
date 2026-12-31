@@ -25,14 +25,32 @@ namespace {
 
 constexpr render::Color kBlack {0, 0, 0, 1};
 constexpr render::Color kWhite {1, 1, 1, 1};
-constexpr render::Color kRingColor {1, 1, 1, 0.85f};
-constexpr render::Color kSelectionColor {1, 1, 1, 0.55f};
 constexpr render::Color kTitlePlateColor {1, 1, 1, 0.72f};
 constexpr render::Color kTitleColor {0, 0, 0, 0.85f};
-constexpr render::Color kButtonColor {1, 1, 1, 0.16f};
-constexpr render::Color kButtonHighlightColor {1, 1, 1, 0.3f};
-constexpr render::Color kPreviewOutlineColor {1, 1, 1, 0.22f};
 constexpr render::Color kPressedDimColor {0, 0, 0, 0.25f};
+// Of the accent, for the keyboard's selection and a drop target.
+constexpr float kSelectionOpacity = 0.6f;
+
+struct DeskBarColors {
+    render::Color backdrop;
+    render::Color ink;
+    render::Color outline;
+    render::Color button;
+    render::Color buttonHighlight;
+    render::Color buttonPressed;
+};
+
+constexpr DeskBarColors kLightDeskBar {
+        {0.96f, 0.96f, 0.97f, 0.55f}, {0, 0, 0, 0.85f}, {0, 0, 0, 0.22f},
+        {0, 0, 0, 0.08f},             {0, 0, 0, 0.16f}, {0, 0, 0, 0.28f}};
+constexpr DeskBarColors kDarkDeskBar {
+        {0.11f, 0.11f, 0.12f, 0.55f}, kWhite, {1, 1, 1, 0.22f},
+        {1, 1, 1, 0.16f},             {1, 1, 1, 0.3f}, {1, 1, 1, 0.44f}};
+
+const DeskBarColors &deskBarColors(bool dark)
+{
+    return dark ? kDarkDeskBar : kLightDeskBar;
+}
 
 constexpr int kTitlePixelSize = 13;
 constexpr int kTitleMaxWidth = 360;
@@ -150,22 +168,6 @@ ui::Color rgba(double red, double green, double blue, double alpha)
     return {channel(red), channel(green), channel(blue), channel(alpha)};
 }
 
-// The shell's popup glass, as the notification close button's.
-render::GlassParams popupGlass(bool dark)
-{
-    render::GlassParams glass;
-    glass.enabled = true;
-    glass.blurSigma = 4;
-    glass.displacement = 36;
-    glass.chroma = 0.03f;
-    glass.saturation = 2.0f;
-    glass.tintRed = dark ? 0.17f : 1;
-    glass.tintGreen = dark ? 0.17f : 1;
-    glass.tintBlue = dark ? 0.19f : 1;
-    glass.tintAlpha = float(toolkit::kCloseButtonGlassAlpha);
-    return glass;
-}
-
 // Blurred disc coverage at `distance` past its edge.
 double discShadow(double distance, double sigma)
 {
@@ -265,16 +267,12 @@ render::Texture *OverviewChromeCache::glyph(render::Renderer &renderer, Glyph gl
 }
 
 render::Texture *OverviewChromeCache::closeButton(render::Renderer &renderer, int diameter,
-                                                  ButtonState state, int *padding)
+                                                  ButtonState state, bool dark, int *padding)
 {
     const double density = renderer.rasterScale();
-    const ui::Theme &theme = ui::Theme::current();
-    const bool dark = theme.darkMode;
     const int pad = int(std::ceil((3 * kCloseShadowSigma + kCloseShadowOffset) * density));
     *padding = pad;
-    const std::string key = std::format("close|{}|{}|{}|{}|{},{},{},{}", diameter, int(state), density,
-                                        dark, theme.text.r, theme.text.g, theme.text.b,
-                                        theme.text.a);
+    const std::string key = std::format("close|{}|{}|{}|{}", diameter, int(state), density, dark);
     if (render::Texture *texture = find(key, nullptr))
         return texture;
     const int side = diameter + 2 * pad;
@@ -305,10 +303,11 @@ render::Texture *OverviewChromeCache::closeButton(render::Renderer &renderer, in
         ui::BitmapPainter painter(image);
         painter.setAntialiasing(true);
         const base::RectF circle(pad, pad, diameter, diameter);
-        // The glass behind supplies the base colour and the blur.
-        const toolkit::CloseButtonColor fill = toolkit::closeButtonFill(
-                dark, state == ButtonState::Pressed, state == ButtonState::Hovered);
-        painter.fillEllipse(circle, rgba(fill.red, fill.green, fill.blue, fill.alpha));
+        const ui::Color fill = state == ButtonState::Pressed
+                ? ui::Color::rgb(dark ? 0x38383C : 0xDCDCDF)
+                : state == ButtonState::Hovered ? ui::Color::rgb(dark ? 0x5C5C61 : 0xFFFFFF)
+                                                : ui::Color::rgb(dark ? 0x4A4A4F : 0xF4F4F6);
+        painter.fillEllipse(circle, fill);
         ui::Path border;
         border.addEllipse({pad + 0.5, pad + 0.5, diameter - 1.0, diameter - 1.0});
         const toolkit::CloseButtonColor edge = toolkit::closeButtonBorder(dark);
@@ -316,8 +315,7 @@ render::Texture *OverviewChromeCache::closeButton(render::Renderer &renderer, in
 
         const double half = diameter * 0.45 / 2;
         const double thickness = 0.5 * density;
-        ui::Color ink = theme.text;
-        ink.a = uint8_t(std::lround(ink.a * 0.72));
+        const ui::Color ink = ui::Color::rgb(dark ? 0xEBEBF0 : 0x48484C);
         for (const double sign : {1.0, -1.0}) {
             const double alongX = half / std::sqrt(2.0);
             const double alongY = sign * half / std::sqrt(2.0);
@@ -595,13 +593,11 @@ void OverviewNode::render(render::Renderer &renderer) const
     const base::Rect viewport = viewportOf(renderer, *this);
     const double progress = this->progress(now);
 
-    const float dim = kDimOpacity * float(std::clamp(progress, 0.0, 1.0));
     const bool inPlace = !renderer.capturing && backdropCovers(viewport);
     if (!inPlace)
         renderer.fillRect(viewport, kBlack);
     const float opacity = renderer.opacityScale;
     const bool overwrite = renderer.overwriteOpaque;
-    renderer.opacityScale = opacity * (1 - dim);
     renderer.overwriteOpaque = inPlace;
     for (const Node *node : m_backdrop) {
         if (inPlace)
@@ -612,7 +608,7 @@ void OverviewNode::render(render::Renderer &renderer) const
     renderer.overwriteOpaque = overwrite;
     const float fade = 1 - float(std::clamp(progress, 0.0, 1.0));
     if (fade > 0) {
-        renderer.opacityScale = opacity * (1 - dim) * fade;
+        renderer.opacityScale = opacity * fade;
         for (const Node *node : m_fadingBackdrop)
             node->render(renderer);
     }
@@ -688,6 +684,14 @@ void OverviewNode::renderItem(render::Renderer &renderer, int index, double prog
     }
 }
 
+void OverviewNode::setAccentColor(const render::Color &color)
+{
+    if (m_accent == color)
+        return;
+    m_accent = color;
+    notifyChanged();
+}
+
 void OverviewNode::setContentHidden(bool hidden)
 {
     if (m_contentHidden == hidden)
@@ -744,9 +748,9 @@ void OverviewNode::renderChrome(render::Renderer &renderer, const base::Rect &vi
     const int hovered = m_chrome.hovered < count ? m_chrome.hovered : -1;
     const int selected = m_chrome.selected < count ? m_chrome.selected : -1;
     if (selected >= 0 && selected != hovered)
-        ring(selected, kSelectionColor);
+        ring(selected, faded(m_accent, kSelectionOpacity));
     if (hovered >= 0)
-        ring(hovered, kRingColor);
+        ring(hovered, m_accent);
 
     const int titled = hovered >= 0 ? hovered : selected;
     if (titled >= 0 && viewport.intersects(rectOf(titled).toEnclosingRect())) {
@@ -996,9 +1000,10 @@ void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &des
     if (desk.pressed)
         renderer.fillRectF(body, faded(kPressedDimColor, opacity));
     renderer.popRoundedClip();
-    const render::Color outline = desk.active ? kRingColor
-            : desk.highlighted              ? kSelectionColor
-                                            : kPreviewOutlineColor;
+    const DeskBarColors &colors = deskBarColors(m_darkMode);
+    const render::Color outline = desk.active ? m_accent
+            : desk.highlighted              ? faded(m_accent, kSelectionOpacity)
+                                            : colors.outline;
     const double width = desk.active || desk.highlighted ? kRingWidth : 1;
     const double gap = desk.active || desk.highlighted ? kRingOffset : 0;
     renderer.drawRoundedOutline(
@@ -1007,7 +1012,7 @@ void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &des
 
     base::SizeF size;
     if (render::Texture *texture =
-                m_chromeCache.label(renderer, m_textPainter, desk.name, kLabelPixelSize, kWhite,
+                m_chromeCache.label(renderer, m_textPainter, desk.name, kLabelPixelSize, colors.ink,
                                     int(rect.width()), &size)) {
         base::RectF label(base::PointF(), size);
         label.moveCenter(base::PointF(rect.center().x(),
@@ -1016,20 +1021,13 @@ void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &des
     }
     if (desk.closeShown) {
         const base::RectF button = snapped(closeButtonRect(body), density);
-        const bool dark = ui::Theme::current().darkMode;
-        const render::GlassParams glass = popupGlass(dark);
-        render::GlassParams lens = popupGlass(dark);
-        lens.blurSigma = float(toolkit::kCloseButtonBlurSigma);
-        renderer.drawBackgroundBlurItems(
-                button.toEnclosingRect(),
-                {{button, button.height() / 2, opacity, true, {}, lens}},
-                viewportOf(renderer, *this), glass);
         const auto state = desk.closePressed ? OverviewChromeCache::ButtonState::Pressed
                 : desk.closeHovered        ? OverviewChromeCache::ButtonState::Hovered
                                            : OverviewChromeCache::ButtonState::Rest;
         int padding = 0;
         if (render::Texture *texture = m_chromeCache.closeButton(
-                    renderer, base::roundToInt(button.width() * density), state, &padding)) {
+                    renderer, base::roundToInt(button.width() * density), state,
+                    m_darkMode, &padding)) {
             const double reach = padding / density;
             renderer.drawTextureF(texture, button.adjusted(-reach, -reach, reach, reach), opacity);
         }
@@ -1037,24 +1035,53 @@ void OverviewDeskBarNode::renderDesk(render::Renderer &renderer, const Desk &des
 }
 
 void OverviewDeskBarNode::renderNewDesk(render::Renderer &renderer, const base::RectF &rect,
-                                        bool highlighted, float opacity) const
+                                        bool highlighted, bool pressed,
+                                        float opacity) const
 {
     if (opacity <= 0)
         return;
     const double density = renderer.rasterScale();
-    render::GlassParams blur;
-    blur.opacity = opacity;
-    renderer.pushRoundedClip({rect, kPreviewRadius});
-    renderer.drawBackgroundBlur(rect.toEnclosingRect(), base::roundToInt(kPreviewRadius), rect.toEnclosingRect(),
-                                blur);
-    renderer.popRoundedClip();
-    fillRounded(renderer, rect, kPreviewRadius,
-                faded(highlighted ? kButtonHighlightColor : kButtonColor, opacity));
+    const DeskBarColors &colors = deskBarColors(m_darkMode);
+    const render::Color &fill = pressed ? colors.buttonPressed
+            : highlighted               ? colors.buttonHighlight
+                                        : colors.button;
+    fillRounded(renderer, rect, kPreviewRadius, faded(fill, opacity));
     base::RectF plus(0, 0, kPlusSize, kPlusSize);
     plus.moveCenter(rect.center());
     if (render::Texture *glyph = m_chromeCache.glyph(renderer, OverviewChromeCache::Glyph::Plus,
-                                                     plus.size(), kWhite))
+                                                     plus.size(), colors.ink))
         renderer.drawTextureF(glyph, snapped(plus, density), opacity);
+}
+
+void OverviewDeskBarNode::setDarkMode(bool dark)
+{
+    if (m_darkMode == dark)
+        return;
+    m_darkMode = dark;
+    notifyChanged();
+}
+
+void OverviewDeskBarNode::setAccentColor(const render::Color &color)
+{
+    if (m_accent == color)
+        return;
+    m_accent = color;
+    notifyChanged();
+}
+
+// Across the whole output's top edge, coming down with the desks.
+void OverviewDeskBarNode::renderBackdrop(render::Renderer &renderer, const Bar &bar,
+                                         double progress) const
+{
+    const double density = renderer.rasterScale();
+    const double bottom = snap(bar.bounds.bottom() + slideOffset(bar, progress), density);
+    const base::RectF output(bar.output);
+    if (bottom <= output.top())
+        return;
+    const base::RectF rect =
+            base::RectF::fromEdges(output.left(), output.top(), output.right(), bottom);
+    renderer.drawBackgroundBlur(rect.toEnclosingRect(), 0, rect.toEnclosingRect());
+    renderer.fillRectF(rect, deskBarColors(m_darkMode).backdrop);
 }
 
 void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
@@ -1074,8 +1101,8 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
         if (leaving.desk)
             renderDesk(renderer, *leaving.desk, rect, leaving.scale, leaving.preview.get(), fade);
         else
-            renderNewDesk(renderer, snapped(scaledFromTop(rect, leaving.scale), density), false,
-                          fade);
+            renderNewDesk(renderer, snapped(scaledFromTop(rect, leaving.scale), density),
+                          false, false, fade);
     }
 
     const auto place = [&](const Placement *placement, const base::RectF &rest) {
@@ -1116,7 +1143,7 @@ void OverviewDeskBarNode::renderBar(render::Renderer &renderer, const Bar &bar,
         const base::RectF rect = place(placement, bar.newDesk);
         const double scale = placement ? placement->scaleAt(now) : 1;
         renderNewDesk(renderer, snapped(scaledFromTop(rect, scale), density),
-                      bar.newDeskHighlighted,
+                      bar.newDeskHighlighted, bar.newDeskPressed,
                       opacity * (placement ? placement->opacity(now) : 1));
     }
     if (moving)
@@ -1136,9 +1163,11 @@ void OverviewDeskBarNode::render(render::Renderer &renderer) const
     });
     for (size_t index = 0; index < m_bars.size(); ++index) {
         const Bar &bar = m_bars[index];
-        if (bar.output.intersects(viewport))
+        if (bar.output.intersects(viewport)) {
+            renderBackdrop(renderer, bar, progress);
             renderBar(renderer, bar, index < m_motions.size() ? &m_motions[index] : nullptr,
                       progress, now);
+        }
     }
     m_overview->renderDragged(renderer);
 }

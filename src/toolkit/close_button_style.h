@@ -6,7 +6,7 @@
 
 namespace cutefish::toolkit {
 
-// The look of the round close button on notification cards and desk previews.
+// The look of the round close button on notification cards; desk previews share its border.
 struct CloseButtonColor {
     double red;
     double green;

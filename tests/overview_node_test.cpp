@@ -218,7 +218,7 @@ TEST(OverviewNode, TheWindowIsDrawnScaledOntoItsPlace)
     EXPECT_EQ(1, f.renderer.trilinear.size());
     ASSERT_GE(f.renderer.calls.size(), 2);
     EXPECT_EQ("fill", f.renderer.calls[0].kind);
-    EXPECT_FLOAT_EQ(1 - Node::kDimOpacity, f.renderer.calls[0].color.b);
+    EXPECT_FLOAT_EQ(1, f.renderer.calls[0].color.b);
     EXPECT_FLOAT_EQ(1, f.renderer.calls[0].color.a);
     for (const auto &call : f.renderer.calls) {
         const bool black = call.color.r == 0 && call.color.g == 0 && call.color.b == 0;
@@ -238,7 +238,7 @@ TEST(OverviewNode, ADesktopShortOfTheOutputIsDrawnOverBlack)
     EXPECT_FLOAT_EQ(0, f.renderer.calls[0].color.b);
     EXPECT_FLOAT_EQ(1, f.renderer.calls[0].color.a);
     EXPECT_FLOAT_EQ(1, f.renderer.calls[1].color.b);
-    EXPECT_FLOAT_EQ(1 - Node::kDimOpacity, f.renderer.calls[1].color.a);
+    EXPECT_FLOAT_EQ(1, f.renderer.calls[1].color.a);
 }
 
 TEST(OverviewNode, TheFingersMoveItAndStopAtTheEnds)
@@ -509,6 +509,28 @@ TEST(OverviewNode, ABarPutUpAnewStandsWhereItIsPut)
     EXPECT_EQ(base::RectF(340, 20, 100, 60), f.renderer.outlines[0].bounds);
     EXPECT_EQ(base::RectF(450, 20, 100, 60), f.renderer.outlines[1].bounds);
     EXPECT_FLOAT_EQ(kOutlineAlpha, f.renderer.outlines[1].alpha);
+}
+
+TEST(OverviewNode, TheBarsBackdropSpansTheTopAndFollowsTheAppearance)
+{
+    Fixture f;
+    auto *deskBar = static_cast<DeskBar *>(
+            f.container->addChild(std::make_unique<DeskBar>(f.node)));
+    f.node->jumpTo(1);
+    deskBar->setBars({bar({barDesk(1, 340)}, 450)});
+    const base::Rect strip(0, 0, 1000, 100);
+    for (const bool dark : {false, true}) {
+        deskBar->setDarkMode(dark);
+        f.renderer.calls.clear();
+        f.paint();
+        const auto fill = std::find_if(f.renderer.calls.begin(), f.renderer.calls.end(),
+                                       [&](const auto &call) {
+                                           return call.kind == "fill" && call.rect == strip;
+                                       });
+        ASSERT_NE(f.renderer.calls.end(), fill);
+        EXPECT_EQ(dark, fill->color.r < 0.5f);
+        EXPECT_LT(fill->color.a, 1);
+    }
 }
 
 TEST(OverviewNode, OnlyTheActiveDeskIsRingedAndAPressedOneDims)

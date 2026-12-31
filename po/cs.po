@@ -755,10 +755,10 @@ msgstr "Heslo skupiny"
 msgid "One-time password"
 msgstr "Jednorázové heslo"
 
-#. TRANSLATORS: the name of a desk that has none of its own, such as "Desk 2".
+#. TRANSLATORS: the name of a desk that has none of its own, such as "Desktop 2".
 #: src/wm/overview/overview_controller.cpp
 #, python-brace-format
-msgid "Desk {number}"
+msgid "Desktop {number}"
 msgstr "Plocha {number}"
 
 #: data/cutefish-screenshot.desktop

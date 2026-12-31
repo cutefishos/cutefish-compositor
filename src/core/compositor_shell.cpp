@@ -339,6 +339,9 @@ CompositorShell::CompositorShell(const CompositorOptions &options)
     };
     m_overviewNode->setTextPainter(paintText);
     m_overviewBarNode->setTextPainter(paintText);
+    m_overviewBarNode->setDarkMode(m_decorationTheme.darkMode());
+    m_overviewBarNode->setAccentColor(m_decorationTheme.visualStyle().accent);
+    m_overviewNode->setAccentColor(m_decorationTheme.visualStyle().accent);
     m_overviewNode->setWindowFrame(decoration::overviewWindowFrame(&m_decorationTheme));
     wm::DesksController *desks = m_windowManager.desks();
     desks->setSwitchNode(m_deskSwitchNode);
@@ -572,6 +575,11 @@ void CompositorShell::initAccelerators()
 void CompositorShell::onThemeChanged()
 {
     m_windowManager.setVisualStyle(m_decorationTheme.visualStyle());
+    if (m_overviewBarNode) {
+        m_overviewBarNode->setDarkMode(m_decorationTheme.darkMode());
+        m_overviewBarNode->setAccentColor(m_decorationTheme.visualStyle().accent);
+        m_overviewNode->setAccentColor(m_decorationTheme.visualStyle().accent);
+    }
     // Shadows and silhouettes are shaped at paint time, so the whole scene repaints.
     m_scene.root()->notifyChanged();
 }

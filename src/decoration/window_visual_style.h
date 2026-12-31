@@ -28,6 +28,7 @@ struct WindowVisualStyle {
     render::Color dockHighlight;
     // Black laid over a window while a modal transient blocks it.
     float dimOpacity;
+    render::Color accent;
     render::Color snapPreviewFill;
     render::Color snapPreviewOutline;
     render::Color snapPreviewHighlight;
