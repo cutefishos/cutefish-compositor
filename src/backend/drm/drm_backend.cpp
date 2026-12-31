@@ -33,6 +33,7 @@
 #include "backend/session/session.h"
 #include "core/logging.h"
 #include "core/main_loop.h"
+#include "render/egl_context.h"
 #include "render/egl_renderer.h"
 
 namespace cutefish::backend {
@@ -69,6 +70,53 @@ bool drivesDisplays(int fd)
     const bool crtcs = resources && resources->count_crtcs > 0;
     drmModeFreeResources(resources);
     return crtcs;
+}
+
+ConnectorInfo connectorInfo(int fd, const drmModeConnector *connector)
+{
+    ConnectorInfo info {connector->connector_id, connector->connector_type,
+                        connector->connector_type_id, connector->connection,
+                        connector->count_modes};
+    if (info.connection == DRM_MODE_CONNECTED)
+        info.nonDesktop = DrmPropertyMap::fromObject(fd, connector->connector_id,
+                                                     DRM_MODE_OBJECT_CONNECTOR)
+                                  .value("non-desktop");
+    return info;
+}
+
+ConnectedDisplay probeConnectedDisplay(int fd)
+{
+    drmModeRes *resources = drmModeGetResources(fd);
+    if (!resources)
+        return ConnectedDisplay::None;
+
+    std::vector<ConnectorInfo> connectors;
+    for (int i = 0; i < resources->count_connectors; ++i) {
+        drmModeConnector *connector = drmModeGetConnector(fd, resources->connectors[i]);
+        if (!connector)
+            continue;
+        connectors.push_back(connectorInfo(fd, connector));
+        drmModeFreeConnector(connector);
+    }
+    drmModeFreeResources(resources);
+    return connectedDisplay(connectors);
+}
+
+bool rendersInHardware(int fd)
+{
+    gbm_device *gbm = gbm_create_device(fd);
+    if (!gbm)
+        return false;
+
+    bool hardware = false;
+    if (const auto context = render::EglContext::create(gbm, kScanoutFormat);
+        context && context->makeCurrent()) {
+        const std::string &renderer = context->renderer();
+        hardware = !renderer.empty() && renderer.find("llvmpipe") == std::string::npos
+                && renderer.find("softpipe") == std::string::npos;
+    }
+    gbm_device_destroy(gbm);
+    return hardware;
 }
 
 } // namespace
@@ -137,6 +185,7 @@ bool DrmBackend::open(const std::string &devicePath)
 {
     m_autoDevices = devicePath.empty();
     std::vector<std::string> candidates;
+    std::set<std::string> renderers;
     if (!devicePath.empty()) {
         candidates.push_back(devicePath);
     } else {
@@ -147,8 +196,11 @@ bool DrmBackend::open(const std::string &devicePath)
             return false;
         }
         for (int i = 0; i < count; ++i) {
-            if (devices[i]->available_nodes & (1 << DRM_NODE_PRIMARY))
-                candidates.push_back(devices[i]->nodes[DRM_NODE_PRIMARY]);
+            if (!(devices[i]->available_nodes & (1 << DRM_NODE_PRIMARY)))
+                continue;
+            candidates.push_back(devices[i]->nodes[DRM_NODE_PRIMARY]);
+            if (devices[i]->available_nodes & (1 << DRM_NODE_RENDER))
+                renderers.insert(candidates.back());
         }
         drmFreeDevices(devices, count);
     }
@@ -180,21 +232,33 @@ bool DrmBackend::open(const std::string &devicePath)
         (device.drivesDisplays ? displays : others)
                 .push_back({path, readDriverName(fd), isBootVga(path)});
     }
-    const std::vector<std::string> preferred =
-            orderDisplayDevices(displays.empty() ? others : displays);
+    // Probing reads every display's EDID, so a lone card is not asked.
+    if (displays.size() > 1) {
+        for (DrmDeviceCandidate &candidate : displays) {
+            if (renderers.contains(candidate.path))
+                candidate.display = probeConnectedDisplay(opened.at(candidate.path).fd);
+        }
+    }
+    const auto selected = selectDisplayDevice(
+            displays.empty() ? others : displays, [&opened](const std::string &path) {
+                const bool usable = rendersInHardware(opened.at(path).fd);
+                if (!usable)
+                    CF_WARNING(cfDrm) << "No hardware rendering on" << path;
+                return usable;
+            });
     for (const auto &[path, device] : opened) {
-        if (preferred.empty() || path != preferred.front())
+        if (path != selected)
             m_session->closeDevice(device.deviceId);
     }
-    if (!preferred.empty()) {
-        const Opened &device = opened.at(preferred.front());
+    if (selected) {
+        const Opened &device = opened.at(*selected);
         uint64_t monotonic = 0;
         m_monotonicPresentationClock =
                 drmGetCap(device.fd, DRM_CAP_TIMESTAMP_MONOTONIC, &monotonic) == 0
                 && monotonic == 1;
         m_fd = device.fd;
         m_deviceId = device.deviceId;
-        m_devicePath = preferred.front();
+        m_devicePath = *selected;
     }
 
     if (m_fd < 0) {
@@ -377,14 +441,7 @@ bool DrmBackend::createOutputs()
 
     std::vector<ConnectedConnector> connected;
     for (drmModeConnector *connector : connectors) {
-        ConnectorInfo info {connector->connector_id, connector->connector_type,
-                            connector->connector_type_id, connector->connection,
-                            connector->count_modes};
-        if (info.connection == DRM_MODE_CONNECTED)
-            info.nonDesktop = DrmPropertyMap::fromObject(m_fd, connector->connector_id,
-                                                         DRM_MODE_OBJECT_CONNECTOR)
-                                      .value("non-desktop");
-        if (!isDesktopOutput(info))
+        if (!isDesktopOutput(connectorInfo(m_fd, connector)))
             continue;
         auto modes = distinctModes(connector->modes, connector->count_modes);
         const auto mode = selectMode(modes.data(), int(modes.size()));

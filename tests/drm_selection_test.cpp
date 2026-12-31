@@ -63,6 +63,60 @@ TEST(DrmSelection, TheBootDisplayThenOzonesDriversComeFirst)
     EXPECT_TRUE(orderDisplayDevices({}).empty());
 }
 
+TEST(DrmSelection, TheCardWithADisplayComesBeforeTheBootDisplay)
+{
+    // The panel is wired to the second card, and the first has nothing.
+    EXPECT_EQ(orderDisplayDevices({{"/dev/dri/card0", "i915", true, ConnectedDisplay::None},
+                                   {"/dev/dri/card1", "nouveau", false, ConnectedDisplay::Internal}}),
+              std::vector<std::string>({"/dev/dri/card1", "/dev/dri/card0"}));
+    EXPECT_EQ(orderDisplayDevices({{"/dev/dri/card0", "nvidia-drm", true, ConnectedDisplay::External},
+                                   {"/dev/dri/card1", "amdgpu", false, ConnectedDisplay::Internal}}),
+              std::vector<std::string>({"/dev/dri/card1", "/dev/dri/card0"}));
+    EXPECT_EQ(orderDisplayDevices({{"/dev/dri/card0", "amdgpu", false, ConnectedDisplay::External},
+                                   {"/dev/dri/card1", "nvidia-drm", true, ConnectedDisplay::External}}),
+              std::vector<std::string>({"/dev/dri/card1", "/dev/dri/card0"}));
+}
+
+TEST(DrmSelection, ACardThatCannotRenderDoesNotReplaceTheBootDisplay)
+{
+    const std::vector<DrmDeviceCandidate> cards = {
+        {"/dev/dri/card0", "i915", true, ConnectedDisplay::None},
+        {"/dev/dri/card1", "nvidia-drm", false, ConnectedDisplay::External},
+    };
+    std::vector<std::string> asked;
+    const auto answer = [&asked](bool result) {
+        return [&asked, result](const std::string& path) {
+            asked.push_back(path);
+            return result;
+        };
+    };
+
+    EXPECT_EQ(selectDisplayDevice(cards, answer(true)), "/dev/dri/card1");
+    EXPECT_EQ(selectDisplayDevice(cards, answer(false)), "/dev/dri/card0");
+    EXPECT_EQ(asked, std::vector<std::string>({"/dev/dri/card1", "/dev/dri/card1"}));
+
+    // The usual choice is taken as it is.
+    asked.clear();
+    EXPECT_EQ(selectDisplayDevice({cards[0]}, answer(false)), "/dev/dri/card0");
+    EXPECT_TRUE(asked.empty());
+    EXPECT_FALSE(selectDisplayDevice({}, answer(true)).has_value());
+}
+
+TEST(DrmSelection, ABuiltInPanelOutranksOtherConnectedDisplays)
+{
+    const ConnectorInfo panel {1, DRM_MODE_CONNECTOR_eDP, 1, DRM_MODE_CONNECTED, 1};
+    const ConnectorInfo monitor {2, DRM_MODE_CONNECTOR_HDMIA, 1, DRM_MODE_CONNECTED, 5};
+    ConnectorInfo unplugged = panel;
+    unplugged.connection = DRM_MODE_DISCONNECTED;
+    ConnectorInfo headset = monitor;
+    headset.nonDesktop = true;
+
+    EXPECT_EQ(connectedDisplay({monitor, panel}), ConnectedDisplay::Internal);
+    EXPECT_EQ(connectedDisplay({unplugged, monitor}), ConnectedDisplay::External);
+    EXPECT_EQ(connectedDisplay({unplugged, headset}), ConnectedDisplay::None);
+    EXPECT_EQ(connectedDisplay({}), ConnectedDisplay::None);
+}
+
 TEST(DrmSelection, NoConnectorWhenNothingIsConnected)
 {
     const std::vector<ConnectorInfo> connectors = {
