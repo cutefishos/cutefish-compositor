@@ -44,6 +44,11 @@ public:
 
     uint64_t revision() const { return m_revision; }
 
+    // Call right after a commit failed, with what that failure means. The kernel
+    // answers EACCES once another session took the display, which can be before
+    // this one hears of it and says nothing about the configuration.
+    static DrmCommitStatus failure(DrmCommitStatus status);
+
 private:
     DrmDeviceApi *m_device = nullptr;
     std::optional<AtomicRequest> m_appliedRequest;

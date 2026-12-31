@@ -603,10 +603,12 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                                      outcome = DrmCommitStatus::Invalidated;
                                      return false;
                                  }
+                                 errno = 0;
                                  batch->committed = batch->device->atomicCommit(
                                          batch->candidate, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
                                  if (!batch->committed)
-                                     outcome = DrmCommitStatus::CommitFailed;
+                                     outcome = DrmCommitCoordinator::failure(
+                                             DrmCommitStatus::CommitFailed);
                                  return batch->committed;
                              },
                              [batch] {

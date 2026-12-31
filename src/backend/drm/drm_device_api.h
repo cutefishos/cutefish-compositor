@@ -82,7 +82,7 @@ public:
     virtual void destroyPropertyBlob(uint32_t id) = 0;
 
     // `flags` are DRM_MODE_ATOMIC_*; `userData` is the page-flip event token
-    // and must be null for a TEST_ONLY commit.
+    // and must be null for a TEST_ONLY commit. A failure sets errno.
     virtual bool atomicCommit(const AtomicRequest& request, uint32_t flags, void* userData) = 0;
 
     virtual bool setCursor(uint32_t crtcId, uint32_t handle, const base::Size& size,
