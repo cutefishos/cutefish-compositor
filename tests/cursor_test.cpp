@@ -283,3 +283,159 @@ TEST_F(CursorSearchTest, AShapeIsReadOncePerThemeAndSize)
     cursor.setTheme("First", 24);
     EXPECT_EQ(sink.image.pixel(0, 0), 0xff12349au);
 }
+
+namespace {
+
+// Back and forth between x 300 and 500, `strokes` times 80 ms.
+template<typename Move>
+void shake(double &now, int strokes, Move move)
+{
+    for (int stroke = 0; stroke < strokes; ++stroke) {
+        for (int step = 1; step <= 10; ++step) {
+            now += 8;
+            const double x = 20.0 * step;
+            move(base::PointF(stroke % 2 ? 500 - x : 300 + x, 200));
+        }
+    }
+}
+
+class CursorShakeTest : public CursorSearchTest
+{
+protected:
+    CursorShakeTest()
+        : compositor(nullptr)
+        , seat(&compositor)
+        , input(&seat)
+    {
+    }
+
+    void SetUp() override
+    {
+        CursorSearchTest::SetUp();
+        clients = scene.root()->addChild(std::make_unique<scene::Node>());
+        seat.setCursorContainer(clients);
+        input.warpPointer({300, 200});
+        cursor = std::make_unique<cursor::Cursor>(seat, *scene.root(), 24);
+        cursor->clock = [this] { return now; };
+        node = scene.root()->children().back();
+        cursor->setSink(&sink);
+    }
+
+    void shakePointer(int strokes = 8)
+    {
+        shake(now, strokes, [this](const base::PointF &position) {
+            input.warpPointer(position);
+            cursor->advance(now);
+        });
+    }
+
+    void rest(double ms)
+    {
+        for (const double end = now + ms; now < end;) {
+            now += 8;
+            cursor->advance(now);
+        }
+    }
+
+    double now = 1000;
+    scene::Scene scene;
+    compositor::Compositor compositor;
+    input::Seat seat;
+    input::InputManager input;
+    CopyingSink sink;
+    scene::Node *clients = nullptr;
+    scene::Node *node = nullptr;
+    std::unique_ptr<cursor::Cursor> cursor;
+};
+
+} // namespace
+
+TEST(ShakeDetector, OnlyBackAndForthIsAShake)
+{
+    double now = 0;
+    bool shaken = false;
+    cursor::ShakeDetector detector;
+    shake(now, 8, [&](const base::PointF &position) { shaken |= detector.move(position, now); });
+    EXPECT_TRUE(shaken);
+
+    // Across the screen and back once.
+    detector.reset();
+    for (int step = 0; step < 100; ++step, now += 8)
+        EXPECT_FALSE(detector.move({step < 50 ? step * 30.0 : (100 - step) * 30.0, 200}, now));
+
+    // Small corrections.
+    detector.reset();
+    for (int step = 0; step < 200; ++step, now += 8)
+        EXPECT_FALSE(detector.move({300 + (step % 2) * 40.0, 200}, now));
+
+    // Back and forth, but slowly.
+    detector.reset();
+    shake(now, 8, [&](const base::PointF &position) {
+        now += 40;
+        EXPECT_FALSE(detector.move(position, now));
+    });
+}
+
+TEST_F(CursorShakeTest, GrowsWhileShakenAndReturnsToThePlane)
+{
+    const base::Size normal = node->geometry().size();
+    ASSERT_TRUE(cursor->isHardware());
+    shakePointer();
+    EXPECT_TRUE(cursor->isMagnified());
+    EXPECT_FALSE(cursor->isHardware());
+    EXPECT_TRUE(node->isVisible());
+    EXPECT_GT(node->geometry().width(), normal.width() * 4);
+    // The tip stays where the pointer is.
+    EXPECT_TRUE(node->geometry().contains(seat.cursorPosition().toPoint()));
+    EXPECT_NEAR(node->geometry().x(), seat.cursorPosition().x() - 5, 2);
+    EXPECT_NEAR(cursor->captureBounds().width(), node->geometry().width(), 2);
+
+    rest(1500);
+    EXPECT_FALSE(cursor->isMagnified());
+    EXPECT_TRUE(cursor->isHardware());
+    EXPECT_FALSE(node->isVisible());
+    EXPECT_EQ(node->geometry().size(), normal);
+    EXPECT_EQ(sink.image.size(), base::Size(24, 24));
+}
+
+TEST_F(CursorShakeTest, StaysSmallWithAButtonDownOrSwitchedOff)
+{
+    seat.updatePointerButtonState(0x110, true);
+    shakePointer();
+    EXPECT_FALSE(cursor->isMagnified());
+    seat.updatePointerButtonState(0x110, false);
+    cursor->setShakeToLocate(false);
+    shakePointer();
+    EXPECT_FALSE(cursor->isMagnified());
+    cursor->setShakeToLocate(true);
+    shakePointer();
+    EXPECT_TRUE(cursor->isMagnified());
+    cursor->setShakeToLocate(false);
+    EXPECT_FALSE(cursor->isMagnified());
+    EXPECT_TRUE(cursor->isHardware());
+}
+
+TEST_F(CursorShakeTest, AHiddenCursorStaysHidden)
+{
+    seat.setCompositorCursorShape(input::CursorShape::Hidden);
+    shakePointer();
+    EXPECT_FALSE(cursor->isMagnified());
+    seat.setCompositorCursorShape(input::CursorShape::Default);
+    shakePointer();
+    ASSERT_TRUE(cursor->isMagnified());
+    seat.setCompositorCursorShape(input::CursorShape::Hidden);
+    EXPECT_FALSE(cursor->isMagnified());
+    EXPECT_FALSE(node->isVisible());
+}
+
+TEST_F(CursorShakeTest, ANewShapeKeepsTheMagnifiedSize)
+{
+    shakePointer();
+    ASSERT_TRUE(cursor->isMagnified());
+    const base::Size large = node->geometry().size();
+    seat.setCompositorCursorShape(input::CursorShape::Pointer);
+    EXPECT_TRUE(cursor->isMagnified());
+    EXPECT_NEAR(node->geometry().width(), large.width(), 2);
+    cursor->setScale(2);
+    EXPECT_NEAR(node->geometry().width(), large.width(), 2);
+}
