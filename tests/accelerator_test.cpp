@@ -701,3 +701,14 @@ TEST_F(AcceleratorTest, MediaKeysDispatchAndCanBeReassignedWithoutRepeating)
     EXPECT_EQ(AcceleratorAction::MediaPlayPause, *reloaded.findAcceleratorAction(custom));
     EXPECT_FALSE(reloaded.findAcceleratorAction(original));
 }
+
+// A shortcut recorded under another script is stored by its Latin letter.
+TEST_F(AcceleratorTest, ServiceStoresTheLatinLetterUnderAnotherScript)
+{
+    AcceleratorService service(configuration.get(), controller.get(), seat.xkbTracker());
+    ASSERT_TRUE(seat.xkbTracker()->updateKeyboardLayout("il"));
+    ASSERT_EQ("success",
+              parse(service.addAccelerator("toggle-maximized", KEY_K, 0, ControlDown | MetaDown))
+                      ["result"].toString());
+    ASSERT_NE(nullptr, configuration->findAcceleratorAction(Accelerator(XKB_KEY_k, ControlDown | MetaDown)));
+}

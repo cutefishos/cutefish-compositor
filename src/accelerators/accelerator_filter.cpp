@@ -57,6 +57,18 @@ bool usesPositionalShortcuts(const input::XkbTracker &xkb)
     return !layout.empty() && layout.rfind("us", 0) != 0;
 }
 
+uint32_t shortcutKeysym(const input::XkbTracker &xkb, uint32_t evdevCode, uint32_t modifiers)
+{
+    const uint32_t keysym = xkb.baseKeysym(evdevCode);
+    // Without a modifier the key types, and AltGr types as well.
+    if (!(modifiers & (ControlDown | AltDown | MetaDown)) || (modifiers & AltGrDown))
+        return keysym;
+    // The function keys, the keypad and the like are the same everywhere.
+    if ((keysym >= XKB_KEY_BackSpace && keysym <= XKB_KEY_Delete) || xkb_keysym_to_utf32(keysym) <= ' ')
+        return keysym;
+    return xkb.latinKeysym(evdevCode);
+}
+
 AcceleratorFilter::AcceleratorFilter(AcceleratorController *controller,
                                      const input::XkbTracker *xkb,
                                      wm::WindowManager *windowManager,
@@ -90,6 +102,12 @@ Accelerator AcceleratorFilter::acceleratorForKey(uint32_t evdevCode, bool presse
     return Accelerator(m_xkb->baseKeysym(evdevCode), evdevCode, modifiers,
                        pressed ? Accelerator::KeyState::Pressed
                                : Accelerator::KeyState::Released);
+}
+
+Accelerator AcceleratorFilter::shortcutFor(const Accelerator &accelerator) const
+{
+    return Accelerator(shortcutKeysym(*m_xkb, accelerator.evdevCode(), accelerator.modifiers()),
+                       accelerator.evdevCode(), accelerator.modifiers(), accelerator.keyState());
 }
 
 void AcceleratorFilter::setKeyRepeatSettings(const input::KeyRepeatSettings &settings)
@@ -171,18 +189,20 @@ void AcceleratorFilter::onTouchCancel(input::Timestamp timestamp)
 
 bool AcceleratorFilter::onKey(input::Timestamp timestamp, uint32_t evdevCode, bool pressed)
 {
-    const Accelerator accelerator = acceleratorForKey(evdevCode, pressed);
+    // The history and the shell get the key as it was typed.
+    const Accelerator typed = acceleratorForKey(evdevCode, pressed);
+    const Accelerator accelerator = shortcutFor(typed);
 
     // A key going down ends the repeat, as it does for the seat's.
     if (pressed || evdevCode == m_repeatAccelerator.evdevCode())
         stopRepeat();
 
     // Recorded first, so the history sees the key whatever happens to it afterwards.
-    m_controller->history()->storeCurrentAccelerator(accelerator);
+    m_controller->history()->storeCurrentAccelerator(typed);
     if (pressed && onKeyPressed)
-        onKeyPressed(accelerator);
+        onKeyPressed(typed);
     else if (!pressed && onKeyReleased)
-        onKeyReleased(accelerator);
+        onKeyReleased(typed);
     m_controller->launchpadStateMachine()->onKey(accelerator.keysym(), pressed);
 
     // The way out of a window holding the pointer or the shortcuts; checked

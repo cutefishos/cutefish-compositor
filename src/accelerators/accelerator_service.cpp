@@ -13,6 +13,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "accelerators/accelerator_controller.h"
+#include "accelerators/accelerator_filter.h"
 #include "core/logging.h"
 #include "input/dbus_export.h"
 #include "input/xkb_tracker.h"
@@ -188,8 +189,8 @@ std::string AcceleratorService::accelerators()
 Accelerator AcceleratorService::resolve(uint32_t keycode, uint32_t keysym, uint32_t modifiers) const
 {
     // The compositor's keymap is what the client typed against, so the evdev
-    // code gives the same base keysym the filter will see.
-    uint32_t resolved = keycode != 0 && m_xkb ? m_xkb->baseKeysym(keycode) : 0;
+    // code gives the same keysym the filter will look the shortcut up by.
+    uint32_t resolved = keycode != 0 && m_xkb ? shortcutKeysym(*m_xkb, keycode, modifiers) : 0;
     if (resolved == 0)
         resolved = xkb_keysym_to_lower(keysym);
     // On a positional layout a punctuation key is stored as the US key at its

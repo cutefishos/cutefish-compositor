@@ -33,6 +33,11 @@ class AcceleratorController;
 // Every layout but the US ones pins punctuation shortcuts by position.
 bool usesPositionalShortcuts(const input::XkbTracker &xkb);
 
+// What the key means in a shortcut held with the modifiers: its base keysym,
+// or the one a US layout has there when the active layout types no Latin
+// letters, so Meta+L stays Meta+L under Hebrew or Russian.
+uint32_t shortcutKeysym(const input::XkbTracker &xkb, uint32_t evdevCode, uint32_t modifiers);
+
 class AcceleratorFilter : public input::EventSink
 {
 
@@ -45,6 +50,8 @@ public:
 
     // Under the current xkb state, which the seat has already advanced for this key.
     Accelerator acceleratorForKey(uint32_t evdevCode, bool pressed) const;
+    // The same key with the keysym the shortcuts are looked up by.
+    Accelerator shortcutFor(const Accelerator &accelerator) const;
 
     // Told of every key going down or up, whatever becomes of it.
     std::function<void(const Accelerator &)> onKeyPressed;
