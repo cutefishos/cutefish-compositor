@@ -352,6 +352,36 @@ TEST_F(DockTest, LaunchesAndQuitsThroughTheRuntime)
     EXPECT_EQ(launched, std::vector<std::string>{"editor"});
 }
 
+TEST_F(DockTest, BundleWildcardsOnlyApplyToExplicitFileDrops)
+{
+    const std::string path = directory.filePath("Archive.app");
+    const auto declare = [&](const std::string &types) {
+        return directory.write("Archive.app/Contents/Info.plist",
+                               "<plist version=\"1.0\"><dict><key>CFBundleDocumentTypes</key><array><dict>"
+                                       + types + "</dict></array></dict></plist>");
+    };
+    ASSERT_TRUE(declare("<key>CFBundleTypeExtensions</key><array><string>*</string></array>"));
+    applications.addBundle(path, "Archive", {});
+    start("[Dock]\nPinned=" + path + "\n");
+    ASSERT_TRUE(test::runUntil([&] { return model().opensFiles(path, {"text/plain", "inode/directory"}); }));
+    EXPECT_TRUE(applications.byId(path)->mimeTypes.empty());
+    EXPECT_FALSE(model().opensFiles(path, {}));
+    EXPECT_TRUE(model().openFiles(path, {"/srv/a", "/srv/folder"}));
+    ASSERT_TRUE(test::runUntil([&] { return !runtime.arguments.empty() && !runtime.launched.empty(); }));
+    EXPECT_EQ(runtime.arguments.back(), (std::vector<std::string>{"/srv/a", "/srv/folder"}));
+
+    ASSERT_TRUE(declare("<key>LSItemContentTypes</key><string>public.data</string>"));
+    applications.scan();
+    ASSERT_TRUE(test::runUntil([&] { return model().opensFiles(path, {"text/plain"}); }));
+    EXPECT_FALSE(model().opensFiles(path, {"text/plain", "inode/directory"}));
+
+    ASSERT_TRUE(declare("<key>LSHandlerRank</key><string>None</string>"
+                        "<key>CFBundleTypeExtensions</key><string>*</string>"));
+    applications.scan();
+    ASSERT_TRUE(test::runUntil([&] { return !model().at(model().indexOf(path)).dropClaimJob.isPending(); }));
+    EXPECT_FALSE(model().opensFiles(path, {"text/plain"}));
+}
+
 TEST_F(DockTest, OpensDroppedFilesWithAnApplicationThatTakesTheirTypes)
 {
     applications.addSimple("viewer", "Viewer", {}, "MimeType=image/*;text/plain;inode/directory;\n");
@@ -363,7 +393,7 @@ TEST_F(DockTest, OpensDroppedFilesWithAnApplicationThatTakesTheirTypes)
     EXPECT_FALSE(model().opensFiles(DockModel::kLaunchpadId, {"image/png"}));
 
     EXPECT_TRUE(model().openFiles("viewer", {"/srv/a.png", "/srv/b"}));
-    ASSERT_TRUE(test::runUntil([&] { return !runtime.launched.empty(); }));
+    ASSERT_TRUE(test::runUntil([&] { return !runtime.arguments.empty() && !runtime.launched.empty(); }));
     EXPECT_EQ(runtime.launched.back(), "viewer");
     EXPECT_EQ(runtime.arguments.back(), (std::vector<std::string>{"/srv/a.png", "/srv/b"}));
 }

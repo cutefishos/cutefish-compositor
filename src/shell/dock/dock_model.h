@@ -40,6 +40,8 @@ void save(const std::string &path, const std::vector<std::string> &desktopIds);
 } // namespace pinned_applications
 
 struct DockItem {
+    enum class DropClaim { DeclaredTypes, Files, FilesAndFolders };
+
     std::string id;
     std::string iconName;
     std::string visibleName;
@@ -52,6 +54,8 @@ struct DockItem {
     bool fixed = false;
     bool uninstalled = false;
     bool missing = false;
+    DropClaim dropClaim = DropClaim::DeclaredTypes;
+    base::Job dropClaimJob;
 
     bool pinnable() const { return !fixed && !desktopPath.empty() && !uninstalled; }
 };
