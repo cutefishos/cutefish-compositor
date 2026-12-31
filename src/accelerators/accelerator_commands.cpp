@@ -42,6 +42,11 @@ bool canCycleMru(const CommandContext &context)
     return context.windowCycle && context.windowCycle->canCycle();
 }
 
+bool canCycleApplicationWindows(const CommandContext &context)
+{
+    return context.windowCycle && context.windowCycle->canCycleApplicationWindows();
+}
+
 bool canLock(const CommandContext &context)
 {
     return context.session && !context.session->isBlocked();
@@ -85,6 +90,13 @@ void cycleForwardMru(const CommandContext &context)
 void cycleBackwardMru(const CommandContext &context)
 {
     context.windowCycle->handleCycleWindow(wm::WindowCycleController::Direction::Backward);
+}
+
+void cycleApplicationWindows(const CommandContext &context, bool forward)
+{
+    context.windowCycle->cycleApplicationWindows(
+            forward ? wm::WindowCycleController::Direction::Forward
+                    : wm::WindowCycleController::Direction::Backward);
 }
 
 void toggleMaximized(const CommandContext &context)

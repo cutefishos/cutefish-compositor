@@ -273,3 +273,214 @@ TEST_F(AcceleratorTest, QAndHQuitAndHideTheSelectedApplication)
     release(KEY_LEFTALT);
     EXPECT_EQ(viewer, manager.activation()->activeWindow());
 }
+
+namespace {
+
+// The windows of an editor and a viewer under the Command convention, where the key in Alt's
+// place on a PC keyboard is Command.
+class ApplicationWindowsTest : public AcceleratorTest
+{
+protected:
+    void SetUp() override
+    {
+        AcceleratorTest::SetUp();
+        seat.setShortcutConvention(input::ShortcutConvention::Command);
+        configuration->setConvention(input::ShortcutConvention::Command);
+    }
+
+    wm::Window *open(const std::string &applicationId, int64_t process = 0)
+    {
+        const base::Size size(300, 200);
+        wm::Window *window = manager.createWindow(
+                makeSurface(size), {.requestedSize = size,
+                                    .applicationId = applicationId,
+                                    .processId = process});
+        window->setBounds(base::Rect(base::Point(), size));
+        manager.activation()->activate(window);
+        return window;
+    }
+
+    wm::Window *active() { return manager.activation()->activeWindow(); }
+
+    wm::Window *afterCommand(uint32_t key)
+    {
+        chord({KEY_LEFTALT}, key);
+        return active();
+    }
+
+    wm::Window *afterCommandShift(uint32_t key)
+    {
+        chord({KEY_LEFTALT, KEY_LEFTSHIFT}, key);
+        return active();
+    }
+};
+
+} // namespace
+
+TEST_F(ApplicationWindowsTest, CommandGraveGoesThroughTheApplicationsWindowsInTheirOrder)
+{
+    wm::Window *first = open("editor");
+    wm::Window *viewer = open("viewer");
+    wm::Window *second = open("Editor");
+    wm::Window *third = open("editor");
+    manager.activation()->activate(first);
+
+    EXPECT_EQ(second, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(second, manager.windows().back());
+    EXPECT_FALSE(cycle->isCycling());
+    EXPECT_EQ(third, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(first, afterCommand(KEY_GRAVE));
+
+    EXPECT_EQ(third, afterCommandShift(KEY_GRAVE));
+    EXPECT_EQ(second, afterCommandShift(KEY_GRAVE));
+
+    // Held down, Command goes on with every press.
+    press(KEY_LEFTALT);
+    tap(KEY_GRAVE);
+    tap(KEY_GRAVE);
+    release(KEY_LEFTALT);
+    EXPECT_EQ(first, active());
+
+    manager.activation()->activate(viewer);
+    EXPECT_EQ(viewer, afterCommand(KEY_GRAVE));
+}
+
+TEST_F(ApplicationWindowsTest, OnAGermanKeyboardItIsTheKeyLeftOfY)
+{
+    ASSERT_TRUE(seat.xkbTracker()->updateKeyboardLayout("de"));
+    controller->setUsePositionalLookup(usesPositionalShortcuts(*seat.xkbTracker()));
+    ASSERT_EQ(uint32_t(XKB_KEY_less), seat.xkbTracker()->baseKeysym(KEY_102ND));
+    wm::Window *first = open("editor");
+    wm::Window *second = open("editor");
+    wm::Window *third = open("editor");
+
+    EXPECT_EQ(first, afterCommand(KEY_102ND));
+    EXPECT_EQ(second, afterCommand(KEY_102ND));
+    EXPECT_EQ(first, afterCommandShift(KEY_102ND));
+    // The key above Tab, for a German layout on a keyboard without the other one.
+    EXPECT_EQ(second, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(third, afterCommand(KEY_GRAVE));
+    // The key that types ` with Shift is not one of them.
+    EXPECT_EQ(third, afterCommandShift(KEY_EQUAL));
+}
+
+TEST_F(ApplicationWindowsTest, TheKeyNextToShiftWorksWithAUsLayoutOnAnIsoKeyboard)
+{
+    wm::Window *first = open("editor");
+    open("editor");
+    EXPECT_EQ(first, afterCommand(KEY_102ND));
+}
+
+TEST_F(ApplicationWindowsTest, MinimizedAndHiddenWindowsAndASingleOneAreLeftAlone)
+{
+    wm::Window *only = open("editor");
+    EXPECT_EQ(only, afterCommand(KEY_GRAVE));
+
+    wm::Window *minimized = open("editor");
+    minimized->minimize();
+    manager.activation()->activate(only);
+    EXPECT_EQ(only, afterCommand(KEY_GRAVE));
+    EXPECT_TRUE(minimized->state()->isMinimized());
+
+    wm::Window *third = open("editor");
+    EXPECT_EQ(only, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(third, afterCommand(KEY_GRAVE));
+    third->setHidden(true);
+    manager.activation()->activate(only);
+    EXPECT_EQ(only, afterCommand(KEY_GRAVE));
+    third->setHidden(false);
+    third->setDeskHidden(true);
+    manager.activation()->activate(only);
+    EXPECT_EQ(only, afterCommand(KEY_GRAVE));
+}
+
+TEST_F(ApplicationWindowsTest, TheKeyWithADeadGraveOnItWorksOnUsIntl)
+{
+    ASSERT_TRUE(seat.xkbTracker()->updateKeyboardLayout("us-intl"));
+    controller->setUsePositionalLookup(usesPositionalShortcuts(*seat.xkbTracker()));
+    ASSERT_EQ(uint32_t(XKB_KEY_dead_grave), seat.xkbTracker()->baseKeysym(KEY_GRAVE));
+    wm::Window *first = open("editor");
+    wm::Window *second = open("editor");
+    EXPECT_EQ(first, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(second, afterCommandShift(KEY_GRAVE));
+}
+
+TEST_F(ApplicationWindowsTest, WindowsWithoutAnApplicationIdAreGroupedByTheirProcess)
+{
+    wm::Window *first = open({}, 4242);
+    wm::Window *second = open({}, 4242);
+    open({}, 4343);
+    manager.activation()->activate(second);
+    EXPECT_EQ(first, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(second, afterCommand(KEY_GRAVE));
+
+    // As the shell groups them, X11 windows included.
+    wm::Window *viewer = open("viewer");
+    manager.setApplicationResolver([=](const wm::Window *window) {
+        return std::string(window == first || window == viewer ? "suite" : "");
+    });
+    EXPECT_EQ(first, afterCommand(KEY_GRAVE));
+    EXPECT_EQ(viewer, afterCommand(KEY_GRAVE));
+}
+
+TEST_F(ApplicationWindowsTest, ADialogStandsForItsWindow)
+{
+    wm::Window *first = open("editor");
+    wm::Window *second = open("editor");
+    wm::Window *dialog = manager.createWindow(
+            makeSurface({100, 80}),
+            {.requestedSize = {100, 80}, .applicationId = "editor", .transientParent = second});
+    manager.activation()->activate(dialog);
+    EXPECT_EQ(first, afterCommand(KEY_GRAVE));
+}
+
+// Emacs has a menu on Alt+`.
+TEST_F(AcceleratorTest, WithoutAnotherWindowTheKeyGoesToTheApplication)
+{
+    auto delegateOwner = std::make_unique<RecordingKeyboardDelegate>();
+    RecordingKeyboardDelegate *keyboardDelegate = delegateOwner.get();
+    input::Keyboard keyboard(std::move(delegateOwner), &seat);
+    const auto open = [this](const std::string &applicationId) {
+        wm::Window *window = manager.createWindow(
+                makeSurface({300, 200}),
+                {.requestedSize = {300, 200}, .applicationId = applicationId});
+        manager.activation()->activate(window);
+        return window;
+    };
+    const auto received = [&] {
+        return std::count(keyboardDelegate->keys.begin(), keyboardDelegate->keys.end(),
+                          std::pair<uint32_t, bool>(KEY_GRAVE, true));
+    };
+    open("viewer");
+    wm::Window *only = open("emacs");
+    chord({KEY_LEFTALT}, KEY_GRAVE);
+    EXPECT_EQ(1, received());
+    EXPECT_EQ(only, manager.activation()->activeWindow());
+
+    wm::Window *second = open("emacs");
+    chord({KEY_LEFTALT}, KEY_GRAVE);
+    EXPECT_EQ(1, received());
+    EXPECT_EQ(only, manager.activation()->activeWindow());
+    second->minimize();
+    chord({KEY_LEFTALT}, KEY_GRAVE);
+    EXPECT_EQ(2, received());
+}
+
+TEST_F(AcceleratorTest, UnderThePcConventionAltGraveGoesThroughTheApplicationsWindows)
+{
+    const auto open = [this](const std::string &applicationId) {
+        wm::Window *window = manager.createWindow(
+                makeSurface({300, 200}),
+                {.requestedSize = {300, 200}, .applicationId = applicationId});
+        manager.activation()->activate(window);
+        return window;
+    };
+    wm::Window *first = open("editor");
+    open("viewer");
+    wm::Window *second = open("editor");
+    second->setFullscreen(true);
+    chord({KEY_LEFTALT}, KEY_GRAVE);
+    EXPECT_EQ(first, manager.activation()->activeWindow());
+    chord({KEY_LEFTALT, KEY_LEFTSHIFT}, KEY_GRAVE);
+    EXPECT_EQ(second, manager.activation()->activeWindow());
+}

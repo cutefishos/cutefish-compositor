@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include <xkbcommon/xkbcommon-keysyms.h>
+
 #include "accelerators/accelerator.h"
 
 namespace cutefish::accelerators {
@@ -70,15 +72,20 @@ public:
             if (remapped != 0)
                 keysym = remapped;
         }
-        return Accelerator(keysym, accelerator.modifiers(), accelerator.keyState());
+        return Accelerator(withoutDeadGrave(keysym), accelerator.modifiers(), accelerator.keyState());
     }
 
 private:
     static Accelerator stripped(const Accelerator &accelerator)
     {
-        Accelerator copy = accelerator;
-        copy.resetEvdevCode();
-        return copy;
+        return Accelerator(withoutDeadGrave(accelerator.keysym()), accelerator.modifiers(),
+                           accelerator.keyState());
+    }
+
+    // The same key: us-intl has a dead ` on it and is not looked up by position.
+    static uint32_t withoutDeadGrave(uint32_t keysym)
+    {
+        return keysym == XKB_KEY_dead_grave ? uint32_t(XKB_KEY_grave) : keysym;
     }
 
     const_iterator findImpl(const Accelerator &accelerator) const

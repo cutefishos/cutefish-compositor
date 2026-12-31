@@ -66,6 +66,52 @@ void WindowCycleController::handleCycleWindow(Direction direction)
     step(direction, starting);
 }
 
+std::vector<Window *> WindowCycleController::applicationWindows(Window **active) const
+{
+    std::vector<Window *> windows;
+    // A dialog stands for the window it belongs to.
+    Window *current = m_manager->activation()->activeWindow();
+    while (current && current->transientParent())
+        current = current->transientParent();
+    *active = current;
+    if (!current)
+        return windows;
+    for (Window *window : m_manager->windows()) {
+        if (window->isVisible() && canIncludeWindowInMruList(window)
+            && m_manager->belongsToApplication(window, current)
+            && m_manager->activation()->activatableFor(window)) {
+            windows.push_back(window);
+        }
+    }
+    std::sort(windows.begin(), windows.end(),
+              [](const Window *a, const Window *b) { return a->id() < b->id(); });
+    if (std::find(windows.begin(), windows.end(), current) == windows.end())
+        windows.clear();
+    return windows;
+}
+
+bool WindowCycleController::canCycleApplicationWindows() const
+{
+    Window *active = nullptr;
+    return canCycle() && applicationWindows(&active).size() > 1;
+}
+
+void WindowCycleController::cycleApplicationWindows(Direction direction)
+{
+    if (!canCycle())
+        return;
+    Window *active = nullptr;
+    const std::vector<Window *> windows = applicationWindows(&active);
+    if (windows.size() < 2)
+        return;
+
+    const auto current = std::find(windows.begin(), windows.end(), active);
+    const size_t step = direction == Direction::Forward ? 1 : windows.size() - 1;
+    Window *next = windows[(size_t(current - windows.begin()) + step) % windows.size()];
+    m_manager->raise(next);
+    m_manager->activation()->activate(next);
+}
+
 void WindowCycleController::completeCycling()
 {
     if (m_cycling)

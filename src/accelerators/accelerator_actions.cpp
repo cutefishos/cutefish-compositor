@@ -15,11 +15,13 @@ namespace cutefish::accelerators {
 
 namespace {
 
-constexpr std::array<std::pair<AcceleratorAction, const char *>, 51> kActionNames = {{
+constexpr std::array<std::pair<AcceleratorAction, const char *>, 53> kActionNames = {{
         {AcceleratorAction::ToggleAppList, "toggle-app-list"},
         {AcceleratorAction::LockScreen, "lock-screen"},
         {AcceleratorAction::CycleForwardMru, "cycle-forward-mru"},
         {AcceleratorAction::CycleBackwardMru, "cycle-backward-mru"},
+        {AcceleratorAction::CycleApplicationWindowsForward, "cycle-application-windows-forward"},
+        {AcceleratorAction::CycleApplicationWindowsBackward, "cycle-application-windows-backward"},
         {AcceleratorAction::ToggleMaximized, "toggle-maximized"},
         {AcceleratorAction::WindowMinimize, "window-minimize"},
         {AcceleratorAction::QuitApplication, "quit-application"},
