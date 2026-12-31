@@ -7,6 +7,38 @@
 #include "accelerators/menu_shortcut.h"
 #include "ui/event.h"
 
+TEST_F(AcceleratorTest, ControlSpaceOnlyCyclesConfiguredLayouts)
+{
+    wm::Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    manager.activation()->activate(window);
+    auto owner = std::make_unique<RecordingKeyboardDelegate>();
+    auto *client = owner.get();
+    input::Keyboard keyboard(std::move(owner), &seat);
+    keyboardSettings.setLayoutApplier([this](const std::string &name, const std::string &model) {
+        return seat.setKeyboardLayout(name, model);
+    });
+    ASSERT_TRUE(keyboardSettings.setLayout("ru"));
+    chord({KEY_LEFTCTRL}, KEY_SPACE);
+    EXPECT_NE(client->keys.end(), std::find(client->keys.begin(), client->keys.end(),
+                                            std::pair<uint32_t, bool>(KEY_SPACE, true)));
+    ASSERT_TRUE(keyboardSettings.addLayout("de"));
+    client->keys.clear();
+    chord({KEY_LEFTCTRL}, KEY_SPACE);
+    EXPECT_EQ("ru", keyboardSettings.layout());
+    EXPECT_EQ("ru", seat.clientXkbTracker()->layoutName());
+    EXPECT_EQ(client->keys.end(), std::find(client->keys.begin(), client->keys.end(),
+                                            std::pair<uint32_t, bool>(KEY_SPACE, true)));
+    configuration->setConvention(input::ShortcutConvention::Command);
+    chord({KEY_LEFTCTRL}, KEY_SPACE);
+    EXPECT_EQ("de", keyboardSettings.layout());
+    EXPECT_EQ("de", seat.xkbTracker()->layoutName());
+
+    ASSERT_TRUE(session.requestLock());
+    session.notifyFramePresented();
+    chord({KEY_LEFTCTRL}, KEY_SPACE);
+    EXPECT_EQ("ru", keyboardSettings.layout());
+}
+
 TEST_F(AcceleratorTest, ALoneMetaOpensTheLaunchpadAndMetaChordsDoNot)
 {
     wm::Window *window = makeWindow(base::Rect(100, 100, 300, 200));

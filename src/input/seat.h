@@ -80,7 +80,7 @@ public:
     }
 
     // Keys held across the change stay held in the new state.
-    bool setKeyboardLayout(const std::string &name);
+    bool setKeyboardLayout(const std::string &name, const std::string &model = {});
 
     void setNumLock(bool enabled);
 

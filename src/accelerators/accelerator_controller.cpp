@@ -13,6 +13,7 @@
 #include "accelerators/accelerator_delegate.h"
 #include "accelerators/accelerator_table.h"
 #include "core/logging.h"
+#include "input/keyboard_settings.h"
 #include "session/session_controller.h"
 #include "wm/mru_window_tracker.h"
 #include "wm/overview/overview_controller.h"
@@ -155,6 +156,8 @@ bool AcceleratorController::canPerformAction(AcceleratorAction action,
     case AcceleratorAction::CycleBackwardMru:
     case AcceleratorAction::CycleForwardMru:
         return commands::canCycleMru(m_context);
+    case AcceleratorAction::NextKeyboardLayout:
+        return m_context.keyboard && m_context.keyboard->layouts().size() > 1;
     case AcceleratorAction::LockScreen:
         return commands::canLock(m_context);
     case AcceleratorAction::MoveActiveWindowBetweenDisplays:
@@ -236,6 +239,9 @@ void AcceleratorController::performAction(AcceleratorAction action, const Accele
         break;
     case AcceleratorAction::CycleForwardMru:
         commands::cycleForwardMru(m_context);
+        break;
+    case AcceleratorAction::NextKeyboardLayout:
+        m_context.keyboard->nextLayout();
         break;
     case AcceleratorAction::LockScreen:
         commands::lockScreen(m_context);

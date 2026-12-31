@@ -373,8 +373,8 @@ void CompositorShell::initKeyboard()
     m_inputSubscriptions.push_back(m_keyboardSettings.repeatDelayChanged.connect(applyRepeat));
     m_inputSubscriptions.push_back(m_keyboardSettings.repeatIntervalChanged.connect(applyRepeat));
 
-    m_keyboardSettings.setLayoutApplier([this](const std::string &name) {
-        return m_seat.setKeyboardLayout(name);
+    m_keyboardSettings.setLayoutApplier([this](const std::string &name, const std::string &model) {
+        return m_seat.setKeyboardLayout(name, model);
     });
 
     if (m_options.login) {
@@ -473,6 +473,8 @@ void CompositorShell::initAccelerators()
     context.session = &m_sessionController;
     context.screenSaver = &m_screenSaver;
     context.delegate = m_acceleratorDelegate.get();
+    if (!m_options.login)
+        context.keyboard = &m_keyboardSettings;
     m_acceleratorController = std::make_unique<accelerators::AcceleratorController>(
             m_acceleratorConfiguration.get(), context, [this] {
                 return !m_seat.pressedKeys().empty();

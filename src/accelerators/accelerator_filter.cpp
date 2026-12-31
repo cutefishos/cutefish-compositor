@@ -220,8 +220,12 @@ bool AcceleratorFilter::onSecureKey(input::Timestamp, uint32_t evdevCode, bool p
     const Accelerator accelerator = acceleratorForKey(evdevCode, pressed);
     if (pressed || evdevCode == m_repeatAccelerator.evdevCode())
         stopRepeat();
-    if (!isSystemKey(accelerator.keysym()))
-        return false;
+    if (!isSystemKey(accelerator.keysym())) {
+        // Allow switching back to the password's layout without dispatching
+        // any other application shortcuts while the session is locked.
+        return m_controller->doesAcceleratorMatchAction(accelerator, AcceleratorAction::NextKeyboardLayout)
+                && m_controller->process(accelerator);
+    }
     m_controller->process(accelerator);
     if (pressed)
         startRepeat(accelerator);

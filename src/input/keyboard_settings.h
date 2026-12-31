@@ -33,8 +33,8 @@ public:
     static constexpr int kMinRepeatIntervalMs = 20;
     static constexpr int kMaxRepeatIntervalMs = 2000;
 
-    // Compiles and installs a layout name; false when it cannot be used.
-    using LayoutApplier = std::function<bool(const std::string &)>;
+    // Empty names retain the default XKB layout or model.
+    using LayoutApplier = std::function<bool(const std::string &layout, const std::string &model)>;
 
     explicit KeyboardSettings(const std::string &settingsFile = {});
     ~KeyboardSettings();
@@ -54,6 +54,13 @@ public:
     std::string layout() const;
     // The user's explicit override, or empty when inheriting the default.
     const std::string &savedLayout() const { return m_layout; }
+
+    const std::string &model() const { return m_model; }
+    const std::vector<std::string> &layouts() const { return m_layouts; }
+    bool setModel(const std::string &model);
+    bool addLayout(const std::string &name);
+    bool removeLayout(const std::string &name);
+    bool nextLayout();
 
     ShortcutConvention shortcutConvention() const { return m_shortcutConvention; }
 
@@ -75,9 +82,12 @@ public:
     base::Signal<> repeatDelayChanged;
     base::Signal<> repeatIntervalChanged;
     base::Signal<> layoutChanged;
+    base::Signal<> layoutsChanged;
+    base::Signal<> modelChanged;
     base::Signal<> shortcutConventionChanged;
 
 private:
+    bool applyLayouts(std::vector<std::string> layouts, std::string active);
     // No value removes the key.
     template<typename T>
     void save(const std::string &key, const std::optional<T> &value);
@@ -90,6 +100,8 @@ private:
     int m_repeatInterval = 0;
     std::string m_layout;
     std::string m_systemLayout;
+    std::string m_model;
+    std::vector<std::string> m_layouts;
     ShortcutConvention m_shortcutConvention = ShortcutConvention::Command;
     bool m_numLock = false;
     std::unique_ptr<DBusExport> m_object;

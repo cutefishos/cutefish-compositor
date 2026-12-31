@@ -10,6 +10,8 @@
 #include <limits>
 #include <string_view>
 
+#include <xkbcommon/xkbregistry.h>
+
 #include "base/file.h"
 #include "base/strings.h"
 #include "core/preferences.h"
@@ -46,6 +48,23 @@ static bool isLayoutToken(std::string_view token)
     return std::all_of(token.begin(), token.end(), [](unsigned char c) {
         return std::isalnum(c) || c == '-' || c == '_';
     });
+}
+
+// xkbcommon accepts unknown models by matching wildcard rules. Check the
+// registry before storing a model the user would not be able to select.
+static bool knownModel(const std::string &model)
+{
+    if (model.empty())
+        return true;
+    std::unique_ptr<rxkb_context, decltype(&rxkb_context_unref)> context(
+            rxkb_context_new(RXKB_CONTEXT_NO_FLAGS), rxkb_context_unref);
+    if (!context || !rxkb_context_parse(context.get(), "evdev"))
+        return false;
+    for (auto *item = rxkb_model_first(context.get()); item; item = rxkb_model_next(item)) {
+        if (model == rxkb_model_get_name(item))
+            return true;
+    }
+    return false;
 }
 
 static std::string unquoteShellValue(std::string_view raw)
@@ -145,6 +164,19 @@ KeyboardSettings::KeyboardSettings(const std::string &settingsFile)
                                           kMaxRepeatIntervalMs);
     m_layout = m_settings.stringValue("Keyboard/layout");
     m_systemLayout = readSystemKeyboardLayout();
+    m_model = m_settings.stringValue("Keyboard/model");
+    if (!knownModel(m_model))
+        m_model.clear();
+    // Older versions only saved the active layout. Keep that key as the
+    // authority for both old clients and the login screen.
+    if (!m_layout.empty()) {
+        for (const auto &name : m_settings.stringListValue("Keyboard/layouts")) {
+            if (isLayoutToken(name) && std::find(m_layouts.begin(), m_layouts.end(), name) == m_layouts.end())
+                m_layouts.push_back(name);
+        }
+    }
+    if (std::find(m_layouts.begin(), m_layouts.end(), layout()) == m_layouts.end())
+        m_layouts.push_back(layout());
     if (m_settings.stringValue("Keyboard/shortcutConvention") == pcConvention)
         m_shortcutConvention = ShortcutConvention::Pc;
     m_numLock = m_settings.boolValue("Keyboard/numLock", false);
@@ -166,6 +198,14 @@ bool KeyboardSettings::registerService()
     object.addProperty("repeatDelay", [this] { return int32_t(m_repeatDelay); });
     object.addProperty("repeatInterval", [this] { return int32_t(m_repeatInterval); });
     object.addProperty("layout", [this] { return layout(); });
+    object.addProperty("layouts", [this] { return m_layouts; });
+    object.addProperty("model", [this] { return m_model; });
+    object.addMethod("setModel", [this](const std::string &name) { return setModel(name); },
+                     base::dbus::ArgumentNames{{"name"}, {"result"}});
+    object.addMethod("addLayout", [this](const std::string &name) { return addLayout(name); },
+                     base::dbus::ArgumentNames{{"name"}, {"result"}});
+    object.addMethod("removeLayout", [this](const std::string &name) { return removeLayout(name); },
+                     base::dbus::ArgumentNames{{"name"}, {"result"}});
     object.addProperty("shortcutConvention", [this] { return shortcutConventionName(); });
     object.addMethod("setRepeatEnabled", [this](bool enabled) { setRepeatEnabled(enabled); },
                      base::dbus::ArgumentNames{{"enabled"}, {}});
@@ -181,7 +221,7 @@ bool KeyboardSettings::registerService()
                      [this](const std::string &name) { return setShortcutConvention(name); },
                      base::dbus::ArgumentNames{{"name"}, {"result"}});
     for (const char *member : {"repeatEnabledChanged", "repeatDelayChanged",
-                               "repeatIntervalChanged", "layoutChanged",
+                               "repeatIntervalChanged", "layoutChanged", "layoutsChanged", "modelChanged",
                                "shortcutConventionChanged"})
         object.addSignal(member, "");
     if (!exported->publish("keyboard settings"))
@@ -202,25 +242,35 @@ void KeyboardSettings::setLayoutApplier(LayoutApplier applier)
     m_applier = std::move(applier);
     if (!m_applier)
         return;
-    if (!m_layout.empty()) {
-        if (m_applier(m_layout))
-            return;
-        CF_WARNING(cfInput).printf("Cannot use the saved keyboard layout \"%s\"", m_layout.c_str());
-        m_layout.clear();
-        if (!m_systemLayout.empty() && !m_applier(m_systemLayout)) {
-            CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
-                                       m_systemLayout.c_str());
-            m_systemLayout.clear();
-        }
-        notify(layoutChanged, "layoutChanged");
+
+    const std::string active = m_layout.empty() ? m_systemLayout : m_layout;
+    if (active.empty() && m_model.empty())
         return;
+    if (m_applier(active, m_model))
+        return;
+
+    if (!m_model.empty()) {
+        m_model.clear();
+        notify(modelChanged, "modelChanged");
+        if (m_applier(active, m_model))
+            return;
     }
-    if (!m_systemLayout.empty() && !m_applier(m_systemLayout)) {
-        CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
-                                   m_systemLayout.c_str());
-        m_systemLayout.clear();
-        notify(layoutChanged, "layoutChanged");
+    CF_WARNING(cfInput).printf("Cannot use keyboard layout \"%s\"", active.c_str());
+    std::erase(m_layouts, active);
+    m_layout.clear();
+    for (const auto &name : m_layouts) {
+        if (m_applier(name, m_model)) {
+            m_layout = name;
+            break;
+        }
     }
+    if (m_layout.empty()) {
+        if (active == m_systemLayout || (!m_systemLayout.empty() && !m_applier(m_systemLayout, m_model)))
+            m_systemLayout.clear();
+        m_layouts = {layout()};
+    }
+    notify(layoutsChanged, "layoutsChanged");
+    notify(layoutChanged, "layoutChanged");
 }
 
 std::string KeyboardSettings::layout() const
@@ -275,31 +325,89 @@ void KeyboardSettings::setRepeatInterval(int milliseconds)
     notify(repeatIntervalChanged, "repeatIntervalChanged");
 }
 
+bool KeyboardSettings::setModel(const std::string &model)
+{
+    if (model == m_model)
+        return true;
+    if (!m_applier || !knownModel(model) || !m_applier(m_layout.empty() ? m_systemLayout : m_layout, model))
+        return false;
+    m_model = model;
+    save("model", model.empty() ? std::nullopt : std::optional(model));
+    notify(modelChanged, "modelChanged");
+    return true;
+}
+
+bool KeyboardSettings::applyLayouts(std::vector<std::string> layouts, std::string active)
+{
+    const bool changed = active != m_layout;
+    const bool listChanged = layouts != m_layouts;
+    if (!changed && !listChanged)
+        return true;
+    if (changed) {
+        if (!m_applier)
+            return false;
+        if (!m_applier(active.empty() ? m_systemLayout : active, m_model)) {
+            if (!active.empty() || m_systemLayout.empty() || !m_applier({}, m_model))
+                return false;
+            m_systemLayout.clear();
+            layouts = {defaultLayout()};
+        }
+    }
+    m_layout = std::move(active);
+    m_layouts = std::move(layouts);
+    // Commit both keys in the same sync, after the new map compiled.
+    if (m_layouts.size() > 1)
+        m_settings.setValue("Keyboard/layouts", m_layouts);
+    else
+        m_settings.remove("Keyboard/layouts");
+    save("layout", m_layout.empty() ? std::nullopt : std::optional(m_layout));
+    if (listChanged)
+        notify(layoutsChanged, "layoutsChanged");
+    if (changed)
+        notify(layoutChanged, "layoutChanged");
+    return true;
+}
+
 bool KeyboardSettings::setLayout(const std::string &name)
 {
-    if (name == m_layout)
-        return true;
-    if (!m_applier)
+    if (name.empty())
+        return applyLayouts({m_systemLayout.empty() ? defaultLayout() : m_systemLayout}, {});
+    if (!isLayoutToken(name))
         return false;
-    if (name.empty()) {
-        if (!m_systemLayout.empty()) {
-            if (!m_applier(m_systemLayout)) {
-                CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
-                                           m_systemLayout.c_str());
-                m_systemLayout.clear();
-                if (!m_applier(std::string()))
-                    return false;
-            }
-        } else if (!m_applier(std::string())) {
-            return false;
-        }
-    } else if (!m_applier(name)) {
+    if (std::find(m_layouts.begin(), m_layouts.end(), name) != m_layouts.end())
+        return applyLayouts(m_layouts, name);
+    // Preserve the single-layout setter used by earlier Settings versions.
+    return m_layouts.size() == 1 ? applyLayouts({name}, name) : addLayout(name);
+}
+
+bool KeyboardSettings::addLayout(const std::string &name)
+{
+    if (!isLayoutToken(name) || std::find(m_layouts.begin(), m_layouts.end(), name) != m_layouts.end())
         return false;
+    auto layouts = m_layouts;
+    layouts.push_back(name);
+    return applyLayouts(std::move(layouts), name);
+}
+
+bool KeyboardSettings::removeLayout(const std::string &name)
+{
+    auto layouts = m_layouts;
+    if (layouts.size() < 2 || !std::erase(layouts, name))
+        return false;
+    const std::string active = name == layout() ? layouts.front() : m_layout;
+    return applyLayouts(std::move(layouts), active);
+}
+
+bool KeyboardSettings::nextLayout()
+{
+    const auto current = std::find(m_layouts.begin(), m_layouts.end(), layout());
+    const size_t index = size_t(current - m_layouts.begin());
+    // An unavailable variant must not block the rest of the cycle.
+    for (size_t step = 1; step < m_layouts.size(); ++step) {
+        if (setLayout(m_layouts[(index + step) % m_layouts.size()]))
+            return true;
     }
-    m_layout = name;
-    save("layout", name.empty() ? std::nullopt : std::optional(name));
-    notify(layoutChanged, "layoutChanged");
-    return true;
+    return false;
 }
 
 bool KeyboardSettings::setShortcutConvention(const std::string &name)

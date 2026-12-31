@@ -10,6 +10,10 @@
 
 #include "accelerators/accelerator_actions.h"
 
+namespace cutefish::input {
+class KeyboardSettings;
+} // namespace cutefish::input
+
 namespace cutefish::session {
 class ScreenSaverService;
 class SessionController;
@@ -31,6 +35,7 @@ struct CommandContext {
     session::SessionController *session = nullptr;
     session::ScreenSaverService *screenSaver = nullptr;
     AcceleratorDelegate *delegate = nullptr;
+    input::KeyboardSettings *keyboard = nullptr;
 };
 
 namespace commands {

@@ -35,7 +35,7 @@ public:
 
     // Everything after the first '-' is the variant; an empty name is the built-in default.
     // Returns false and keeps the previous keymap on failure; only Caps Lock and Num Lock carry over.
-    bool updateKeyboardLayout(const std::string &name);
+    bool updateKeyboardLayout(const std::string &name, const std::string &model = {});
 
     void updateKey(uint32_t evdevCode, bool pressed);
 
@@ -111,6 +111,7 @@ private:
     // Whether the keymap types a-z on the A key; -1 until asked.
     mutable int m_typesLatin = -1;
     std::string m_layoutName;
+    std::string m_model;
 };
 
 } // namespace cutefish::input

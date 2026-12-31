@@ -27,6 +27,18 @@ TEST(XkbTrackerTest, TheDefaultKeymapCompilesAndIsSerializable)
     EXPECT_NE(std::string::npos, keymap.find("xkb_symbols"));
 }
 
+TEST(XkbTrackerTest, APhysicalModelIsAppliedAcrossRussianAndGermanMaps)
+{
+    XkbTracker tracker;
+    ASSERT_TRUE(tracker.updateKeyboardLayout("ru", "pc105"));
+    EXPECT_EQ(XKB_KEY_Cyrillic_ef, tracker.keysym(KEY_A));
+    EXPECT_EQ(XKB_KEY_a, tracker.latinKeysym(KEY_A));
+    ASSERT_TRUE(tracker.updateKeyboardLayout("de-nodeadkeys", "pc105"));
+    EXPECT_EQ(XKB_KEY_z, tracker.keysym(KEY_Y));
+    ASSERT_TRUE(tracker.updateKeyboardLayout({}, "pc104"));
+    EXPECT_EQ(XKB_KEY_y, tracker.keysym(KEY_Y));
+}
+
 TEST(XkbTrackerTest, KeysymsFollowTheEvdevOffset)
 {
     XkbTracker tracker;

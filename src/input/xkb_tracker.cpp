@@ -28,7 +28,7 @@ XkbTracker::XkbTracker()
 
 XkbTracker::~XkbTracker() = default;
 
-bool XkbTracker::updateKeyboardLayout(const std::string &name)
+bool XkbTracker::updateKeyboardLayout(const std::string &name, const std::string &model)
 {
     const char *const locks[] = {XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
     bool locked[std::size(locks)] = {};
@@ -37,7 +37,7 @@ bool XkbTracker::updateKeyboardLayout(const std::string &name)
                 && xkb_state_mod_name_is_active(m_state.get(), locks[i], XKB_STATE_MODS_LOCKED)
                         > 0;
 
-    if (name.empty()) {
+    if (name.empty() && model.empty()) {
         if (!updateKeyboardLayoutInternal(nullptr))
             return false;
     } else {
@@ -51,12 +51,17 @@ bool XkbTracker::updateKeyboardLayout(const std::string &name)
         }
 
         xkb_rule_names names = {};
-        names.model = "pc101";
-        names.layout = layout.c_str();
+        names.model = model.empty() ? "pc101" : model.c_str();
+        names.layout = layout.empty() ? nullptr : layout.c_str();
         names.variant = variant.c_str();
         names.options = "";
         if (!updateKeyboardLayoutInternal(&names))
             return false;
+    }
+    if (model != m_model) {
+        m_model = model;
+        m_latinKeymap.reset();
+        m_latinKeymapFailed = false;
     }
     m_layoutName = name;
 
@@ -155,7 +160,7 @@ uint32_t XkbTracker::latinKeysym(uint32_t evdevCode) const
         return base;
     if (!m_latinKeymap) {
         xkb_rule_names names = {};
-        names.model = "pc101";
+        names.model = m_model.empty() ? "pc101" : m_model.c_str();
         names.layout = "us";
         names.variant = "";
         names.options = "";
