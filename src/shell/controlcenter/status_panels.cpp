@@ -307,7 +307,7 @@ void VolumePanel::refresh()
     m_noOutput->setVisible(!sink);
     m_slider->setVisible(sink);
     m_slider->setValue(sink ? services.volume() : 0);
-    m_slider->setIcon(panel::artwork(volumeIconName(sink, services.volume()), false));
+    m_slider->setIcon(panel::artwork(volumeIconName(sink && !services.muted(), services.volume()), false));
     if (m_low) {
         m_low->setVisible(sink);
         m_high->setVisible(sink);
@@ -378,7 +378,8 @@ void VolumePanel::layoutLine(double x, double y, double width)
 {
     const bool white = panel::dark(this);
     const ui::Color tint = panel::textColor(this);
-    m_low->setFile(panel::artwork("audio-volume-low-symbolic", white));
+    m_low->setFile(panel::artwork(services().muted() ? "audio-volume-muted-symbolic" : "audio-volume-low-symbolic",
+                                  white));
     m_high->setFile(panel::artwork("audio-volume-high-symbolic", white));
     m_low->setTint(tint);
     m_high->setTint(tint);

@@ -1321,6 +1321,14 @@ void Surface::setLevel(WindowLevel level)
     notifyWindowHintsChanged();
 }
 
+void Surface::setShowHideAnimation(bool enabled)
+{
+    if (m_showHideAnimation == enabled)
+        return;
+    m_showHideAnimation = enabled;
+    notifyWindowHintsChanged();
+}
+
 void Surface::setBodyShape(const ui::Path &shape)
 {
     if (shape == m_bodyShape)

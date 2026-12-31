@@ -250,6 +250,21 @@ TEST(WindowAnimation, OpenScalesFromCenterAndEndsWithoutFurtherFrames)
     EXPECT_EQ(requests, 0);
 }
 
+TEST(WindowAnimation, WithoutShowHideAnimationAWindowOpensAndClosesAtOnce)
+{
+    scene::Scene scene;
+    SnapshotRenderer renderer;
+    auto *node = static_cast<Animation *>(scene.root()->addChild(std::make_unique<Animation>()));
+    node->setShowHideAnimation(false);
+    node->setGeometry({100, 100, 400, 300});
+    node->start(Type::Open, node->geometry(), node->geometry());
+    scene.render(renderer);
+    EXPECT_FLOAT_EQ(renderer.calls.back().alpha, 1);
+    node->close();
+    scene.render(renderer);
+    EXPECT_TRUE(scene.root()->children().empty());
+}
+
 TEST(WindowAnimation, APresentationScaleShrinksAboutItsAnchorAndGrowsBack)
 {
     int64_t now = 0;

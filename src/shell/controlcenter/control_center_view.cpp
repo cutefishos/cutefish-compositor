@@ -103,8 +103,6 @@ ControlCenterView::ControlCenterView(ControlCenterServices &services)
     };
 
     m_sound = addChild<TileSlider>(tr("Sound"));
-    m_sound->setIcons(panel::artwork("audio-volume-low-symbolic", true),
-                      panel::artwork("audio-volume-high-symbolic", true));
     m_sound->setHasDetail(true);
     m_sound->onDetail = [this] {
         m_detailSource = m_sound;
@@ -183,7 +181,12 @@ void ControlCenterView::refresh()
     const bool sink = m_services.hasSink();
     m_sound->setVisible(sink);
     m_sound->slider()->setValue(sink ? m_services.volume() : 0);
-    m_sound->slider()->setIcon(panel::artwork(volumeIconName(sink, m_services.volume()), false));
+    const bool audible = sink && !m_services.muted();
+    m_sound->slider()->setIcon(panel::artwork(volumeIconName(audible, m_services.volume()), false));
+    if (m_separate) {
+        m_sound->setIcons(panel::artwork(audible ? "audio-volume-low-symbolic" : "audio-volume-muted-symbolic", true),
+                          panel::artwork("audio-volume-high-symbolic", true));
+    }
 
     requestLayout();
     if (layoutHeight() != before && onHeightChanged)

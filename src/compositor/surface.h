@@ -110,6 +110,8 @@ public:
     void setAlwaysOnTop(bool alwaysOnTop);
     WindowLevel level() const { return m_level; }
     void setLevel(WindowLevel level);
+    bool showHideAnimation() const { return m_showHideAnimation; }
+    void setShowHideAnimation(bool enabled);
     ResizeAnchor resizeAnchor() const { return m_resizeAnchor; }
     void setResizeAnchor(ResizeAnchor anchor) { m_resizeAnchor = anchor; }
     bool serverResize() const { return m_serverResize; }
@@ -544,6 +546,7 @@ private:
     std::shared_ptr<MenuModel> m_dockMenu;
     bool m_skipTaskbar = false;
     WindowLevel m_level = WindowLevel::Normal;
+    bool m_showHideAnimation = true;
     bool m_castsShadow = true;
     float m_shadowOpacity = 1;
     float m_opacity = 1;

@@ -148,6 +148,7 @@ Window::Window(WindowManager *manager, compositor::Surface *rootSurface, const s
             if (isPopup() || m_rootSurface->placementAnchor())
                 animation->setStyle(scene::WindowAnimation::Style::Popup);
             animation->setOpacity(m_rootSurface->opacity());
+            animation->setShowHideAnimation(m_rootSurface->showHideAnimation());
             m_node = container->addChild(std::move(animation));
         }
     }
@@ -244,6 +245,8 @@ void Window::onSurfaceWindowHintsChanged(compositor::Surface *surface)
         if (auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node))
             animation->setOpacity(m_opacity * m_surfaceOpacity);
     }
+    if (auto *animation = dynamic_cast<scene::WindowAnimation *>(m_node))
+        animation->setShowHideAnimation(surface->showHideAnimation());
     // Restacking for the other hints would raise the window within its layer.
     const bool aboveDock = surface->level() == compositor::WindowLevel::AboveDock;
     if (surface->alwaysOnTop() == m_surfaceAlwaysOnTop && aboveDock == m_surfaceAboveDock)

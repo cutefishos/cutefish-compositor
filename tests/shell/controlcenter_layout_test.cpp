@@ -6,6 +6,8 @@
 
 #include "fake_control_center_services.h"
 #include "shell/controlcenter/control_center_view.h"
+#include "shell/controlcenter/level_slider.h"
+#include "shell/controlcenter/status_panel.h"
 #include "shell/controlcenter/tiles.h"
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
@@ -32,6 +34,50 @@ TEST(ControlCenterLayout, ChangingOrClearingAnIconTintDamagesItOnlyOnce)
         view->setTint(tint);
         EXPECT_FALSE(window.needsRender());
     }
+}
+
+TEST(ControlCenterLayout, MutingChangesTheSoundIconsWithoutMovingTheSliders)
+{
+    toolkit::application();
+    shell::setShellDataDirectoryForTesting(CUTEFISH_SOURCE_DIR "/data/shell");
+    for (auto modules : {ModulesStyle::Grouped, ModulesStyle::Separate}) {
+        ShellStyle style;
+        style.controlCenter.modules = modules;
+        shell::setShellStyle(style);
+        test::FakeServices services;
+        services.volumeValue = 0.75;
+        ui::EmbeddedWindow window;
+        window.setScale(1.75);
+        auto content = std::make_unique<shell::ControlCenterView>(services);
+        auto *view = content.get();
+        window.setContentView(std::move(content));
+        window.setSize({view->width(), view->windowHeight(1.75)});
+        auto *sound = view->soundSlider();
+        shell::VolumePanel panel(services);
+
+        for (bool muted : {false, true, false}) {
+            services.mutedValue = muted;
+            view->refresh();
+            window.render();
+            panel.refresh();
+            const auto icon = shell::panel::artwork(
+                    muted ? "audio-volume-muted-symbolic" : "audio-volume-medium-symbolic", false);
+            EXPECT_EQ(sound->slider()->icon(), icon);
+            EXPECT_EQ(panel.slider()->icon(), icon);
+            EXPECT_DOUBLE_EQ(sound->slider()->position(), 0.75);
+            EXPECT_DOUBLE_EQ(panel.slider()->position(), 0.75);
+            if (modules == ModulesStyle::Separate) {
+                const auto small = shell::panel::artwork(
+                        muted ? "audio-volume-muted-symbolic" : "audio-volume-low-symbolic", true);
+                EXPECT_EQ(sound->smallIcon()->file(), small);
+                const auto track = sound->slider()->geometry();
+                const auto speaker = sound->smallIcon()->geometry();
+                EXPECT_GT(speaker.height, 0);
+                EXPECT_DOUBLE_EQ(speaker.y + speaker.height / 2, track.y + track.height / 2);
+            }
+        }
+    }
+    shell::setShellStyle({});
 }
 
 TEST(ControlCenterLayout, DefaultPanelFitsTheAvailableConnections)
