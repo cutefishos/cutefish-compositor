@@ -66,6 +66,33 @@ void WindowCycleController::handleCycleWindow(Direction direction)
     step(direction, starting);
 }
 
+bool WindowCycleController::startSwipe()
+{
+    if (isCycling() || !canCycle() || !m_view)
+        return false;
+    startCycling();
+    if (m_applications.size() <= 1) {
+        cancelCycling();
+        return false;
+    }
+    m_showTimer.stop();
+    showView();
+    return true;
+}
+
+void WindowCycleController::updateSwipe(int offset)
+{
+    if (!isViewShown())
+        return;
+    const int last = int(m_applications.size()) - 1;
+    // Stop at the last distinct app instead of wrapping back to the first.
+    const int index = offset < 0 ? last + 1 + std::max(-last, offset) : std::min(last, offset);
+    if (index != m_currentIndex) {
+        m_currentIndex = index;
+        m_view->selectWindowCycleEntry(index);
+    }
+}
+
 void WindowCycleController::completeCycling()
 {
     if (m_cycling)

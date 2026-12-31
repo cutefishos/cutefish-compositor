@@ -31,10 +31,12 @@
 #include "wm/desks/desk_animation.h"
 #include "wm/desks/desk_preferences.h"
 #include "wm/desks/desks_controller.h"
+#include "wm/gestures/touchscreen_gesture_handler.h"
 #include "wm/gestures/wm_gesture_handler.h"
 #include "wm/mru_window_tracker.h"
 #include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
+#include "wm/window_cycle_controller.h"
 #include "wm/window_manager.h"
 #include "wm/window_state.h"
 
@@ -655,6 +657,45 @@ TEST_F(DeskAnimationTest, ASwipeFollowsTheFingersAndLandsOnTheNearestDesk)
     EXPECT_EQ(nullptr, desks->animation());
     EXPECT_EQ(desk(1), desks->activeDesk());
     input.setGestureFilter(nullptr);
+}
+
+TEST_F(DeskAnimationTest, CancelledTouchscreenSwipeReturnsToTheStartingDesk)
+{
+    addDesks(1);
+    WindowCycleController cycle(&manager, manager.mruWindowTracker());
+    TouchscreenGestureHandler gestures(&manager, &cycle);
+    input.setTouchscreenGestureFilter(&gestures);
+    for (bool cancel : {true, false}) {
+        for (int id = 0; id < 4; ++id)
+            input.onTouchDown(at(now), id, {0.5 + 0.1 * id, 0.5});
+        input.onTouchFrame(at(now));
+        now += 20;
+        for (int id = 0; id < 4; ++id)
+            input.onTouchMotion(at(now), id, {0.2 + 0.1 * id, 0.5});
+        input.onTouchFrame(at(now));
+        ASSERT_TRUE(node->isTracking());
+        paint();
+        now += 300;
+        if (cancel) {
+            input.onTouchCancel(at(now));
+        } else {
+            for (int id = 0; id < 4; ++id)
+                input.onTouchUp(at(now), id);
+        }
+        finish();
+        EXPECT_EQ(cancel ? 0 : 1, desks->activeDeskIndex());
+        EXPECT_EQ(nullptr, desks->animation());
+    }
+    input.setTouchscreenGestureFilter(nullptr);
+}
+
+TEST_F(DeskAnimationTest, TouchscreenCannotChangeDesksIfThePreviewFails)
+{
+    addDesks(1);
+    screenshotsFail = true;
+    EXPECT_FALSE(desks->startSwipeAnimation(/*moveLeft=*/false, /*touchscreen=*/true));
+    EXPECT_EQ(nullptr, desks->animation());
+    EXPECT_EQ(desk(0), desks->activeDesk());
 }
 
 TEST_F(DeskAnimationTest, AShortFlickSwitchesDesksAndAShortHeldSwipeDoesNot)

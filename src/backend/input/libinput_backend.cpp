@@ -566,7 +566,7 @@ void LibinputBackend::processEvent(libinput_event *event)
         const base::PointF normalized(libinput_event_touch_get_x_transformed(touch, 1),
                                  libinput_event_touch_get_y_transformed(touch, 1));
         if (type == LIBINPUT_EVENT_TOUCH_DOWN)
-            m_inputManager->onTouchDown(timestamp, id, normalized);
+            m_inputManager->onTouchDown(timestamp, id, normalized, libinput_event_get_device(event));
         else
             m_inputManager->onTouchMotion(timestamp, id, normalized);
         break;

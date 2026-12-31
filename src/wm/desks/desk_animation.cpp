@@ -124,12 +124,13 @@ void DeskAnimationBase::activateTargetDeskWithoutAnimation()
 DeskActivationAnimation::DeskActivationAnimation(DesksController *controller, int startingDesk,
                                                  int endingDesk, DesksSwitchSource source,
                                                  bool updateWindowActivation)
-    : DeskAnimationBase(controller, endingDesk, source == DesksSwitchSource::DeskSwitchTouchpad)
+    : DeskAnimationBase(controller, endingDesk, source == DesksSwitchSource::DeskSwitchTouchpad
+                        || source == DesksSwitchSource::DeskSwitchTouchscreen)
     , m_source(source)
     , m_updateWindowActivation(updateWindowActivation)
     , m_startingDesk(startingDesk)
     , m_type(source == DesksSwitchSource::DeskSwitchShortcut
-                             || source == DesksSwitchSource::DeskSwitchTouchpad
+                             || m_isContinuousGestureAnimation
                      ? scene::DeskSwitchNode::Type::Continuous
                      : source == DesksSwitchSource::MiniViewButton
                      ? scene::DeskSwitchNode::Type::Glide
@@ -181,7 +182,8 @@ bool DeskActivationAnimation::updateSwipeAnimation(double deskDelta, double time
 {
     if (!m_isContinuousGestureAnimation)
         return false;
-    const std::optional<int> ending = m_node->updateSwipeAnimation(deskDelta, timeMs);
+    const bool coast = m_source != DesksSwitchSource::DeskSwitchTouchscreen;
+    const std::optional<int> ending = m_node->updateSwipeAnimation(deskDelta, timeMs, coast);
     if (!ending)
         return true;
     m_endingDesk = *ending;
@@ -190,11 +192,11 @@ bool DeskActivationAnimation::updateSwipeAnimation(double deskDelta, double time
     return true;
 }
 
-bool DeskActivationAnimation::endSwipeAnimation(double timeMs)
+bool DeskActivationAnimation::endSwipeAnimation(double timeMs, bool cancelled)
 {
     if (!m_isContinuousGestureAnimation)
         return false;
-    m_endingDesk = m_node->endSwipeAnimation(timeMs);
+    m_endingDesk = m_node->endSwipeAnimation(timeMs, cancelled);
     m_chosenDesk = -1;
     if (m_node->endingScreenshotTaken())
         stopScreenshotTimeout();
@@ -210,6 +212,10 @@ void DeskActivationAnimation::onStartingDeskScreenshotTakenInternal(int endingDe
 
 void DeskActivationAnimation::onDeskSwitchAnimationFinishedInternal()
 {
+    // No release yet. A missing frame or screenshot timeout must not
+    // commit a touchscreen swipe behind the user's fingers.
+    if (m_source == DesksSwitchSource::DeskSwitchTouchscreen && m_chosenDesk >= 0)
+        m_endingDesk = m_startingDesk;
     if (Desk *desk = m_controller->deskAt(m_endingDesk))
         activateDeskDuringAnimation(desk, m_updateWindowActivation);
 }

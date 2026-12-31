@@ -269,7 +269,8 @@ bool DeskSwitchNode::replaceAnimation(int endingDesk)
     });
 }
 
-std::optional<int> DeskSwitchNode::updateSwipeAnimation(double deskDelta, double timeMs)
+std::optional<int> DeskSwitchNode::updateSwipeAnimation(double deskDelta, double timeMs,
+                                                        bool allowCoasting)
 {
     const bool coasted = m_motion == Motion::Tracking && m_coast
             && timeMs > m_coastStart - kResampleLatencyMs + kResampleMaxPredictionMs;
@@ -283,7 +284,8 @@ std::optional<int> DeskSwitchNode::updateSwipeAnimation(double deskDelta, double
     }
     m_position -= deskDelta;
     m_fingers.add(timeMs, m_position);
-    updateCoast();
+    if (allowCoasting)
+        updateCoast();
 
     const int last = int(m_strip.size()) - 1;
     m_reachedEdge = m_position < 0 || m_position > last;
@@ -330,12 +332,14 @@ void DeskSwitchNode::updateCoast()
                                      *velocity, kSettleResponse);
 }
 
-int DeskSwitchNode::endSwipeAnimation(double timeMs)
+int DeskSwitchNode::endSwipeAnimation(double timeMs, bool cancelled)
 {
     if (m_strip.empty())
         return m_endingDesk;
     const double now = m_now();
-    if (m_motion == Motion::Tracking && m_coast) {
+    if (cancelled) {
+        settle(now, position(now), slotOf(m_startingDesk), 0, kSettleResponse);
+    } else if (m_motion == Motion::Tracking && m_coast) {
         m_spring = *m_coast;
         m_motion = Motion::Spring;
         m_fingers.clear();

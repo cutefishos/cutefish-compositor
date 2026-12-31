@@ -190,8 +190,12 @@ void DesksController::activateDesk(Desk *desk, DesksSwitchSource source)
 void DesksController::launchActivationAnimation(Desk *desk, DesksSwitchSource source)
 {
     Window *active = m_manager->activation()->activeWindow();
-    const bool updateWindowActivation =
-            source != DesksSwitchSource::WindowActivated && (!active || deskOf(active));
+    // A touch on an empty desk activates its wallpaper, which spans every
+    // desk. Let the destination desk focus its most recently used window.
+    const bool fromDesktop = source == DesksSwitchSource::DeskSwitchTouchscreen
+            && active && active->role() == WindowRole::Desktop;
+    const bool updateWindowActivation = source != DesksSwitchSource::WindowActivated
+            && (!active || deskOf(active) || fromDesktop);
 
     m_animation = std::make_unique<DeskActivationAnimation>(this, activeDeskIndex(),
                                                             deskIndex(desk), source,
@@ -217,12 +221,13 @@ bool DesksController::activateAdjacentDesk(bool goingLeft, DesksSwitchSource sou
     return true;
 }
 
-bool DesksController::startSwipeAnimation(bool moveLeft)
+bool DesksController::startSwipeAnimation(bool moveLeft, bool touchscreen)
 {
     if (!m_manager->allowsActivation() || m_desks.size() < 2)
         return false;
 
-    constexpr auto source = DesksSwitchSource::DeskSwitchTouchpad;
+    const auto source = touchscreen ? DesksSwitchSource::DeskSwitchTouchscreen
+                                    : DesksSwitchSource::DeskSwitchTouchpad;
     if (m_animation) {
         if (m_animation->replace(moveLeft, source))
             return true;
@@ -230,7 +235,7 @@ bool DesksController::startSwipeAnimation(bool moveLeft)
     }
     Desk *desk = moveLeft ? previousDesk() : nextDesk();
     launchActivationAnimation(desk ? desk : m_activeDesk, source);
-    return true;
+    return !touchscreen || m_animation != nullptr;
 }
 
 void DesksController::updateSwipeAnimation(double deskDelta, double timeMs)
@@ -239,9 +244,9 @@ void DesksController::updateSwipeAnimation(double deskDelta, double timeMs)
         m_animation->updateSwipeAnimation(deskDelta, timeMs);
 }
 
-void DesksController::endSwipeAnimation(double timeMs)
+void DesksController::endSwipeAnimation(double timeMs, bool cancelled)
 {
-    if (m_animation && m_animation->endSwipeAnimation(timeMs))
+    if (m_animation && m_animation->endSwipeAnimation(timeMs, cancelled))
         notify([](DesksObserver *observer) { observer->onChosenDeskChanged(); });
 }
 

@@ -75,10 +75,10 @@ public:
     bool replaceAnimation(int endingDesk);
 
     // `timeMs` is steady-clock. Returns a desk to activate and copy as the strip nears an end.
-    std::optional<int> updateSwipeAnimation(double deskDelta, double timeMs);
+    std::optional<int> updateSwipeAnimation(double deskDelta, double timeMs, bool allowCoasting = true);
 
     // Returns the desk the strip settles on.
-    int endSwipeAnimation(double timeMs);
+    int endSwipeAnimation(double timeMs, bool cancelled = false);
 
     int mostVisibleDesk() const;
     bool reachedEdge() const { return m_reachedEdge; }

@@ -333,7 +333,17 @@ std::optional<base::PointF> InputManager::touchLocation(const base::PointF &norm
                    desktop.y() + normalized.y() * desktop.height());
 }
 
-void InputManager::onTouchDown(Timestamp timestamp, int32_t id, const base::PointF &normalized)
+void InputManager::setTouchscreenGestureFilter(TouchscreenGestureFilter *filter)
+{
+    if (m_touchscreenFilter == filter)
+        return;
+    if (!m_touchLocations.empty())
+        onTouchCancel(std::chrono::steady_clock::now());
+    m_touchscreenFilter = filter;
+}
+
+void InputManager::onTouchDown(Timestamp timestamp, int32_t id, const base::PointF &normalized,
+                               const void *device)
 {
     userActivity();
     const auto location = touchLocation(normalized);
@@ -352,6 +362,20 @@ void InputManager::onTouchDown(Timestamp timestamp, int32_t id, const base::Poin
         sink->onPointerMotion(timestamp, *location);
         sink->onPointerButton(timestamp, *location, BTN_LEFT, true);
         return;
+    }
+    if (m_touchRoute == TouchRoute::Gesture)
+        finishTouchGesture(timestamp, true);
+    if (m_touchRoute == TouchRoute::Drain)
+        return;
+    if (m_touchscreenFilter
+        && (m_touchLocations.size() == 1 || m_touchRoute == TouchRoute::Undecided)) {
+        if (!m_gestureClaimed && !isPointerButtonHeld()
+            && m_touchscreenFilter->observeContact(timestamp, id, m_touchLocations, device)) {
+            m_touchRoute = TouchRoute::Undecided;
+        } else {
+            m_touchRoute = TouchRoute::Client;
+            flushTouchMotions();
+        }
     }
     if (m_eventSink && !m_seat->drag()->grabsInput()
         && m_eventSink->onTouchDown(timestamp, id, *location)) {
@@ -374,16 +398,52 @@ void InputManager::onTouchMotion(Timestamp timestamp, int32_t id, const base::Po
             sink->onPointerMotion(timestamp, *location);
         return;
     }
+    if (m_touchRoute == TouchRoute::Drain)
+        return;
+    if (m_touchRoute != TouchRoute::Client) {
+        m_touchMotionTime = timestamp;
+        if (m_touchRoute == TouchRoute::Gesture)
+            return;
+        if (m_touchLocations.size() >= 3) {
+            // Do not start a selection before the whole frame has arrived.
+            // Bound the queue to one sample per contact, in timestamp order.
+            std::erase_if(m_pendingTouchMotions, [id](const auto &m) { return m.id == id; });
+            m_pendingTouchMotions.push_back({timestamp, id, *location});
+            return;
+        }
+    }
+    dispatchTouchMotion(timestamp, id, *location);
+}
+
+void InputManager::flushTouchMotions()
+{
+    for (const auto &motion : std::exchange(m_pendingTouchMotions, {}))
+        dispatchTouchMotion(motion.time, motion.id, motion.location);
+}
+
+void InputManager::dispatchTouchMotion(Timestamp timestamp, int32_t id, const base::PointF &location)
+{
     if (m_consumedTouches.contains(id)) {
         if (m_eventSink)
-            m_eventSink->onTouchMotion(timestamp, id, *location);
+            m_eventSink->onTouchMotion(timestamp, id, location);
         return;
     }
-    if (m_eventSink && m_eventSink->onTouchMotion(timestamp, id, *location)) {
+    if (m_eventSink && m_eventSink->onTouchMotion(timestamp, id, location)) {
         m_consumedTouches.insert(id);
         return;
     }
-    m_seat->onTouchMotion(timestamp, id, *location);
+    m_seat->onTouchMotion(timestamp, id, location);
+}
+
+void InputManager::finishTouchGesture(Timestamp timestamp, bool cancelled)
+{
+    m_touchMotionTime.reset();
+    if (m_touchRoute == TouchRoute::Gesture) {
+        m_touchRoute = TouchRoute::Drain;
+        m_touchscreenFilter->finish(timestamp, cancelled);
+    } else if (m_touchRoute == TouchRoute::Undecided) {
+        m_touchRoute = TouchRoute::Client;
+    }
 }
 
 void InputManager::onTouchUp(Timestamp timestamp, int32_t id)
@@ -400,6 +460,15 @@ void InputManager::onTouchUp(Timestamp timestamp, int32_t id)
             gate->secureInput()->onPointerButton(timestamp, location, BTN_LEFT, false);
         return;
     }
+    if (m_touchRoute != TouchRoute::Client) {
+        finishTouchGesture(timestamp, m_gestureClaimed || isPointerButtonHeld());
+        if (m_touchRoute == TouchRoute::Drain) {
+            if (m_touchLocations.empty())
+                m_touchRoute = TouchRoute::Client;
+            return;
+        }
+        flushTouchMotions();
+    }
     if (m_consumedTouches.erase(id)) {
         if (m_eventSink)
             m_eventSink->onTouchUp(timestamp, id);
@@ -412,6 +481,9 @@ void InputManager::onTouchUp(Timestamp timestamp, int32_t id)
 
 void InputManager::onTouchCancel(Timestamp timestamp)
 {
+    finishTouchGesture(timestamp, true);
+    m_touchRoute = TouchRoute::Client;
+    m_pendingTouchMotions.clear();
     if (m_secureTouch) {
         const base::PointF location = m_touchLocations[*m_secureTouch];
         m_secureTouch.reset();
@@ -428,6 +500,31 @@ void InputManager::onTouchCancel(Timestamp timestamp)
 
 void InputManager::onTouchFrame(Timestamp)
 {
+    const auto sample = std::exchange(m_touchMotionTime, std::nullopt);
+    if (sample && m_touchRoute != TouchRoute::Client && m_touchRoute != TouchRoute::Drain) {
+        if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput()) {
+            onTouchCancel(*sample);
+            return;
+        }
+        if (m_gestureClaimed || isPointerButtonHeld() || m_seat->drag()->busy()) {
+            finishTouchGesture(*sample, true);
+        } else {
+            using Decision = TouchscreenGestureFilter::Decision;
+            const auto result = m_touchscreenFilter->update(*sample, m_touchLocations);
+            if (result == Decision::Claim && m_touchRoute == TouchRoute::Undecided) {
+                m_touchRoute = TouchRoute::Gesture;
+                m_pendingTouchMotions.clear();
+                if (m_eventSink)
+                    m_eventSink->onTouchCancel(*sample);
+                m_consumedTouches.clear();
+                m_seat->onTouchCancel();
+            } else if (result == Decision::Pass) {
+                finishTouchGesture(*sample, true);
+            }
+        }
+        if (m_touchRoute == TouchRoute::Client)
+            flushTouchMotions();
+    }
     m_seat->onTouchFrame();
 }
 
@@ -469,7 +566,8 @@ void InputManager::onPointerGestureBegin(Timestamp timestamp, GestureType type, 
     // when focus leaves its surface, lock screen included.
     if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput())
         return;
-    m_gestureClaimed = m_gestureFilter && m_gestureFilter->claimGesture(timestamp, type, fingers);
+    m_gestureClaimed = m_touchRoute != TouchRoute::Gesture && m_gestureFilter
+            && m_gestureFilter->claimGesture(timestamp, type, fingers);
     if (m_gestureClaimed)
         return;
     m_seat->onPointerGestureBegin(timestamp, m_pointerPosition, type, fingers);

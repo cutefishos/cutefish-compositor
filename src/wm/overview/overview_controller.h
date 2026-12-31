@@ -80,7 +80,7 @@ public:
     void completeTransition();
 
     // Deltas are in progress, 1 being the whole way in; times are steady-clock milliseconds.
-    bool startSwipe(bool upward);
+    bool startSwipe(bool upward, bool touchscreen = false);
     void updateSwipe(double delta, double timeMs);
     void endSwipe(double timeMs);
 

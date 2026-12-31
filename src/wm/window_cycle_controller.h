@@ -62,6 +62,10 @@ public:
 
     void handleCycleWindow(Direction direction);
 
+    // A swipe selects relative to the original application, even on reversal.
+    bool startSwipe();
+    void updateSwipe(int offset);
+
     bool isCycling() const { return m_cycling; }
 
     void completeCycling();

@@ -43,6 +43,7 @@ enum class DesksSwitchSource {
     DeskSwitchShortcut,
     WindowActivated,
     DeskSwitchTouchpad,
+    DeskSwitchTouchscreen,
     IndexedDeskSwitchShortcut,
     ApiSwitch,
     DeskRestored,
@@ -109,9 +110,9 @@ public:
     bool activateAdjacentDesk(bool goingLeft, DesksSwitchSource source);
 
     // Deltas are in desks, times in milliseconds on the steady clock.
-    bool startSwipeAnimation(bool moveLeft);
+    bool startSwipeAnimation(bool moveLeft, bool touchscreen = false);
     void updateSwipeAnimation(double deskDelta, double timeMs);
-    void endSwipeAnimation(double timeMs);
+    void endSwipeAnimation(double timeMs, bool cancelled = false);
 
     bool moveWindowFromActiveDeskTo(Window *window, Desk *target);
     void sendToDeskAtIndex(Window *window, int index);

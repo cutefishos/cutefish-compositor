@@ -6,6 +6,7 @@
 #define CUTEFISH_INPUT_GESTURE_FILTER_H_
 
 #include <cstdint>
+#include <map>
 
 #include "input/pointer_gesture_delegate.h"
 
@@ -20,6 +21,21 @@ public:
     virtual bool claimGesture(Timestamp timestamp, GestureType type, uint32_t fingers) = 0;
     virtual void onGestureUpdate(Timestamp timestamp, const GestureUpdate &update) = 0;
     virtual void onGestureEnd(Timestamp timestamp, bool cancelled) = 0;
+};
+
+// Unlike a touchpad swipe, this can only be recognized after clients have
+// seen the initial contacts. Claim once, at a frame boundary.
+class TouchscreenGestureFilter
+{
+public:
+    using Contacts = std::map<int32_t, base::PointF>;
+    enum class Decision { Observe, Pass, Claim };
+
+    virtual ~TouchscreenGestureFilter() = default;
+    virtual bool observeContact(Timestamp time, int32_t id, const Contacts &contacts,
+                                const void *device) = 0;
+    virtual Decision update(Timestamp time, const Contacts &contacts) = 0;
+    virtual void finish(Timestamp time, bool cancelled) = 0;
 };
 
 } // namespace cutefish::input

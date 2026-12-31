@@ -109,6 +109,26 @@ void ShowDesktopController::exitImmediately()
     releaseAll();
 }
 
+void ShowDesktopController::updatePinch(double progress)
+{
+    if (!m_active)
+        return;
+    m_progress = std::clamp(progress, 0.0, 1.0);
+    m_sliding = false;
+    present();
+    requestFrame();
+}
+
+void ShowDesktopController::endPinch(bool stayOnDesktop, Window *activate)
+{
+    if (!m_active)
+        return;
+    if (stayOnDesktop)
+        slideTo(1);
+    else
+        exit(activate);
+}
+
 void ShowDesktopController::advance(double frameTimeMs)
 {
     if (!m_sliding)

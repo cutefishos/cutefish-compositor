@@ -38,7 +38,7 @@ public:
     // False when the animation cannot, and the caller has to start another.
     virtual bool replace(bool movingLeft, DesksSwitchSource source) { return false; }
     virtual bool updateSwipeAnimation(double deskDelta, double timeMs) { return false; }
-    virtual bool endSwipeAnimation(double timeMs) { return false; }
+    virtual bool endSwipeAnimation(double timeMs, bool cancelled) { return false; }
 
 protected:
     // False when there are no starting frames.
@@ -76,7 +76,7 @@ public:
 
     bool replace(bool movingLeft, DesksSwitchSource source) override;
     bool updateSwipeAnimation(double deskDelta, double timeMs) override;
-    bool endSwipeAnimation(double timeMs) override;
+    bool endSwipeAnimation(double timeMs, bool cancelled) override;
 
 protected:
     bool startNode() override;

@@ -69,6 +69,7 @@ public:
     EventSink *eventSink() const { return m_eventSink; }
 
     void setGestureFilter(GestureFilter *filter) { m_gestureFilter = filter; }
+    void setTouchscreenGestureFilter(TouchscreenGestureFilter *filter);
 
     // Takes Control+Alt+F1..F12 by their physical keys, whatever the
     // convention, lock or inhibitor, and passes the terminal's number.
@@ -116,7 +117,9 @@ public:
                KeyboardModifierLayout layout = KeyboardModifierLayout::Pc);
 
     // `normalized` is 0..1 across the panel in its own orientation. A frame closes each batch of points.
-    void onTouchDown(Timestamp timestamp, int32_t id, const base::PointF &normalized);
+    // The device is an opaque identity, used only while contacts are down.
+    void onTouchDown(Timestamp timestamp, int32_t id, const base::PointF &normalized,
+                     const void *device = nullptr);
     void onTouchMotion(Timestamp timestamp, int32_t id, const base::PointF &normalized);
     void onTouchUp(Timestamp timestamp, int32_t id);
     void onTouchCancel(Timestamp timestamp);
@@ -147,6 +150,9 @@ private:
 
     void updateFallbackCursor();
     std::optional<base::PointF> touchLocation(const base::PointF &normalized) const;
+    void dispatchTouchMotion(Timestamp timestamp, int32_t id, const base::PointF &location);
+    void flushTouchMotions();
+    void finishTouchGesture(Timestamp timestamp, bool cancelled);
 
     display::DisplayManager *m_displayManager = nullptr;
     Seat *m_seat = nullptr;
@@ -176,6 +182,18 @@ private:
     // Where each touch point is, for the release that carries no location.
     std::map<int32_t, base::PointF> m_touchLocations;
     std::set<int32_t> m_consumedTouches;
+    // After the first lift, consume the rest of a claimed sequence, including
+    // any new contacts, until the screen is clear.
+    enum class TouchRoute { Client, Undecided, Gesture, Drain };
+    TouchRoute m_touchRoute = TouchRoute::Client;
+    TouchscreenGestureFilter *m_touchscreenFilter = nullptr;
+    std::optional<Timestamp> m_touchMotionTime;
+    struct TouchMotion {
+        Timestamp time;
+        int32_t id;
+        base::PointF location;
+    };
+    std::vector<TouchMotion> m_pendingTouchMotions;
     // The one touch point a locked session sees as its pointer.
     std::optional<int32_t> m_secureTouch;
     scene::Node *m_fallbackCursor = nullptr;

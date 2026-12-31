@@ -18,6 +18,7 @@
 #include "session/session_controller.h"
 
 namespace cutefish::input {
+class InputManager;
 class Seat;
 }
 
@@ -43,6 +44,7 @@ public:
     // Cancelled with the block: the modifiers that would complete it are let
     // go of behind the lock screen.
     void setWindowCycle(wm::WindowCycleController *windowCycle);
+    void setInputManager(input::InputManager *manager) { m_inputManager = manager; }
 
     void onSessionBlocked() override;
     void onSessionUnblocked() override;
@@ -51,6 +53,7 @@ private:
     void clearCursor();
 
     input::Seat *m_seat = nullptr;
+    input::InputManager *m_inputManager = nullptr;
     wm::WindowManager *m_windowManager = nullptr;
     wm::WindowCycleController *m_windowCycle = nullptr;
     // By id, which a window closing meanwhile cannot leave dangling.
