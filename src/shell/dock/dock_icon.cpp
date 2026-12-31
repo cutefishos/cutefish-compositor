@@ -307,6 +307,49 @@ void DockIcon::setRunning(bool running)
     requestPaint();
 }
 
+void DockIcon::setWindowCount(int count)
+{
+    count = std::max(0, count);
+    if (count == m_windowCount)
+        return;
+    m_windowCount = count;
+    requestPaint();
+}
+
+int DockIcon::dotCount() const
+{
+    if (!m_running)
+        return 0;
+    if (m_windowCount <= 1)
+        return 1;
+    return std::min(m_windowCount, kMaxIndicatorDots);
+}
+
+std::vector<ui::RectF> DockIcon::dotRects() const
+{
+    std::vector<ui::RectF> rects;
+    if (!isDotShown() || m_dotRect.width <= 0)
+        return rects;
+    const int count = dotCount();
+    if (count <= 0)
+        return rects;
+    const double dot = m_dotRect.width;
+    const double step = dot + dot;
+    const bool horizontal = m_dock->dock().settings().direction() == DockSettings::Bottom;
+    const double startOffset = -0.5 * (count - 1) * step;
+    rects.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        const double offset = startOffset + i * step;
+        ui::RectF rect = m_dotRect;
+        if (horizontal)
+            rect.x += offset;
+        else
+            rect.y += offset;
+        rects.push_back(rect);
+    }
+    return rects;
+}
+
 void DockIcon::setThumbnail(const ui::Bitmap *thumbnail, double aspect)
 {
     m_thumbnailAspect = aspect > 0 ? aspect : 1;
@@ -665,9 +708,12 @@ void DockIcon::paint(ui::Painter &painter)
 {
     if (m_dragHidden)
         return;
-    if (isDotShown() && m_dotRect.width > 0) {
-        painter.drawSmoothRectangle(m_dotRect, m_dotRect.width / 2, ui::Theme::current().text);
-    }
+    const std::vector<ui::RectF> rects = dotRects();
+    if (rects.empty())
+        return;
+    const ui::Color color = ui::Theme::current().text;
+    for (const ui::RectF &rect : rects)
+        painter.drawSmoothRectangle(rect, rect.width / 2, color);
 }
 
 ui::RectF DockIcon::thumbnailRect(const ui::RectF &slot) const

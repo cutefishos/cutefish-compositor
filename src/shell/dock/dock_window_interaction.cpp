@@ -8,13 +8,17 @@
 #include <cmath>
 
 #include "base/dbus.h"
+#include "base/desktop_entry.h"
 #include "base/i18n.h"
 #include "base/mime_database.h"
+#include "base/settings.h"
 #include "base/strings.h"
 #include "base/url.h"
 #include "compositor/menu_model.h"
 #include "input/drag.h"
 #include "input/seat.h"
+#include "shell/common/app_launcher.h"
+#include "shell/common/applications.h"
 #include "shell/common/file_thread.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
@@ -38,6 +42,123 @@ namespace {
 constexpr double kMenuArrowWidth = 14;
 constexpr double kMenuArrowLength = 8;
 
+std::string normalizedMenuLabel(std::string_view text)
+{
+    return base::strings::toAsciiLower(base::strings::trimmed(text));
+}
+
+bool singleWindowOnly(const base::DesktopEntry &entry)
+{
+    if (entry.bundle || entry.path.empty())
+        return false;
+    const base::Settings settings(entry.path);
+    return settings.boolValue("Desktop Entry/SingleMainWindow")
+            || settings.boolValue("Desktop Entry/X-GNOME-SingleWindow")
+            || settings.boolValue("Desktop Entry/X-Cutefish-SingleWindow");
+}
+
+bool isNewWindowLabel(std::string_view text)
+{
+    const std::string lower = normalizedMenuLabel(text);
+    return lower == normalizedMenuLabel(tr("New Window")) || lower == "new window"
+            || lower == "new empty window" || lower == "open a new window";
+}
+
+bool isNewWindowActionId(std::string_view id)
+{
+    const std::string lower = base::strings::toAsciiLower(base::strings::trimmed(id));
+    return lower == "new-window" || lower == "new-empty-window" || lower == "newwindow"
+            || lower == "open-new-window";
+}
+
+bool isMainMenuShortcutLabel(std::string_view text)
+{
+    if (isNewWindowLabel(text))
+        return true;
+    const std::string lower = normalizedMenuLabel(text);
+    return lower == "new private window" || lower == "new incognito window"
+            || lower == "new inprivate window" || lower == "open a new private window"
+            || lower == "new private browsing window";
+}
+
+int32_t findMainMenuFileSubmenu(const compositor::MenuModel *model, bool *loaded)
+{
+    if (loaded)
+        *loaded = true;
+    const compositor::MenuItem *root = model ? model->item(0) : nullptr;
+    if (!root)
+        return -1;
+    int32_t fallback = -1;
+    bool fallbackLoaded = true;
+    for (int32_t child : root->children) {
+        const compositor::MenuItem *entry = model->item(child);
+        if (!entry || !entry->visible || !entry->hasSubmenu)
+            continue;
+        if (entry->role == compositor::MenuItem::Role::Application
+            || entry->role == compositor::MenuItem::Role::Windows
+            || entry->role == compositor::MenuItem::Role::Help
+            || entry->role == compositor::MenuItem::Role::Services) {
+            continue;
+        }
+        const std::string lower = normalizedMenuLabel(compositor::plainMenuLabel(entry->label));
+        if (lower == "file" || lower == "shell") {
+            if (loaded)
+                *loaded = entry->childrenLoaded;
+            return child;
+        }
+        if (fallback < 0) {
+            fallback = child;
+            fallbackLoaded = entry->childrenLoaded;
+        }
+    }
+    if (fallback >= 0 && loaded)
+        *loaded = fallbackLoaded;
+    return fallback;
+}
+
+bool addMainMenuWindowActions(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model,
+                              int32_t submenuId, bool single, std::set<std::string> &seenLabels)
+{
+    if (!model || submenuId < 0)
+        return false;
+    const compositor::MenuItem *submenu = model->item(submenuId);
+    if (!submenu)
+        return false;
+    bool any = false;
+    for (int32_t child : submenu->children) {
+        const compositor::MenuItem *entry = model->item(child);
+        if (!entry || !entry->visible || entry->separator || entry->hasSubmenu || !entry->enabled)
+            continue;
+        const std::string label = compositor::plainMenuLabel(entry->label);
+        if (!isMainMenuShortcutLabel(label))
+            continue;
+        if (single && isNewWindowLabel(label))
+            continue;
+        const std::string norm = normalizedMenuLabel(label);
+        if (!seenLabels.insert(norm).second)
+            continue;
+        if (isNewWindowLabel(label))
+            seenLabels.insert("new window");
+        std::weak_ptr<compositor::MenuModel> weak = model;
+        menu.addItem(label, [weak, child] {
+            if (std::shared_ptr<compositor::MenuModel> owner = weak.lock())
+                owner->activate(child);
+        });
+        any = true;
+    }
+    return any;
+}
+
+std::vector<std::string> fallbackNewWindowCommand(const base::DesktopEntry &entry)
+{
+    if (entry.id == "cutefish-terminal" || entry.id == "cutefish-filemanager") {
+        std::vector<std::string> command = entry.command();
+        if (!command.empty() && (command.front() == entry.id || command.front() == "/usr/bin/" + entry.id))
+            return command;
+    }
+    return {};
+}
+
 } // namespace
 
 void DockWindow::iconHovered(DockIcon *icon, bool hovered)
@@ -49,8 +170,12 @@ void DockWindow::iconHovered(DockIcon *icon, bool hovered)
     }
     // The next item's enter arrives before this leave now that the slots
     // touch, and it already owns the tooltip.
-    if (m_tooltipOwner == icon)
-        m_tooltipHide.start();
+    if (m_tooltipOwner == icon) {
+        if (m_tooltip->preview().leave())
+            m_tooltipOwner = nullptr;
+        else
+            m_tooltipHide.start();
+    }
 }
 
 void DockWindow::showTooltip(DockIcon *icon)
@@ -60,6 +185,11 @@ void DockWindow::showTooltip(DockIcon *icon)
     m_tooltipOwner = icon;
     const ui::RectF slot = icon->geometry();
     const ui::RectF rect = icon->magnifiedIconRect();
+    const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
+    const double center = bottom ? slot.x + rect.x + rect.width / 2 : slot.y + rect.y + rect.height / 2;
+    if (m_tooltip->preview().arm(icon->kind() == DockIcon::Kind::Application ? icon->key() : std::string(),
+                                 int(std::round(center)), int(farSide(icon))))
+        return;
     m_tooltip->show(icon->toolTipText(),
                     base::PointF(slot.x + rect.x + rect.width / 2, slot.y + rect.y + rect.height / 2),
                     farSide(icon), icon->bounceOffset());
@@ -94,17 +224,52 @@ void DockWindow::hideTooltip()
 {
     m_tooltipHide.stop();
     m_tooltipOwner = nullptr;
-    if (m_tooltip)
+    if (m_tooltip) {
+        m_tooltip->preview().hide();
         m_tooltip->hide();
+    }
 }
 
 void DockWindow::iconClicked(DockIcon *icon, int button)
 {
+    if (icon->kind() == DockIcon::Kind::Application && button == int(ui::MouseButton::Left)) {
+        const DockModel &model = m_dock->applications();
+        const int row = model.indexOf(icon->key());
+        const bool previewShown = m_tooltip && m_tooltip->preview().isShown();
+        if (row >= 0) {
+            const DockItem &item = model.at(row);
+            int openCount = 0;
+            for (const DockModel::WindowInfo &info : model.windows(icon->key())) {
+                if (!info.minimized)
+                    ++openCount;
+            }
+            if (item.isActive && openCount > 1 && m_tooltip && !previewShown) {
+                m_tooltip->hide();
+                m_tooltipOwner = icon;
+                const ui::RectF slot = icon->geometry();
+                const ui::RectF rect = icon->magnifiedIconRect();
+                const bool bottom = m_dock->settings().direction() == DockSettings::Bottom;
+                const double center = bottom ? slot.x + rect.x + rect.width / 2
+                                             : slot.y + rect.y + rect.height / 2;
+                m_tooltip->preview().showNow(icon->key(), int(std::round(center)),
+                                             int(farSide(icon)));
+                return;
+            }
+        }
+        if (previewShown) {
+            m_tooltip->hide();
+            m_tooltipOwner = icon;
+            m_dock->applications().clicked(icon->key());
+            return;
+        }
+        hideTooltip();
+        m_dock->applications().clicked(icon->key());
+        return;
+    }
+    hideTooltip();
     switch (icon->kind()) {
     case DockIcon::Kind::Application:
-        if (button == int(ui::MouseButton::Left))
-            m_dock->applications().clicked(icon->key());
-        else if (button == int(ui::MouseButton::Middle))
+        if (button == int(ui::MouseButton::Middle))
             m_dock->applications().openNewInstance(icon->key());
         break;
     case DockIcon::Kind::Minimized:
@@ -134,9 +299,19 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
         if (row < 0)
             return;
         const DockItem &item = model.at(row);
+        DesktopEntryPtr entry = !item.missing && !item.uninstalled ? m_shell->applications().byId(id) : nullptr;
+        if (!entry && !item.desktopPath.empty() && !item.missing && !item.uninstalled)
+            entry = m_shell->applications().byPath(item.desktopPath);
+        const bool single = entry && singleWindowOnly(*entry);
+
         const std::shared_ptr<compositor::MenuModel> dockMenu = item.running ? model.dockMenu(id) : nullptr;
-        if (dockMenu && !std::exchange(m_dockMenuPrepared, false)) {
-            prepareDockMenu(id, dockMenu);
+        const std::shared_ptr<compositor::MenuModel> mainMenu = item.running ? model.mainMenu(id) : nullptr;
+        bool mainMenuLoaded = true;
+        const int32_t mainFileId = (mainMenu && ((entry && entry->bundle) || (!dockMenu && (!entry || entry->actions.empty()))))
+                ? findMainMenuFileSubmenu(mainMenu.get(), &mainMenuLoaded)
+                : -1;
+        if ((dockMenu || (mainFileId >= 0 && !mainMenuLoaded)) && !std::exchange(m_dockMenuPrepared, false)) {
+            prepareDockMenu(id, dockMenu, mainMenu, mainFileId);
             return;
         }
         const auto windows = model.windows(id);
@@ -148,7 +323,57 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
         }
         if (!windows.empty())
             menu->addSeparator();
-        if (dockMenu && addDockMenuEntries(*menu, dockMenu, 0))
+
+        std::set<std::string> seenLabels;
+        bool addedAppActions = false;
+        if (dockMenu && addDockMenuEntries(*menu, dockMenu, 0, single, seenLabels))
+            addedAppActions = true;
+        if (mainFileId >= 0 && addMainMenuWindowActions(*menu, mainMenu, mainFileId, single, seenLabels))
+            addedAppActions = true;
+
+        const auto launchDesktopCommand = [this, entry](std::vector<std::string> command) {
+            DockModel &apps = m_dock->applications();
+            if (apps.hideLaunchpad)
+                apps.hideLaunchpad();
+            m_shell->launcher().launchCommand(command, entry->workingDirectory, entry->id);
+        };
+
+        if (entry) {
+            for (const base::DesktopAction &action : entry->actions) {
+                if (action.exec.empty())
+                    continue;
+                base::DesktopEntry selected = *entry;
+                selected.exec = action.exec;
+                std::vector<std::string> command = selected.command();
+                if (command.empty() || command.front().empty())
+                    continue;
+                const std::string label = action.name.empty() ? action.id : action.name;
+                const bool newWin = isNewWindowActionId(action.id) || isNewWindowLabel(label);
+                if (newWin && (single || !item.running))
+                    continue;
+                const std::string norm = normalizedMenuLabel(label);
+                if (seenLabels.contains(norm) || (newWin && seenLabels.contains("new window")))
+                    continue;
+                seenLabels.insert(norm);
+                if (newWin)
+                    seenLabels.insert("new window");
+                menu->addItem(label, [launchDesktopCommand, command = std::move(command)] {
+                    launchDesktopCommand(command);
+                });
+                addedAppActions = true;
+            }
+            if (item.running && !single && !seenLabels.contains("new window")) {
+                std::vector<std::string> command = fallbackNewWindowCommand(*entry);
+                if (!command.empty()) {
+                    menu->addItem(tr("New Window"), [launchDesktopCommand, command = std::move(command)] {
+                        launchDesktopCommand(command);
+                    });
+                    addedAppActions = true;
+                }
+            }
+        }
+
+        if (addedAppActions)
             menu->addSeparator();
         if (item.pinnable() || (item.missing && item.isPinned)) {
             const bool pinned = item.isPinned;
@@ -182,27 +407,46 @@ void DockWindow::iconMenuRequested(DockIcon *icon)
     popupMenu(icon, std::move(menu));
 }
 
-void DockWindow::prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu)
+void DockWindow::prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu,
+                                 const std::shared_ptr<compositor::MenuModel> &mainMenu,
+                                 int32_t mainSubmenuId)
 {
+    m_dockMenuWait.stop();
+    m_dockMenuUpdate = {};
+    m_mainMenuUpdate = {};
+    auto pending = std::make_shared<int>((dockMenu ? 1 : 0) + (mainMenu && mainSubmenuId >= 0 ? 1 : 0));
     auto show = [this, id] {
         m_dockMenuWait.stop();
         m_dockMenuUpdate = {};
+        m_mainMenuUpdate = {};
         if (DockIcon *icon = applicationIcon(id)) {
             m_dockMenuPrepared = true;
             iconMenuRequested(icon);
         }
     };
-    m_dockMenuUpdate = dockMenu->menuUpdated.connect([show](int32_t menuId) {
-        if (menuId == 0)
-            show();
-    });
+    if (dockMenu) {
+        m_dockMenuUpdate = dockMenu->menuUpdated.connect([show, pending](int32_t menuId) {
+            if (menuId == 0 && --(*pending) <= 0)
+                show();
+        });
+    }
+    if (mainMenu && mainSubmenuId >= 0) {
+        m_mainMenuUpdate = mainMenu->menuUpdated.connect([show, pending, mainSubmenuId](int32_t menuId) {
+            if (menuId == mainSubmenuId && --(*pending) <= 0)
+                show();
+        });
+    }
     m_dockMenuWait.onTimeout = show;
     m_dockMenuWait.start();
-    dockMenu->prepare(0);
+    if (dockMenu)
+        dockMenu->prepare(0);
+    if (mainMenu && mainSubmenuId >= 0)
+        mainMenu->prepare(mainSubmenuId);
 }
 
 // True when there were any.
-bool DockWindow::addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id)
+bool DockWindow::addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model,
+                                    int32_t id, bool single, std::set<std::string> &seenLabels)
 {
     const compositor::MenuItem *parent = model->item(id);
     if (!parent)
@@ -217,13 +461,19 @@ bool DockWindow::addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compos
             separatorPending = any;
             continue;
         }
+        const std::string label = compositor::plainMenuLabel(entry->label);
+        if (!entry->hasSubmenu && single && isNewWindowLabel(label))
+            continue;
         if (std::exchange(separatorPending, false))
             menu.addSeparator();
-        const std::string label = compositor::plainMenuLabel(entry->label);
         if (entry->hasSubmenu) {
             ui::Menu *submenu = menu.addSubmenu(label);
-            addDockMenuEntries(*submenu, model, child);
+            std::set<std::string> subSeen;
+            addDockMenuEntries(*submenu, model, child, single, subSeen);
         } else {
+            seenLabels.insert(normalizedMenuLabel(label));
+            if (isNewWindowLabel(label))
+                seenLabels.insert("new window");
             std::weak_ptr<compositor::MenuModel> weak = model;
             const size_t index = menu.addItem(label, [weak, child] {
                 if (std::shared_ptr<compositor::MenuModel> owner = weak.lock())

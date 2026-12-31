@@ -28,6 +28,8 @@ add_library(cutefish-shell-dock-view STATIC
     src/shell/dock/dock_metrics.h
     src/shell/dock/dock_presentation.cpp
     src/shell/dock/dock_presentation.h
+    src/shell/dock/dock_preview.cpp
+    src/shell/dock/dock_preview.h
     src/shell/dock/dock_tooltip.cpp
     src/shell/dock/dock_tooltip.h
     src/shell/dock/dock_window.cpp

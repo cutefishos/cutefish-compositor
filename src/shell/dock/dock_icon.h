@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/timer.h"
 #include "ui/bitmap.h"
@@ -46,9 +47,15 @@ public:
     const std::string &iconName() const { return m_iconName; }
     void setToolTip(std::string text) { m_toolTip = std::move(text); }
     const std::string &toolTipText() const { return m_toolTip; }
+    static constexpr int kMaxIndicatorDots = 5;
+
     void setRunning(bool running);
     bool isRunning() const { return m_running; }
+    void setWindowCount(int count);
+    int windowCount() const { return m_windowCount; }
+    int dotCount() const;
     bool isDotShown() const { return m_running && m_opacity == 1; }
+    std::vector<ui::RectF> dotRects() const;
     // Null shows the icon.
     void setThumbnail(const ui::Bitmap *thumbnail, double aspect);
     bool hasThumbnail() const { return !m_thumbnail.isNull(); }
@@ -125,6 +132,7 @@ private:
     bool m_iconIsFile = false;
     std::string m_toolTip;
     bool m_running = false;
+    int m_windowCount = 0;
     ui::ThemeIcon *m_themeFace = nullptr;
     SvgFace *m_svgFace = nullptr;
     ui::ThemeIcon *m_themeMask = nullptr;

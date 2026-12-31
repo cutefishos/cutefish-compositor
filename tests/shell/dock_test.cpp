@@ -265,18 +265,40 @@ TEST_F(DockTest, FollowsRunningApplications)
 
     windows.requests.clear();
     model().clicked("files");
-    model().clicked("files");
-    EXPECT_EQ(windows.requests,
-              (std::vector<std::string>{"activate " + std::to_string(first), "activate " + std::to_string(second)}));
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"minimize " + std::to_string(second)}));
 
-    windows.change(first, [](shell::TaskWindow &w) { w.hidden = true; }, shell::kStateChange);
+    // When neither window is active, clicking activates the most recent open window.
+    windows.setActive(loose);
+    EXPECT_FALSE(model().at(1).isActive);
+    windows.change(second, [](shell::TaskWindow &w) { w.minimized = true; }, shell::kStateChange);
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + std::to_string(first)}));
+
+    // Single open window toggles between focus and minimize.
+    windows.remove(second);
+    windows.setActive(loose);
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + std::to_string(first)}));
+
+    windows.setActive(first);
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"minimize " + std::to_string(first)}));
+
+    windows.change(first, [](shell::TaskWindow &w) { w.minimized = true; }, shell::kStateChange);
+    windows.requests.clear();
+    model().clicked("files");
+    EXPECT_EQ(windows.requests, (std::vector<std::string>{"activate " + std::to_string(first)}));
+
+    windows.change(first, [](shell::TaskWindow &w) { w.minimized = false; w.hidden = true; }, shell::kStateChange);
     windows.requests.clear();
     model().clicked("files");
     EXPECT_EQ(windows.requests.front(), "unhide " + std::to_string(first));
 
     windows.remove(loose);
     windows.remove(first);
-    windows.remove(second);
     EXPECT_EQ(ids(), (std::vector<std::string>{DockModel::kLaunchpadId, "files"}));
     EXPECT_TRUE(model().at(1).windows.empty());
 }

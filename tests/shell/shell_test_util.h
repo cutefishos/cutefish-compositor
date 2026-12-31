@@ -21,9 +21,10 @@ namespace cutefish::test {
 class FakeApplications : public shell::Applications
 {
 public:
-    void add(const std::string &id, const std::string &contents)
+    void add(const std::string &id, const std::string &contents, const std::string &path = {})
     {
-        auto entry = base::DesktopEntry::parse(id, "/usr/share/applications/" + id + ".desktop", contents, "C");
+        auto entry = base::DesktopEntry::parse(
+                id, path.empty() ? "/usr/share/applications/" + id + ".desktop" : path, contents, "C");
         if (!entry)
             return;
         std::erase_if(m_entries, [&id](const shell::DesktopEntryPtr &e) { return e->id == id; });
