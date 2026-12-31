@@ -17,6 +17,10 @@ function(cutefish_add_test name)
 endfunction()
 
 cutefish_add_test(main_loop_test cutefish-toolkit-host)
+add_executable(pipewire_reconnect_test pipewire_reconnect_test.cpp)
+target_include_directories(pipewire_reconnect_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(pipewire_reconnect_test PRIVATE GTest::gtest_main)
+add_test(NAME pipewire_reconnect_test COMMAND pipewire_reconnect_test)
 cutefish_add_test(core_test)
 target_sources(core_test PRIVATE ${PROJECT_SOURCE_DIR}/src/core/compositor_options.cpp)
 target_compile_definitions(core_test PRIVATE
