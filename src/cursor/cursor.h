@@ -8,9 +8,11 @@
 #include <string>
 
 #include "base/geometry.h"
+#include "cursor/shake_detector.h"
 #include "cursor/theme.h"
 #include "input/seat_observer.h"
 #include "render/cursor_sink.h"
+#include "scene/motion.h"
 #include "scene/node.h"
 
 namespace cutefish::input {
@@ -53,14 +55,33 @@ public:
     // While held, neither the sink nor the scene shows the cursor.
     void setHeld(bool held);
 
+    // A shaken pointer grows until it is found, like on a Mac.
+    void setShakeToLocate(bool enabled);
+    bool isMagnified() const { return m_magnified; }
+    // `frameTimeMs` is on the renderer.frameTime clock.
+    void advance(double frameTimeMs);
+    // Steady-clock milliseconds; replaced in tests.
+    std::function<double()> clock;
+
 private:
     // Pushes the current frame to the sink; returns false to composite instead.
     bool pushToSink();
     void updatePresentation();
+    void trackShake();
+    void endMagnification();
+    double largestMagnification() const;
+    // A cursor drawn by the client cannot grow; the arrow takes its place.
+    bool standsInForClient() const;
 
     render::CursorSink *m_sink = nullptr;
     bool m_hardware = false;
     bool m_held = false;
+    bool m_shakeToLocate = true;
+    bool m_magnified = false;
+    double m_lastShake = 0;
+    base::PointF m_trackedPosition;
+    ShakeDetector m_shake;
+    scene::motion::Spring m_magnification {{0.25, 1}};
     double m_scale = 1;
     std::string m_theme = "default";
     int m_size = defaultSize();
