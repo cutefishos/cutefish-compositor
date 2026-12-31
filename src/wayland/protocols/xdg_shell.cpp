@@ -984,8 +984,14 @@ ParentlessPopupResult adoptParentlessPopup(wl_resource* popupResource, wm::Shell
     ShellSurface* shellSurface = popup->shellSurface();
     if (!shellSurface || !popup->waitingPositioner || shellSurface->hasRole())
         return ParentlessPopupResult::HasParent;
-    const WaylandPositioner positioner = *popup->waitingPositioner;
+    WaylandPositioner positioner = *popup->waitingPositioner;
     popup->waitingPositioner.reset();
+    // Status-item popups are anchored to a panel/tray item. Unlike a normal
+    // xdg popup, they must remain usable when a large menu would extend past
+    // the bottom edge of the output. Keep the client's horizontal policy, but
+    // permit the compositor to slide the menu into view without changing its
+    // normal below-the-panel placement.
+    positioner.addAdjustment(XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
     const base::Rect bounds = parent
             ? positioner.calculateBounds(popupWorkArea(popup->shell(), parent), anchorOffset).toRect()
             : base::Rect();
