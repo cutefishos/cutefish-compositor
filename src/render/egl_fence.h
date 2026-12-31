@@ -17,9 +17,11 @@ public:
 
 private:
     EglContext &m_context;
+    void *m_getGraphicsResetStatus = nullptr;
     void *m_createSync = nullptr;
     void *m_destroySync = nullptr;
     void *m_dupNativeFence = nullptr;
     void *m_waitSyncServer = nullptr;
+    bool m_nativeFenceBroken = false;
 };
 } // namespace cutefish::render
