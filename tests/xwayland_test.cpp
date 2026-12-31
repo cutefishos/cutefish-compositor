@@ -4,6 +4,7 @@
 
 #include "clipboard_test_util.h"
 #include <GLES3/gl3.h>
+#include <algorithm>
 #include <array>
 #include <csignal>
 #include <cstdlib>
@@ -955,6 +956,35 @@ TEST_F(XwaylandTest, RemovingMaximizedStateLeavesAnUnmaximizedWindowAlone)
     request(0, horizontal, vertical);
     EXPECT_TRUE(until([&] {
         return window->stateType() != wm::WindowStateType::Maximized;
+    }));
+}
+
+TEST_F(XwaylandTest, GtkFrameExtentsAreAnnouncedAsSupported)
+{
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+    const xcb_atom_t supported = intern(c, "_NET_SUPPORTED");
+    const xcb_atom_t frameExtents = intern(c, "_GTK_FRAME_EXTENTS");
+    EXPECT_TRUE(until([&] {
+        auto *reply = xcbReply([&] {
+            return xcb_get_property_reply(
+                    c, xcb_get_property(c, 0, root, supported, XCB_ATOM_ATOM, 0, 1024), nullptr);
+        });
+        if (!reply)
+            return false;
+        const auto *atoms = static_cast<const xcb_atom_t *>(xcb_get_property_value(reply));
+        const auto *end = atoms + xcb_get_property_value_length(reply) / sizeof(xcb_atom_t);
+        const bool found = std::find(atoms, end, frameExtents) != end;
+        free(reply);
+        return found;
     }));
 }
 
