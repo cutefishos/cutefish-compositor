@@ -61,6 +61,7 @@ public:
 
     DockAutoHideBehavior behavior() const { return m_behavior; }
     void setBehavior(DockAutoHideBehavior behavior);
+    void setPanelBehavior(DockAutoHideBehavior behavior);
 
     void setSessionStarting(bool starting);
 
@@ -129,6 +130,7 @@ private:
 
     WindowManager *m_manager = nullptr;
     DockAutoHideBehavior m_behavior = DockAutoHideBehavior::Never;
+    DockAutoHideBehavior m_panelBehavior = DockAutoHideBehavior::Never;
     bool m_sessionStarting = false;
     bool m_sessionEnding = false;
     std::map<Window *, std::unique_ptr<Dock>> m_docks;

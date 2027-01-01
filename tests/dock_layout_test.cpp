@@ -228,6 +228,59 @@ INSTANTIATE_TEST_SUITE_P(PointerConstraints, FullscreenPointerConstraintDockTest
         testing::Values(input::PointerConstraintDelegate::Kind::Confine,
                         input::PointerConstraintDelegate::Kind::Lock));
 
+TEST_F(DockLayoutTest, PanelRevealsAtTheTopWithoutChangingTheDock)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    layout.setPanelBehavior(DockAutoHideBehavior::Always);
+    finishSlide();
+    EXPECT_TRUE(panel->isPresentationHidden());
+    EXPECT_TRUE(isShown());
+
+    moveTo(base::PointF(500, 2));
+    waitForReveal();
+    finishSlide();
+    EXPECT_FALSE(panel->isPresentationHidden());
+    moveTo(base::PointF(500, 25));
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+    moveTo(base::PointF(500, 300));
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(panel));
+
+    layout.setPanelBehavior(DockAutoHideBehavior::Never);
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+}
+
+TEST_F(DockLayoutTest, SmartPanelYieldsOnlyWhileMaximized)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    layout.setPanelBehavior(DockAutoHideBehavior::WhenObstructed);
+    Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    EXPECT_EQ(DockVisibilityState::Visible, layout.visibilityState(panel));
+    window->maximize();
+    EXPECT_EQ(DockAutoHideState::Hidden, layout.autoHideState(panel));
+    EXPECT_TRUE(isShown());
+    window->restore();
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+}
+
+TEST_F(DockLayoutTest, PlacementRespectsTheOtherVisibleEdge)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    manager.setExclusiveZone(dock, ScreenEdge::Bottom, 80, {}, true);
+    layout.setBehavior(DockAutoHideBehavior::WhenObstructed);
+    layout.setPanelBehavior(DockAutoHideBehavior::Always);
+    EXPECT_EQ(base::Rect(0, 0, 1000, 720), manager.placementWorkAreaForOutput(kOutput));
+
+    manager.clearExclusiveZone(dock);
+    manager.setExclusiveZone(panel, ScreenEdge::Top, 30, {}, true);
+    layout.setBehavior(DockAutoHideBehavior::Always);
+    layout.setPanelBehavior(DockAutoHideBehavior::WhenObstructed);
+    EXPECT_EQ(base::Rect(0, 30, 1000, 770), manager.placementWorkAreaForOutput(kOutput));
+}
+
 TEST_F(DockLayoutTest, PanelOnlyGivesWayToFullscreen)
 {
     Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));

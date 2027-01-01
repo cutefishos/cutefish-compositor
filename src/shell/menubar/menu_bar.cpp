@@ -24,6 +24,7 @@ static const base::LogCategory cfMenuBar("cutefish.shell.menubar");
 static const char *const kControlKeys[] = {"MenuBar/ShowWiFi", "MenuBar/ShowBattery", "MenuBar/ShowSound",
                                            "MenuBar/ShowBluetooth"};
 static constexpr bool kControlDefaults[] = {true, true, true, false};
+static constexpr auto kVisibilityKey = "MenuBar/Visibility";
 static const char *const kBackgroundKey = "MenuBar/ShowBackground";
 
 namespace {
@@ -32,6 +33,7 @@ struct LoadedSettings
 {
     std::array<bool, std::size(kControlDefaults)> shown {};
     bool background = false;
+    MenuBar::Visibility visibility = MenuBar::Visibility::AlwaysShow;
 };
 
 } // namespace
@@ -72,6 +74,9 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 LoadedSettings loaded;
                 for (int i = 0; i < kControlCount; ++i)
                     loaded.shown[i] = settings.boolValue(kControlKeys[i], kControlDefaults[i]);
+                const auto visibility = settings.intValue(kVisibilityKey, 0);
+                if (visibility >= 0 && visibility <= int(Visibility::SmartHide))
+                    loaded.visibility = Visibility(visibility);
                 loaded.background = settings.boolValue(kBackgroundKey, false);
                 return loaded;
             },
@@ -85,6 +90,10 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 }
                 if (changed)
                     controlsChanged();
+                if (!m_visibilitySet && m_visibility != loaded.visibility) {
+                    m_visibility = loaded.visibility;
+                    visibilityChanged();
+                }
                 if (!m_backgroundSet && loaded.background != m_backgroundShown) {
                     m_backgroundShown = loaded.background;
                     backgroundChanged();
@@ -113,6 +122,11 @@ bool MenuBar::registerServices()
                         setControlShown(*control, shown);
                 },
                 dbus::ArgumentNames{{"control", "shown"}, {}});
+        object->addProperty("visibility", [this] { return int32_t(m_visibility); });
+        object->addMethod("setVisibility", [this](int32_t mode) {
+            if (mode >= 0 && mode <= int(Visibility::SmartHide))
+                setVisibility(Visibility(mode));
+        }, dbus::ArgumentNames{{"visibility"}, {}});
         object->addMethod("setBackgroundShown", [this](bool shown) { setBackgroundShown(shown); },
                           dbus::ArgumentNames{{"shown"}, {}});
         object->addMethod("mediaPlayPause", [this] {
@@ -166,6 +180,19 @@ void MenuBar::setControlShown(Control control, bool shown)
         settings.setValue(key, shown);
     });
     controlsChanged();
+}
+
+void MenuBar::setVisibility(Visibility visibility)
+{
+    // A user choice can arrive before the first asynchronous read completes.
+    if (m_visibilitySet && m_visibility == visibility)
+        return;
+    m_visibilitySet = true;
+    m_visibility = visibility;
+    writeSettings(m_settingsPath, [visibility](base::Settings &settings) {
+        settings.setValue(kVisibilityKey, int(visibility));
+    });
+    visibilityChanged();
 }
 
 void MenuBar::setBackgroundShown(bool shown)

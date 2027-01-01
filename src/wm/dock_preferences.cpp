@@ -16,8 +16,8 @@ namespace cutefish::wm {
 
 namespace {
 
-// The dock's DockSettings::Visibility, by value.
-DockAutoHideBehavior behaviorFromSetting(int visibility)
+// DockSettings::Visibility and MenuBar::Visibility use the same stored values.
+DockAutoHideBehavior behaviorFromSetting(int64_t visibility)
 {
     switch (visibility) {
     case 1:
@@ -53,7 +53,8 @@ DockPreferences::DockPreferences(DockLayoutManager &layout, WindowManager &manag
 void DockPreferences::reload()
 {
     m_settings.reload();
-    m_layout.setBehavior(behaviorFromSetting(int(m_settings.intValue("Dock/Visibility", 0))));
+    m_layout.setBehavior(behaviorFromSetting(m_settings.intValue("Dock/Visibility", 0)));
+    m_layout.setPanelBehavior(behaviorFromSetting(m_settings.intValue("MenuBar/Visibility", 0)));
     m_manager.setDockTransitionsAbovePanels(m_settings.boolValue("Dock/MinimizedArea", true));
     m_manager.setMinimizeEffect(scene::minimizeEffectFromInt(
             int(m_settings.intValue("Dock/MinimizeEffect", int(scene::MinimizeEffect::Scale)))));

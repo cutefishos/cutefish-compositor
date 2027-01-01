@@ -84,6 +84,11 @@ public:
 
     base::Signal<> backgroundChanged;
 
+    enum class Visibility { AlwaysShow, AlwaysHide, SmartHide };
+    Visibility visibility() const { return m_visibility; }
+    void setVisibility(Visibility visibility);
+    base::Signal<> visibilityChanged;
+
 private:
     static constexpr int kControlCount = 4;
 
@@ -107,6 +112,8 @@ private:
     base::Job m_controlsLoad;
     std::array<bool, kControlCount> m_controlShown {true, true, true, false};
     std::array<bool, kControlCount> m_controlSet {};
+    Visibility m_visibility = Visibility::AlwaysShow;
+    bool m_visibilitySet = false;
     bool m_backgroundShown = false;
     bool m_backgroundSet = false;
     bool m_twentyFourTime = false;
