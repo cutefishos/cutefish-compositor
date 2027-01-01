@@ -13,6 +13,7 @@
 #include "base/geometry.h"
 #include "base/signal.h"
 #include "base/thread_pool.h"
+#include "session/session_state.h"
 #include "shell/shell.h"
 #include "shell/wallpaper/bar_backdrop.h"
 #include "shell/wallpaper/wallpaper_cache.h"
@@ -33,6 +34,10 @@ class WallpaperNode;
 class WallpaperPicture;
 }
 
+namespace cutefish::session {
+class SessionController;
+}
+
 namespace cutefish::wm {
 class Window;
 }
@@ -42,7 +47,7 @@ namespace cutefish::shell {
 // A new picture replaces the old one only once it is decoded and, on the primary
 // output, judged for the bar, so the picture, the gradient and the bar's contents
 // change in the same frame.
-class Wallpaper final : public Component
+class Wallpaper final : public Component, private session::SessionObserver
 {
 public:
     struct Background {
@@ -56,11 +61,14 @@ public:
 
     // Empty `cacheDirectory` is the user's; empty `servicesSettings` reads the user's
     // services.conf.
-    explicit Wallpaper(Shell *shell, std::string cacheDirectory = {}, std::string servicesSettings = {});
+    // Nonempty managedRoot is useful for isolated installations and tests.
+    explicit Wallpaper(Shell *shell, std::string cacheDirectory = {}, std::string servicesSettings = {},
+                       std::string managedRoot = {});
     ~Wallpaper() override;
 
     // Until the service answers, services.conf names the background.
     void followAppearance(appearance::Appearance *appearance);
+    void followSession(session::SessionController *session);
     void setBackground(const Background &background);
     const Background &background() const { return m_background; }
     base::Signal<> backgroundChanged;
@@ -87,6 +95,11 @@ public:
 
 private:
     struct Screen;
+    struct Phases;
+    void refreshPhase(bool force = false);
+    void applyPhase(const Background &background, bool force = false);
+    void onSessionSleepingChanged(bool sleeping) override;
+    void onSessionStateChanged(session::SessionState state) override;
     class CaptureNode;
 
     void updateOutputs();
@@ -107,7 +120,11 @@ private:
     Shell *m_shell;
     WallpaperCache m_cache;
     std::string m_servicesSettings;
-    Background m_background;
+    std::string m_managedRoot;
+    Background m_selection, m_background;
+    std::unique_ptr<Phases> m_phases;
+    session::SessionController *m_session = nullptr;
+    bool m_sleeping = false;
     bool m_hasBackground = false;
     appearance::Appearance *m_appearance = nullptr;
     std::unique_ptr<appearance::Appearance> m_ownAppearance;

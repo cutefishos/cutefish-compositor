@@ -10,5 +10,5 @@ jobs:
   build:
     uses: cutefishos/.github/.github/workflows/build.yml@main
     with:
-      dependencies: icons cutefish-toolkit cutefish-framework
-      packages: xwayland sound-theme-freedesktop python3-gi gir1.2-gtk-3.0 gtk-3-examples
+      dependencies: icons cutefish-toolkit cutefish-framework cutefish-core
+      packages: libplist-dev libssl-dev xwayland sound-theme-freedesktop python3-gi gir1.2-gtk-3.0 gtk-3-examples
