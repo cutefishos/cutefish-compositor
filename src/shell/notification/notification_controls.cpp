@@ -67,7 +67,7 @@ static constexpr double kPillShadowScale = 0.65;
 static constexpr double kCloseShadowScale = 0.25;
 
 void paintFloatingGlassChrome(ui::Painter &painter, const ui::RectF &rect, double radius,
-                              ui::Corners corners, double shadowScale)
+                              ui::Corners corners, double shadowScale, double strength)
 {
     if (rect.width <= 0 || rect.height <= 0)
         return;
@@ -75,9 +75,9 @@ void paintFloatingGlassChrome(ui::Painter &painter, const ui::RectF &rect, doubl
     const double sigma = kFloatingShadowSigma * shadowScale;
     const double offset = kFloatingShadowOffset * shadowScale;
     painter.drawOuterShadow(rect, radius, corners, sigma,
-                            dark ? rgba(0, 0, 0, 0.36) : rgba(0, 0, 0, 0.14), {0, offset});
+                            rgba(0, 0, 0, (dark ? 0.18 : 0.14) * strength), {0, offset});
     painter.drawOuterShadow(rect, radius, corners, 1.5,
-                            dark ? rgba(0, 0, 0, 0.22) : rgba(0, 0, 0, 0.07), {0, 1.0});
+                            rgba(0, 0, 0, (dark ? 0.11 : 0.07) * strength), {0, 1.0});
 }
 
 ui::RectF floatingGlassVisualRect(const ui::RectF &rect, double shadowScale)
