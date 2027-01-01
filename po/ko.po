@@ -741,11 +741,11 @@ msgstr "그룹 암호"
 msgid "One-time password"
 msgstr "일회용 암호"
 
-#. TRANSLATORS: the name of a desk that has none of its own, such as "Desk 2".
+#. TRANSLATORS: the name of a desk that has none of its own, such as "Desktop 2".
 #: src/wm/overview/overview_controller.cpp
 #, python-brace-format
-msgid "Desk {number}"
-msgstr "데스크 {number}"
+msgid "Desktop {number}"
+msgstr "데스크톱 {number}"
 
 #: data/cutefish-screenshot.desktop
 msgid "Capture or record the screen, a window or a selected portion"

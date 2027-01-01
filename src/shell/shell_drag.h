@@ -45,6 +45,9 @@ public:
     // The window under a drag, or null.
     ShellWindow *target() const;
 
+    // Recheck the current position when a target learns the type of a file asynchronously.
+    void refresh(const ui::DropOffer *offer);
+
     void windowDestroying(ShellWindow *window);
 
 private:

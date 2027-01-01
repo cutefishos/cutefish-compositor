@@ -7,6 +7,8 @@
 // Revision: 7acd40ddefff49c9d36144999aafdbb674dbd07a
 
 #include <gtest/gtest.h>
+
+#include <cerrno>
 #include <xf86drmMode.h>
 
 #include "backend/drm/drm_commit_coordinator.h"
@@ -108,6 +110,22 @@ TEST(DrmCommitCoordinator, FailedRealCommitDoesNotPublishCandidate)
     EXPECT_EQ(coordinator.revision(), 0u);
     EXPECT_EQ(device.testCommitCount(), 1u);
     EXPECT_EQ(device.realCommitCount(), 1u);
+}
+
+TEST(DrmCommitCoordinator, LosingTheDisplayIsNotARefusal)
+{
+    cutefish::testing::FakeDrmDevice device;
+    backend::DrmCommitCoordinator coordinator(&device);
+    backend::AtomicRequest request;
+    request.add(1, 2, 3);
+    int error = EACCES;
+    device.commitFilter = [&](const auto &) {
+        errno = error;
+        return false;
+    };
+    EXPECT_EQ(coordinator.execute(request, true), backend::DrmCommitStatus::Invalidated);
+    error = EINVAL;
+    EXPECT_EQ(coordinator.execute(request, true), backend::DrmCommitStatus::TestFailed);
 }
 
 TEST(DrmCommitCoordinator, InvalidationAfterTestKeepsThePreviousRequest)

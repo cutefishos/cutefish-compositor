@@ -215,6 +215,7 @@ public:
     }
 
     ShellWindow *window;
+    base::PointF location;
     std::shared_ptr<input::DragOffer> offer;
     int pendingReads = 0;
     bool dropped = false;
@@ -350,6 +351,7 @@ void ShellDrag::enter(compositor::Surface *surface, const base::PointF &location
     if (!window || !window->window() || !drag->hasSource())
         return;
     m_offer = std::make_shared<Offer>(window, drag->createOffer(false));
+    m_offer->location = location;
     apply(window->window()->dragEnter({location.x(), location.y()}, m_offer.get(),
                                       m_shell->input()->modifiers()));
 }
@@ -358,8 +360,15 @@ void ShellDrag::motion(const base::PointF &location)
 {
     if (!m_offer || !m_offer->window || !m_offer->window->window())
         return;
+    m_offer->location = location;
     apply(m_offer->window->window()->dragMotion({location.x(), location.y()},
                                                m_shell->input()->modifiers()));
+}
+
+void ShellDrag::refresh(const ui::DropOffer *offer)
+{
+    if (m_offer && m_offer.get() == offer && !m_offer->dropped)
+        motion(m_offer->location);
 }
 
 void ShellDrag::leave()

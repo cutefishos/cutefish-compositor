@@ -5,7 +5,7 @@
 #include "backend/drm/drm_selection.h"
 
 #include <algorithm>
-#include <utility>
+#include <tuple>
 
 #include <xf86drm.h>
 
@@ -15,6 +15,25 @@ bool isDesktopOutput(const ConnectorInfo& connector)
 {
     return connector.connection == DRM_MODE_CONNECTED && connector.modeCount > 0
         && !connector.nonDesktop;
+}
+
+static bool isInternalConnector(uint32_t type)
+{
+    return type == DRM_MODE_CONNECTOR_eDP || type == DRM_MODE_CONNECTOR_LVDS
+        || type == DRM_MODE_CONNECTOR_DSI;
+}
+
+ConnectedDisplay connectedDisplay(const std::vector<ConnectorInfo>& connectors)
+{
+    ConnectedDisplay display = ConnectedDisplay::None;
+    for (const ConnectorInfo& connector : connectors) {
+        if (!isDesktopOutput(connector))
+            continue;
+        if (isInternalConnector(connector.type))
+            return ConnectedDisplay::Internal;
+        display = ConnectedDisplay::External;
+    }
+    return display;
 }
 
 std::optional<int> selectConnector(const std::vector<ConnectorInfo>& connectors)
@@ -32,7 +51,7 @@ std::vector<std::string> orderDisplayDevices(const std::vector<DrmDeviceCandidat
     const auto rank = [](const DrmDeviceCandidate& candidate) {
         const auto index =
             std::find(preferred.begin(), preferred.end(), candidate.driver) - preferred.begin();
-        return std::pair(candidate.bootVga ? 0 : 1, index);
+        return std::tuple(-int(candidate.display), candidate.bootVga ? 0 : 1, index);
     };
     std::vector<DrmDeviceCandidate> ordered = candidates;
     std::stable_sort(ordered.begin(), ordered.end(),
@@ -43,6 +62,25 @@ std::vector<std::string> orderDisplayDevices(const std::vector<DrmDeviceCandidat
     for (const DrmDeviceCandidate& candidate : ordered)
         paths.push_back(candidate.path);
     return paths;
+}
+
+std::optional<std::string>
+selectDisplayDevice(const std::vector<DrmDeviceCandidate>& candidates,
+                    const std::function<bool(const std::string&)>& canRender)
+{
+    if (candidates.empty())
+        return std::nullopt;
+
+    std::vector<DrmDeviceCandidate> withoutDisplays = candidates;
+    for (DrmDeviceCandidate& candidate : withoutDisplays)
+        candidate.display = ConnectedDisplay::None;
+    const std::string fallback = orderDisplayDevices(withoutDisplays).front();
+
+    for (const std::string& path : orderDisplayDevices(candidates)) {
+        if (path == fallback || canRender(path))
+            return path;
+    }
+    return fallback;
 }
 
 std::optional<drmModeModeInfo> selectMode(const drmModeModeInfo* modes, int count)

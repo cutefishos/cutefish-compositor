@@ -194,8 +194,8 @@ void DisplayConfigService::addMethods()
         if (!authorizeWrite(call))
             return;
         if (state > uint32_t(NativeDisplayDelegate::PowerState::Suspend)) {
-            call.reply(reject(DisplayErrorCode::UnsupportedProperty,
-                              "The display power state is invalid"));
+            call.reply(finishWithoutChange(DisplayErrorCode::UnsupportedProperty,
+                                           "The display power state is invalid"));
             return;
         }
         std::vector<DisplayId> ids;
@@ -210,13 +210,13 @@ void DisplayConfigService::addMethods()
         if (!authorizeWrite(call))
             return;
         if (!m_manager->hardware()) {
-            call.reply(reject(DisplayErrorCode::Unavailable, "Display hardware is unavailable"));
+            call.reply(finishWithoutChange(DisplayErrorCode::Unavailable, "Display hardware is unavailable"));
             return;
         }
         // Between a hotplug and its new layout nothing is applied, which is not
         // "no external display".
         if (closed && !m_manager->applied()) {
-            call.reply(reject(DisplayErrorCode::Busy, "A display change is in progress"));
+            call.reply(finishWithoutChange(DisplayErrorCode::Busy, "A display change is in progress"));
             return;
         }
         bool usableExternal = false;
@@ -230,8 +230,13 @@ void DisplayConfigService::addMethods()
             }
         }
         if (closed && !usableExternal) {
-            call.reply(reject(DisplayErrorCode::NoEnabledOutput,
-                              "No active external display is available for docked mode"));
+            call.reply(finishWithoutChange(DisplayErrorCode::NoEnabledOutput,
+                                           "No active external display is available for docked mode"));
+            return;
+        }
+        // An empty power target list means every display, including the external ones.
+        if (internal.empty()) {
+            call.reply(finishWithoutChange(DisplayErrorCode::None, {}));
             return;
         }
         call.reply(m_controller->setPower(internal, closed ? NativeDisplayDelegate::PowerState::Off
@@ -288,11 +293,12 @@ bool DisplayConfigService::authorizeCaller(dbus::MethodCall& call)
     return true;
 }
 
-std::string DisplayConfigService::reject(DisplayErrorCode code, const std::string& message)
+std::string DisplayConfigService::finishWithoutChange(DisplayErrorCode code, const std::string& message)
 {
-    const std::string token = "rejected-" + base::Uuid::generate().toString();
+    const bool succeeded = code == DisplayErrorCode::None;
+    const std::string token = (succeeded ? "unchanged-" : "rejected-") + base::Uuid::generate().toString();
     if (m_object)
-        m_object->emitSignal("OperationFinished", token, false, false, uint32_t(code), message,
+        m_object->emitSignal("OperationFinished", token, succeeded, false, uint32_t(code), message,
                              std::vector<std::string>(), topologyGeneration(), appliedRevision());
     return token;
 }

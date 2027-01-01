@@ -8,6 +8,7 @@
 
 #include "backend/drm/drm_commit_coordinator.h"
 
+#include <cerrno>
 #include <map>
 #include <xf86drmMode.h>
 
@@ -59,17 +60,24 @@ DrmCommitStatus DrmCommitCoordinator::execute(const AtomicRequest &request, bool
     if (valid && !valid())
         return DrmCommitStatus::Invalidated;
     const uint32_t testFlags = (flags & ~DRM_MODE_PAGE_FLIP_EVENT) | DRM_MODE_ATOMIC_TEST_ONLY;
+    errno = 0;
     if (!m_device->atomicCommit(request, testFlags, nullptr))
-        return DrmCommitStatus::TestFailed;
+        return failure(DrmCommitStatus::TestFailed);
     if (valid && !valid())
         return DrmCommitStatus::Invalidated;
     if (testOnly)
         return DrmCommitStatus::Success;
+    errno = 0;
     if (!m_device->atomicCommit(request, flags, eventData))
-        return DrmCommitStatus::CommitFailed;
+        return failure(DrmCommitStatus::CommitFailed);
     m_appliedRequest = request;
     ++m_revision;
     return DrmCommitStatus::Success;
+}
+
+DrmCommitStatus DrmCommitCoordinator::failure(DrmCommitStatus status)
+{
+    return errno == EACCES ? DrmCommitStatus::Invalidated : status;
 }
 
 bool DrmCommitCoordinator::testAndCommit(const AtomicRequest &request, uint32_t flags,

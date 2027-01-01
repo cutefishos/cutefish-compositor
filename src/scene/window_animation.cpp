@@ -215,7 +215,7 @@ void WindowAnimation::releaseRenderResources()
 
 void WindowAnimation::start(Type type, const base::Rect &from, const base::Rect &to, bool requestFrame)
 {
-    if (m_style == Style::None) {
+    if (m_style == Style::None || (!m_showHideAnimation && (type == Type::Open || type == Type::Close))) {
         skip(type);
         return;
     }

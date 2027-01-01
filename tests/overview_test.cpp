@@ -349,7 +349,7 @@ TEST_F(OverviewTest, FloatingWindowsFadeAwayAndLeaveItTheInput)
     EXPECT_EQ(1.f, opacity());
 }
 
-TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
+TEST_F(OverviewTest, ThePanelsGoAtOnceAsItComesIn)
 {
     DockLayoutManager layout {&manager};
     Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
@@ -363,12 +363,10 @@ TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
     ASSERT_TRUE(overview->enter());
     paint();
     layout.advance(double(now) + scene::OverviewNode::kTransitionDurationMs / 2);
-    EXPECT_GT(0, panel->presentationOffset().y());
-    EXPECT_LT(-30, panel->presentationOffset().y());
-    EXPECT_FALSE(panel->isPresentationHidden());
+    EXPECT_EQ(base::Point(), panel->presentationOffset());
+    EXPECT_TRUE(panel->isPresentationHidden());
     settle();
     layout.advance(double(now));
-    EXPECT_EQ(base::Point(0, -30), panel->presentationOffset());
     EXPECT_TRUE(panel->isPresentationHidden());
     EXPECT_EQ(kOutput.top(), overview->bars().front().bounds.top());
     const base::Rect work = manager.outputAreas().front().workArea;
@@ -379,8 +377,19 @@ TEST_F(OverviewTest, ThePanelsGiveWayAsItComesIn)
     overview->toggle();
     settle();
     layout.advance(double(now));
-    EXPECT_EQ(base::Point(), panel->presentationOffset());
     EXPECT_FALSE(panel->isPresentationHidden());
+}
+
+TEST_F(OverviewTest, TheWindowsKeepOneMarginUnderTheBarAndOverTheWorkAreasEnd)
+{
+    // Tall enough that the height is what limits it.
+    Window *window = makeWindow(base::Rect(300, 0, 300, 790));
+    show();
+    const base::RectF place = placeOf(window);
+    const base::Rect work = manager.outputAreas().front().workArea;
+    const double barBottom = std::ceil(overview->bars().front().bounds.bottom());
+    EXPECT_NEAR(OverviewController::kMargin, place.top() - barBottom, 1);
+    EXPECT_NEAR(OverviewController::kMargin, work.bottom() - place.bottom(), 1);
 }
 
 TEST_F(OverviewTest, AClickedWindowIsActivatedAndLandsOnTop)
@@ -617,6 +626,24 @@ TEST_F(OverviewTest, ALoneDeskPressedAndLeftDimsOnlyWhileTheButtonIsOnIt)
     EXPECT_EQ(State::Shown, overview->state());
 }
 
+TEST_F(OverviewTest, TheNewDeskButtonIsPressedWhileTheButtonIsDownOnIt)
+{
+    makeWindow(base::Rect(100, 100, 500, 400));
+    show();
+    const auto &bar = overview->bars().front();
+    const base::PointF on = bar.newDesk.center();
+    moveTo(on);
+    input.onPointerButton(at(now), BTN_LEFT, true);
+    EXPECT_TRUE(overview->bars().front().newDeskPressed);
+    moveTo(on + base::PointF(0, 200));
+    EXPECT_FALSE(overview->bars().front().newDeskPressed);
+    moveTo(on);
+    EXPECT_TRUE(overview->bars().front().newDeskPressed);
+    input.onPointerButton(at(now), BTN_LEFT, false);
+    EXPECT_FALSE(overview->bars().front().newDeskPressed);
+    EXPECT_EQ(2u, desks->desks().size());
+}
+
 TEST_F(OverviewTest, ADeskDraggedAlongTheBarTakesItsNewPlaceAndTheNamesFollowTheOrder)
 {
     makeWindow(base::Rect(100, 100, 500, 400));
@@ -640,7 +667,7 @@ TEST_F(OverviewTest, ADeskDraggedAlongTheBarTakesItsNewPlaceAndTheNamesFollowThe
     ASSERT_EQ(3u, shown.size());
     EXPECT_TRUE(shown[0].dragged);
     EXPECT_EQ(slots[0].bounds.translated(30, 0), shown[0].bounds);
-    EXPECT_EQ("Desk 1", shown[0].name);
+    EXPECT_EQ("Desktop 1", shown[0].name);
 
     const double step = slots[1].bounds.x() - slots[0].bounds.x();
     moveTo(from + base::PointF(step * 0.6, 0));
@@ -666,7 +693,7 @@ TEST_F(OverviewTest, ADeskDraggedAlongTheBarTakesItsNewPlaceAndTheNamesFollowThe
     for (size_t index = 0; index < shown.size(); ++index) {
         EXPECT_FALSE(shown[index].dragged);
         EXPECT_EQ(slots[index].bounds, shown[index].bounds);
-        EXPECT_EQ("Desk " + std::to_string(index + 1), shown[index].name);
+        EXPECT_EQ("Desktop " + std::to_string(index + 1), shown[index].name);
     }
     EXPECT_EQ(uintptr_t(first), shown[2].id);
     EXPECT_TRUE(shown[2].active);
@@ -896,7 +923,11 @@ TEST_F(OverviewTest, GlassIsDrawnWhereTheWindowIsShown)
     ASSERT_EQ(2, renderer.blurs.size());
     EXPECT_EQ(base::RectF(place.topLeft(), base::SizeF(100, 400) * scale).toEnclosingRect(),
               renderer.blurs[0]);
-    EXPECT_EQ(overview->bars()[0].newDesk.toEnclosingRect(), renderer.blurs[1]);
+    const scene::OverviewDeskBarNode::Bar &bar = overview->bars()[0];
+    EXPECT_EQ(base::RectF::fromEdges(bar.output.left(), bar.output.top(), bar.output.right(),
+                                     bar.bounds.bottom())
+                      .toEnclosingRect(),
+              renderer.blurs[1]);
 }
 
 TEST_F(OverviewTest, ABlurredWindowIsNotDrawnAgainEachTimeItComesIn)

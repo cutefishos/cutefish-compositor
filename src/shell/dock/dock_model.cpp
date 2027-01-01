@@ -8,8 +8,10 @@
 #include <filesystem>
 
 #include "base/application_bundle.h"
+#include "base/file.h"
 #include "base/i18n.h"
 #include "base/mime_database.h"
+#include "base/property_list.h"
 #include "base/settings.h"
 #include "shell/common/app_launcher.h"
 #include "shell/common/file_thread.h"
@@ -185,8 +187,52 @@ static void showMissingBundle(DockItem *item)
     item->missing = true;
 }
 
+// Wildcards apply to an explicit drop without registering the application as a default for every type.
+static DockItem::DropClaim bundleDropClaim(const std::string &path)
+{
+    using Claim = DockItem::DropClaim;
+    const auto contents = base::file::read(path + "/Contents/Info.plist");
+    const auto info = contents ? base::plist::read(*contents) : std::nullopt;
+    const auto *documents = info ? info->find("CFBundleDocumentTypes") : nullptr;
+    if (!documents)
+        return Claim::DeclaredTypes;
+
+    Claim claim = Claim::DeclaredTypes;
+    for (const auto &document : documents->array) {
+        if (document.string("CFBundleTypeRole") == "None" || document.string("LSHandlerRank") == "None")
+            continue;
+        if (const auto *extensions = document.find("CFBundleTypeExtensions")) {
+            for (const std::string &extension : extensions->strings()) {
+                if (extension == "*")
+                    return Claim::FilesAndFolders;
+            }
+        }
+        if (const auto *types = document.find("LSItemContentTypes")) {
+            for (const std::string &type : types->strings()) {
+                if (type == "public.item")
+                    return Claim::FilesAndFolders;
+                if (type == "public.data")
+                    claim = Claim::Files;
+            }
+        }
+    }
+    return claim;
+}
+
+static void refreshDropClaim(DockItem *item, const base::DesktopEntry &entry)
+{
+    item->dropClaimJob.cancel();
+    item->dropClaim = DockItem::DropClaim::DeclaredTypes;
+    if (entry.bundle && !entry.exec.empty()) {
+        item->dropClaimJob = base::runInThread([path = entry.path] { return bundleDropClaim(path); },
+                                               [item](DockItem::DropClaim claim) { item->dropClaim = claim; });
+    }
+}
+
 void DockModel::updateFromEntry(DockItem *item, const base::DesktopEntry &entry) const
 {
+    if (item->desktopPath != entry.path || item->missing)
+        refreshDropClaim(item, entry);
     item->id = entry.id;
     if (!entry.icon.empty())
         item->iconName = entry.icon;
@@ -476,7 +522,15 @@ bool DockModel::opensFiles(const std::string &id, const std::vector<std::string>
     const DesktopEntryPtr entry = item ? m_applications.byId(item->id) : nullptr;
     if (!entry || entry->exec.empty() || mimeTypes.empty())
         return false;
-    return std::ranges::all_of(mimeTypes, [&](const std::string &type) { return listsType(entry->mimeTypes, type); });
+    return std::ranges::all_of(mimeTypes, [&](const std::string &type) {
+        if (entry->bundle && item->desktopPath == entry->path && !type.empty()) {
+            if (item->dropClaim == DockItem::DropClaim::FilesAndFolders)
+                return true;
+            if (item->dropClaim == DockItem::DropClaim::Files && type != "inode/directory")
+                return true;
+        }
+        return listsType(entry->mimeTypes, type);
+    });
 }
 
 bool DockModel::openFiles(const std::string &id, const std::vector<std::string> &paths)
@@ -685,8 +739,10 @@ void DockModel::onApplicationsChanged()
     for (const auto &item : m_items) {
         if (item->fixed)
             continue;
-        if (item->windows.empty()) {
-            if (const DesktopEntryPtr entry = m_applications.byId(item->id))
+        if (const DesktopEntryPtr entry = m_applications.byId(item->id)) {
+            if (entry->path == item->desktopPath && !item->missing)
+                refreshDropClaim(item.get(), *entry);
+            if (item->windows.empty())
                 updateFromEntry(item.get(), *entry);
         }
         changed(item.get());

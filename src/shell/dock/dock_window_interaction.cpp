@@ -11,15 +11,17 @@
 #include "base/i18n.h"
 #include "base/mime_database.h"
 #include "base/strings.h"
+#include "base/thread_pool.h"
 #include "base/url.h"
 #include "compositor/menu_model.h"
 #include "input/drag.h"
 #include "input/seat.h"
-#include "shell/common/file_thread.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
 #include "shell/dock/dock_tooltip.h"
+#include "shell/shell_drag.h"
+#include "shell/shell_host.h"
 #include "shell/shell_window.h"
 #include "ui/bubble_shape.h"
 #include "ui/drag.h"
@@ -517,7 +519,7 @@ void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
             m_drop.paths = paths;
             // Typing reads the files, which a slow mount must not make the
             // compositor wait for.
-            m_drop.typesJob = runOnFileThread(
+            m_drop.typesJob = base::runInThread(
                     [paths] {
                         std::vector<std::string> types;
                         for (const std::string &path : paths)
@@ -526,7 +528,8 @@ void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
                     },
                     [this](std::vector<std::string> types) {
                         m_drop.fileTypes = std::move(types);
-                        dropMove(m_drop.position);
+                        if (m_drop.offer)
+                            m_shell->host()->drag()->refresh(m_drop.offer);
                     });
         });
     }

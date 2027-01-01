@@ -507,19 +507,16 @@ void DockLayoutManager::present(Window *dock, const Dock &entry)
 {
     base::Point offset = entry.offset;
     bool hidden = entry.parked;
-    if (dock->role() == WindowRole::Panel && m_overviewProgress > 0) {
-        const base::Point away =
-                hiddenOffset(dock->bounds(), m_manager->outputBoundsFor(dock), entry.edge);
-        offset += (base::PointF(away - offset) * m_overviewProgress).toPoint();
-        hidden = hidden || m_overviewProgress >= 1;
-    }
+    if (dock->role() == WindowRole::Panel)
+        hidden = hidden || m_overviewProgress > 0;
     dock->setPresentationOffset(offset);
     dock->setPresentationOffsetTarget(entry.sliding ? entry.slideTo : entry.offset);
     dock->setPresentationHidden(hidden);
     if (Window *pushed = m_manager->windowById(entry.pushed)) {
         const base::Rect output = m_manager->outputBoundsFor(dock);
-        const int reach = hidden ? 0 : std::max(0, dock->bounds().bottom() + offset.y() - output.top());
-        pushed->setPresentationOffset(base::Point(0, reach));
+        const int reach = entry.parked ? 0 : std::max(0, dock->bounds().bottom() + offset.y() - output.top());
+        // The pushed window eases back with the overview though the bar is already gone.
+        pushed->setPresentationOffset(base::Point(0, int(std::lround(reach * (1 - m_overviewProgress)))));
     }
     if (scene::Node *node = dock->node())
         node->setEventTargetingBlocked(entry.autoHide == DockAutoHideState::Hidden);

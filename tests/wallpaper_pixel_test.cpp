@@ -128,20 +128,19 @@ TEST_F(WallpaperPixels, TheGradientFadesAlongWallpaperQmlsStops)
     EXPECT_NEAR(64 * (1 - alpha) + 255 * alpha, test::red(light.pixel(40, 0)), 1.5);
 }
 
-TEST_F(WallpaperPixels, TheOverviewDarkensItInPlace)
+TEST_F(WallpaperPixels, TheOverviewDrawsItInPlace)
 {
     wallpaper->setPicture(std::make_shared<scene::WallpaperPicture>(picture, ui::Bitmap(), 0));
     wallpaper->setGradient(scene::WallpaperNode::Gradient {{0, 0, 0, 77}, kGradientHeight});
     overview->setBackdrop({wallpaper});
     overview->jumpTo(1);
     const ui::Bitmap image = paint();
-    const double keep = 1 - scene::OverviewNode::kDimOpacity;
     const uint32_t below = image.pixel(4, 20);
     EXPECT_EQ(255, test::alpha(below));
-    EXPECT_NEAR(128 * keep, test::red(below), 1.5);
+    EXPECT_NEAR(128, test::red(below), 1.5);
     EXPECT_EQ(test::red(below), test::blue(below));
     const double alpha = 77 / 255.0 * strength(0.5 / 12);
-    EXPECT_NEAR(128 * (1 - alpha) * keep, test::red(image.pixel(4, 0)), 1.5);
+    EXPECT_NEAR(128 * (1 - alpha), test::red(image.pixel(4, 0)), 1.5);
 }
 
 TEST_F(WallpaperPixels, ADeskPreviewDrawsItSmall)

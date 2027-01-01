@@ -30,13 +30,25 @@ struct NightLightCall {
     std::chrono::milliseconds duration;
 };
 
+struct PowerDelegate : test::FakeNativeDisplayDelegate {
+    int powerCalls = 0;
+
+    void setDisplayPower(const std::vector<display::DisplayId>& displays, PowerState state,
+                         ConfigureCallback callback) override
+    {
+        ++powerCalls;
+        FakeNativeDisplayDelegate::setDisplayPower(displays, state, std::move(callback));
+    }
+};
+
 struct Service {
+    bool active = false;
     display::DisplayManager manager;
-    test::FakeNativeDisplayDelegate delegate;
+    PowerDelegate delegate;
     display::DisplayConfigurationController controller {&manager, &delegate};
     display::ipc::DisplayConfigService service {&manager, &controller,
                                                 dbus::Connection::session(core::mainLoop()),
-                                                [] { return false; }};
+                                                [this] { return active; }};
     std::optional<NightLightCall> nightLight;
 
     Service()
@@ -116,6 +128,54 @@ TEST_F(DisplayConfigServiceTest, OtherWritesStillNeedTheSessionOnScreen)
     const auto reply = call("RevertConfiguration", std::string());
     EXPECT_TRUE(reply.isError());
     EXPECT_EQ(reply.error().name, "org.cutefish.DisplayConfig1.Error.Unauthorized");
+}
+
+TEST_F(DisplayConfigServiceTest, DockedLidLeavesExternalOnlyDisplaysPoweredAsTheyWere)
+{
+    Service service;
+    service.active = true;
+    display::DisplaySnapshot output;
+    output.sessionId = display::DisplayId("external");
+    output.connectionType = display::DisplayConnectionType::External;
+    output.persistentKey = "edid";
+    output.portKey = "port";
+    output.connectorName = "DP-1";
+    output.devicePath = "/dev/dri/card0";
+    output.physicalSizeMm = {600, 340};
+    output.modes = {{{1920, 1080}, 60000, 148500, 2200, 1125, 0, "mode", true}};
+    ASSERT_TRUE(service.manager.installHardware({"instance", "seat0", 1, {output}}));
+    const auto id = output.sessionId;
+    ASSERT_TRUE(service.manager.installApplied(
+            {"instance", 1, 1, {output},
+             {{id, {id}, "DP-1", {0, 0, 1920, 1080}, {0, 0, 1920, 1080}, {},
+               display::DisplayRotation::Normal, true}}, {}}));
+    ASSERT_TRUE(service.service.registerService(kService));
+
+    dbus::Proxy proxy(client.get(), kService, "/org/cutefish/DisplayConfig1",
+                      "org.cutefish.DisplayConfig1");
+    std::string completed;
+    bool succeeded = false;
+    auto match = proxy.onSignal("OperationFinished", [&](const dbus::Message &message) {
+        bool degraded;
+        uint32_t code;
+        std::string error;
+        std::vector<std::string> affected;
+        uint64_t generation, revision;
+        EXPECT_TRUE(message.read(completed, succeeded, degraded, code, error, affected,
+                                 generation, revision));
+    });
+    for (bool closed : {true, false}) {
+        completed.clear();
+        std::string token;
+        ASSERT_TRUE(call("SetDockedLidClosed", closed).read(token));
+        ASSERT_FALSE(token.empty());
+        ASSERT_TRUE(test::runUntil([&] { return completed == token; }));
+        EXPECT_TRUE(succeeded);
+        EXPECT_EQ(service.delegate.powerCalls, 0);
+    }
+
+    EXPECT_FALSE(call("SetDisplayPower", std::vector<std::string>(), uint32_t(0)).isError());
+    EXPECT_EQ(service.delegate.powerCalls, 1);
 }
 
 TEST_F(DisplayConfigServiceTest, StateKeepsItsSignature)

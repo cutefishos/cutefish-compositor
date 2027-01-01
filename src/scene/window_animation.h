@@ -66,6 +66,8 @@ public:
     void setBoundsContentReady(bool ready);
 
     void setStyle(Style style);
+    // Off, Open and Close end at once; the other types still run.
+    void setShowHideAnimation(bool enabled) { m_showHideAnimation = enabled; }
 
     Style style() const { return m_style; }
 
@@ -299,6 +301,7 @@ private:
     base::PointF m_dragOffset;
     base::SizeF m_dragScale {1, 1};
     Type m_type = Type::Open;
+    bool m_showHideAnimation = true;
     Style m_style = Style::Window;
     std::optional<Sample> m_handoff;
     std::function<double()> m_now;

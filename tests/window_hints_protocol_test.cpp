@@ -184,6 +184,25 @@ TEST_F(WindowHintsProtocolTest, LevelIsImmediateAndTheLaterOfItAndAlwaysOnTopApp
     wl_surface_destroy(surface);
 }
 
+TEST_F(WindowHintsProtocolTest, ShowHideAnimationIsImmediateAndRejectsOtherValues)
+{
+    auto *surface = wl_compositor_create_surface(clientCompositor);
+    ASSERT_GE(roundtrip(), 0);
+    auto *model = compositor.surfaces().front();
+    EXPECT_TRUE(model->showHideAnimation());
+    cutefish_window_hints_v1_set_show_hide_animation(hints, surface, 0);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_FALSE(model->showHideAnimation());
+    cutefish_window_hints_v1_set_show_hide_animation(hints, surface, 1);
+    ASSERT_GE(roundtrip(), 0);
+    EXPECT_TRUE(model->showHideAnimation());
+    cutefish_window_hints_v1_set_show_hide_animation(hints, surface, 2);
+    EXPECT_LT(roundtrip(), 0);
+    EXPECT_EQ(wl_display_get_protocol_error(client, nullptr, nullptr),
+              CUTEFISH_WINDOW_HINTS_V1_ERROR_INVALID_VALUE);
+    wl_surface_destroy(surface);
+}
+
 TEST_F(WindowHintsProtocolTest, ResizeAnchorIsImmediateAndPersistsUntilTheSurfaceDies)
 {
     auto *surface = wl_compositor_create_surface(clientCompositor);

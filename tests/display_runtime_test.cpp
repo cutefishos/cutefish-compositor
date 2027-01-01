@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <linux/input-event-codes.h>
+#include <set>
 #include <wayland-server-core.h>
 
 #include "base/file.h"
@@ -1017,6 +1018,54 @@ TEST_F(DisplayRuntimeTest, ExhaustedCombinedModesUseOneBoundedSingleOutputRescue
     EXPECT_EQ(manager.applied()->logicalDisplays.size(), 1);
     EXPECT_EQ(result.error.affectedDisplays.size(), 1);
     EXPECT_FALSE(std::filesystem::exists(filePath("display.json")));
+}
+
+TEST_F(DisplayRuntimeTest, RecoveryContinuesPastConfigurationsOnlyTheCommitRefuses)
+{
+    auto hardware = *manager.hardware();
+    for (auto &physical : hardware.displays)
+        physical.connectionType = display::DisplayConnectionType::External;
+    ASSERT_TRUE(replaceTestHardware(hardware));
+    std::set<std::string> refused;
+    int commits = 0;
+    runtime->setNativeConfigureForTesting([&](const auto &candidate, auto phase) {
+        std::string key;
+        int active = 0;
+        for (const auto &request : candidate.displays) {
+            active += request.enabled;
+            key += request.enabled ? request.mode.stableKey() + ';' : ";";
+        }
+        bool accepted = !refused.contains(key);
+        if (phase == display::NativeDisplayDelegate::ConfigureMode::Commit) {
+            ++commits;
+            EXPECT_TRUE(accepted) << "tried twice: " << key;
+            accepted = active == 1;
+            if (!accepted)
+                refused.insert(key);
+        }
+        return display::ConfigurationResult {accepted,
+                                             false,
+                                             {accepted ? display::DisplayErrorCode::None
+                                                       : display::DisplayErrorCode::TestFailed,
+                                              "One clock for two displays",
+                                              {}},
+                                             std::nullopt};
+    });
+    Spy completed(controller->operationFinished);
+    controller->apply(request(), "topology", -1);
+    ASSERT_TRUE(completed.wait(2000));
+    EXPECT_TRUE(completed.first<1>().succeeded);
+    EXPECT_TRUE(completed.first<1>().degraded);
+    EXPECT_EQ(manager.applied()->logicalDisplays.size(), 1);
+    EXPECT_GT(commits, 1);
+
+    commits = 0;
+    refused.clear();
+    Spy exact(controller->operationFinished);
+    controller->apply(request(), "client", 0);
+    ASSERT_TRUE(exact.wait(2000));
+    EXPECT_FALSE(exact.first<1>().succeeded);
+    EXPECT_EQ(commits, 1);
 }
 
 TEST_F(DisplayRuntimeTest, StableDevicePathReadsLegacyCardPortPreferencesWithoutRewriting)

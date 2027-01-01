@@ -121,8 +121,8 @@ std::string OverviewController::deskName(int index) const
     const Desk *desk = m_manager->desks()->deskAt(index);
     if (desk && !desk->name().empty())
         return desk->name();
-    // TRANSLATORS: the name of a desk that has none of its own, such as "Desk 2".
-    return format(tr("Desk {number}"), {{"number", std::to_string(index + 1)}});
+    // TRANSLATORS: the name of a desk that has none of its own, such as "Desktop 2".
+    return format(tr("Desktop {number}"), {{"number", std::to_string(index + 1)}});
 }
 
 bool OverviewController::canCloseDesks() const
@@ -326,7 +326,7 @@ void OverviewController::rebuild(bool animate, bool keepPlaces)
         const base::Rect work = output.workArea.isEmpty() ? output.bounds : output.workArea;
         const int top = index < m_bars.size() ? int(std::ceil(m_bars[index].bounds.bottom()))
                                               : work.top();
-        const base::Rect area = base::Rect::fromEdges(work.left() + kMargin, top + kMargin / 2,
+        const base::Rect area = base::Rect::fromEdges(work.left() + kMargin, top + kMargin,
                                                       work.right() - kMargin, work.bottom() - kMargin);
         const auto spread = overview::spreadLayout(rects, area, kWindowGap, output.scale);
         for (size_t i = 0; i < onOutput.size() && i < spread.size(); ++i) {
@@ -450,7 +450,8 @@ void OverviewController::updateChrome()
     const Hit target = m_dragged >= 0 ? hitTest(m_pointer) : m_barHover;
     const bool closable = m_dragged < 0 && canCloseDesks();
     const Hit pressedOn = m_press && m_dragged < 0 && !m_deskDrag
-                    && (m_press->hit.type == Hit::Type::Desk || m_press->hit.type == Hit::Type::DeskClose)
+                    && (m_press->hit.type == Hit::Type::Desk || m_press->hit.type == Hit::Type::DeskClose
+                        || m_press->hit.type == Hit::Type::NewDesk)
             ? hitTest(m_press->touch ? m_touchLocation : m_pointer)
             : Hit();
     for (size_t index = 0; index < m_bars.size(); ++index) {
@@ -470,6 +471,9 @@ void OverviewController::updateChrome()
                     bar.desks[desk].closeShown && stillOn && pressedOn.type == Hit::Type::DeskClose;
         }
         bar.newDeskHighlighted = target.type == Hit::Type::NewDesk && target.bar == int(index);
+        bar.newDeskPressed = m_press && m_press->hit.type == Hit::Type::NewDesk
+                && m_press->hit.bar == int(index) && pressedOn.type == Hit::Type::NewDesk
+                && pressedOn.bar == int(index);
     }
     m_bar->setBars(m_bars);
 }

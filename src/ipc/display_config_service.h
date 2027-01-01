@@ -49,7 +49,7 @@ private:
     bool authorizeWrite(base::dbus::MethodCall& call);
     // The caller owns this session, whether or not it is on screen.
     bool authorizeCaller(base::dbus::MethodCall& call);
-    std::string reject(DisplayErrorCode code, const std::string& message);
+    std::string finishWithoutChange(DisplayErrorCode code, const std::string& message);
     uint64_t topologyGeneration() const;
     uint64_t appliedRevision() const;
 

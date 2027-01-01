@@ -17,6 +17,7 @@ function(cutefish_add_test name)
 endfunction()
 
 cutefish_add_test(main_loop_test cutefish-toolkit-host)
+cutefish_add_test(headless_backend_test cutefish-headless cutefish-wayland)
 cutefish_add_test(core_test)
 target_sources(core_test PRIVATE ${PROJECT_SOURCE_DIR}/src/core/compositor_options.cpp)
 target_compile_definitions(core_test PRIVATE
@@ -66,10 +67,9 @@ add_test(NAME keyboard_settings_test COMMAND keyboard_settings_test)
 cutefish_add_test(drm_selection_test cutefish-backend)
 cutefish_add_test(drm_properties_test cutefish-backend)
 cutefish_add_test(drm_configuration_planner_test cutefish-fake-drm)
+cutefish_add_test(legacy_modeset_test cutefish-fake-drm)
 cutefish_add_test(drm_multi_device_planner_test cutefish-backend)
 cutefish_add_test(drm_hotplug_monitor_test cutefish-backend)
-cutefish_add_test(amdgpu_boost_test cutefish-backend)
-cutefish_add_test(gpu_boost_policy_test cutefish-backend)
 cutefish_add_test(libseat_session_test cutefish-backend)
 
 add_executable(cutefish-shm-demo manual/shm_client.cpp)
@@ -314,6 +314,11 @@ cutefish_add_test(capture_dmabuf_gbm_test cutefish-render PkgConfig::Gbm PkgConf
 cutefish_add_test(idle_notify_protocol_test cutefish-wayland-input PkgConfig::WaylandClient)
 
 cutefish_add_test(auth_controller_test cutefish-auth)
+# Built with its own copy of the backend, so that it runs the test's helper.
+cutefish_add_test(pam_backend_test cutefish-auth)
+target_sources(pam_backend_test PRIVATE ${PROJECT_SOURCE_DIR}/src/auth/pam_backend.cpp)
+target_compile_definitions(pam_backend_test PRIVATE
+    CUTEFISH_AUTH_HELPER="${CMAKE_CURRENT_BINARY_DIR}/pam-backend-helper/helper")
 cutefish_add_test(switcher_view_test cutefish-switcher)
 cutefish_add_test(shell_test cutefish-shell cutefish-computer-control cutefish-session
     cutefish-wayland-input)

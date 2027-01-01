@@ -48,6 +48,10 @@ private:
     std::chrono::steady_clock::time_point m_fingerprintRestsUntil;
     std::chrono::steady_clock::time_point m_fingerprintWantedUntil;
     bool m_fingerprintSpoke = false;
+    // The current attempt was already running when the machine last slept.
+    bool m_fingerprintSlept = false;
+    bool m_sleeping = false;
+    std::chrono::steady_clock::time_point m_wokeAt;
     base::dbus::Proxy m_logind;
     base::dbus::Match m_prepareForSleep;
     base::dbus::PendingCall m_enrollmentDevices;

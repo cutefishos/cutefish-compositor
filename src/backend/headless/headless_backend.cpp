@@ -4,6 +4,8 @@
 
 #include "backend/headless/headless_backend.h"
 
+#include <chrono>
+
 #include "compositor/compositor.h"
 #include "compositor/output.h"
 #include "core/main_loop.h"
@@ -46,6 +48,8 @@ void HeadlessBackend::startClock()
 {
     m_clock.onTimeout = [this] {
         const uint64_t generation = ++m_generation;
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        m_compositor->frameStarted(std::chrono::duration<double, std::milli>(now).count());
         aboutToPresent();
         m_compositor->frameSubmitted(generation);
         m_compositor->frameDrawn(wayland::nowInMilliseconds(), generation);

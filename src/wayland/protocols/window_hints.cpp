@@ -248,11 +248,22 @@ void setLevel(wl_client *, wl_resource *resource, wl_resource *surface, uint32_t
     getUserDataAs<compositor::Surface>(surface)->setLevel(value);
 }
 
+void setShowHideAnimation(wl_client *, wl_resource *resource, wl_resource *surface, uint32_t enabled)
+{
+    if (enabled > 1) {
+        wl_resource_post_error(resource, CUTEFISH_WINDOW_HINTS_V1_ERROR_INVALID_VALUE,
+                               "enabled must be 0 or 1");
+        return;
+    }
+    getUserDataAs<compositor::Surface>(surface)->setShowHideAnimation(enabled);
+}
+
 const struct cutefish_window_hints_v1_interface implementation = {
         destroy, setSkipTaskbar, setAlwaysOnTop, setResizeAnchor,
         setServerResize, setRestoreId, setRestoreSize, setPlacementAnchor,
         unsetPlacementAnchor, setBodyShape, unsetBodyShape, setShadow,
-        setOpacity, hideApplication, setFullscreenBars, setLevel, unsetFullscreenBars};
+        setOpacity, hideApplication, setFullscreenBars, setLevel, unsetFullscreenBars,
+        setShowHideAnimation};
 
 void unbind(wl_resource *resource)
 {

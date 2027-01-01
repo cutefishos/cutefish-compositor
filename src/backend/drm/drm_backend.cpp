@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <gbm.h>
 #include <map>
+#include <poll.h>
 #include <set>
 #include <sys/epoll.h>
 #include <utility>
@@ -22,7 +23,6 @@
 #include "base/file.h"
 #include "base/strings.h"
 
-#include "backend/drm/amdgpu_boost.h"
 #include "backend/drm/drm_configuration_planner.h"
 #include "backend/drm/drm_device.h"
 #include "backend/drm/drm_framebuffer.h"
@@ -31,9 +31,11 @@
 #include "backend/drm/drm_plane.h"
 #include "backend/drm/drm_properties.h"
 #include "backend/drm/drm_selection.h"
+#include "backend/drm/legacy_modeset.h"
 #include "backend/session/session.h"
 #include "core/logging.h"
 #include "core/main_loop.h"
+#include "render/egl_context.h"
 #include "render/egl_renderer.h"
 
 namespace cutefish::backend {
@@ -41,6 +43,8 @@ namespace cutefish::backend {
 namespace {
 
 constexpr uint32_t kScanoutFormat = DRM_FORMAT_XRGB8888;
+// Several frames of the slowest mode, for a flip still waiting on the GPU.
+constexpr int kFlipWaitMs = 250;
 
 std::string readDriverName(int fd)
 {
@@ -70,6 +74,53 @@ bool drivesDisplays(int fd)
     const bool crtcs = resources && resources->count_crtcs > 0;
     drmModeFreeResources(resources);
     return crtcs;
+}
+
+ConnectorInfo connectorInfo(int fd, const drmModeConnector *connector)
+{
+    ConnectorInfo info {connector->connector_id, connector->connector_type,
+                        connector->connector_type_id, connector->connection,
+                        connector->count_modes};
+    if (info.connection == DRM_MODE_CONNECTED)
+        info.nonDesktop = DrmPropertyMap::fromObject(fd, connector->connector_id,
+                                                     DRM_MODE_OBJECT_CONNECTOR)
+                                  .value("non-desktop");
+    return info;
+}
+
+ConnectedDisplay probeConnectedDisplay(int fd)
+{
+    drmModeRes *resources = drmModeGetResources(fd);
+    if (!resources)
+        return ConnectedDisplay::None;
+
+    std::vector<ConnectorInfo> connectors;
+    for (int i = 0; i < resources->count_connectors; ++i) {
+        drmModeConnector *connector = drmModeGetConnector(fd, resources->connectors[i]);
+        if (!connector)
+            continue;
+        connectors.push_back(connectorInfo(fd, connector));
+        drmModeFreeConnector(connector);
+    }
+    drmModeFreeResources(resources);
+    return connectedDisplay(connectors);
+}
+
+bool rendersInHardware(int fd)
+{
+    gbm_device *gbm = gbm_create_device(fd);
+    if (!gbm)
+        return false;
+
+    bool hardware = false;
+    if (const auto context = render::EglContext::create(gbm, kScanoutFormat);
+        context && context->makeCurrent()) {
+        const std::string &renderer = context->renderer();
+        hardware = !renderer.empty() && renderer.find("llvmpipe") == std::string::npos
+                && renderer.find("softpipe") == std::string::npos;
+    }
+    gbm_device_destroy(gbm);
+    return hardware;
 }
 
 } // namespace
@@ -121,7 +172,6 @@ DrmBackend::~DrmBackend()
 
 void DrmBackend::closeDevice()
 {
-    m_boost.reset();
     stopWatching();
 
     if (m_gbm) {
@@ -139,6 +189,7 @@ bool DrmBackend::open(const std::string &devicePath)
 {
     m_autoDevices = devicePath.empty();
     std::vector<std::string> candidates;
+    std::set<std::string> renderers;
     if (!devicePath.empty()) {
         candidates.push_back(devicePath);
     } else {
@@ -149,8 +200,11 @@ bool DrmBackend::open(const std::string &devicePath)
             return false;
         }
         for (int i = 0; i < count; ++i) {
-            if (devices[i]->available_nodes & (1 << DRM_NODE_PRIMARY))
-                candidates.push_back(devices[i]->nodes[DRM_NODE_PRIMARY]);
+            if (!(devices[i]->available_nodes & (1 << DRM_NODE_PRIMARY)))
+                continue;
+            candidates.push_back(devices[i]->nodes[DRM_NODE_PRIMARY]);
+            if (devices[i]->available_nodes & (1 << DRM_NODE_RENDER))
+                renderers.insert(candidates.back());
         }
         drmFreeDevices(devices, count);
     }
@@ -164,39 +218,57 @@ bool DrmBackend::open(const std::string &devicePath)
         int fd;
         int deviceId;
         bool drivesDisplays;
+        bool atomic;
     };
     std::map<std::string, Opened> opened;
     std::vector<DrmDeviceCandidate> displays, others;
     for (const std::string &path : candidates) {
         int deviceId = -1;
         const int fd = m_session->openDevice(path, &deviceId);
-        if (fd < 0)
+        if (fd < 0) {
+            CF_WARNING(cfDrm) << "Could not open" << path;
             continue;
-        if (drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) != 0
-            || drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1) != 0) {
+        }
+        if (drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) != 0) {
+            CF_WARNING(cfDrm).printf("Skipping %s (%s): no universal planes: %s", path.c_str(),
+                                     readDriverName(fd).c_str(), strerror(errno));
             m_session->closeDevice(deviceId);
             continue;
         }
-        const Opened device {fd, deviceId, drivesDisplays(fd)};
+        const bool atomic = drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1) == 0;
+        const Opened device {fd, deviceId, drivesDisplays(fd), atomic};
         opened.insert_or_assign(path, device);
         (device.drivesDisplays ? displays : others)
                 .push_back({path, readDriverName(fd), isBootVga(path)});
     }
-    const std::vector<std::string> preferred =
-            orderDisplayDevices(displays.empty() ? others : displays);
+    // Probing reads every display's EDID, so a lone card is not asked.
+    if (displays.size() > 1) {
+        for (DrmDeviceCandidate &candidate : displays) {
+            if (renderers.contains(candidate.path))
+                candidate.display = probeConnectedDisplay(opened.at(candidate.path).fd);
+        }
+    }
+    const auto selected = selectDisplayDevice(
+            displays.empty() ? others : displays, [&opened](const std::string &path) {
+                const bool usable = rendersInHardware(opened.at(path).fd);
+                if (!usable)
+                    CF_WARNING(cfDrm) << "No hardware rendering on" << path;
+                return usable;
+            });
     for (const auto &[path, device] : opened) {
-        if (preferred.empty() || path != preferred.front())
+        if (path != selected)
             m_session->closeDevice(device.deviceId);
     }
-    if (!preferred.empty()) {
-        const Opened &device = opened.at(preferred.front());
+    if (selected) {
+        const Opened &device = opened.at(*selected);
         uint64_t monotonic = 0;
         m_monotonicPresentationClock =
                 drmGetCap(device.fd, DRM_CAP_TIMESTAMP_MONOTONIC, &monotonic) == 0
                 && monotonic == 1;
         m_fd = device.fd;
+        m_atomic = device.atomic;
         m_deviceId = device.deviceId;
-        m_devicePath = preferred.front();
+        m_devicePath = *selected;
     }
 
     if (m_fd < 0) {
@@ -208,17 +280,8 @@ bool DrmBackend::open(const std::string &devicePath)
     CF_INFO(cfDrm) << "DRM device:" << m_devicePath;
     CF_INFO(cfDrm) << "DRM driver:" << m_driverName;
 
-    if (drmSetClientCap(m_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) != 0) {
-        CF_CRITICAL(cfDrm) << "The driver does not support universal planes";
-        closeDevice();
-        return false;
-    }
-    if (drmSetClientCap(m_fd, DRM_CLIENT_CAP_ATOMIC, 1) != 0) {
-        CF_CRITICAL(cfDrm) << "The driver does not support atomic modesetting";
-        closeDevice();
-        return false;
-    }
-    CF_INFO(cfDrm) << "Atomic modesetting: yes";
+    CF_INFO(cfDrm) << "Atomic modesetting:"
+                   << (m_atomic ? "yes" : "no; using legacy modesetting");
 
     if (!m_renderBackend) {
         m_gbm = gbm_create_device(m_fd);
@@ -229,9 +292,9 @@ bool DrmBackend::open(const std::string &devicePath)
         }
     }
 
-    m_device = std::make_unique<DrmDevice>(m_fd, m_gbm);
-    if (!m_renderBackend && m_driverName == "amdgpu")
-        m_boost = AmdgpuBoost::create(m_fd);
+    m_device = std::make_unique<DrmDevice>(m_fd, m_gbm, m_atomic);
+
+    m_device->setFlipWaiter([this] { return waitForFlip(); });
 
     m_watch = core::mainLoop()->watch(m_fd, EPOLLIN, [this](uint32_t) { onDrmEvent(); });
 
@@ -317,9 +380,15 @@ void readPlaneFormats(int fd, drmModePlane *plane, const DrmPropertyMap &propert
     drmModeFreePropertyBlob(blob);
 }
 
+DrmPropertyMap readProperties(int fd, uint32_t objectId, uint32_t objectType, bool atomic)
+{
+    DrmPropertyMap properties = DrmPropertyMap::fromObject(fd, objectId, objectType);
+    return atomic ? properties : LegacyModeset::properties(std::move(properties), objectType);
+}
+
 // Every usable plane on the device, in ascending id: the plane assignment pass
 // relies on that order to keep the requested z order.
-std::vector<DrmPlane> enumeratePlanes(int fd)
+std::vector<DrmPlane> enumeratePlanes(int fd, bool atomic)
 {
     std::vector<DrmPlane> planes;
     drmModePlaneRes *resources = drmModeGetPlaneResources(fd);
@@ -331,9 +400,11 @@ std::vector<DrmPlane> enumeratePlanes(int fd)
         if (!plane)
             continue;
 
-        DrmPropertyMap properties =
-                DrmPropertyMap::fromObject(fd, plane->plane_id, DRM_MODE_OBJECT_PLANE);
-        if (properties.missing(DrmPlane::requiredProperties()).empty()) {
+        const DrmPropertyMap properties =
+                readProperties(fd, plane->plane_id, DRM_MODE_OBJECT_PLANE, atomic);
+        // Legacy modesetting only ever drives the primary plane.
+        const bool usable = atomic || properties.value("type") != DRM_PLANE_TYPE_OVERLAY;
+        if (usable && properties.missing(DrmPlane::requiredProperties()).empty()) {
             DrmPlane entry;
             entry.id = plane->plane_id;
             entry.type = static_cast<uint32_t>(properties.value("type"));
@@ -381,14 +452,7 @@ bool DrmBackend::createOutputs()
 
     std::vector<ConnectedConnector> connected;
     for (drmModeConnector *connector : connectors) {
-        ConnectorInfo info {connector->connector_id, connector->connector_type,
-                            connector->connector_type_id, connector->connection,
-                            connector->count_modes};
-        if (info.connection == DRM_MODE_CONNECTED)
-            info.nonDesktop = DrmPropertyMap::fromObject(m_fd, connector->connector_id,
-                                                         DRM_MODE_OBJECT_CONNECTOR)
-                                      .value("non-desktop");
-        if (!isDesktopOutput(info))
+        if (!isDesktopOutput(connectorInfo(m_fd, connector)))
             continue;
         auto modes = distinctModes(connector->modes, connector->count_modes);
         const auto mode = selectMode(modes.data(), int(modes.size()));
@@ -415,7 +479,7 @@ bool DrmBackend::createOutputs()
     if (connected.empty()) {
         ok = true;
     } else {
-        std::vector<DrmPlane> planes = enumeratePlanes(m_fd);
+        std::vector<DrmPlane> planes = enumeratePlanes(m_fd, m_atomic);
         bool hasPrimary = false;
         bool allPrimarySupportXrgb = true;
         bool allPrimarySupportArgb = true;
@@ -467,8 +531,9 @@ bool DrmBackend::createOutputs()
                 config.physicalSizeMm = base::Size(int(connector.connector->mmWidth),
                                                    int(connector.connector->mmHeight));
                 config.subpixel = connector.connector->subpixel;
-                config.connectorProperties = DrmPropertyMap::fromObject(
-                        m_fd, connector.connector->connector_id, DRM_MODE_OBJECT_CONNECTOR);
+                config.connectorProperties =
+                        readProperties(m_fd, connector.connector->connector_id,
+                                       DRM_MODE_OBJECT_CONNECTOR, m_atomic);
                 const auto edidBlob = config.connectorProperties.value("EDID");
                 if (edidBlob) {
                     if (auto *blob = drmModeGetPropertyBlob(m_fd, edidBlob)) {
@@ -499,7 +564,7 @@ bool DrmBackend::createOutputs()
                     }
                 }
                 config.crtcProperties =
-                        DrmPropertyMap::fromObject(m_fd, assignment.crtcId, DRM_MODE_OBJECT_CRTC);
+                        readProperties(m_fd, assignment.crtcId, DRM_MODE_OBJECT_CRTC, m_atomic);
                 config.crtcIndex = assignment.crtcIndex;
                 for (const DrmPlane &plane : planes) {
                     if (plane.id == assignment.primaryPlaneId) {
@@ -534,11 +599,7 @@ bool DrmBackend::createOutputs()
                     CF_INFO(cfDrm) << "Connector:" << connector.name;
                     CF_INFO(cfDrm).printf("Mode: %dx%d@%.0f", connector.mode.hdisplay,
                                           connector.mode.vdisplay, refreshRate(connector.mode));
-                    auto output = std::make_unique<DrmOutput>(this, std::move(config));
-                    const DrmBackend *rendering = m_renderBackend ? m_renderBackend : this;
-                    if (AmdgpuBoost *boost = rendering->m_boost.get())
-                        output->compositorFrameDrawn = [boost] { boost->compositorFrame(); };
-                    m_outputs.push_back(std::move(output));
+                    m_outputs.push_back(std::make_unique<DrmOutput>(this, std::move(config)));
                 }
             }
             ok = m_outputs.size() == connected.size();
@@ -564,6 +625,8 @@ bool DrmBackend::reprobe()
         return false;
     m_routeAlternative = 0;
     m_linearAttempt = false;
+    if (LegacyModeset *legacy = m_device->legacy())
+        legacy->forgetRefusals();
     if (!m_renderBackend && !refreshDevices())
         return false;
     for (const auto &device : m_devices)
@@ -625,15 +688,20 @@ bool DrmBackend::tryNextConfigurationResources()
             return output->isEnabled();
         }))
         return false;
+    // A legacy driver cannot test buffers or routes, and its CRTCs may already
+    // be on with these.
+    std::vector<DrmBackend *> devices {this};
+    for (const auto &device : m_devices)
+        devices.push_back(device.get());
+    std::erase_if(devices, [](const DrmBackend *device) { return !device->m_atomic; });
+    if (devices.empty())
+        return false;
     if (!m_linearAttempt) {
         m_linearAttempt = true;
         for (auto *output : outputs)
             output->setLinearBuffers(true);
         return true;
     }
-    std::vector<DrmBackend *> devices {this};
-    for (const auto &device : m_devices)
-        devices.push_back(device.get());
     for (auto *device : devices) {
         if (device->m_routeAlternative >= 7)
             continue;
@@ -703,6 +771,7 @@ void DrmBackend::retireDevice()
         m_device->invalidate();
     m_outputs.clear();
     m_retiringOutputs.clear();
+    m_flips.clear();
     m_retiredEvents.clear();
 }
 
@@ -751,17 +820,18 @@ bool DrmBackend::refreshDevices()
 }
 
 void DrmBackend::pageFlipHandler(int, unsigned int sequence, unsigned int tvSec,
-                                 unsigned int tvUsec, unsigned int, void *userData)
+                                 unsigned int tvUsec, unsigned int crtcId, void *userData)
 {
-    if (auto *event = static_cast<DrmOutput::FlipEvent *>(userData)) {
-        if (event->output)
-            DrmOutput::dispatchPageFlip(*event, tvSec, tvUsec, sequence);
-        else
-            event->delivered = true;
-    }
+    auto *event = static_cast<DrmOutput::FlipEvent *>(userData);
+    if (!event)
+        return;
+    DrmBackend *backend = event->backend;
+    if (LegacyModeset *legacy = backend->m_device->legacy())
+        legacy->flipDone(crtcId);
+    backend->m_flips.push_back({event, tvSec, tvUsec, sequence});
 }
 
-void DrmBackend::onDrmEvent()
+void DrmBackend::readFlips()
 {
     drmEventContext context = {};
     context.version = 3;
@@ -773,33 +843,46 @@ void DrmBackend::onDrmEvent()
                                  strerror(errno));
         stopWatching();
     }
+}
+
+void DrmBackend::dispatchFlips()
+{
+    while (!m_flips.empty()) {
+        const Flip flip = m_flips.front();
+        m_flips.pop_front();
+        if (flip.event->output)
+            DrmOutput::dispatchPageFlip(*flip.event, flip.seconds, flip.microseconds,
+                                        flip.sequence);
+        else
+            flip.event->delivered = true;
+    }
     std::erase_if(m_retiredEvents, [](const auto &event) {
         return event->delivered;
     });
 }
 
-void DrmBackend::expectAnimation()
+void DrmBackend::onDrmEvent()
 {
-    if (m_boost)
-        m_boost->expectAnimation();
+    readFlips();
+    dispatchFlips();
 }
 
-void DrmBackend::setSessionBlocked(bool blocked)
+bool DrmBackend::waitForFlip()
 {
-    if (m_boost)
-        m_boost->setSessionBlocked(blocked);
-}
-
-void DrmBackend::setSleeping(bool sleeping)
-{
-    if (m_boost)
-        m_boost->setSleeping(sleeping);
+    pollfd events {m_fd, POLLIN, 0};
+    if (poll(&events, 1, kFlipWaitMs) != 1 || !(events.revents & POLLIN))
+        return false;
+    readFlips();
+    // The outputs are in the middle of a modeset, so they hear of it afterwards.
+    core::mainLoop()->post([this, alive = std::weak_ptr<bool>(m_alive)] {
+        if (!alive.expired())
+            dispatchFlips();
+    });
+    return true;
 }
 
 void DrmBackend::onSessionActiveChanged(bool active)
 {
-    if (m_boost)
-        m_boost->setActive(active);
     if (!active) {
         // The seat is about to go away; stop touching KMS before acknowledging.
         for (const auto &output : m_outputs)

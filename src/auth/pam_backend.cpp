@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "auth/pam_backend.h"
+#include "auth/auth_helper_status.h"
 #include "base/i18n.h"
 #include "core/main_loop.h"
 #include <glob.h>
@@ -38,9 +39,6 @@ const char *const fprintService = "net.reactivated.Fprint";
 // has answered again.
 bool lastKnownEnrolled = false;
 
-// cutefish-auth-helper's exit status for a finger that was read and did not match.
-constexpr int kFingerprintNoMatch = 2;
-
 // Soon enough after a finger that did not match that a second touch is not lost.
 constexpr std::chrono::milliseconds kFingerprintRetryDelay(500);
 
@@ -53,6 +51,10 @@ constexpr std::chrono::seconds kFingerprintRest(2);
 // pam_fprintd says nothing when it has no reader to use: no fprintd, no
 // device, or no enrolled finger.
 constexpr std::chrono::seconds kFingerprintMissingRest(60);
+
+// A helper frozen by sleep can report a finger that touched the reader before
+// it; a match this soon after waking may be such a one.
+constexpr std::chrono::seconds kFingerprintWakeGrace(1);
 
 } // namespace
 
@@ -69,7 +71,7 @@ PamBackend::PamBackend()
     };
     m_fingerprintRetry.setSingleShot(true);
     m_fingerprintRetry.onTimeout = [this] {
-        if (std::chrono::steady_clock::now() < m_fingerprintWantedUntil)
+        if (!m_sleeping && std::chrono::steady_clock::now() < m_fingerprintWantedUntil)
             launchFingerprint();
     };
     m_prepareForSleep =
@@ -77,10 +79,17 @@ PamBackend::PamBackend()
                 bool sleeping = false;
                 if (!message.read(sleeping))
                     return;
-                if (sleeping)
-                    stopFingerprint();
-                else
-                    systemWoke();
+                m_sleeping = sleeping;
+                // fprintd suspends a verification in progress itself, and never
+                // finishes one that is cancelled while suspended.
+                m_fingerprintRetry.stop();
+                m_fingerprintRestsUntil = {};
+                if (sleeping) {
+                    m_fingerprintSlept = m_fingerprint != nullptr;
+                    return;
+                }
+                m_wokeAt = std::chrono::steady_clock::now();
+                systemWoke();
             });
 }
 
@@ -101,7 +110,12 @@ void PamBackend::authenticate(const std::string &userName, Secret secret)
     if (m_pending || (m_process && m_process->isRunning()))
         return;
     // A wrong password is told by the field shaking, not in words.
-    if (userName != defaultUserName() || secret.size() > 4096 || secret.isEmpty()) {
+    const std::string user = defaultUserName();
+    if (user.empty()) {
+        failed(tr("Authentication service unavailable"));
+        return;
+    }
+    if (userName != user || secret.size() > 4096 || secret.isEmpty()) {
         failed({});
         return;
     }
@@ -113,9 +127,9 @@ void PamBackend::authenticate(const std::string &userName, Secret secret)
             return;
         m_pending = false;
         m_timeout.stop();
-        if (crashed)
+        if (crashed || (code != Authenticated && code != Rejected))
             failed(tr("Authentication service unavailable"));
-        else if (code == 0)
+        else if (code == Authenticated)
             succeeded();
         else
             failed({});
@@ -215,6 +229,7 @@ void PamBackend::launchFingerprint()
 {
     m_fingerprint = std::make_unique<base::Process>(core::mainLoop());
     m_fingerprintSpoke = false;
+    m_fingerprintSlept = false;
     // A stopped attempt can still report; only the current one counts.
     const base::Process *process = m_fingerprint.get();
     // The helper writes one notice per line; chunks need not end at a newline.
@@ -240,15 +255,24 @@ void PamBackend::launchFingerprint()
         // Out of m_fingerprint before anything a handler might stop.
         m_lastFingerprint = std::move(m_fingerprint);
         const auto now = std::chrono::steady_clock::now();
-        if (!crashed && code == 0) {
+        const bool matched = !crashed && code == Authenticated;
+        if (matched
+            && !(m_fingerprintSlept
+                 && (m_sleeping || now - m_wokeAt < kFingerprintWakeGrace))) {
             fingerprintSucceeded();
             return;
         }
-        if (!crashed && code == kFingerprintNoMatch) {
+        if (!crashed && code == FingerprintNoMatch) {
             // Someone is at the reader.
             m_fingerprintWantedUntil = now + kFingerprintKeepAlive;
             m_fingerprintRetry.start(kFingerprintRetryDelay);
             fingerprintNoMatch();
+            return;
+        }
+        if (m_fingerprintSlept) {
+            // Sleep cut it short, which says nothing about the reader.
+            if (!m_sleeping && now < m_fingerprintWantedUntil)
+                m_fingerprintRetry.start(kFingerprintRetryDelay);
             return;
         }
         const auto rest = m_fingerprintSpoke ? kFingerprintRest : kFingerprintMissingRest;

@@ -214,6 +214,7 @@ void DockWindow::callLaunchpad(base::dbus::Connection *bus, const char *method)
 DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     : m_shell(shell)
     , m_dock(std::move(dock))
+    , m_initialIconsWait(core::mainLoop())
     , m_raiseTimer(core::mainLoop())
     , m_reorderTimer(core::mainLoop())
     , m_tooltipHide(core::mainLoop())
@@ -247,6 +248,13 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     m_status->setVisible(false);
     m_status->onWidthChanged = [this] { resize(false); };
 
+    // A file on a hung mount never loads, and must not keep the dock away.
+    m_initialIconsWait.setSingleShot(true);
+    m_initialIconsWait.setInterval(std::chrono::milliseconds(500));
+    m_initialIconsWait.onTimeout = [this] {
+        m_initialIconsReady = true;
+        resize(false);
+    };
     m_tooltipHide.setSingleShot(true);
     m_tooltipHide.setInterval(std::chrono::milliseconds(150));
     m_tooltipHide.onTimeout = [this] { hideTooltip(); };

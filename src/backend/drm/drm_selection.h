@@ -8,6 +8,7 @@
 #include <xf86drmMode.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,15 +44,32 @@ uint32_t selectCrtc(uint32_t possibleCrtcs,
                     uint32_t usedCrtcMask,
                     uint32_t currentCrtcId = 0);
 
+// What a card that can render has plugged into it.
+enum class ConnectedDisplay {
+    None,
+    External,
+    Internal,
+};
+
+ConnectedDisplay connectedDisplay(const std::vector<ConnectorInfo>& connectors);
+
 struct DrmDeviceCandidate {
     std::string path;
     std::string driver;
     // /sys/.../device/boot_vga.
     bool bootVga = false;
+    ConnectedDisplay display = ConnectedDisplay::None;
 };
 
-// The boot display first, then the preferred drivers, then enumeration order.
+// The card with the built-in panel first, then one with any display, then the
+// boot display, then the preferred drivers, then enumeration order.
 std::vector<std::string> orderDisplayDevices(const std::vector<DrmDeviceCandidate>& candidates);
+
+// The first card in that order. One that its display alone puts ahead must pass
+// `canRender`, since a card can light a display without a working GL driver.
+std::optional<std::string>
+selectDisplayDevice(const std::vector<DrmDeviceCandidate>& candidates,
+                    const std::function<bool(const std::string&)>& canRender);
 
 double refreshRate(const drmModeModeInfo& mode);
 

@@ -603,11 +603,24 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                                      outcome = DrmCommitStatus::Invalidated;
                                      return false;
                                  }
+                                 errno = 0;
                                  batch->committed = batch->device->atomicCommit(
                                          batch->candidate, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
-                                 if (!batch->committed)
-                                     outcome = DrmCommitStatus::CommitFailed;
-                                 return batch->committed;
+                                 if (batch->committed)
+                                     return true;
+                                 outcome = DrmCommitCoordinator::failure(
+                                         DrmCommitStatus::CommitFailed);
+                                 // A legacy driver tests only by trying, and
+                                 // fails the test from then on.
+                                 if (outcome == DrmCommitStatus::CommitFailed
+                                     && !batch->device->atomicCommit(
+                                             batch->candidate,
+                                             DRM_MODE_ATOMIC_ALLOW_MODESET
+                                                     | DRM_MODE_ATOMIC_TEST_ONLY,
+                                             nullptr))
+                                     outcome = DrmCommitCoordinator::failure(
+                                             DrmCommitStatus::TestFailed);
+                                 return false;
                              },
                              [batch] {
                                  batch->restored = batch->device->atomicCommit(
@@ -941,7 +954,6 @@ uint64_t DrmOutput::aimedNs() const
 void DrmOutput::wakeup()
 {
     const auto frame = m_scheduler.begin();
-    const bool compositorChange = frame && std::exchange(m_compositorChange, false);
     const bool drawn = frame
             && (!m_beginFrameCallback
                 || m_beginFrameCallback(std::chrono::duration<double, std::milli>(
@@ -956,8 +968,6 @@ void DrmOutput::wakeup()
             m_forceFrame = false;
             m_scheduler.submitted(frame);
             frameDrawn(frame, aimedNs());
-            if (compositorChange && compositorFrameDrawn)
-                compositorFrameDrawn();
             const auto took = m_now() - started;
             if (took > m_scheduler.period()) {
                 CF_DEBUG(cfDrm) << "Composited frame" << frame << "for" << m_config.name << "in"
@@ -1341,7 +1351,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
 
     FlipEvent *token = nullptr;
     if (frame) {
-        auto event = std::make_unique<FlipEvent>(FlipEvent {weakPtr(), frame});
+        auto event = std::make_unique<FlipEvent>(FlipEvent {weakPtr(), frame, false, m_backend});
         token = event.get();
         m_events.emplace(frame, std::move(event));
     }

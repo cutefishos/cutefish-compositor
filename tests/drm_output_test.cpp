@@ -617,6 +617,22 @@ TEST_F(DrmOutputTest, JointRealCommitFailurePreservesBothRoutesAndCanRetry)
     EXPECT_EQ(second->size(), base::Size(12, 16));
 }
 
+TEST_F(DrmOutputTest, ARefusalTheTestLearnsFromIsATestFailure)
+{
+    bool refused = false;
+    accept = [&](const auto &commit) {
+        if (!(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY))
+            refused = true;
+        return !refused;
+    };
+    backend::DrmCommitStatus status;
+    EXPECT_FALSE(Output::configure({{drm.get(), drm->mode(), true}}, false, &status));
+    EXPECT_EQ(status, backend::DrmCommitStatus::TestFailed);
+    EXPECT_EQ(device.realCommitCount(), 1u);
+    EXPECT_FALSE(drm->isEnabled());
+    accept = {};
+}
+
 TEST_F(DrmOutputTest, LaterTargetAllocationFailureReleasesPreparedResourcesWithoutIoctl)
 {
     auto second = secondOutput(true);
@@ -1113,39 +1129,6 @@ TEST_F(DrmOutputTest, AFrameWithNothingToDrawBeginsButIsNeitherDrawnNorFlipped)
     needed = false;
     drm->setSecureScanout(true);
     ASSERT_TRUE(waitEvents(4));
-}
-
-TEST_F(DrmOutputTest, OnlyDrawnFramesAfterACompositorChangeAreCounted)
-{
-    int counted = 0;
-    drm->compositorFrameDrawn = [&] {
-        ++counted;
-    };
-    bool needed = true;
-    drm->setBeginFrameCallback([&](double) {
-        return needed;
-    });
-    update();
-    ASSERT_TRUE(drm->enable());
-    flip(0);
-    drm->scheduleFrame(Output::Reason::Surface);
-    ASSERT_TRUE(waitEvents(2));
-    flip(1);
-    EXPECT_EQ(counted, 0);
-    drm->noteCompositorChange();
-    drm->scheduleFrame();
-    ASSERT_TRUE(waitEvents(3));
-    flip(2);
-    EXPECT_EQ(counted, 1);
-    needed = false;
-    drm->noteCompositorChange();
-    drm->scheduleFrame();
-    test::runFor(std::chrono::milliseconds(60));
-    EXPECT_EQ(events.size(), 3u);
-    needed = true;
-    drm->scheduleFrame(Output::Reason::Surface);
-    ASSERT_TRUE(waitEvents(4));
-    EXPECT_EQ(counted, 1);
 }
 
 TEST_F(DrmOutputTest, ATintFlipsWithNothingNewToDrawAndSurvivesAWake)

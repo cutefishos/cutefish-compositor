@@ -752,10 +752,10 @@ msgstr "Csoportjelszó"
 msgid "One-time password"
 msgstr "Egyszer használatos jelszó"
 
-#. TRANSLATORS: the name of a desk that has none of its own, such as "Desk 2".
+#. TRANSLATORS: the name of a desk that has none of its own, such as "Desktop 2".
 #: src/wm/overview/overview_controller.cpp
 #, python-brace-format
-msgid "Desk {number}"
+msgid "Desktop {number}"
 msgstr "{number}. asztal"
 
 #: data/cutefish-screenshot.desktop
