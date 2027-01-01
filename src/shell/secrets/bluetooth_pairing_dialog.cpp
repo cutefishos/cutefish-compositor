@@ -75,7 +75,20 @@ ui::View *BluetoothPairingDialog::initialFocus() const
 {
     if (inputRequired())
         return m_field;
-    return primaryButton();
+    // A device nearby can open this while the user types elsewhere, so a stray
+    // key must not pair it.
+    return displayOnly() ? primaryButton() : cancelButton();
+}
+
+void BluetoothPairingDialog::requestChanged()
+{
+    const std::string kind = m_shownKind;
+    refresh();
+    // The view focused for the last request may now approve this one.
+    if (kind != m_shownKind) {
+        if (ui::View *view = initialFocus())
+            view->setFocus();
+    }
 }
 
 void BluetoothPairingDialog::accept()
@@ -88,6 +101,7 @@ void BluetoothPairingDialog::accept()
 void BluetoothPairingDialog::update()
 {
     const std::string kind = m_agent->pairingKind();
+    m_shownKind = kind;
     setTitle(tr("Bluetooth Pairing Request"));
     setText(text(kind, m_agent->pairingDevice()));
 

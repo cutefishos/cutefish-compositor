@@ -1055,6 +1055,33 @@ TEST_F(ShellTest, AWindowDrawsWhereItIsAfterItsOutputShrinks)
     EXPECT_EQ(base::Rect(5, 706, 990, 89), dock.surface()->node()->absoluteGeometry());
 }
 
+TEST_F(ShellTest, AWindowThatOpensLeavesTheFocusToASecretPrompt)
+{
+    auto show = [this](shell::ShellWindow &window) {
+        window.setContentView(std::make_unique<ProbeView>(ui::Color::rgb(0x0000ff)));
+        window.setGeometry(base::Rect(300, 300, 300, 200));
+        window.show();
+        frame();
+    };
+    shell::ShellWindow prompt(shell.get(), wm::WindowRole::Normal);
+    prompt.setProtectedFromControl(true);
+    show(prompt);
+    ASSERT_EQ(prompt.wmWindow(), manager.activation()->activeWindow());
+
+    shell::ShellWindow application(shell.get(), wm::WindowRole::Normal);
+    show(application);
+    EXPECT_EQ(prompt.wmWindow(), manager.activation()->activeWindow());
+    application.activate();
+    EXPECT_EQ(application.wmWindow(), manager.activation()->activeWindow());
+
+    shell::ShellWindow second(shell.get(), wm::WindowRole::Normal);
+    second.setProtectedFromControl(true);
+    show(second);
+    EXPECT_EQ(second.wmWindow(), manager.activation()->activeWindow());
+    second.hide();
+    EXPECT_NE(nullptr, manager.activation()->activeWindow());
+}
+
 TEST_F(ShellTest, ComputerControlLeavesTheShellsSecretPromptsAlone)
 {
     using computer_control::Rejection;

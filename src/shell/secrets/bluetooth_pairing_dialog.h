@@ -39,6 +39,9 @@ public:
 
     static std::string text(const std::string &kind, const std::string &device);
 
+    // The agent's request changed while the dialog is open.
+    void requestChanged();
+
     ui::TextField *codeField() const { return m_field; }
     ui::Label *code() const { return m_code; }
     ui::Label *error() const { return m_error; }
@@ -54,6 +57,7 @@ private:
     bool displayOnly() const;
 
     PairingAgent *m_agent;
+    std::string m_shownKind;
     ui::Label *m_code = nullptr;
     ui::Label *m_entered = nullptr;
     ui::TextField *m_field = nullptr;

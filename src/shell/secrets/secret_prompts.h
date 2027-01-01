@@ -25,6 +25,8 @@ class Client;
 namespace cutefish::shell {
 
 class BluetoothPairingDialog;
+class KeyringDialog;
+class KeyringPrompter;
 class NetworkSecretAgent;
 class PairingAgent;
 class VpnPasswordDialog;
@@ -46,6 +48,7 @@ public:
     WirelessPasswordDialog *wirelessDialog() const { return m_wireless.get(); }
     VpnPasswordDialog *vpnDialog() const { return m_vpn.get(); }
     BluetoothPairingDialog *pairingDialog() const { return m_pairing.get(); }
+    KeyringDialog *keyringDialog() const { return m_keyring.get(); }
 
 private:
     void networkRequestChanged();
@@ -61,9 +64,12 @@ private:
     std::unique_ptr<VpnPasswordDialog> m_vpn;
     std::unique_ptr<PairingAgent> m_pairingAgent;
     std::unique_ptr<BluetoothPairingDialog> m_pairing;
+    std::unique_ptr<KeyringPrompter> m_keyringPrompter;
+    std::unique_ptr<KeyringDialog> m_keyring;
     base::Subscription m_requestSubscription;
     base::Subscription m_pairingSubscription;
     base::Subscription m_errorSubscription;
+    base::Subscription m_keyringSubscription;
     base::Subscription m_languageChanged;
     bool m_systemServices = false;
 };

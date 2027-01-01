@@ -8,6 +8,8 @@
 #include "cutefish/bluez/manager.h"
 #include "cutefish/networkmanager/client.h"
 #include "shell/secrets/bluetooth_pairing_dialog.h"
+#include "shell/secrets/keyring_dialog.h"
+#include "shell/secrets/keyring_prompter.h"
 #include "shell/secrets/network_dialogs.h"
 #include "shell/secrets/network_secret_agent.h"
 #include "ui/application.h"
@@ -58,10 +60,13 @@ SecretPrompts::~SecretPrompts()
     m_requestSubscription.reset();
     m_pairingSubscription.reset();
     m_errorSubscription.reset();
+    m_keyringSubscription.reset();
     m_languageChanged.reset();
     m_wireless.reset();
     m_vpn.reset();
     m_pairing.reset();
+    m_keyring.reset();
+    m_keyringPrompter.reset();
     m_pairingAgent.reset();
     // Unanswered requests fail, and BlueZ forgets the agent.
     m_agent.reset();
@@ -105,6 +110,12 @@ void SecretPrompts::start()
         });
         m_bluetooth->setAgentEnabled(true);
     }
+    m_keyringPrompter = std::make_unique<KeyringPrompter>(m_session);
+    m_keyring = std::make_unique<KeyringDialog>(m_shell, m_keyringPrompter.get());
+    m_keyring->onDismissed = [this] { m_keyringPrompter->cancel(); };
+    m_keyringSubscription = m_keyringPrompter->requestChanged.connect([this] { m_keyring->requestChanged(); });
+    m_keyringPrompter->registerService();
+
     m_languageChanged = ui::Application::instance()->languageChanged.connect([this] { retranslate(); });
     networkRequestChanged();
     pairingChanged();
@@ -115,6 +126,7 @@ void SecretPrompts::retranslate()
     m_agent->retranslate();
     m_wireless->retranslate();
     m_vpn->retranslate();
+    m_keyring->retranslate();
     if (m_pairing)
         m_pairing->retranslate();
 }
@@ -149,7 +161,7 @@ void SecretPrompts::pairingChanged()
         return;
     }
     if (m_pairing->isOpen()) {
-        m_pairing->refresh();
+        m_pairing->requestChanged();
         return;
     }
     m_bluetooth->clearError();

@@ -2207,6 +2207,40 @@ TEST_F(XdgShellProtocolTest, ShellTokenRestoresAMinimizedWindowOnce)
     });
 }
 
+TEST_F(XdgShellProtocolTest, AShellTokenLeavesTheFocusToASecretPrompt)
+{
+    run([&](Client &c) {
+        c.makeMappedToplevel({200, 150});
+        wm::Window *prompt = nullptr;
+        std::string token;
+        std::string secondToken;
+        check([&] {
+            prompt = onlyWindow();
+            prompt->setProtectedFromControl(true);
+            token = xdgActivation->createShellToken();
+            secondToken = xdgActivation->createShellToken();
+        });
+        auto *activation = bindActivation(c);
+
+        XdgWindow *application = c.makeToplevel();
+        wl_surface_commit(application->surface);
+        c.sync();
+        xdg_activation_v1_activate(activation, token.c_str(), application->surface);
+        c.ackAndAttach(application, {200, 150});
+        check([&] {
+            EXPECT_EQ(2u, windowManager.windows().size());
+            EXPECT_EQ(prompt, windowManager.activation()->activeWindow());
+        });
+
+        xdg_activation_v1_activate(activation, secondToken.c_str(), application->surface);
+        c.sync();
+        check([&] {
+            EXPECT_EQ(prompt, windowManager.activation()->activeWindow());
+        });
+        xdg_activation_v1_destroy(activation);
+    });
+}
+
 TEST_F(XdgShellProtocolTest, ActivationRejectsMissingAndInventedSerials)
 {
     run([&](Client &c) {

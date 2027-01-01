@@ -188,6 +188,12 @@ void SecretDialog::open()
         m_window->surface()->setAlwaysOnTop(true);
         m_window->onCloseRequested = [this] { dismiss(); };
         m_window->window()->addShortcut(ui::NoModifier, ui::key::Escape, [this] { dismiss(); });
+        for (const uint32_t key : {ui::key::Return, ui::key::KeypadEnter}) {
+            m_window->window()->addShortcut(ui::NoModifier, key, [this] {
+                if (returnConfirms() && primaryButton()->isVisible() && primaryButton()->isEnabled())
+                    accept();
+            });
+        }
     }
     refresh();
     if (!m_window->isShown())

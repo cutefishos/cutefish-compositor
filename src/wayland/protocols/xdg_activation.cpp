@@ -202,7 +202,7 @@ bool WaylandXdgActivation::activateMapped(compositor::Surface *surface)
         window->setHidden(false);
         if (window->state()->isMinimized())
             window->restore();
-        m_manager->activation()->activate(window);
+        m_manager->activation()->activateForClient(window);
     }
     return true;
 }

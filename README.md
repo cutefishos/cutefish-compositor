@@ -35,6 +35,10 @@ reference:
   parametric curve. Its curve table is the `HIDAccelCurves` table of
   IOHIDFamily's generic HID pointer, converted from 16.16 fixed point, so
   the file is under the APSL 2.0; see [LICENSE.apsl](LICENSE.apsl).
+- `src/shell/secrets/keyring_prompter.cpp` and `keyring_exchange.cpp`: the
+  `org.gnome.keyring.SystemPrompter` D-Bus interface and its `sx-aes-1`
+  secret exchange, written from the interface and message format of
+  [gcr](https://gitlab.gnome.org/GNOME/gcr) 3.41.
 
 ## License
 
