@@ -75,9 +75,16 @@ target_link_libraries(cutefish-shell-screenshot PUBLIC cutefish-shell cutefish-s
     cutefish-wayland cutefish-wayland-private-shell Cutefish::AudioClient)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-screenshot)
 find_package(CutefishClients REQUIRED COMPONENTS networkmanager bluez)
+pkg_check_modules(Libcrypto REQUIRED IMPORTED_TARGET libcrypto>=3.0)
 add_library(cutefish-shell-secrets STATIC
     src/shell/secrets/bluetooth_pairing_dialog.cpp
     src/shell/secrets/bluetooth_pairing_dialog.h
+    src/shell/secrets/keyring_dialog.cpp
+    src/shell/secrets/keyring_dialog.h
+    src/shell/secrets/keyring_exchange.cpp
+    src/shell/secrets/keyring_exchange.h
+    src/shell/secrets/keyring_prompter.cpp
+    src/shell/secrets/keyring_prompter.h
     src/shell/secrets/network_dialogs.cpp
     src/shell/secrets/network_dialogs.h
     src/shell/secrets/network_secret_agent.cpp
@@ -92,7 +99,7 @@ add_library(cutefish-shell-secrets STATIC
     src/shell/secrets/vpn_secret_fields.h
 )
 target_link_libraries(cutefish-shell-secrets PUBLIC cutefish-shell
-    Cutefish::NetworkManagerClient Cutefish::BluezClient)
+    Cutefish::NetworkManagerClient Cutefish::BluezClient PRIVATE PkgConfig::Libcrypto)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-secrets)
 add_library(cutefish-shell-notification-view STATIC
     src/shell/notification/notification_card.cpp

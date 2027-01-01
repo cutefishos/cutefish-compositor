@@ -29,6 +29,7 @@ add_dependencies(screenshot_test cutefish-screenshot)
 # Its fake services answer through sd-bus fallback handlers.
 pkg_check_modules(Libsystemd REQUIRED IMPORTED_TARGET libsystemd)
 cutefish_add_shell_test(secret_prompts_test cutefish-shell-secrets PkgConfig::Libsystemd)
+cutefish_add_shell_test(keyring_prompter_test cutefish-shell-secrets)
 cutefish_add_shell_test(notification_view_test cutefish-shell-notification-view)
 target_compile_definitions(notification_view_test PRIVATE CUTEFISH_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 cutefish_add_shell_test(launchpad_window_test cutefish-shell-launchpad-view)

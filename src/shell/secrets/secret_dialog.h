@@ -63,6 +63,9 @@ protected:
     virtual void build(ui::View *frame) = 0;
     virtual ui::View *initialFocus() const = 0;
     virtual void accept() = 0;
+    // Whether Return accepts wherever the focus is. Not for a request that
+    // somebody else can make appear under the user's typing.
+    virtual bool returnConfirms() const { return false; }
     // Called by refresh().
     virtual void update() = 0;
     virtual void retranslateRows() {}

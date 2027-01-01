@@ -880,7 +880,13 @@ TEST_F(SecretPromptsTest, BluetoothPairingIsConfirmedInTheDialog)
     EXPECT_FALSE(dialog->codeField()->isVisible());
     EXPECT_EQ("Confirm that \u201cHeadphones\u201d shows this code.",
               shell::BluetoothPairingDialog::text("RequestConfirmation", "Headphones"));
-    EXPECT_TRUE(dialog->primaryButton()->hasFocus());
+    EXPECT_TRUE(dialog->cancelButton()->hasFocus());
+    auto *window = static_cast<ui::EmbeddedWindow *>(dialog->window()->window());
+    window->key(ui::KeyEvent {ui::key::Return, KEY_ENTER, "\r"}, true);
+    window->key(ui::KeyEvent {ui::key::Return, KEY_ENTER, "\r"}, false);
+    test::runFor(std::chrono::milliseconds(50));
+    EXPECT_FALSE(reply && !reply->isError());
+    EXPECT_TRUE(dialog->isOpen());
     dialog->primaryButton()->onClicked();
     ASSERT_TRUE(test::runUntil([&reply] { return reply.has_value(); }));
     EXPECT_FALSE(reply->isError());
@@ -903,6 +909,19 @@ TEST_F(SecretPromptsTest, BluetoothPairingIsConfirmedInTheDialog)
     ASSERT_TRUE(test::runUntil([&passkey] { return passkey.has_value(); }));
     EXPECT_TRUE(passkey->isError());
     EXPECT_FALSE(dialog->isOpen());
+
+    std::optional<base::dbus::Reply> displayed;
+    auto pendingDisplay = bluez.ask("DisplayPasskey", &displayed, ObjectPath {kBluetoothDevice}, uint32_t(7), uint16_t(0));
+    ASSERT_TRUE(test::runUntil([&] { return dialog->isOpen() && displayed.has_value(); }));
+    EXPECT_FALSE(dialog->primaryButton()->isVisible());
+
+    std::optional<base::dbus::Reply> authorized;
+    auto pendingAuthorization = bluez.ask("RequestAuthorization", &authorized, ObjectPath {kBluetoothDevice});
+    ASSERT_TRUE(test::runUntil([dialog] { return dialog->primaryButton()->isVisible(); }));
+    EXPECT_TRUE(dialog->cancelButton()->hasFocus());
+    dialog->cancelButton()->onClicked();
+    ASSERT_TRUE(test::runUntil([&authorized] { return authorized.has_value(); }));
+    EXPECT_TRUE(authorized->isError());
 }
 
 } // namespace
