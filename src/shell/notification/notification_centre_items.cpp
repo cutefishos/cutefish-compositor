@@ -82,10 +82,14 @@ protected:
             painter.save();
             painter.multiplyOpacity(opacity);
             painter.clip(stripClip);
-            paintFloatingGlassChrome(painter, peekRect, peekRadius, ui::themeCorners(), 0.75);
-            painter.fillRoundedRect(peekRect, peekRadius,
-                                    dark ? rgba(0, 0, 0, 0.14 * level) : rgba(0, 0, 0, 0.035 * level),
-                                    ui::themeCorners());
+            // Faint: the shadows of the whole stack add up below it.
+            paintFloatingGlassChrome(painter, peekRect, peekRadius, ui::themeCorners(), 0.75, 0.3);
+            // Dark glass is dark enough: the cards lie on top of each other, so
+            // shades of them would add up to a bar darker than the lead card.
+            if (!dark) {
+                painter.fillRoundedRect(peekRect, peekRadius, rgba(0, 0, 0, 0.035 * level),
+                                        ui::themeCorners());
+            }
             painter.restore();
         }
 
