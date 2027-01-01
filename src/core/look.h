@@ -227,6 +227,8 @@ struct ControlCenterStyle : ComponentStyle
     std::optional<double> moduleRadius;
     // The media module's; unset, the other modules'.
     std::optional<double> mediaRadius;
+    // How strong the shadow of a separate module is; unset, it casts none.
+    std::optional<double> moduleShadow;
     FrostStyle frost;
     DetailsStyle details = DetailsStyle::Slide;
     KnobStyle knob = KnobStyle::Solid;

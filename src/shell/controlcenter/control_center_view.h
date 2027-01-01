@@ -164,11 +164,15 @@ public:
     // What glass() gives changed with the layout.
     std::function<void()> onGlassChanged;
 
+    ui::RectF visualRect() const override;
+
 protected:
     void layout() override;
     void childrenLaidOut() override;
+    void paint(ui::Painter &painter) override;
 
 private:
+    bool castsShadows() const;
     void slideTo(double target);
     void setProgress(double progress);
     void settle();

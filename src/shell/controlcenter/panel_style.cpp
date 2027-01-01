@@ -342,6 +342,30 @@ double tileRadius()
     return std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
 }
 
+static constexpr double kModuleShadowSigma = 14;
+static constexpr double kModuleShadowOffset = 4;
+static constexpr double kModuleShadowOpacity = 0.28;
+
+// Only in the room the window has for the frost: without it, its edge would cut
+// the shadows off.
+bool modulesCastShadows()
+{
+    return separateModules() && shellStyle().controlCenter.moduleShadow && moduleBackdrop().auraSpread > 0;
+}
+
+void paintModuleShadow(ui::Painter &painter, const ui::RectF &rect, double radius, ui::Corners corners)
+{
+    const double opacity = kModuleShadowOpacity * shellStyle().controlCenter.moduleShadow.value_or(0);
+    painter.drawOuterShadow(rect, radius, corners, kModuleShadowSigma, rgba(0, 0, 0, opacity),
+                            {0, kModuleShadowOffset});
+}
+
+ui::RectF moduleShadowRect(const ui::RectF &rect)
+{
+    const double reach = ui::Painter::shadowReach(kModuleShadowSigma);
+    return rect.adjusted(-reach, kModuleShadowOffset - reach, reach, kModuleShadowOffset + reach);
+}
+
 void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view)
 {
     if (separateModules())

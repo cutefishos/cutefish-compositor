@@ -234,12 +234,15 @@ TEST_F(LookTest, TheControlCentersModulesAndFrostAreRead)
     EXPECT_FALSE(style.controlCenter.moduleRadius);
     EXPECT_FALSE(style.controlCenter.mediaRadius);
     const ShellStyle rounder = readLookFile(write(R"({
-        "controlcenter": {"radius": 20, "module_radius": 22, "media_radius": 28},
+        "controlcenter": {"radius": 20, "module_radius": 22, "media_radius": 28,
+                          "module_shadow": 0.5},
         "osd": {"module_radius": 22}
     })")).style;
     EXPECT_EQ(20, rounder.controlCenter.radius);
     EXPECT_EQ(22, rounder.controlCenter.moduleRadius);
     EXPECT_EQ(28, rounder.controlCenter.mediaRadius);
+    EXPECT_EQ(0.5, rounder.controlCenter.moduleShadow);
+    EXPECT_FALSE(style.controlCenter.moduleShadow);
     EXPECT_EQ(OsdStyle {}, rounder.osd);
     EXPECT_FALSE(readLookFile(write(R"({"controlcenter": {"module_radius": 40, "media_radius": 2}})"))
                          .style.controlCenter.moduleRadius);

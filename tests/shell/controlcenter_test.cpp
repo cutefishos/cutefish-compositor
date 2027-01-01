@@ -1569,6 +1569,11 @@ TEST_F(ControlCenterTest, AFrostGivesSeparateModulesRoomToFadeOutIn)
     const std::vector<render::BackdropItem> &items = window->surface()->backgroundBlurItems();
     ASSERT_EQ(9u, items.size());
     EXPECT_EQ(base::RectF(100, 48, 140, 64), items[0].rect);
+    // A shadow, where the look gives the modules one, paints into that room.
+    EXPECT_EQ(center->controlCenterPager()->localRect(), center->controlCenterPager()->visualRect());
+    style.controlCenter.moduleShadow = 0.5;
+    shell::setShellStyle(style);
+    EXPECT_LT(center->controlCenterPager()->visualRect().x, -20);
     // The bar draws over the frost, and both over the windows.
     EXPECT_EQ(wm::StackingLayer::UnderPanel, wm::layerFor(window->wmWindow()));
     const std::vector<wm::Window *> &order = manager.windows();
