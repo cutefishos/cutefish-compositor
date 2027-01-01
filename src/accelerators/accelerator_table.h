@@ -38,6 +38,9 @@ inline constexpr auto kAcceleratorData = std::to_array<AcceleratorData>({
 
         {true, XKB_KEY_Tab, AltDown, AcceleratorAction::CycleForwardMru},
         {true, XKB_KEY_Tab, AltDown | ShiftDown, AcceleratorAction::CycleBackwardMru},
+        {true, XKB_KEY_grave, AltDown, AcceleratorAction::CycleApplicationWindowsForward},
+        {true, XKB_KEY_grave, AltDown | ShiftDown,
+         AcceleratorAction::CycleApplicationWindowsBackward},
         {true, XKB_KEY_equal, AltDown, AcceleratorAction::ToggleMaximized},
         {true, XKB_KEY_Up, MetaDown, AcceleratorAction::ToggleMaximized},
         {true, XKB_KEY_minus, AltDown, AcceleratorAction::WindowMinimize},
@@ -99,6 +102,15 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
 
         {true, XKB_KEY_Tab, MetaDown, AcceleratorAction::CycleForwardMru},
         {true, XKB_KEY_Tab, MetaDown | ShiftDown, AcceleratorAction::CycleBackwardMru},
+        // The key above Tab, and the one an ISO keyboard has next to the left Shift, which
+        // is macOS's there. Looked up by position on every layout but us, so they are the
+        // same two keys whatever the layout types on them, such as ^ and < on a German one.
+        {true, XKB_KEY_grave, MetaDown, AcceleratorAction::CycleApplicationWindowsForward},
+        {true, XKB_KEY_grave, MetaDown | ShiftDown,
+         AcceleratorAction::CycleApplicationWindowsBackward},
+        {true, XKB_KEY_less, MetaDown, AcceleratorAction::CycleApplicationWindowsForward},
+        {true, XKB_KEY_less, MetaDown | ShiftDown,
+         AcceleratorAction::CycleApplicationWindowsBackward},
         {true, XKB_KEY_m, MetaDown, AcceleratorAction::WindowMinimize},
         {true, XKB_KEY_q, MetaDown, AcceleratorAction::QuitApplication},
         {true, XKB_KEY_h, MetaDown, AcceleratorAction::HideApplication},
@@ -168,6 +180,8 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
 inline constexpr std::array kPreferredActions = {
         AcceleratorAction::CycleBackwardMru,
         AcceleratorAction::CycleForwardMru,
+        AcceleratorAction::CycleApplicationWindowsForward,
+        AcceleratorAction::CycleApplicationWindowsBackward,
         AcceleratorAction::ToggleOverview,
 };
 
@@ -217,6 +231,8 @@ inline constexpr std::array kActionsNeedingWindow = {
 };
 
 inline constexpr std::array kActionsBlockedInOverview = {
+        AcceleratorAction::CycleApplicationWindowsForward,
+        AcceleratorAction::CycleApplicationWindowsBackward,
         AcceleratorAction::DesksMoveActiveItemLeft,
         AcceleratorAction::DesksMoveActiveItemRight,
         AcceleratorAction::DesksToggleAssignToAllDesks,

@@ -25,6 +25,8 @@ enum class AcceleratorAction : uint32_t {
 
     CycleForwardMru,
     CycleBackwardMru,
+    CycleApplicationWindowsForward,
+    CycleApplicationWindowsBackward,
     ToggleMaximized,
     WindowMinimize,
     QuitApplication,

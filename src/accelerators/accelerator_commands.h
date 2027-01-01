@@ -39,6 +39,7 @@ namespace commands {
 wm::Window *targetWindow(const CommandContext &context);
 
 bool canCycleMru(const CommandContext &context);
+bool canCycleApplicationWindows(const CommandContext &context);
 bool canLock(const CommandContext &context);
 bool canWindowSnap(const CommandContext &context);
 bool canMoveActiveWindowBetweenDisplays(const CommandContext &context);
@@ -48,6 +49,7 @@ bool canToggleShowDesktop(const CommandContext &context);
 
 void cycleForwardMru(const CommandContext &context);
 void cycleBackwardMru(const CommandContext &context);
+void cycleApplicationWindows(const CommandContext &context, bool forward);
 void toggleMaximized(const CommandContext &context);
 void windowMinimize(const CommandContext &context);
 // Quit waits 100 ms first.

@@ -62,6 +62,12 @@ public:
 
     void handleCycleWindow(Direction direction);
 
+    // Switches at once to the next window of the active application on this desk, without the
+    // view. In the order they were opened, so that going on reaches every one of them.
+    void cycleApplicationWindows(Direction direction);
+    // Whether there is another one to switch to.
+    bool canCycleApplicationWindows() const;
+
     bool isCycling() const { return m_cycling; }
 
     void completeCycling();
@@ -83,6 +89,9 @@ public:
     bool onPointerButtonPressed(const base::PointF &location);
 
 private:
+    // The active application's on this desk, neither minimized nor hidden, in the order they
+    // were opened; `active` becomes the one that is active, or that its dialog belongs to.
+    std::vector<Window *> applicationWindows(Window **active) const;
     void startCycling();
     void step(Direction direction, bool startingCycle);
     void stopCycling(bool accept);

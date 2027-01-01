@@ -155,6 +155,9 @@ bool AcceleratorController::canPerformAction(AcceleratorAction action,
     case AcceleratorAction::CycleBackwardMru:
     case AcceleratorAction::CycleForwardMru:
         return commands::canCycleMru(m_context);
+    case AcceleratorAction::CycleApplicationWindowsForward:
+    case AcceleratorAction::CycleApplicationWindowsBackward:
+        return commands::canCycleApplicationWindows(m_context);
     case AcceleratorAction::LockScreen:
         return commands::canLock(m_context);
     case AcceleratorAction::MoveActiveWindowBetweenDisplays:
@@ -236,6 +239,11 @@ void AcceleratorController::performAction(AcceleratorAction action, const Accele
         break;
     case AcceleratorAction::CycleForwardMru:
         commands::cycleForwardMru(m_context);
+        break;
+    case AcceleratorAction::CycleApplicationWindowsForward:
+    case AcceleratorAction::CycleApplicationWindowsBackward:
+        commands::cycleApplicationWindows(
+                m_context, action == AcceleratorAction::CycleApplicationWindowsForward);
         break;
     case AcceleratorAction::LockScreen:
         commands::lockScreen(m_context);
