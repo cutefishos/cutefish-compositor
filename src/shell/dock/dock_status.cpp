@@ -28,6 +28,13 @@ DockStatus::DockStatus()
     m_row = addChild<ui::RowLayout>();
     m_row->setSpacing(0);
 
+    m_recording = m_row->addChild<StopItem>(this);
+    m_recording->setName("recording");
+    m_recording->setVisible(false);
+    m_recording->onClicked = [this](const ui::PointerEvent &) {
+        if (onStopRecording)
+            onStopRecording();
+    };
     m_volume = m_row->addChild<StatusIcon>(this);
     m_volume->setName("volume");
     m_bluetooth = m_row->addChild<StatusIcon>(this);
@@ -118,6 +125,14 @@ void DockStatus::setMenuBar(MenuBar *menuBar)
     updateLook();
 }
 
+void DockStatus::setRecording(bool recording)
+{
+    if (m_recording->isVisible() == recording)
+        return;
+    m_recording->setVisible(recording);
+    updateLayout();
+}
+
 void DockStatus::setIndicators(MenuBarIndicators *indicators)
 {
     if (indicators == m_indicators)
@@ -131,7 +146,7 @@ void DockStatus::setIndicators(MenuBarIndicators *indicators)
 
 double DockStatus::preferredWidth() const
 {
-    double width = 0;
+    double width = m_recording->isVisible() ? m_recording->preferredWidth() : 0;
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control, m_user}) {
         if (icon->isVisible())
             width += icon->preferredWidth();
@@ -155,6 +170,7 @@ bool DockStatus::lightContents() const
 
 void DockStatus::updateLook()
 {
+    m_recording->updateLook();
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control, m_user})
         icon->updateLook();
     m_clock->updateLook();
@@ -239,6 +255,7 @@ void DockStatus::updateLayout()
         if (view->layoutHints().preferredWidth != width || !view->layoutHints().fillHeight)
             view->setLayoutHints(hints);
     };
+    preferred(m_recording, m_recording->preferredWidth());
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control, m_user})
         preferred(icon, icon->preferredWidth());
     preferred(m_clock, m_clock->preferredWidth());

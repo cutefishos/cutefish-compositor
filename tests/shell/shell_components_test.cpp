@@ -388,6 +388,50 @@ TEST_F(ShellComponentsTest, TheDockStatusTakesClicksAndOpensItsPanels)
     shell::waitForFileThread();
 }
 
+TEST_F(ShellComponentsTest, TheDockShowsAStopButtonWhileRecording)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    ASSERT_TRUE(dock->statusShown());
+
+    shell::StopItem *stop = nullptr;
+    for (const auto &row : dock->status()->children()) {
+        for (const auto &child : row->children()) {
+            if (child->name() == "recording")
+                stop = static_cast<shell::StopItem *>(child.get());
+        }
+    }
+    ASSERT_NE(nullptr, stop);
+    EXPECT_FALSE(stop->isVisible());
+    const double width = dock->status()->preferredWidth();
+
+    dock->status()->setRecording(true);
+    frame();
+    EXPECT_TRUE(stop->isVisible());
+    EXPECT_GT(dock->status()->preferredWidth(), width);
+
+    bool stopped = false;
+    dock->status()->onStopRecording = [&stopped] { stopped = true; };
+    const base::Rect window = dock->window()->geometry();
+    const ui::PointF point =
+            stop->mapToWindow({stop->geometry().width / 2, stop->geometry().height / 2});
+    click(1, window.x() + point.x, window.y() + point.y, BTN_LEFT);
+    EXPECT_TRUE(stopped);
+
+    dock->status()->setRecording(false);
+    frame();
+    EXPECT_FALSE(stop->isVisible());
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
 TEST_F(ShellComponentsTest, TheDockStatusDoesNotMagnifyTheApplications)
 {
     auto *dock = openDock("[Dock]\nPinned=files, terminal\nMagnifiedIconSize=96\n");

@@ -25,9 +25,10 @@ class ClockItem;
 class MenuBar;
 class MenuBarIndicators;
 class StatusIcon;
+class StopItem;
 
 // The menu bar's status cluster, shown in the dock while the bar is hidden:
-// volume, network, Bluetooth, battery and the clock.
+// the recording stop button, volume, network, Bluetooth, battery and the clock.
 class DockStatus : public ui::View, public BarContext
 {
 public:
@@ -40,6 +41,7 @@ public:
     // Both may be null. The status stays empty until a menu bar is set.
     void setMenuBar(MenuBar *menuBar);
     void setIndicators(MenuBarIndicators *indicators);
+    void setRecording(bool recording);
 
     double preferredWidth() const;
     double preferredHeight() const;
@@ -48,6 +50,7 @@ public:
     std::function<void()> onWidthChanged;
     std::function<void(MenuBarPanels::Panel, ui::View *)> onPanelRequested;
     std::function<void(StatusIcon *)> onUserMenuRequested;
+    std::function<void()> onStopRecording;
 
     bool lightContents() const override;
 
@@ -66,6 +69,7 @@ private:
     MenuBar *m_menuBar = nullptr;
     MenuBarIndicators *m_indicators = nullptr;
     ui::RowLayout *m_row = nullptr;
+    StopItem *m_recording = nullptr;
     StatusIcon *m_volume = nullptr;
     StatusIcon *m_bluetooth = nullptr;
     StatusIcon *m_network = nullptr;
