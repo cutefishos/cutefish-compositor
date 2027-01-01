@@ -572,8 +572,12 @@ void CaptureToolbar::buildMenu()
     });
     choice(tr("Remember Last Selection"), settings.rememberSelection(),
            [&settings] { settings.setRememberSelection(!settings.rememberSelection()); });
-    choice(tr("Also Copy to Clipboard"), settings.copyToClipboard(),
-           [&settings] { settings.setCopyToClipboard(!settings.copyToClipboard()); });
+    const size_t alsoCopy = choice(tr("Also Copy to Clipboard"), settings.copyToClipboard(),
+                                   [&settings] { settings.setCopyToClipboard(!settings.copyToClipboard()); });
+    // When the picture goes straight to the clipboard there is nothing to
+    // copy as well, so leave the option greyed out.
+    if (!video && destination == CaptureSettings::kClipboard)
+        menu.setItemEnabled(alsoCopy, false);
 }
 
 void CaptureToolbar::openOptions()
