@@ -453,6 +453,7 @@ add_library(cutefish-wm STATIC
     src/wm/wm_event.h
     src/wm/anchored_placement.cpp
     src/wm/anchored_placement.h
+    src/wm/displaced_windows.cpp
     src/wm/placement.cpp
     src/wm/placement.h
     src/wm/stacking.cpp

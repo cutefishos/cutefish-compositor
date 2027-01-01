@@ -9,6 +9,7 @@
 
 #include "wm/placement.h"
 #include "wm/window.h"
+#include "wm/window_manager.h"
 
 namespace cutefish::wm {
 
@@ -155,6 +156,7 @@ void WindowResizer::drag(const base::PointF &location)
     if (bounds == m_window->bounds())
         return;
     m_movedOrResized = true;
+    m_window->manager()->forgetDisplacement(m_window);
     m_window->setBounds(bounds);
 }
 
