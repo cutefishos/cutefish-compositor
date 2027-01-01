@@ -97,13 +97,43 @@ void fillList(const std::shared_ptr<ListState> &state, ui::Menu &menu, const std
 
 } // namespace
 
+// What stands for it in the dock: a file itself, or a folder's first entries.
+static std::vector<FolderEntry> pileOf(const DockFolder &folder)
+{
+    constexpr size_t kPiled = 3;
+    if (folder.file)
+        return {folder.self};
+    if (folder.display != DockFolder::Display::Stack)
+        return {};
+    return {folder.entries.begin(), folder.entries.begin() + long(std::min(folder.entries.size(), kPiled))};
+}
+
+void DockWindow::showPiles()
+{
+    const DockFolders &folders = m_dock->folders();
+    for (int row = 0; row < folders.count(); ++row) {
+        const DockFolder &folder = folders.at(row);
+        DockIcon *icon = folderIcon(folder.path);
+        if (!icon)
+            continue;
+        std::vector<DockIcon::StackLayer> pile;
+        for (const FolderEntry &entry : pileOf(folder)) {
+            std::shared_ptr<const ui::Image> picture = m_thumbnails->find(entry.path, entry.modified);
+            // Only a picture stands in for a file's own icon.
+            if (picture || !folder.file)
+                pile.push_back({entry.iconName, std::move(picture)});
+        }
+        icon->setStack(std::move(pile));
+    }
+}
+
 void DockWindow::rebuildFolders()
 {
     const DockFolders &folders = m_dock->folders();
     if (!m_thumbnails) {
         m_thumbnails = std::make_unique<FolderThumbnails>();
         m_thumbnailsChanged = m_thumbnails->changed.connect([this] {
-            rebuildFolders();
+            showPiles();
             if (m_stack)
                 m_stack->picturesChanged();
         });
@@ -122,20 +152,8 @@ void DockWindow::rebuildFolders()
         }
         icon->setIcon(folder.iconName);
         icon->setToolTip(folder.name);
-        std::vector<DockIcon::StackLayer> pile;
-        if (folder.file) {
-            // Only a picture stands in for a file's own icon.
-            if (std::shared_ptr<const ui::Image> picture = m_thumbnails->find(folder.path, folder.self.modified))
-                pile.push_back({folder.iconName, std::move(picture)});
-            piled.push_back(folder.self);
-        } else if (folder.display == DockFolder::Display::Stack) {
-            for (size_t i = 0; i < folder.entries.size() && i < 3; ++i) {
-                const FolderEntry &entry = folder.entries[i];
-                pile.push_back({entry.iconName, m_thumbnails->find(entry.path, entry.modified)});
-                piled.push_back(entry);
-            }
-        }
-        icon->setStack(std::move(pile));
+        const std::vector<FolderEntry> shown = pileOf(folder);
+        piled.insert(piled.end(), shown.begin(), shown.end());
         icons[folder.path] = icon;
     }
     for (const auto &[path, icon] : m_folderIcons) {
@@ -144,6 +162,7 @@ void DockWindow::rebuildFolders()
     }
     m_folderIcons = std::move(icons);
     m_folders->setKeys(keys);
+    showPiles();
     // An open stack's own request stays ahead of the piles'.
     if (!m_stack || !m_stack->window())
         m_thumbnails->request(piled);
@@ -357,6 +376,20 @@ bool DockWindow::ontoFolder(const ui::PointF &position) const
     const DockFolders &folders = m_dock->folders();
     return row >= 0 && row < folders.count() && within > 0.25 && within < 0.75
             && folders.takesFiles(folders.at(row).path);
+}
+
+uint32_t DockWindow::folderDropAction(const DockIcon *icon) const
+{
+    const DockFolder *folder = m_dock->folders().find(icon->key());
+    if (!folder || !m_drop.offer || !m_dock->folders().takesFiles(icon->key()) || !m_drop.fileTypes
+        || DockFolders::takenBy(folder->path, m_drop.loose).empty())
+        return ui::NoAction;
+    // As the file manager does: moved on one file system, copied from another.
+    const uint32_t allowed = m_drop.offer->sourceActions();
+    const bool copies = allowed & ui::CopyAction;
+    if ((allowed & ui::MoveAction) && (!copies || (m_drop.device != 0 && m_drop.device == folder->device)))
+        return ui::MoveAction;
+    return copies ? ui::CopyAction : ui::NoAction;
 }
 
 void DockWindow::updateFolderDrop(const ui::PointF &position)

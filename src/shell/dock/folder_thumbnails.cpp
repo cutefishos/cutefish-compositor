@@ -7,11 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 
+#include "base/mime_database.h"
 #include "base/paths.h"
 #include "base/url.h"
+#include "ui/image_info.h"
 
 namespace cutefish::shell {
 
@@ -19,6 +20,8 @@ namespace {
 
 // A picture file larger than this is left as its icon.
 constexpr uintmax_t kLargestFile = 48u * 1024 * 1024;
+// Nor is one with more pixels, which some formats decode whole.
+constexpr uint64_t kMostPixels = 100u * 1000 * 1000;
 constexpr size_t kBatch = 4;
 
 double modifiedTime(const std::string &path)
@@ -117,43 +120,33 @@ std::string FolderThumbnails::cacheFile(const std::string &path, const char *fla
     return base::paths::cacheHome() + "/thumbnails/" + flavour + '/' + md5(base::url::fromLocalFile(path)) + ".png";
 }
 
-ui::Image FolderThumbnails::shrunk(const ui::Image &image, int side)
+ui::Image FolderThumbnails::imageOf(const ui::Bitmap &bitmap)
 {
-    if (image.isNull())
-        return {};
-    const int factor = std::max(image.width(), image.height()) / std::max(1, side);
-    if (factor <= 1)
-        return image;
-    const int width = std::max(1, image.width() / factor);
-    const int height = std::max(1, image.height() / factor);
-    ui::Image result(width, height);
-    const uint32_t *source = image.bits();
-    uint32_t *target = result.bits();
-    const uint64_t count = uint64_t(factor) * uint64_t(factor);
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            // Colour weighed by its alpha, so clear pixels do not darken edges.
-            uint64_t alpha = 0, red = 0, green = 0, blue = 0;
-            for (int dy = 0; dy < factor; ++dy) {
-                const uint32_t *row = source + size_t(y * factor + dy) * size_t(image.width()) + size_t(x * factor);
-                for (int dx = 0; dx < factor; ++dx) {
-                    const uint32_t pixel = row[dx];
-                    const uint64_t a = pixel >> 24;
-                    alpha += a;
-                    red += a * ((pixel >> 16) & 0xff);
-                    green += a * ((pixel >> 8) & 0xff);
-                    blue += a * (pixel & 0xff);
-                }
-            }
-            uint32_t pixel = 0;
-            if (alpha > 0) {
-                pixel = uint32_t(alpha / count) << 24 | uint32_t(red / alpha) << 16 | uint32_t(green / alpha) << 8
-                        | uint32_t(blue / alpha);
-            }
-            target[size_t(y) * size_t(width) + size_t(x)] = pixel;
+    ui::Image image(bitmap.width(), bitmap.height());
+    for (int y = 0; y < bitmap.height(); ++y) {
+        for (int x = 0; x < bitmap.width(); ++x) {
+            const uint32_t pixel = bitmap.pixel(x, y);
+            const uint32_t alpha = pixel >> 24;
+            if (alpha == 0)
+                continue;
+            const auto plain = [alpha](uint32_t channel) { return uint8_t(std::min(255u, channel * 255 / alpha)); };
+            image.setPixel(x, y,
+                           ui::Color {plain((pixel >> 16) & 0xff), plain((pixel >> 8) & 0xff), plain(pixel & 0xff),
+                                      uint8_t(alpha)});
         }
     }
-    return result;
+    return image;
+}
+
+ui::Image FolderThumbnails::load(const std::string &path)
+{
+    const ui::ImageInfo info = ui::readImageInfo(path, base::mime::typeForFile(path));
+    if (!info.vector && uint64_t(info.width) * uint64_t(info.height) > kMostPixels)
+        return {};
+    // A small one keeps its size.
+    const int longer = std::max(info.width, info.height);
+    const base::Size box = longer > 0 && longer <= kSide && !info.vector ? base::Size() : base::Size(kSide, kSide);
+    return imageOf(ui::Bitmap::decodeFile(path, box, ui::Bitmap::Scaling::Fit, true));
 }
 
 std::shared_ptr<const ui::Image> FolderThumbnails::find(const std::string &path, double modified) const
@@ -241,7 +234,7 @@ FolderThumbnails::Read FolderThumbnails::read(const Wanted &wanted)
         const double made = modifiedTime(file);
         if (made < 0 || made < modified)
             continue;
-        result.image = shrunk(ui::Image::fromFile(file), kSide);
+        result.image = load(file);
         if (!result.image.isNull())
             return result;
     }
@@ -251,7 +244,7 @@ FolderThumbnails::Read FolderThumbnails::read(const Wanted &wanted)
     const uintmax_t size = std::filesystem::file_size(wanted.path, error);
     if (error || size > kLargestFile)
         return result;
-    result.image = shrunk(ui::Image::fromFile(wanted.path), kSide);
+    result.image = load(wanted.path);
     return result;
 }
 

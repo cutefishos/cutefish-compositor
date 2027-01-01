@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "base/file.h"
 #include "base/settings.h"
 #include "base/transform.h"
 #include "compositor/compositor.h"
@@ -60,6 +61,15 @@ input::Timestamp at(int ms)
     return input::Timestamp(std::chrono::milliseconds(ms));
 }
 
+const ui::Color kBlue {30, 90, 200, 255};
+
+ui::Image filled(int width, int height)
+{
+    ui::Image image(width, height);
+    std::fill_n(image.bits(), size_t(width) * size_t(height), kBlue.argb());
+    return image;
+}
+
 const base::Rect kOutput(0, 0, 1440, 960);
 constexpr int kMenuBar = 32;
 
@@ -74,6 +84,7 @@ public:
     bool acceptsPointer() const override { return true; }
 
     std::vector<ui::DropAction> finished;
+    uint32_t actions = ui::CopyAction | ui::MoveAction;
 
 protected:
     void pointerPress(const ui::PointerEvent &) override
@@ -81,7 +92,7 @@ protected:
         ui::DragSource source;
         source.mimeTypes = {"text/uri-list"};
         source.data = [data = m_data](const std::string &) { return data; };
-        source.actions = ui::CopyAction | ui::MoveAction;
+        source.actions = actions;
         source.icon = ui::Bitmap(base::Size(8, 8), ui::Bitmap::Format::Rgba8888Premultiplied);
         source.icon.fill(0xff3366cc);
         source.hotSpot = {4, 4};
@@ -323,19 +334,31 @@ TEST(FolderThumbnailsTest, NamesTheSharedCachesFileForAPath)
             << file;
 }
 
-TEST(FolderThumbnailsTest, ShrinksAPictureByAveraging)
+TEST(FolderThumbnailsTest, LoadsAPictureNoLargerThanItIsShown)
 {
-    ui::Image image(512, 256);
-    for (int y = 0; y < 256; ++y) {
-        for (int x = 0; x < 512; ++x)
-            image.setPixel(x, y, x % 2 == 0 ? ui::Color {200, 0, 0, 255} : ui::Color {0, 0, 100, 255});
+    test::TemporaryDirectory directory;
+    const std::string large = directory.filePath("large.png");
+    ASSERT_TRUE(filled(1024, 512).savePng(large));
+    const ui::Image shown = shell::FolderThumbnails::load(large);
+    EXPECT_EQ(shell::FolderThumbnails::kSide, shown.width());
+    EXPECT_EQ(shell::FolderThumbnails::kSide / 2, shown.height());
+    EXPECT_EQ(kBlue.argb(), shown.pixel(10, 10).argb());
+
+    const std::string small = directory.filePath("small.png");
+    ASSERT_TRUE(filled(40, 20).savePng(small));
+    EXPECT_EQ(40, shell::FolderThumbnails::load(small).width());
+
+    // Its header alone says it is too large to decode.
+    std::string bytes = *base::file::read(small);
+    for (const size_t at : {16, 20}) {
+        bytes[at] = 0;
+        bytes[at + 1] = 0;
+        bytes[at + 2] = char(0x75);
+        bytes[at + 3] = char(0x30);
     }
-    const ui::Image small = shell::FolderThumbnails::shrunk(image, 256);
-    ASSERT_EQ(256, small.width());
-    ASSERT_EQ(128, small.height());
-    EXPECT_EQ((ui::Color {100, 0, 50, 255}), small.pixel(7, 9));
-    EXPECT_EQ(100, shell::FolderThumbnails::shrunk(ui::Image(100, 40), 256).width());
-    EXPECT_TRUE(shell::FolderThumbnails::shrunk(ui::Image(), 256).isNull());
+    directory.write("huge.png", bytes);
+    EXPECT_TRUE(shell::FolderThumbnails::load(directory.filePath("huge.png")).isNull());
+    EXPECT_TRUE(shell::FolderThumbnails::load(directory.filePath("none.png")).isNull());
 }
 
 TEST_F(DockStackTest, AFolderSitsBeforeTheTrashWithItsFirstEntriesPiledUp)
@@ -425,12 +448,7 @@ TEST_F(DockStackTest, AClickFansAFewEntriesOutOfTheIconAndAPressElsewhereSendsTh
 
 TEST_F(DockStackTest, APictureStandsForItsIconInTheFanAndOnThePile)
 {
-    ui::Image picture(40, 20);
-    for (int y = 0; y < 20; ++y) {
-        for (int x = 0; x < 40; ++x)
-            picture.setPixel(x, y, ui::Color {30, 90, 200, 255});
-    }
-    ASSERT_TRUE(picture.savePng(folder + "/a.png"));
+    ASSERT_TRUE(filled(40, 20).savePng(folder + "/a.png"));
     fill(2);
     auto *dock = openDock(withFolder());
     DockIcon *icon = dock->folderIcon(folder);
@@ -449,6 +467,61 @@ TEST_F(DockStackTest, APictureStandsForItsIconInTheFanAndOnThePile)
     EXPECT_EQ(nullptr, stack->entries()[1].image);
     ASSERT_TRUE(settleStack(dock));
     stack->close(false);
+}
+
+// Nothing has asked for the last entry's picture before the folder opens.
+TEST_F(DockStackTest, PicturesArrivingWhileItOpensLeaveItsWayOutAlone)
+{
+    fill(3);
+    ASSERT_TRUE(filled(40, 20).savePng(folder + "/z.png"));
+    auto *dock = openDock(withFolder());
+    const base::PointF centre = centreOf(dock, dock->folderIcon(folder));
+    click(1, centre.x(), centre.y());
+    DockStack *stack = dock->stack();
+    ASSERT_NE(nullptr, stack);
+    ui::Window *window = stack->window();
+    ASSERT_EQ("z.png", stack->entries()[3].name);
+    ASSERT_EQ(nullptr, stack->entries()[3].image);
+
+    // No frame is drawn meanwhile, so it cannot have come any further.
+    ASSERT_TRUE(test::runUntil([&] { return stack->entries()[3].image != nullptr; }));
+    EXPECT_EQ(window, stack->window());
+    EXPECT_EQ(0, stack->progress());
+    ASSERT_TRUE(settleStack(dock));
+}
+
+TEST_F(DockStackTest, AnOpenGridKeepsItsPlaceAsTheFolderChanges)
+{
+    fill(200);
+    auto *dock = openDock(withFolder());
+    const base::PointF centre = centreOf(dock, dock->folderIcon(folder));
+    click(1, centre.x(), centre.y());
+    DockStack *stack = dock->stack();
+    ASSERT_NE(nullptr, stack);
+    ASSERT_EQ(DockFolder::View::Grid, stack->view());
+
+    // An entry more while it opens: it goes on from where it was.
+    directory.write("Things/file 201.txt", "x");
+    ASSERT_TRUE(test::runUntil([&] { return stack->entries().size() == 202; }));
+    EXPECT_EQ(0, stack->progress());
+    ASSERT_TRUE(settleStack(dock));
+
+    stack->select(150);
+    const std::string selected = stack->entries()[150].path;
+    const double scrolled = stack->scrolled();
+    EXPECT_GT(scrolled, 0);
+    ui::Window *window = stack->window();
+    // A file written to is still the same entry.
+    directory.write("Things/file 3.txt", "more");
+    test::runFor(std::chrono::milliseconds(400));
+    EXPECT_EQ(window, stack->window());
+
+    directory.write("Things/file 0.txt", "x");
+    ASSERT_TRUE(test::runUntil([&] { return stack->entries().size() == 203; }));
+    frame();
+    EXPECT_EQ(1, stack->progress());
+    EXPECT_EQ(selected, stack->entries()[size_t(stack->selected())].path);
+    EXPECT_NEAR(scrolled, stack->scrolled(), GridLayout::kCellHeight);
 }
 
 TEST_F(DockStackTest, ManyEntriesComeUpInAGridOnGlassThatGrowsFromTheIcon)
@@ -606,6 +679,34 @@ TEST_F(DockStackTest, AFileHeldBesideAFolderIsKeptAndOneHeldOverItGoesIn)
     EXPECT_TRUE(dock->dock().folders().at(1).file);
     settle(dock);
     EXPECT_NE(nullptr, dock->folderIcon(file));
+}
+
+TEST_F(DockStackTest, AFileOnlyCopiedByItsSourceIsTakenAsACopy)
+{
+    directory.write("loose.txt", "x");
+    auto *dock = openDock(withFolder());
+    auto window = std::make_unique<shell::ShellWindow>(shell.get(), wm::WindowRole::Panel);
+    auto content = std::make_unique<DragSourceView>("file://" + directory.filePath("loose.txt") + "\n");
+    DragSourceView *source = content.get();
+    window->setContentView(std::move(content));
+    window->setGeometry(base::Rect(0, 0, 200, kMenuBar));
+    window->show();
+    frame();
+
+    DockIcon *icon = dock->folderIcon(folder);
+    const base::PointF centre = centreOf(dock, icon);
+    for (const auto &[actions, taken] : {std::pair<uint32_t, ui::DropAction> {ui::CopyAction, ui::CopyAction},
+                                         {ui::CopyAction | ui::MoveAction, ui::MoveAction}}) {
+        source->actions = actions;
+        source->finished.clear();
+        beginDrag(1, {50, 10}, {centre.x(), centre.y() - 300});
+        move(10, centre.x(), centre.y());
+        ASSERT_TRUE(test::runUntil([&] { return icon->isDropHover(); }));
+        EXPECT_TRUE(seat.drag()->targetAcceptsDrop());
+        release(20);
+        ASSERT_TRUE(test::runUntil([&] { return !source->finished.empty(); }));
+        EXPECT_EQ(taken, source->finished.front());
+    }
 }
 
 TEST_F(DockStackTest, AFolderDroppedBesideTheTrashIsKeptAndOneDraggedOffLeaves)

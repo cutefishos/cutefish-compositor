@@ -153,6 +153,10 @@ private:
         bool folder = false;
         // Whether the dock holds none of the dropped files yet.
         bool keepable = false;
+        // The files that may leave their place: not the user's standard folders.
+        std::vector<std::string> loose;
+        // The file system all the files are on; 0 when they differ.
+        uint64_t device = 0;
         bool inFolderArea = false;
         int folderSlot = -1;
         bool folderGap = false;
@@ -219,6 +223,7 @@ private:
     void reorderMinimized();
     void loadInitialIcons();
     void rebuildFolders();
+    void showPiles();
     void folderClicked(DockIcon *icon);
     void openStack(DockIcon *icon);
     void addFolderMenu(ui::Menu &menu, const std::string &path);
@@ -227,6 +232,8 @@ private:
     bool dropsFolders() const;
     bool inFolderArea(const ui::PointF &position) const;
     bool ontoFolder(const ui::PointF &position) const;
+    // How the files held over the folder go into it; none when it cannot take them.
+    uint32_t folderDropAction(const DockIcon *icon) const;
     void updateFolderDrop(const ui::PointF &position);
     void leaveFolderArea();
     uint32_t dropFolders();

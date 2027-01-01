@@ -503,6 +503,17 @@ void DockWindow::resetDropTarget()
     m_drop.generation = generation;
 }
 
+namespace {
+
+// What a worker finds out about files held over the dock.
+struct DroppedFiles {
+    std::vector<std::string> types;
+    std::vector<std::string> loose;
+    uint64_t device = 0;
+};
+
+} // namespace
+
 void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
 {
     m_magnifier.setSuppressed(true);
@@ -551,13 +562,21 @@ void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
             // compositor wait for.
             m_drop.typesJob = base::runInThread(
                     [paths] {
-                        std::vector<std::string> types;
-                        for (const std::string &path : paths)
-                            types.push_back(base::mime::typeForFile(path));
-                        return types;
+                        DroppedFiles files;
+                        files.device = paths.empty() ? 0 : deviceOf(paths.front());
+                        for (const std::string &path : paths) {
+                            files.types.push_back(base::mime::typeForFile(path));
+                            if (folderIconName(path) == "folder")
+                                files.loose.push_back(path);
+                            if (files.device != 0 && deviceOf(path) != files.device)
+                                files.device = 0;
+                        }
+                        return files;
                     },
-                    [this](std::vector<std::string> types) {
-                        m_drop.fileTypes = std::move(types);
+                    [this](DroppedFiles files) {
+                        m_drop.fileTypes = std::move(files.types);
+                        m_drop.loose = std::move(files.loose);
+                        m_drop.device = files.device;
                         // Anything the dock does not hold yet can be kept in it.
                         m_drop.keepable = !m_drop.paths.empty();
                         for (const std::string &path : m_drop.paths) {
@@ -595,12 +614,15 @@ uint32_t DockWindow::dropMove(const ui::PointF &position)
     DockIcon *opener = fileDropApplication();
     if (m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Application)
         m_drop.hovered->setDropHover(opener != nullptr);
+    // What is known of the files may have come since it was first under them.
+    if (m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder)
+        m_drop.hovered->setDropHover(m_drop.files && folderDropAction(m_drop.hovered) != ui::NoAction);
 
+    // The dock only points at what is kept in it, whichever the source offers.
     if (m_drop.inFolderArea && m_drop.folderSlot >= 0)
-        return ui::MoveAction;
-    if (m_drop.files && m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder
-        && m_dock->folders().takesFiles(m_drop.hovered->key()))
-        return ui::MoveAction;
+        return ui::dropActions(ui::CopyAction | ui::MoveAction, ui::MoveAction);
+    if (m_drop.files && m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder)
+        return folderDropAction(m_drop.hovered);
     if (m_drop.inArea && m_drop.slot >= 0)
         return ui::MoveAction;
     if (opener)
@@ -632,10 +654,11 @@ uint32_t DockWindow::dropAt(const ui::PointF &position)
     uint32_t action = ui::NoAction;
     if (m_drop.inFolderArea && m_drop.folderSlot >= 0) {
         action = dropFolders();
-    } else if (m_drop.files && m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder
-               && m_dock->folders().takesFiles(m_drop.hovered->key())) {
-        DockFolders::moveInto(m_drop.hovered->key(), m_drop.paths, m_shell->bus());
-        action = ui::MoveAction;
+    } else if (m_drop.files && m_drop.hovered && m_drop.hovered->kind() == DockIcon::Kind::Folder) {
+        action = folderDropAction(m_drop.hovered);
+        if (action != ui::NoAction) {
+            DockFolders::bringInto(m_drop.hovered->key(), m_drop.loose, action == ui::MoveAction, m_shell->bus());
+        }
     } else if (m_drop.inArea && m_drop.entered) {
         m_drop.hasLastAlong = false;
         updateDropSlot();
@@ -715,7 +738,7 @@ void DockWindow::setDropHovered(DockIcon *icon)
         icon->setDropHover(true);
         break;
     case DockIcon::Kind::Folder:
-        icon->setDropHover(m_drop.files && m_dock->folders().takesFiles(icon->key()));
+        icon->setDropHover(m_drop.files && folderDropAction(icon) != ui::NoAction);
         break;
     case DockIcon::Kind::Application: {
         const DockModel &model = m_dock->applications();

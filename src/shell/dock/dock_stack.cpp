@@ -108,14 +108,13 @@ protected:
             painter.drawSmoothRectangle(localRect().adjusted(2, 1, -2, -1), theme.bigRadius, fill);
         }
         const Entry &entry = m_stack->m_entries[m_index];
-        if (entry.opener)
-            {
+        if (entry.opener) {
             ui::Color rim = theme.text;
             rim.a = 170;
             paintOpener(painter, iconBox().adjusted(4, 4, -4, -4), theme.text, ui::Color {0, 0, 0, 0}, rim);
-        }
-        else if (entry.image)
+        } else if (entry.image) {
             paintPicture(painter, *entry.image, iconBox());
+        }
     }
 
     void pointerEnter() override
@@ -224,6 +223,16 @@ public:
     double heightForWidth(double) const override { return m_layout.rows * GridLayout::kCellHeight; }
     ui::SizeF sizeHint() const override { return {m_layout.size.width, heightForWidth(0)}; }
 
+    // Once; the scroll view cannot scroll before it knows their height.
+    std::function<void()> onLaidOut;
+
+protected:
+    void layout() override
+    {
+        if (const std::function<void()> laidOut = std::exchange(onLaidOut, nullptr))
+            laidOut();
+    }
+
 private:
     GridLayout m_layout;
 };
@@ -306,12 +315,52 @@ void DockStack::update(const DockFolder &folder)
 {
     if (!m_window || m_closing)
         return;
+    if (showsSame(folder.entries)) {
+        // Only the files' contents changed: a press under way goes on.
+        if (folder.entries != m_listed) {
+            m_listed = folder.entries;
+            for (size_t i = 0; i < m_entries.size(); ++i) {
+                if (!m_entries[i].opener)
+                    m_entries[i].modified = m_listed[i].modified;
+            }
+            m_thumbnails->request({m_listed.begin(), m_listed.begin() + long(m_entries.size() - 1)});
+            picturesChanged();
+        }
+        return;
+    }
+    const double progress = m_progress;
+    const ui::PointF scrolled = m_scroll ? m_scroll->scrollPosition() : ui::PointF {};
+    const std::string selected = m_selected >= 0 ? m_entries[size_t(m_selected)].path : std::string();
     destroy();
     build(folder);
-    if (!m_window)
+    if (!m_window) {
+        if (onClosed)
+            onClosed(m_path);
         return;
-    m_progress = 1;
+    }
+    m_progress = progress;
     present();
+    if (m_scroll && scrolled.y > 0) {
+        static_cast<GridCells *>(m_scroll->contentView())->onLaidOut = [this, scrolled] {
+            m_scroll->setScrollPosition(scrolled);
+        };
+    }
+    for (size_t i = 0; !selected.empty() && i < m_entries.size(); ++i) {
+        if (m_entries[i].path == selected)
+            select(int(i));
+    }
+    if (progress < 1) {
+        const std::chrono::milliseconds whole = m_view == DockFolder::View::Fan ? kFanOpen : kGridOpen;
+        animate(1, std::chrono::milliseconds(std::lround(double(whole.count()) * (1 - progress))));
+    }
+}
+
+bool DockStack::showsSame(const std::vector<FolderEntry> &entries) const
+{
+    return std::equal(entries.begin(), entries.end(), m_listed.begin(), m_listed.end(),
+                      [](const FolderEntry &a, const FolderEntry &b) {
+                          return a.path == b.path && a.iconName == b.iconName && a.directory == b.directory;
+                      });
 }
 
 void DockStack::present()
@@ -391,6 +440,7 @@ void DockStack::build(const DockFolder &folder)
     placement.flipX = placement.flipY = placement.slide = false;
     m_window = ui::Window::createPopup(m_dock->window()->window(), placement, true);
 
+    m_listed = folder.entries;
     if (m_view == DockFolder::View::Fan)
         buildFan(folder, available);
     else
@@ -622,6 +672,11 @@ ui::RectF DockStack::bounds(size_t index) const
     const ui::RectF body = m_bubble.bodyRect();
     const ui::RectF cell = m_gridLayout.cell(int(index));
     return {cell.x + body.x, cell.y + body.y + GridLayout::kHeaderHeight + 1, cell.width, cell.height};
+}
+
+double DockStack::scrolled() const
+{
+    return m_scroll ? m_scroll->scrollPosition().y : 0;
 }
 
 double DockStack::angle(size_t index) const

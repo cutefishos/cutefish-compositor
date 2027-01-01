@@ -48,6 +48,8 @@ struct DockFolder {
     bool file = false;
     // The file itself, for one that is.
     FolderEntry self;
+    // The file system it is on; 0 until it was read.
+    uint64_t device = 0;
     // False until the folder was read once.
     bool listed = false;
     // In `order`.
@@ -97,9 +99,12 @@ public:
     static DockFolder::View shownView(const DockFolder &folder, bool bottom);
 
     static void open(const std::string &path, bool directory);
+    // Those of `paths` that can go into the folder: not itself or a folder
+    // around it, nor what is in it already.
+    static std::vector<std::string> takenBy(const std::string &folder, const std::vector<std::string> &paths);
     // Into the folder, as dropping them on its icon does.
-    static void moveInto(const std::string &folder, const std::vector<std::string> &paths,
-                         base::dbus::Connection *bus = base::dbus::Connection::session());
+    static void bringInto(const std::string &folder, const std::vector<std::string> &paths, bool move,
+                          base::dbus::Connection *bus = base::dbus::Connection::session());
 
     static std::string encodeOptions(const DockFolder &folder);
     static void decodeOptions(const std::string &options, DockFolder &folder);
@@ -124,6 +129,7 @@ private:
     struct Listing {
         bool exists = false;
         bool file = false;
+        uint64_t device = 0;
         FolderEntry self;
         FolderOrder order = FolderOrder::Name;
         std::vector<FolderEntry> entries;

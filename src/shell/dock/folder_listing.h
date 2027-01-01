@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_DOCK_FOLDER_LISTING_H_
 #define CUTEFISH_SHELL_DOCK_FOLDER_LISTING_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,8 @@ enum class FolderOrder {
 std::vector<FolderEntry> readFolder(const std::string &path);
 // One file or folder by itself, as readFolder() describes it.
 FolderEntry readEntry(const std::string &path);
+// The file system a path is on; 0 when it cannot be read.
+uint64_t deviceOf(const std::string &path);
 
 // Dates sort the newest first.
 void sortFolder(std::vector<FolderEntry> &entries, FolderOrder order);

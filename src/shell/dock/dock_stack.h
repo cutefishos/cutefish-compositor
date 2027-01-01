@@ -73,7 +73,8 @@ public:
     // `view` is the fan or the grid.
     void open(const DockFolder &folder, DockFolder::View view, const Anchor &anchor);
     void close(bool animate = true);
-    // The folder changed while its entries are shown.
+    // The folder may have changed while its entries are shown. They keep their way
+    // out, their scrolling and their selection.
     void update(const DockFolder &folder);
 
     bool isOpen() const { return m_window != nullptr && !m_closing; }
@@ -92,6 +93,8 @@ public:
     double angle(size_t index) const;
     bool isMirrored() const { return m_mirrored; }
     int selected() const { return m_selected; }
+    // How far a grid is scrolled.
+    double scrolled() const;
     // The glass under a fan's names, in the popup's coordinates.
     const ui::Path &fanGlass() const { return m_fanGlass; }
     // Whether a press sent this folder's entries away a moment ago.
@@ -115,6 +118,7 @@ private:
     void build(const DockFolder &folder);
     void buildFan(const DockFolder &folder, const ui::RectF &available);
     void buildGrid(const DockFolder &folder, const ui::RectF &available);
+    bool showsSame(const std::vector<FolderEntry> &entries) const;
     void findPictures();
     void animate(double to, std::chrono::milliseconds duration);
     void apply();
@@ -137,6 +141,8 @@ private:
     ui::View *m_body = nullptr;
     ui::ScrollView *m_scroll = nullptr;
     std::vector<Entry> m_entries;
+    // What they were made from.
+    std::vector<FolderEntry> m_listed;
     std::vector<Cell *> m_cells;
     FanLayout m_fanLayout;
     // How large a fan's icons are while piled on the dock icon.

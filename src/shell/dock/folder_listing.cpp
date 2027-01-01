@@ -69,23 +69,27 @@ std::vector<FolderEntry> readFolder(const std::string &path)
 FolderEntry readEntry(const std::string &path)
 {
     FolderEntry entry;
-    {
-        entry.name = std::filesystem::path(path).filename().string();
-        entry.path = path;
-        std::error_code ignored;
-        entry.directory = std::filesystem::is_directory(path, ignored);
-        struct statx status {};
-        if (statx(AT_FDCWD, entry.path.c_str(), 0, STATX_MTIME | STATX_CTIME | STATX_BTIME, &status) == 0) {
-            if (status.stx_mask & STATX_MTIME)
-                entry.modified = seconds(status.stx_mtime);
-            if (status.stx_mask & STATX_CTIME)
-                entry.added = seconds(status.stx_ctime);
-            entry.created = (status.stx_mask & STATX_BTIME) ? seconds(status.stx_btime) : entry.modified;
-        }
-        entry.iconName = entry.directory ? folderIconName(entry.path) : mimeIconNameForFile(entry.path);
-        entry.image = !entry.directory && entry.iconName.starts_with("image-");
+    entry.name = std::filesystem::path(path).filename().string();
+    entry.path = path;
+    std::error_code ignored;
+    entry.directory = std::filesystem::is_directory(path, ignored);
+    struct statx status {};
+    if (statx(AT_FDCWD, entry.path.c_str(), 0, STATX_MTIME | STATX_CTIME | STATX_BTIME, &status) == 0) {
+        if (status.stx_mask & STATX_MTIME)
+            entry.modified = seconds(status.stx_mtime);
+        if (status.stx_mask & STATX_CTIME)
+            entry.added = seconds(status.stx_ctime);
+        entry.created = (status.stx_mask & STATX_BTIME) ? seconds(status.stx_btime) : entry.modified;
     }
+    entry.iconName = entry.directory ? folderIconName(entry.path) : mimeIconNameForFile(entry.path);
+    entry.image = !entry.directory && entry.iconName.starts_with("image-");
     return entry;
+}
+
+uint64_t deviceOf(const std::string &path)
+{
+    struct stat status {};
+    return stat(path.c_str(), &status) == 0 ? uint64_t(status.st_dev) : 0;
 }
 
 void sortFolder(std::vector<FolderEntry> &entries, FolderOrder order)

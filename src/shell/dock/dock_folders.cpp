@@ -24,8 +24,9 @@ namespace {
 constexpr const char *kFoldersKey = "Dock/Folders";
 constexpr const char *kOptionsKey = "Dock/FolderOptions";
 constexpr std::chrono::milliseconds kDebounce {200};
-// The file operations service's codes for a move and for keeping both of two
+// The file operations service's codes, the last for keeping both of two
 // entries with one name.
+constexpr int32_t kCopyOperation = 0;
 constexpr int32_t kMoveOperation = 1;
 constexpr int32_t kKeepBoth = 2;
 
@@ -205,6 +206,7 @@ void DockFolders::refresh(Slot *slot)
                 std::error_code error;
                 listing.exists = std::filesystem::exists(path, error);
                 listing.file = listing.exists && !std::filesystem::is_directory(path, error);
+                listing.device = deviceOf(path);
                 if (listing.file) {
                     listing.self = readEntry(path);
                 } else if (listing.exists) {
@@ -252,6 +254,7 @@ void DockFolders::listed(const std::string &path, Listing listing)
         folder.self = std::move(listing.self);
     }
     folder.listed = true;
+    folder.device = listing.device;
     folder.missing = !listing.exists;
     folder.entries = std::move(listing.entries);
     if (std::exchange(slot->pending, false))
@@ -352,22 +355,31 @@ void DockFolders::open(const std::string &path, bool directory)
         base::Process::startDetached("xdg-open", {path});
 }
 
-void DockFolders::moveInto(const std::string &folder, const std::vector<std::string> &paths,
-                           base::dbus::Connection *bus)
+std::vector<std::string> DockFolders::takenBy(const std::string &folder, const std::vector<std::string> &paths)
+{
+    std::vector<std::string> taken;
+    for (const std::string &path : paths) {
+        const std::string source = cleaned(path);
+        if (source == folder || folder.starts_with(source + '/')
+            || std::filesystem::path(source).parent_path() == folder)
+            continue;
+        taken.push_back(source);
+    }
+    return taken;
+}
+
+void DockFolders::bringInto(const std::string &folder, const std::vector<std::string> &paths, bool move,
+                            base::dbus::Connection *bus)
 {
     std::vector<std::string> sources;
-    for (const std::string &path : paths) {
-        // Not into itself, and not what is already there.
-        if (cleaned(path) == folder || std::filesystem::path(cleaned(path)).parent_path() == folder)
-            continue;
+    for (const std::string &path : takenBy(folder, paths))
         sources.push_back(base::url::fromLocalFile(path));
-    }
     if (!bus || sources.empty())
         return;
     base::dbus::Message message =
             bus->newMethodCall("org.cutefish.FileOperations", "/org/cutefish/FileOperations",
                                "org.cutefish.FileOperations.Manager1", "Submit");
-    message.append(kMoveOperation, sources, base::url::fromLocalFile(folder), kKeepBoth);
+    message.append(move ? kMoveOperation : kCopyOperation, sources, base::url::fromLocalFile(folder), kKeepBoth);
     bus->send(message);
 }
 

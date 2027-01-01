@@ -14,6 +14,7 @@
 #include "base/signal.h"
 #include "base/thread_pool.h"
 #include "shell/dock/folder_listing.h"
+#include "ui/bitmap.h"
 #include "ui/image.h"
 
 namespace cutefish::shell {
@@ -42,8 +43,10 @@ public:
     // The shared cache's file for `path` in the `flavour` directory.
     static std::string cacheFile(const std::string &path, const char *flavour);
     static std::string md5(const std::string &text);
-    // Averaged down by a whole factor so the longer side is near `side`.
-    static ui::Image shrunk(const ui::Image &image, int side);
+    // A picture file no larger than kSide; null when it cannot be read or is
+    // too large to decode. On any thread.
+    static ui::Image load(const std::string &path);
+    static ui::Image imageOf(const ui::Bitmap &bitmap);
 
 private:
     struct Wanted {

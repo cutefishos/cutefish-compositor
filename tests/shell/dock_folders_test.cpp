@@ -211,6 +211,12 @@ TEST(FolderListingTest, AnEntryWithoutAnIconOfItsOwnTakesThePlainOne)
     EXPECT_EQ("folder", entries[1].iconName);
 }
 
+TEST(FolderListingTest, AFolderTakesNeitherItselfNorWhatIsInItAlready)
+{
+    EXPECT_EQ(shell::DockFolders::takenBy("/a/b", {"/a/b/", "/a/b/in.txt", "/a", "/a/bc", "/a/b/c/deep.txt", "/x.txt"}),
+              (std::vector<std::string> {"/a/bc", "/a/b/c/deep.txt", "/x.txt"}));
+}
+
 TEST_F(DockFoldersTest, AFileIsKeptByItselfAndTakesNoFiles)
 {
     start("[Dock]\nFolders=@Invalid()\n");

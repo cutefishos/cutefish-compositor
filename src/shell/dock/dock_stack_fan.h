@@ -14,6 +14,7 @@
 
 #include "shell/common/file_theme_icon.h"
 #include "shell/dock/dock_stack.h"
+#include "shell/dock/folder_thumbnails.h"
 #include "ui/bitmap.h"
 #include "ui/event.h"
 #include "ui/label.h"
@@ -110,23 +111,7 @@ public:
             const ui::Bitmap bitmap = icon.grab(scale, {});
             if (bitmap.isNull())
                 continue;
-            ui::Image image(bitmap.width(), bitmap.height());
-            bool any = false;
-            for (int y = 0; y < bitmap.height(); ++y) {
-                for (int x = 0; x < bitmap.width(); ++x) {
-                    const uint32_t pixel = bitmap.pixel(x, y);
-                    const uint32_t alpha = pixel >> 24;
-                    if (alpha == 0)
-                        continue;
-                    any = true;
-                    const auto plain = [alpha](uint32_t channel) { return uint8_t(std::min(255u, channel * 255 / alpha)); };
-                    image.setPixel(x, y,
-                                   ui::Color {plain((pixel >> 16) & 0xff), plain((pixel >> 8) & 0xff),
-                                              plain(pixel & 0xff), uint8_t(alpha)});
-                }
-            }
-            if (any)
-                row.drawn = std::move(image);
+            row.drawn = FolderThumbnails::imageOf(bitmap);
         }
         requestPaint();
     }
