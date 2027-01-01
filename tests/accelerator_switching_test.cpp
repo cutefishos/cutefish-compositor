@@ -242,6 +242,7 @@ TEST_F(AcceleratorTest, SwitchingBringsTheApplicationsWindowsForwardTogether)
 
 TEST_F(AcceleratorTest, QAndHQuitAndHideTheSelectedApplication)
 {
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru"}, "ru"));
     int closes = 0;
     const auto make = [this, &closes](const std::string &applicationId) {
         wm::Window *window = manager.createWindow(

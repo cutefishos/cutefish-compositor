@@ -13,6 +13,7 @@
 
 #include "core/logging.h"
 #include "core/preferences.h"
+#include "input/xkb_tracker.h"
 
 namespace cutefish::accelerators {
 
@@ -225,6 +226,24 @@ const AcceleratorAction *
 AcceleratorConfiguration::findAcceleratorAction(const Accelerator &accelerator) const
 {
     return m_acceleratorToId.find(accelerator);
+}
+
+Accelerator AcceleratorConfiguration::resolveShortcut(const Accelerator &key, const input::XkbTracker *xkb) const
+{
+    const Accelerator primary = m_acceleratorToId.remapForLookup(key);
+    if (!key.evdevCode() || !xkb)
+        return primary;
+    const auto sym = xkb->shortcutKeysym(key.evdevCode(), key.keysym());
+    if (sym == key.keysym())
+        return primary;
+    const Accelerator native(key.keysym(), key.modifiers(), key.keyState());
+    if (findAcceleratorAction(native))
+        return native;
+    if (primary != native && findAcceleratorAction(primary))
+        return primary;
+    // Already resolved: don't remap a Latin letter found at a punctuation
+    // position (V is on the US period key in Dvorak) a second time.
+    return Accelerator(sym, key.modifiers(), key.keyState());
 }
 
 std::optional<AcceleratorAction>

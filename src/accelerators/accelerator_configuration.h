@@ -24,6 +24,10 @@
 #include "base/signal.h"
 #include "input/types.h"
 
+namespace cutefish::input {
+class XkbTracker;
+}
+
 namespace cutefish::accelerators {
 
 enum class AcceleratorConfigResult {
@@ -66,6 +70,9 @@ public:
     std::optional<std::vector<Accelerator>> acceleratorsForAction(AcceleratorActionId id) const;
 
     const AcceleratorAction *findAcceleratorAction(const Accelerator &accelerator) const;
+
+    // A registered native binding wins, even when its action cannot run.
+    Accelerator resolveShortcut(const Accelerator &key, const input::XkbTracker *xkb) const;
 
     std::optional<AcceleratorAction> idForDefaultAccelerator(const Accelerator &accelerator) const;
     std::vector<Accelerator> defaultAcceleratorsForId(AcceleratorActionId id) const;

@@ -41,6 +41,12 @@ InputManager::~InputManager()
     m_seat->removeObserver(this);
 }
 
+void InputManager::notifyPhysicalKey(uint32_t physicalCode, bool pressed)
+{
+    if (m_physicalKeySink)
+        m_physicalKeySink->onPhysicalKey(physicalCode, pressed);
+}
+
 void InputManager::setBounds(const base::Size &bounds)
 {
     m_topology.clear();
@@ -562,12 +568,21 @@ void InputManager::onKey(Timestamp timestamp, uint32_t physicalCode, bool presse
     const bool suppressed = m_seat->keySuppressed(evdevCode);
     if (!m_seat->updateKeyState(evdevCode, pressed))
         return;
+    // A release ends the key wherever it went, so a sink that follows the
+    // keyboard's own keys never keeps one held.
+    if (!pressed)
+        notifyPhysicalKey(physicalCode, pressed);
     if (auto *gate = m_seat->sessionGate(); gate && gate->restrictsInput()) {
-        if ((!suppressed || m_secureKeys.contains(evdevCode))
-            && !(m_eventSink && m_eventSink->onSecureKey(timestamp, evdevCode, pressed))
-            && gate->secureInput()) {
-            gate->secureInput()->onKey(timestamp, evdevCode, pressed);
+        // A key the lock screen never saw go down stays away from it.
+        const bool secure = !suppressed || m_secureKeys.contains(evdevCode);
+        bool consumed = false;
+        if (secure && m_eventSink) {
+            if (pressed)
+                notifyPhysicalKey(physicalCode, pressed);
+            consumed = m_eventSink->onSecureKey(timestamp, evdevCode, pressed);
         }
+        if (secure && !consumed && gate->secureInput())
+            gate->secureInput()->onKey(timestamp, evdevCode, pressed);
         if (pressed) {
             m_secureKeys.insert(evdevCode);
             m_seat->suppressKey(evdevCode);
@@ -589,14 +604,18 @@ void InputManager::onKey(Timestamp timestamp, uint32_t physicalCode, bool presse
         m_seat->syncKeyboardLocks();
         return;
     }
-    if (m_eventSink && m_eventSink->onKey(timestamp, evdevCode, pressed)) {
+    if (m_eventSink) {
         if (pressed)
-            m_seat->suppressKey(evdevCode);
-        // Every key the client saw pressed gets its release, whatever handled it, or it stays stuck.
-        else if (!suppressed)
-            m_seat->dispatchKey(timestamp, evdevCode, false);
-        m_seat->syncKeyboardLocks();
-        return;
+            notifyPhysicalKey(physicalCode, pressed);
+        if (m_eventSink->onKey(timestamp, evdevCode, pressed)) {
+            if (pressed)
+                m_seat->suppressKey(evdevCode);
+            // Every key the client saw pressed gets its release, whatever handled it, or it stays stuck.
+            else if (!suppressed)
+                m_seat->dispatchKey(timestamp, evdevCode, false);
+            m_seat->syncKeyboardLocks();
+            return;
+        }
     }
     if (!suppressed)
         m_seat->dispatchKey(timestamp, evdevCode, pressed);

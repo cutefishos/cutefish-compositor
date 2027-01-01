@@ -1,4 +1,6 @@
 // Copyright 2026 Reion Wong <reionwong@gmail.com>
+// Keyboard layout list and shortcut persistence adapted from dmitry (niotsai, #114)
+// and Wodsfort (#148).
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -24,11 +26,18 @@ static constexpr auto group = "Keyboard/";
 
 static constexpr auto pcConvention = "pc";
 static constexpr auto commandConvention = "command";
+static constexpr auto defaultLayoutSwitchShortcut = "Super+Space";
+static constexpr size_t maxLayouts = 4;
 
 // What xkbcommon compiles for empty rule names.
 static std::string defaultLayout()
 {
     return "us";
+}
+
+static bool isLayoutSwitchShortcut(const std::string &shortcut)
+{
+    return shortcut == "Super+Space" || shortcut == "Alt+Shift" || shortcut == "Ctrl+Shift";
 }
 
 static std::optional<std::vector<std::string>> &testSystemKeyboardFiles()
@@ -48,26 +57,105 @@ static bool isLayoutToken(std::string_view token)
     });
 }
 
+static bool validLayouts(const std::vector<std::string> &layouts)
+{
+    if (layouts.empty() || layouts.size() > maxLayouts)
+        return false;
+    for (auto it = layouts.begin(); it != layouts.end(); ++it) {
+        if (!isLayoutToken(*it) || it->back() == '-' || std::find(layouts.begin(), it, *it) != it)
+            return false;
+    }
+    return true;
+}
+
 static std::string unquoteShellValue(std::string_view raw)
 {
     raw = base::strings::trimmed(raw);
-    if (raw.size() >= 2
-        && ((raw.front() == '"' && raw.back() == '"')
-            || (raw.front() == '\'' && raw.back() == '\''))) {
-        return std::string(raw.substr(1, raw.size() - 2));
+    if (!raw.empty() && (raw.front() == '"' || raw.front() == '\'')) {
+        const auto end = raw.find(raw.front(), 1);
+        if (end != std::string_view::npos)
+            return std::string(raw.substr(1, end - 1));
     }
-    const size_t hash = raw.find('#');
-    if (hash != std::string_view::npos)
-        raw = base::strings::trimmed(raw.substr(0, hash));
-    return std::string(raw);
+    return std::string(base::strings::trimmed(raw.substr(0, raw.find('#'))));
 }
 
-static std::string firstListEntry(std::string_view value)
+// Preserve empty variant slots, since variants belong to groups by position.
+static std::vector<std::string> commaList(std::string_view value)
 {
-    const size_t comma = value.find(',');
-    if (comma != std::string_view::npos)
-        value = value.substr(0, comma);
-    return std::string(base::strings::trimmed(value));
+    std::vector<std::string> parts;
+    for (;;) {
+        const auto comma = value.find(',');
+        parts.emplace_back(base::strings::trimmed(value.substr(0, comma)));
+        if (comma == std::string_view::npos)
+            return parts;
+        value.remove_prefix(comma + 1);
+    }
+}
+
+struct SystemKeyboard
+{
+    std::vector<std::string> layouts;
+    std::string options;
+    std::string shortcut = defaultLayoutSwitchShortcut;
+};
+
+static SystemKeyboard readSystemKeyboard()
+{
+    const std::vector<std::string> defaults {"/etc/default/keyboard", "/etc/vconsole.conf"};
+    const auto &overrideFiles = testSystemKeyboardFiles();
+    for (const auto &filePath : overrideFiles ? *overrideFiles : defaults) {
+        const auto contents = base::file::read(filePath);
+        if (!contents)
+            continue;
+        std::string names, variants, options;
+        for (const auto raw : base::strings::splitViews(*contents, '\n')) {
+            const auto line = base::strings::trimmed(raw);
+            if (line.empty() || line.front() == '#')
+                continue;
+            const auto eq = line.find('=');
+            if (eq == std::string_view::npos)
+                continue;
+            const auto key = base::strings::trimmed(line.substr(0, eq));
+            if (key == "XKBLAYOUT")
+                names = unquoteShellValue(line.substr(eq + 1));
+            else if (key == "XKBVARIANT")
+                variants = unquoteShellValue(line.substr(eq + 1));
+            else if (key == "XKBOPTIONS")
+                options = unquoteShellValue(line.substr(eq + 1));
+        }
+        if (names.empty() && options.empty())
+            continue;
+        SystemKeyboard result;
+        auto layoutIds = commaList(names.empty() ? defaultLayout() : names);
+        const auto variantIds = commaList(variants);
+        for (size_t i = 0; i < layoutIds.size(); ++i) {
+            if (i < variantIds.size() && !variantIds[i].empty())
+                layoutIds[i] += '-' + variantIds[i];
+        }
+        if (!validLayouts(layoutIds))
+            continue;
+        result.layouts = std::move(layoutIds);
+        for (const auto &option : commaList(options)) {
+            // Group shortcuts belong to AcceleratorFilter, so the XKB keymap
+            // must not also switch its groups behind the compositor's back.
+            if (option.starts_with("grp:")) {
+                if (option == "grp:win_space_toggle")
+                    result.shortcut = "Super+Space";
+                else if (option == "grp:alt_shift_toggle")
+                    result.shortcut = "Alt+Shift";
+                else if (option == "grp:ctrl_shift_toggle")
+                    result.shortcut = "Ctrl+Shift";
+                continue;
+            }
+            if (!option.empty()) {
+                if (!result.options.empty())
+                    result.options += ',';
+                result.options += option;
+            }
+        }
+        return result;
+    }
+    return {};
 }
 
 void setSystemKeyboardFilesForTesting(std::optional<std::vector<std::string>> files)
@@ -77,47 +165,10 @@ void setSystemKeyboardFilesForTesting(std::optional<std::vector<std::string>> fi
 
 std::string readSystemKeyboardLayout()
 {
-    const std::vector<std::string> defaults {"/etc/default/keyboard", "/etc/vconsole.conf"};
-    const auto &overrideFiles = testSystemKeyboardFiles();
-    const std::vector<std::string> &files = overrideFiles ? *overrideFiles : defaults;
-
-    for (const std::string &filePath : files) {
-        const std::optional<std::string> contents = base::file::read(filePath);
-        if (!contents)
-            continue;
-
-        std::string xkbLayout;
-        std::string xkbVariant;
-        size_t pos = 0;
-        while (pos < contents->size()) {
-            size_t end = contents->find('\n', pos);
-            if (end == std::string::npos)
-                end = contents->size();
-            const std::string_view line =
-                    base::strings::trimmed(std::string_view(*contents).substr(pos, end - pos));
-            pos = end + 1;
-            if (line.empty() || line.front() == '#')
-                continue;
-            const size_t eq = line.find('=');
-            if (eq == std::string_view::npos || eq == 0)
-                continue;
-            const std::string_view key = base::strings::trimmed(line.substr(0, eq));
-            if (key == "XKBLAYOUT")
-                xkbLayout = unquoteShellValue(line.substr(eq + 1));
-            else if (key == "XKBVARIANT")
-                xkbVariant = unquoteShellValue(line.substr(eq + 1));
-        }
-
-        const std::string layout = firstListEntry(xkbLayout);
-        if (!isLayoutToken(layout))
-            continue;
-
-        const std::string variant = firstListEntry(xkbVariant);
-        const std::string combined =
-                isLayoutToken(variant) ? layout + '-' + variant : layout;
-        return combined == defaultLayout() ? std::string() : combined;
-    }
-    return {};
+    const auto system = readSystemKeyboard();
+    if (system.layouts.empty() || system.layouts.front() == defaultLayout())
+        return {};
+    return system.layouts.front();
 }
 
 static int storedMilliseconds(const base::Settings &settings, const std::string &key,
@@ -144,7 +195,20 @@ KeyboardSettings::KeyboardSettings(const std::string &settingsFile)
                                           kDefaultKeyRepeatIntervalMs, kMinRepeatIntervalMs,
                                           kMaxRepeatIntervalMs);
     m_layout = m_settings.stringValue("Keyboard/layout");
-    m_systemLayout = readSystemKeyboardLayout();
+    auto system = readSystemKeyboard();
+    m_systemLayouts = std::move(system.layouts);
+    m_systemOptions = std::move(system.options);
+    m_defaultLayoutSwitchShortcut = std::move(system.shortcut);
+    m_layouts = m_settings.stringListValue("Keyboard/layouts");
+    if (!validLayouts(m_layouts)) {
+        m_layouts = m_layout.empty() && !m_systemLayouts.empty()
+                ? m_systemLayouts : std::vector<std::string> {layout()};
+    } else if (m_layout.empty() || std::find(m_layouts.begin(), m_layouts.end(), m_layout) == m_layouts.end()) {
+        m_layout = m_layouts.front();
+    }
+    m_layoutSwitchShortcut = m_settings.stringValue("Keyboard/layoutSwitchShortcut");
+    if (!isLayoutSwitchShortcut(m_layoutSwitchShortcut))
+        m_layoutSwitchShortcut = m_defaultLayoutSwitchShortcut;
     if (m_settings.stringValue("Keyboard/shortcutConvention") == pcConvention)
         m_shortcutConvention = ShortcutConvention::Pc;
     m_numLock = m_settings.boolValue("Keyboard/numLock", false);
@@ -166,6 +230,8 @@ bool KeyboardSettings::registerService()
     object.addProperty("repeatDelay", [this] { return int32_t(m_repeatDelay); });
     object.addProperty("repeatInterval", [this] { return int32_t(m_repeatInterval); });
     object.addProperty("layout", [this] { return layout(); });
+    object.addProperty("layouts", [this] { return layouts(); });
+    object.addProperty("layoutSwitchShortcut", [this] { return layoutSwitchShortcut(); });
     object.addProperty("shortcutConvention", [this] { return shortcutConventionName(); });
     object.addMethod("setRepeatEnabled", [this](bool enabled) { setRepeatEnabled(enabled); },
                      base::dbus::ArgumentNames{{"enabled"}, {}});
@@ -177,12 +243,17 @@ bool KeyboardSettings::registerService()
                      base::dbus::ArgumentNames{{"milliseconds"}, {}});
     object.addMethod("setLayout", [this](const std::string &name) { return setLayout(name); },
                      base::dbus::ArgumentNames{{"name"}, {"result"}});
+    object.addMethod("setLayouts", [this](const std::vector<std::string> &ids) { return setLayouts(ids); },
+                     base::dbus::ArgumentNames{{"layouts"}, {"result"}});
+    object.addMethod("setLayoutSwitchShortcut",
+                     [this](const std::string &shortcut) { return setLayoutSwitchShortcut(shortcut); },
+                     base::dbus::ArgumentNames{{"shortcut"}, {"result"}});
     object.addMethod("setShortcutConvention",
                      [this](const std::string &name) { return setShortcutConvention(name); },
                      base::dbus::ArgumentNames{{"name"}, {"result"}});
     for (const char *member : {"repeatEnabledChanged", "repeatDelayChanged",
                                "repeatIntervalChanged", "layoutChanged",
-                               "shortcutConventionChanged"})
+                               "layoutsChanged", "layoutSwitchShortcutChanged", "shortcutConventionChanged"})
         object.addSignal(member, "");
     if (!exported->publish("keyboard settings"))
         return false;
@@ -199,35 +270,52 @@ void KeyboardSettings::notify(const base::Signal<> &signal, const char *member)
 
 void KeyboardSettings::setLayoutApplier(LayoutApplier applier)
 {
+    if (!applier) {
+        m_applier = {};
+        return;
+    }
+    setLayoutsApplier([apply = std::move(applier)](const auto &, const std::string &active) {
+        return apply(active);
+    });
+}
+
+void KeyboardSettings::setLayoutsApplier(LayoutsApplier applier)
+{
     m_applier = std::move(applier);
-    if (!m_applier)
+    if (!m_applier || (m_layout.empty() && m_systemLayouts.empty() && m_systemOptions.empty()))
         return;
-    if (!m_layout.empty()) {
-        if (m_applier(m_layout))
-            return;
-        CF_WARNING(cfInput).printf("Cannot use the saved keyboard layout \"%s\"", m_layout.c_str());
+    if (m_applier(m_layouts, layout()))
+        return;
+    const std::string previous = layout();
+    if (m_layouts.size() > 1 && m_applier({previous}, previous)) {
+        m_layout = previous;
+        m_layouts = {previous};
+    } else {
         m_layout.clear();
-        if (!m_systemLayout.empty() && !m_applier(m_systemLayout)) {
-            CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
-                                       m_systemLayout.c_str());
-            m_systemLayout.clear();
+        if (!m_systemLayouts.empty() && m_applier(m_systemLayouts, m_systemLayouts.front())) {
+            m_layouts = m_systemLayouts;
+        } else {
+            m_systemLayouts.clear();
+            m_layouts = {defaultLayout()};
+            // A rejected system configuration must not leave the default map
+            // and the reported layout at odds.
+            if (!m_applier(m_layouts, defaultLayout())) {
+                m_systemOptions.clear();
+                m_applier(m_layouts, defaultLayout());
+            }
         }
-        notify(layoutChanged, "layoutChanged");
-        return;
     }
-    if (!m_systemLayout.empty() && !m_applier(m_systemLayout)) {
-        CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
-                                   m_systemLayout.c_str());
-        m_systemLayout.clear();
+    saveLayouts();
+    if (layout() != previous)
         notify(layoutChanged, "layoutChanged");
-    }
+    notify(layoutsChanged, "layoutsChanged");
 }
 
 std::string KeyboardSettings::layout() const
 {
     if (!m_layout.empty())
         return m_layout;
-    return m_systemLayout.empty() ? defaultLayout() : m_systemLayout;
+    return m_systemLayouts.empty() ? defaultLayout() : m_systemLayouts.front();
 }
 
 std::string KeyboardSettings::shortcutConventionName() const
@@ -277,28 +365,75 @@ void KeyboardSettings::setRepeatInterval(int milliseconds)
 
 bool KeyboardSettings::setLayout(const std::string &name)
 {
-    if (name == m_layout)
+    if (name.empty())
+        return applyLayouts(m_systemLayouts.empty() ? std::vector<std::string> {defaultLayout()}
+                                                    : m_systemLayouts, {});
+    if (std::find(m_layouts.begin(), m_layouts.end(), name) != m_layouts.end())
+        return applyLayouts(m_layouts, name);
+    return applyLayouts({name}, name);
+}
+
+bool KeyboardSettings::setLayouts(const std::vector<std::string> &layouts)
+{
+    if (layouts.empty())
+        return false;
+    const std::string active = layout();
+    return applyLayouts(layouts, std::find(layouts.begin(), layouts.end(), active) != layouts.end()
+                                         ? active : layouts.front());
+}
+
+bool KeyboardSettings::applyLayouts(std::vector<std::string> layouts, std::string active)
+{
+    const bool listChanged = layouts != m_layouts;
+    const bool activeChanged = active != m_layout;
+    if (!listChanged && !activeChanged)
         return true;
-    if (!m_applier)
+    if (!m_applier || !validLayouts(layouts))
         return false;
-    if (name.empty()) {
-        if (!m_systemLayout.empty()) {
-            if (!m_applier(m_systemLayout)) {
-                CF_WARNING(cfInput).printf("Cannot use the system keyboard layout \"%s\"",
-                                           m_systemLayout.c_str());
-                m_systemLayout.clear();
-                if (!m_applier(std::string()))
-                    return false;
-            }
-        } else if (!m_applier(std::string())) {
+    if (!m_applier(layouts, active.empty() ? layouts.front() : active)) {
+        if (!active.empty() || m_systemLayouts.empty() || !m_applier({defaultLayout()}, defaultLayout()))
             return false;
-        }
-    } else if (!m_applier(name)) {
-        return false;
+        m_systemLayouts.clear();
+        layouts = {defaultLayout()};
     }
-    m_layout = name;
-    save("layout", name.empty() ? std::nullopt : std::optional(name));
-    notify(layoutChanged, "layoutChanged");
+    m_layouts = std::move(layouts);
+    m_layout = std::move(active);
+    saveLayouts();
+    if (listChanged)
+        notify(layoutsChanged, "layoutsChanged");
+    if (activeChanged)
+        notify(layoutChanged, "layoutChanged");
+    return true;
+}
+
+void KeyboardSettings::saveLayouts()
+{
+    if (m_layouts.size() > 1 && !m_layout.empty())
+        m_settings.setValue("Keyboard/layouts", m_layouts);
+    else
+        m_settings.remove("Keyboard/layouts");
+    save("layout", m_layout.empty() ? std::nullopt : std::optional(m_layout));
+}
+
+bool KeyboardSettings::cycleLayout()
+{
+    if (m_layouts.size() < 2)
+        return false;
+    auto current = std::find(m_layouts.begin(), m_layouts.end(), layout());
+    if (current == m_layouts.end() || ++current == m_layouts.end())
+        current = m_layouts.begin();
+    return setLayout(*current);
+}
+
+bool KeyboardSettings::setLayoutSwitchShortcut(const std::string &shortcut)
+{
+    if (!isLayoutSwitchShortcut(shortcut))
+        return false;
+    if (m_layoutSwitchShortcut == shortcut)
+        return true;
+    m_layoutSwitchShortcut = shortcut;
+    save("layoutSwitchShortcut", shortcut == m_defaultLayoutSwitchShortcut ? std::nullopt : std::optional(shortcut));
+    notify(layoutSwitchShortcutChanged, "layoutSwitchShortcutChanged");
     return true;
 }
 

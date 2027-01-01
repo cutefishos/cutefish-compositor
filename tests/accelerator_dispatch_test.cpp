@@ -765,6 +765,11 @@ TEST_F(AcceleratorTest, AShortcutsInhibitorTakesEveryKeyButTheReservedOnesAndMet
     ASSERT_TRUE(seat.shortcutsInhibition()->add(&inhibitor));
     EXPECT_TRUE(inhibitor.active);
 
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "ru"));
+    chord({KEY_LEFTMETA}, KEY_V);
+    EXPECT_EQ(0, delegate.clipboardHistoryToggles);
+    EXPECT_EQ(4u, keyboardDelegate->keys.size());
+    keyboardDelegate->keys.clear();
     chord({KEY_LEFTMETA}, KEY_UP);
     EXPECT_EQ(wm::WindowStateType::Normal, window->stateType());
     chord({KEY_LEFTALT}, KEY_TAB);
@@ -795,6 +800,8 @@ TEST_F(AcceleratorTest, AShortcutsInhibitorTakesEveryKeyButTheReservedOnesAndMet
     ASSERT_TRUE(seat.shortcutsInhibition()->add(&inhibitor));
     chord({KEY_LEFTMETA}, KEY_L);
     EXPECT_TRUE(session.isBlocked());
+    chord({KEY_LEFTMETA}, KEY_V);
+    EXPECT_EQ(0, delegate.clipboardHistoryToggles);
     EXPECT_FALSE(inhibitor.active);
     seat.shortcutsInhibition()->remove(&inhibitor);
 }
@@ -854,4 +861,143 @@ TEST_F(AcceleratorTest, HeldKeysMatchChromiumsZoomEntriesAsTheMenuBarAsks)
     EXPECT_EQ("+", entryFor(command, {KEY_LEFTMETA}, KEY_RIGHTBRACE));
     EXPECT_EQ("-", entryFor(command, {KEY_LEFTMETA}, KEY_SLASH));
     EXPECT_EQ("", entryFor(command, {KEY_LEFTMETA}, KEY_EQUAL));
+}
+
+TEST_F(AcceleratorTest, SystemChordsWorkAcrossXkbScriptsWithoutChangingClientInput)
+{
+    wm::Window *window = makeWindow({100, 100, 300, 200});
+    manager.activation()->activate(window);
+    auto owner = std::make_unique<RecordingKeyboardDelegate>();
+    auto *client = owner.get();
+    input::Keyboard keyboard(std::move(owner), &seat);
+
+    int expected = 0;
+    for (const char *layout : {"ru", "gr", "ara", "il"}) {
+        SCOPED_TRACE(layout);
+        for (const std::vector<std::string> layouts : {
+                     std::vector<std::string>{layout}, {"us", layout}, {layout, "us"}}) {
+            ASSERT_TRUE(seat.setKeyboardLayouts(layouts, layout));
+            controller->setUsePositionalLookup(usesPositionalShortcuts(*seat.xkbTracker()));
+            const auto native = seat.xkbTracker()->baseKeysym(KEY_V);
+            ASSERT_NE(native, XKB_KEY_v);
+            ASSERT_NE(native, XKB_KEY_NoSymbol);
+            uint32_t observed = 0;
+            filter->onKeyPressed = [&](const Accelerator &key) {
+                if (key.evdevCode() == KEY_V)
+                    observed = key.keysym();
+            };
+            client->keys.clear();
+            chord({KEY_LEFTMETA}, KEY_V);
+            EXPECT_EQ(++expected, delegate.clipboardHistoryToggles);
+            EXPECT_EQ(native, observed); // The shell/menubar still see the native keysym.
+            EXPECT_EQ((std::vector<std::pair<uint32_t, bool>>{
+                              {KEY_LEFTMETA, true}, {KEY_LEFTMETA, false}}), client->keys);
+            client->keys.clear();
+            tap(KEY_V);
+            EXPECT_EQ((std::vector<std::pair<uint32_t, bool>>{{KEY_V, true}, {KEY_V, false}}), client->keys);
+            EXPECT_EQ(native, seat.clientXkbTracker()->baseKeysym(KEY_V));
+            chord({KEY_LEFTMETA, KEY_LEFTSHIFT}, KEY_V);
+            EXPECT_EQ(expected, delegate.clipboardHistoryToggles);
+            filter->onKeyPressed = {};
+        }
+    }
+
+    ASSERT_TRUE(seat.setKeyboardLayouts({"gr"}, "gr"));
+    ASSERT_EQ(XKB_KEY_ISO_Level3_Shift, seat.xkbTracker()->baseKeysym(KEY_RIGHTALT));
+    chord({KEY_LEFTMETA, KEY_RIGHTALT}, KEY_V);
+    EXPECT_EQ(expected, delegate.clipboardHistoryToggles);
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "ru"));
+    seat.setShortcutConvention(input::ShortcutConvention::Command);
+    configuration->setConvention(input::ShortcutConvention::Command);
+    chord({KEY_LEFTCTRL, KEY_LEFTALT}, KEY_V);
+    EXPECT_EQ(++expected, delegate.clipboardHistoryToggles);
+    chord({KEY_LEFTALT}, KEY_V); // Command+V belongs to the client.
+    EXPECT_EQ(expected, delegate.clipboardHistoryToggles);
+}
+
+TEST_F(AcceleratorTest, NonLatinShortcutFollowsTheConfiguredLatinMapNotQwerty)
+{
+    AcceleratorService service(configuration.get(), controller.get(), seat.xkbTracker());
+    const auto slot = configuration->setCustomCommand(std::nullopt, "Test", "test");
+    ASSERT_TRUE(slot);
+    ASSERT_EQ(AcceleratorConfigResult::Success,
+              configuration->addUserAccelerator(*slot, Accelerator(XKB_KEY_q, MetaDown)));
+    for (const char *active : {"fr", "ru"}) {
+        ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "fr"}, active));
+        controller->setUsePositionalLookup(usesPositionalShortcuts(*seat.xkbTracker()));
+        EXPECT_EQ("q", parse(service.describeKey(KEY_A, 0))["keyName"].toString());
+        const auto count = delegate.commands.size();
+        chord({KEY_LEFTMETA}, KEY_A); // A on US, Q on French AZERTY.
+        EXPECT_EQ(count + 1, delegate.commands.size());
+        chord({KEY_LEFTMETA}, KEY_Q);
+        EXPECT_EQ(count + 1, delegate.commands.size());
+    }
+    // Dvorak puts V on a US punctuation key. Once resolved, don't feed it
+    // through the positional punctuation mapping again.
+    for (const char *active : {"us-dvorak", "ru"}) {
+        ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us-dvorak"}, active));
+        controller->setUsePositionalLookup(usesPositionalShortcuts(*seat.xkbTracker()));
+        const auto count = delegate.clipboardHistoryToggles;
+        chord({KEY_LEFTMETA}, KEY_DOT);
+        EXPECT_EQ(count + 1, delegate.clipboardHistoryToggles);
+        chord({KEY_LEFTMETA}, KEY_V);
+        EXPECT_EQ(count + 1, delegate.clipboardHistoryToggles);
+    }
+}
+
+TEST_F(AcceleratorTest, NativeCustomBindingWinsAndNewBindingsTravelWithTheLayout)
+{
+    AcceleratorService service(configuration.get(), controller.get(), seat.xkbTracker());
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "ru"));
+    const auto slot = configuration->setCustomCommand(std::nullopt, "Test", "test");
+    ASSERT_TRUE(slot);
+    const auto native = seat.xkbTracker()->baseKeysym(KEY_V);
+    ASSERT_EQ(AcceleratorConfigResult::Success,
+              configuration->addUserAccelerator(*slot, Accelerator(native, MetaDown)));
+    chord({KEY_LEFTMETA}, KEY_V);
+    EXPECT_EQ(1u, delegate.commands.size());
+    EXPECT_EQ(0, delegate.clipboardHistoryToggles);
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "us"));
+    chord({KEY_LEFTMETA}, KEY_V);
+    EXPECT_EQ(1, delegate.clipboardHistoryToggles);
+
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "ru"));
+    auto result = parse(service.addAccelerator("toggle-app-list", KEY_K, 0, MetaDown));
+    ASSERT_EQ("success", result["result"].toString());
+    for (const char *active : {"ru", "us"}) {
+        ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, active));
+        auto count = delegate.appListToggles;
+        chord({KEY_LEFTMETA}, KEY_K);
+        EXPECT_EQ(count + 1, delegate.appListToggles);
+    }
+    EXPECT_EQ("success", parse(service.removeAccelerator("toggle-app-list", XKB_KEY_k, MetaDown))["result"].toString());
+}
+
+TEST_F(AcceleratorTest, RepeatStopsOnPhysicalReleaseAfterSwitchingXkbGroup)
+{
+    filter->setKeyRepeatSettings({.enabled = true, .delay = std::chrono::milliseconds(25),
+                                  .interval = std::chrono::milliseconds(10)});
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "ru"));
+    ASSERT_EQ(AcceleratorConfigResult::Success, configuration->addUserAccelerator(
+            toActionId(AcceleratorAction::VolumeUp), Accelerator(XKB_KEY_j, MetaDown)));
+    press(KEY_LEFTMETA);
+    press(KEY_J);
+    ASSERT_TRUE(cutefish::test::runUntil([this] { return delegate.levels.size() >= 2; }));
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru", "us"}, "us"));
+    release(KEY_J);
+    const auto count = delegate.levels.size();
+    cutefish::test::runFor(std::chrono::milliseconds(50));
+    EXPECT_EQ(count, delegate.levels.size());
+    release(KEY_LEFTMETA);
+}
+
+TEST_F(AcceleratorTest, AnIneligibleNativeBindingDoesNotFallThroughToAnotherAction)
+{
+    ASSERT_TRUE(seat.setKeyboardLayouts({"ru"}, "ru"));
+    ASSERT_EQ(AcceleratorConfigResult::Success, configuration->addUserAccelerator(
+            toActionId(AcceleratorAction::CloseWindow),
+            Accelerator(seat.xkbTracker()->baseKeysym(KEY_V), MetaDown)));
+    // There is no active window to close. Do not try clipboard history next.
+    chord({KEY_LEFTMETA}, KEY_V);
+    EXPECT_EQ(0, delegate.clipboardHistoryToggles);
 }

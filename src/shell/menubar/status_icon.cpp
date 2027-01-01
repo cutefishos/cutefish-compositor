@@ -141,6 +141,7 @@ void StatusIcon::showBluetooth(const MenuBarIndicators::Bluetooth &bluetooth)
 
 void StatusIcon::updateContent()
 {
+    m_icon->setVisible(m_iconWidth > 0);
     m_text->setVisible(!m_label.empty());
     m_indicator->setVisible(m_indicatorColor.has_value());
     setGlyphWidth(!m_label.empty() || m_indicatorColor ? 0 : m_iconWidth);

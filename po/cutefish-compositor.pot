@@ -769,3 +769,7 @@ msgstr ""
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr ""
+
+#: src/shell/menubar/menu_bar_window.cpp
+msgid "Keyboard Settings"
+msgstr ""
