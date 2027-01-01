@@ -58,6 +58,8 @@ public:
     void start(int fd);
     // X11 pixels per logical unit.
     void setScale(double scale);
+    // Name of the compositor's primary output, which becomes Xwayland's RandR primary.
+    void setPrimaryOutput(std::string name);
     void setCursorTheme(const std::string &theme, int size);
     void setPingTimeout(int milliseconds) { m_pingTimeoutMs = milliseconds; }
     void setWindowLimit(size_t limit) { m_windowLimit = limit; }
@@ -126,6 +128,7 @@ private:
     // Xft.dpi and the cursor theme, in the root window's resources and in
     // XSETTINGS.
     void publishResources();
+    void applyPrimaryOutput();
     void findCursorFormat();
     void updateRootCursor();
     void ping(uint32_t window);
@@ -167,6 +170,8 @@ private:
     xcb_void_cookie_t m_redirection {};
     base::Rect m_lastOutput, m_lastWorkArea;
     double m_scale = 1;
+    std::string m_primaryOutput;
+    uint8_t m_randrEvent = 0;
     std::string m_cursorTheme = "default";
     int m_cursorSize = 24;
     bool m_xsettings = false;

@@ -157,6 +157,7 @@ private:
     bool initDrm();
     bool initDisplay();
     void initXwayland();
+    void syncXwaylandPrimaryOutput();
     void initShell();
     std::string shortcutText(const std::string &key, uint32_t modifiers, bool activeWindow);
     std::function<bool(const std::string &, uint32_t)> shortcutMatcher(uint32_t keysym, uint32_t modifiers,

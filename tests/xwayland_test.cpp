@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <xcb/randr.h>
 #include <xcb/shape.h>
 #include <xcb/sync.h>
 #include <xcb/xcb.h>
@@ -1439,6 +1440,80 @@ TEST_F(XwaylandTest, IdleOnDemandServerStopsUntilTheNextClient)
     xcb_disconnect(c);
     xwayland->stop();
     EXPECT_FALSE(std::filesystem::exists(socket));
+}
+
+TEST_F(XwaylandTest, PrimaryOutputFollowsTheCompositorPrimaryDisplay)
+{
+    compositor::Output secondary;
+    secondary.name = "DP-2";
+    secondary.pixelSize = base::Size(800, 600);
+    secondary.position = base::Point(800, 0);
+    ASSERT_TRUE(wayland::createOutputGlobal(server->display(), &secondary));
+    manager->setOutputBounds(base::Rect(0, 0, 1600, 600));
+    xwayland->setPrimaryOutput("DP-2");
+    ASSERT_TRUE(start()) << xwayland->error();
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const xcb_window_t root = screen->root;
+    const auto outputId = [&](const std::string &name) -> xcb_randr_output_t {
+        auto *resources = xcbReply([&] {
+            return xcb_randr_get_screen_resources_current_reply(
+                    c, xcb_randr_get_screen_resources_current(c, root), nullptr);
+        });
+        if (!resources)
+            return XCB_NONE;
+        const auto *outputs = xcb_randr_get_screen_resources_current_outputs(resources);
+        const int count = xcb_randr_get_screen_resources_current_outputs_length(resources);
+        std::vector<xcb_randr_output_t> ids(outputs, outputs + count);
+        free(resources);
+        for (const auto id : ids) {
+            auto *info = xcbReply([&] {
+                return xcb_randr_get_output_info_reply(
+                        c, xcb_randr_get_output_info(c, id, XCB_CURRENT_TIME), nullptr);
+            });
+            if (!info)
+                continue;
+            const std::string_view outputName(
+                    reinterpret_cast<const char *>(xcb_randr_get_output_info_name(info)),
+                    info->name_len);
+            free(info);
+            if (outputName == name)
+                return id;
+        }
+        return XCB_NONE;
+    };
+    const auto primary = [&]() -> xcb_randr_output_t {
+        auto *reply = xcbReply([&] {
+            return xcb_randr_get_output_primary_reply(
+                    c, xcb_randr_get_output_primary(c, root), nullptr);
+        });
+        const auto output = reply ? reply->output : XCB_NONE;
+        free(reply);
+        return output;
+    };
+    xcb_randr_output_t dp2 = XCB_NONE;
+    xcb_randr_output_t cutefish = XCB_NONE;
+    ASSERT_TRUE(until([&] {
+        dp2 = outputId("DP-2");
+        cutefish = outputId("Cutefish-1");
+        return dp2 != XCB_NONE && cutefish != XCB_NONE && primary() == dp2;
+    })) << "outputs never appeared or the primary output was not applied";
+    EXPECT_NE(dp2, cutefish);
+
+    xwayland->setPrimaryOutput("Cutefish-1");
+    EXPECT_TRUE(until([&] {
+        return primary() == cutefish;
+    }));
+    xwayland->setPrimaryOutput("not-an-output");
+    test::runFor(std::chrono::milliseconds(100));
+    EXPECT_EQ(primary(), cutefish);
 }
 
 TEST_F(XwaylandTest, NetWmSyncRequestHoldsResizesForTheClientCounter)

@@ -608,6 +608,7 @@ bool CompositorShell::init()
             m_sessionController.setDisplayConfiguration(*m_displayManager.applied());
         else
             m_sessionController.setOutputs({});
+        syncXwaylandPrimaryOutput();
     });
 
     m_inputManager.setEventSink(&m_windowManager);
@@ -1037,6 +1038,7 @@ void CompositorShell::initXwayland()
     };
     m_xwayland->started = [this] {
         m_globals->setInputMethodX11Display(m_xwayland->display(), m_xwayland->authority());
+        syncXwaylandPrimaryOutput();
     };
     m_xwayland->failure = [this](const std::string &) {
         m_globals->startInputMethod();
@@ -1075,6 +1077,16 @@ void CompositorShell::initXwayland()
     }
 #else
     m_globals->startInputMethod();
+#endif
+}
+
+void CompositorShell::syncXwaylandPrimaryOutput()
+{
+#ifdef CUTEFISH_ENABLE_XWAYLAND
+    if (!m_xwayland)
+        return;
+    const auto *primary = m_displayManager.primaryDisplay();
+    m_xwayland->setPrimaryOutput(primary ? primary->waylandName : std::string());
 #endif
 }
 

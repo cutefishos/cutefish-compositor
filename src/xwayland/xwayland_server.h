@@ -73,6 +73,9 @@ public:
 
     void setCursorTheme(const std::string& theme, int size);
 
+    // The compositor's primary output name, published to X11 clients as RandR primary.
+    void setPrimaryOutput(std::string name);
+
     // A lazy server has published its display before this.
     bool isReady() const { return m_ready; }
 
@@ -148,6 +151,7 @@ private:
     std::vector<int> m_listenWatches;
     std::string m_lockFile, m_socketFile;
     double m_scale = 1;
+    std::string m_primaryOutput;
     std::string m_cursorTheme = "default";
     int m_cursorSize = 24;
     RuntimeDirectory m_runtime;
