@@ -41,6 +41,7 @@
 #include "selection_bridge.h"
 #include "surface_association.h"
 #include "window_icon.h"
+#include "wm/activation.h"
 #include "wm/toplevel_event_handler.h"
 #include "wm/window.h"
 #include "wm/window_manager.h"
@@ -1685,7 +1686,7 @@ void Xwm::present(X11Window &w)
     if (w.initiallyMinimized)
         w.window->minimize();
     else
-        w.window->activate();
+        m_manager->activation()->activateForClient(w.window);
     synchronize(w);
     roots();
 }
@@ -2276,7 +2277,7 @@ void Xwm::event(xcb_generic_event_t *generic)
             } else if (e->type == atom("_NET_ACTIVE_WINDOW")) {
                 if (!w.window->isVisible())
                     w.window->restore();
-                w.window->activate();
+                m_manager->activation()->activateForClient(w.window);
             } else if (e->type == atom("_NET_CLOSE_WINDOW")) {
                 w.window->requestClose();
             } else if (e->type == atom("WM_CHANGE_STATE") && d[0] == 3) {

@@ -72,6 +72,14 @@ void Activation::activate(Window *window)
     setActiveWindow(target);
 }
 
+void Activation::activateForClient(Window *window)
+{
+    if (m_activeWindow && m_activeWindow->isProtectedFromControl()
+        && !window->isProtectedFromControl())
+        return;
+    activate(window);
+}
+
 void Activation::deactivate(Window *window)
 {
     if (!window || window != m_activeWindow || m_updating)

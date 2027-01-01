@@ -40,6 +40,10 @@ public:
     // Null clears activation. See activatableFor().
     void activate(Window *window);
 
+    // For a window that opens or that its client asks to activate. The rest of a
+    // password must not go to it, so an active secret prompt keeps the focus.
+    void activateForClient(Window *window);
+
     void deactivate(Window *window);
 
     bool canActivate(const Window *window) const;

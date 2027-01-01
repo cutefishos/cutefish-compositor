@@ -112,7 +112,7 @@ public:
         wm::Window* window = m_manager->windowForSurface(m_surface);
         if (!window || window->rootSurface() != m_surface)
             return;
-        m_manager->activation()->activate(window);
+        m_manager->activation()->activateForClient(window);
     }
 
     void onSurfaceDestroying(compositor::Surface* surface) override

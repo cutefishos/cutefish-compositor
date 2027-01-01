@@ -855,7 +855,7 @@ void ShellSurface::mapToplevel()
     if (m_window->role() == WindowRole::Capture || m_window->role() == WindowRole::Picker)
         m_manager->setKeyboardGrab(m_window);
     else if (!m_window->state()->isMinimized())
-        m_manager->activation()->activate(m_window);
+        m_manager->activation()->activateForClient(m_window);
     m_configuredContentBounds = m_window->contentBounds();
     updateChildPopupPositions();
 

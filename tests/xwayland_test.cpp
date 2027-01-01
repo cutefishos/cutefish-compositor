@@ -2762,6 +2762,40 @@ TEST_F(XwaylandTest, ATransientMappedModalIsModalBeforeItIsActivated)
     EXPECT_EQ(dialogWindow, manager->activation()->activeWindow());
 }
 
+TEST_F(XwaylandTest, AWindowThatOpensLeavesTheFocusToASecretPrompt)
+{
+    ASSERT_TRUE(start());
+    setenv("XAUTHORITY", xwayland->authority().c_str(), 1);
+    auto *c = xcbReply([&] {
+        return xcb_connect(xwayland->display().c_str(), nullptr);
+    });
+    ASSERT_EQ(xcb_connection_has_error(c), 0);
+    base::ScopeGuard cleanup([&] {
+        xcb_disconnect(c);
+    });
+    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    const auto open = [&](size_t count) {
+        const auto id = xcb_generate_id(c);
+        xcb_create_window(c, XCB_COPY_FROM_PARENT, id, screen->root, 0, 0, 400, 300, 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_BACK_PIXEL,
+                          &screen->white_pixel);
+        xcb_map_window(c, id);
+        xcb_flush(c);
+        return until([&] {
+            return manager->windows().size() == count;
+        });
+    };
+    ASSERT_TRUE(open(1));
+    wm::Window *prompt = manager->windows().front();
+    ASSERT_TRUE(until([&] {
+        return manager->activation()->activeWindow() == prompt;
+    }));
+    prompt->setProtectedFromControl(true);
+
+    ASSERT_TRUE(open(2));
+    EXPECT_EQ(prompt, manager->activation()->activeWindow());
+}
+
 TEST_F(XwaylandTest, StateSetJustBeforeMappingIsNotLostToAnEarlySurface)
 {
     ASSERT_TRUE(start());
