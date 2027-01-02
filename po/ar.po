@@ -2,11 +2,11 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: cutefish-compositor\n"
-"Report-Msgid-Bugs-To: https://github.com/cutefishos/cutefish-compositor/issues\n"
-"POT-Creation-Date: 2026-11-18 12:59+0800\n"
+"Report-Msgid-Bugs-To: https://github.com/cutefishos\n"
+"POT-Creation-Date: 2027-01-02 15:49+0100\n"
 "PO-Revision-Date: 2026-12-06 18:15+0200\n"
-"Last-Translator: Ayman Salem <slayerbuggy9@gmail.com>\n"
-"Language-Team: Arabic\n"
+"Last-Translator: \n"
+"Language-Team: \n"
 "Language: ar\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -25,13 +25,13 @@ msgstr "اضغط على Enter لإلغاء القفل"
 msgid "Enter Password"
 msgstr "أدخل كلمة السر"
 
+#: src/auth/auth_view.cpp src/shell/secrets/keyring_dialog.cpp
+msgid "Password Required"
+msgstr "كلمة السر مطلوبة"
+
 #: src/auth/auth_view.cpp
 msgid "Fingerprint or Password"
 msgstr "بصمة الإصبع أو كلمة السر"
-
-#: src/auth/auth_view.cpp
-msgid "Password Required"
-msgstr "كلمة السر مطلوبة"
 
 #: src/auth/greetd_backend.cpp
 msgid "Sign-in failed"
@@ -69,7 +69,7 @@ msgstr "هل تريد مسح سجل الحافظة؟"
 #: src/shell/clipboard/clipboard_picker_view.cpp
 #: src/shell/controlcenter/power_dialog.cpp
 #: src/shell/secrets/bluetooth_pairing_dialog.cpp
-#: src/shell/secrets/secret_dialog.cpp
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/secret_dialog.cpp
 msgid "Cancel"
 msgstr "إلغاء"
 
@@ -91,12 +91,17 @@ msgid "No Results"
 msgstr "لا توجد نتائج"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth"
 msgstr "البلوتوث"
 
@@ -112,18 +117,18 @@ msgstr "عدم الإزعاج"
 msgid "Camera"
 msgstr "الكاميرا"
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr "الميكروفون"
 
 #. TRANSLATORS: the title of the screen brightness slider.
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 msgid "Display"
 msgstr "الشاشة"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr "الصوت"
 
@@ -164,60 +169,80 @@ msgstr "إيقاف التشغيل"
 msgid "Log Out"
 msgstr "تسجيل الخروج"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi Settings"
 msgstr "إعدادات Wi-Fi"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Hotspot"
 msgstr "نقطة الاتصال"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Sound Settings"
 msgstr "إعدادات الصوت"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "No output device"
 msgstr "لا يوجد جهاز إخراج"
 
 #. TRANSLATORS: the heading above the list of sound output devices.
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Output"
 msgstr "الإخراج"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth Settings"
 msgstr "إعدادات البلوتوث"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power save"
 msgstr "توفير الطاقة"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Balanced"
 msgstr "متوازن"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Performance"
 msgstr "الأداء"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery"
 msgstr "البطارية"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery Settings"
 msgstr "إعدادات البطارية"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Mode"
 msgstr "وضع الطاقة"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Battery"
 msgstr "مصدر الطاقة: البطارية"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Power Adapter"
 msgstr "مصدر الطاقة: محوّل الطاقة"
 
@@ -265,39 +290,132 @@ msgstr "يسجّل {name} صوت النظام"
 msgid "Apps"
 msgstr "التطبيقات"
 
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "{count} More in Files"
+msgstr "{count} أخرى في الملفات"
+
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+msgid "Open in Files"
+msgstr "فتح في الملفات"
+
 #: src/shell/dock/dock_window.cpp
 msgid "Trash"
 msgstr "سلة المهملات"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Loading…"
+msgstr "جارٍ التحميل…"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "No Items"
+msgstr "لا توجد عناصر"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Options"
+msgstr "الخيارات"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Sort By"
+msgstr "ترتيب حسب"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Name"
+msgstr "الاسم"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Added"
+msgstr "تاريخ الإضافة"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Modified"
+msgstr "تاريخ التعديل"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Created"
+msgstr "تاريخ الإنشاء"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Kind"
+msgstr "النوع"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Display As"
+msgstr "العرض كـ"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Folder"
+msgstr "مجلد"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Stack"
+msgstr "كومة"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "View Content As"
+msgstr "عرض المحتوى كـ"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Fan"
+msgstr "مروحة"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Grid"
+msgstr "شبكة"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "List"
+msgstr "قائمة"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Automatic"
+msgstr "تلقائي"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Dock"
 msgstr "إزالة من الشريط"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Show in Files"
+msgstr "إظهار في الملفات"
+
+#: src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "Open “{name}”"
+msgstr "فتح \"{name}\""
+
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Keep in Dock"
 msgstr "إبقاء في الشريط"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Open"
 msgstr "فتح"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/app_menus_model.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/app_menus_model.cpp
 msgid "Quit"
 msgstr "إنهاء"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Restore"
 msgstr "استعادة"
 
-#: src/shell/dock/dock_window.cpp src/shell/screenshot/capture_toolbar.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
 msgid "Close"
 msgstr "إغلاق"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Empty Trash"
 msgstr "إفراغ سلة المهملات"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/menu_bar_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/menu_bar_window.cpp
 msgid "Remove"
 msgstr "إزالة"
 
@@ -322,12 +440,12 @@ msgid "Ungroup"
 msgstr "فك التجميع"
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Move to Folder"
-msgstr "نقل إلى مجلد"
-
-#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Folder"
 msgstr "إزالة من المجلد"
+
+#: src/shell/launchpad/launchpad_view.cpp
+msgid "Move to Folder"
+msgstr "نقل إلى مجلد"
 
 #: src/shell/launchpad/launchpad_view.cpp
 msgid "Send to Desktop"
@@ -390,6 +508,14 @@ msgid "VPN connection failed"
 msgstr "فشل اتصال VPN"
 
 #: src/shell/notification/notification_centre.cpp
+msgid "Notification Center"
+msgstr "مركز الإشعارات"
+
+#: src/shell/notification/notification_centre.cpp
+msgid "No Notifications"
+msgstr "لا توجد إشعارات"
+
+#: src/shell/notification/notification_centre_items.cpp
 #, python-brace-format
 msgid "{n} more notification"
 msgid_plural "{n} more notifications"
@@ -400,17 +526,9 @@ msgstr[3] "{n} إشعارات إضافية"
 msgstr[4] "{n} إشعارًا إضافيًا"
 msgstr[5] "{n} إشعار إضافي"
 
-#: src/shell/notification/notification_centre.cpp
+#: src/shell/notification/notification_centre_items.cpp
 msgid "Show Less"
 msgstr "إظهار أقل"
-
-#: src/shell/notification/notification_centre.cpp
-msgid "Notification Center"
-msgstr "مركز الإشعارات"
-
-#: src/shell/notification/notification_centre.cpp
-msgid "No Notifications"
-msgstr "لا توجد إشعارات"
 
 #: src/shell/notification/notification_models.cpp
 msgid "Now"
@@ -466,6 +584,10 @@ msgstr "فرض الإنهاء"
 msgid "Wait"
 msgstr "انتظار"
 
+#: src/shell/osd/osd.cpp
+msgid "Keyboard Brightness"
+msgstr ""
+
 #: src/shell/screenshot/capture_notifier.cpp
 msgid "Screen Recording"
 msgstr "تسجيل الشاشة"
@@ -509,10 +631,6 @@ msgstr "تسجيل النافذة المحددة"
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Record Selected Portion"
 msgstr "تسجيل الجزء المحدد"
-
-#: src/shell/screenshot/capture_toolbar.cpp
-msgid "Options"
-msgstr "الخيارات"
 
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Capture"
@@ -690,6 +808,31 @@ msgstr "اقتران"
 msgid "Allow"
 msgstr "سماح"
 
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+msgid "Show password"
+msgstr "إظهار كلمة السر"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+#: src/shell/secrets/vpn_secret_fields.cpp
+msgid "Password"
+msgstr "كلمة السر"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
+
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Private Key Password Required"
 msgstr "كلمة سر المفتاح الخاص مطلوبة"
@@ -724,17 +867,8 @@ msgid "Enter the password for “{name}”."
 msgstr "أدخل كلمة السر لـ \"{name}\"."
 
 #: src/shell/secrets/network_dialogs.cpp
-msgid "Show password"
-msgstr "إظهار كلمة السر"
-
-#: src/shell/secrets/network_dialogs.cpp
 msgid "WEP key"
 msgstr "مفتاح WEP"
-
-#: src/shell/secrets/network_dialogs.cpp
-#: src/shell/secrets/vpn_secret_fields.cpp
-msgid "Password"
-msgstr "كلمة السر"
 
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Connect"
@@ -790,3 +924,15 @@ msgstr "التقاط الشاشة أو تسجيلها، أو نافذة، أو �
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "لقطة شاشة;تسجيل الشاشة;التقاط;تسجيل;"
+
+#: data/cutefish-overview.desktop
+msgid "Overview"
+msgstr ""
+
+#: data/cutefish-overview.desktop
+msgid "See all open windows and desktops at once"
+msgstr ""
+
+#: data/cutefish-overview.desktop
+msgid "overview;windows;desktops;desks;switch;"
+msgstr ""

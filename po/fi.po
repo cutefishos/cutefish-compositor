@@ -2,10 +2,10 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cutefish-compositor\n"
 "Report-Msgid-Bugs-To: https://github.com/cutefishos\n"
-"POT-Creation-Date: 2026-11-18 12:59+0800\n"
+"POT-Creation-Date: 2027-01-02 15:49+0100\n"
 "PO-Revision-Date: 2026-11-18 12:59+0800\n"
-"Last-Translator: Automatically generated\n"
-"Language-Team: none\n"
+"Last-Translator: \n"
+"Language-Team: \n"
 "Language: fi\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -24,13 +24,13 @@ msgstr "Avaa lukitus painamalla Enter"
 msgid "Enter Password"
 msgstr "Anna salasana"
 
+#: src/auth/auth_view.cpp src/shell/secrets/keyring_dialog.cpp
+msgid "Password Required"
+msgstr "Salasana tarvitaan"
+
 #: src/auth/auth_view.cpp
 msgid "Fingerprint or Password"
 msgstr "Sormenjälki tai salasana"
-
-#: src/auth/auth_view.cpp
-msgid "Password Required"
-msgstr "Salasana tarvitaan"
 
 #: src/auth/greetd_backend.cpp
 msgid "Sign-in failed"
@@ -64,7 +64,7 @@ msgstr "Tyhjennetäänkö leikepöydän historia?"
 #: src/shell/clipboard/clipboard_picker_view.cpp
 #: src/shell/controlcenter/power_dialog.cpp
 #: src/shell/secrets/bluetooth_pairing_dialog.cpp
-#: src/shell/secrets/secret_dialog.cpp
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/secret_dialog.cpp
 msgid "Cancel"
 msgstr "Peruuta"
 
@@ -86,12 +86,17 @@ msgid "No Results"
 msgstr "Ei tuloksia"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth"
 msgstr "Bluetooth"
 
@@ -107,18 +112,18 @@ msgstr "Älä häiritse"
 msgid "Camera"
 msgstr "Kamera"
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr "Mikrofoni"
 
 #. TRANSLATORS: the title of the screen brightness slider.
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 msgid "Display"
 msgstr "Näyttö"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr "Ääni"
 
@@ -159,60 +164,80 @@ msgstr "Sammuta"
 msgid "Log Out"
 msgstr "Kirjaudu ulos"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi Settings"
 msgstr "Wi-Fi-asetukset"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Hotspot"
 msgstr "Yhteyspiste"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Sound Settings"
 msgstr "Ääniasetukset"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "No output device"
 msgstr "Ei äänilaitetta"
 
 #. TRANSLATORS: the heading above the list of sound output devices.
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Output"
 msgstr "Äänilähtö"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth Settings"
 msgstr "Bluetooth-asetukset"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power save"
 msgstr "Virransäästö"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Balanced"
 msgstr "Tasapainotettu"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Performance"
 msgstr "Suorituskyky"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery"
 msgstr "Akku"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery Settings"
 msgstr "Akkuasetukset"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Mode"
 msgstr "Virtatila"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Battery"
 msgstr "Virtalähde: akku"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Power Adapter"
 msgstr "Virtalähde: verkkolaite"
 
@@ -260,39 +285,132 @@ msgstr "Sovellus {name} tallentaa järjestelmän ääntä"
 msgid "Apps"
 msgstr "Sovellukset"
 
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "{count} More in Files"
+msgstr "{count} muuta Tiedostoissa"
+
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+msgid "Open in Files"
+msgstr "Avaa Tiedostoissa"
+
 #: src/shell/dock/dock_window.cpp
 msgid "Trash"
 msgstr "Roskakori"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Loading…"
+msgstr "Ladataan…"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "No Items"
+msgstr "Ei kohteita"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Options"
+msgstr "Valinnat"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Sort By"
+msgstr "Lajitteluperuste"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Name"
+msgstr "Nimi"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Added"
+msgstr "Lisäyspäivä"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Modified"
+msgstr "Muokkauspäivä"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Created"
+msgstr "Luontipäivä"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Kind"
+msgstr "Laji"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Display As"
+msgstr "Näytä muodossa"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Folder"
+msgstr "Kansio"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Stack"
+msgstr "Pino"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "View Content As"
+msgstr "Näytä sisältö muodossa"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Fan"
+msgstr "Viuhka"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Grid"
+msgstr "Ruudukko"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "List"
+msgstr "Luettelo"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Automatic"
+msgstr "Automaattinen"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Dock"
 msgstr "Poista Dockista"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Show in Files"
+msgstr "Näytä Tiedostoissa"
+
+#: src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "Open “{name}”"
+msgstr "Avaa ”{name}”"
+
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Keep in Dock"
 msgstr "Pidä Dockissa"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Open"
 msgstr "Avaa"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/app_menus_model.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/app_menus_model.cpp
 msgid "Quit"
 msgstr "Lopeta"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Restore"
 msgstr "Palauta"
 
-#: src/shell/dock/dock_window.cpp src/shell/screenshot/capture_toolbar.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
 msgid "Close"
 msgstr "Sulje"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Empty Trash"
 msgstr "Tyhjennä roskakori"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/menu_bar_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/menu_bar_window.cpp
 msgid "Remove"
 msgstr "Poista"
 
@@ -317,12 +435,12 @@ msgid "Ungroup"
 msgstr "Poista ryhmittely"
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Move to Folder"
-msgstr "Siirrä kansioon"
-
-#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Folder"
 msgstr "Poista kansiosta"
+
+#: src/shell/launchpad/launchpad_view.cpp
+msgid "Move to Folder"
+msgstr "Siirrä kansioon"
 
 #: src/shell/launchpad/launchpad_view.cpp
 msgid "Send to Desktop"
@@ -385,23 +503,23 @@ msgid "VPN connection failed"
 msgstr "VPN-yhteys epäonnistui"
 
 #: src/shell/notification/notification_centre.cpp
-#, python-brace-format
-msgid "{n} more notification"
-msgid_plural "{n} more notifications"
-msgstr[0] "{n} ilmoitus lisää"
-msgstr[1] "{n} ilmoitusta lisää"
-
-#: src/shell/notification/notification_centre.cpp
-msgid "Show Less"
-msgstr "Näytä vähemmän"
-
-#: src/shell/notification/notification_centre.cpp
 msgid "Notification Center"
 msgstr "Ilmoituskeskus"
 
 #: src/shell/notification/notification_centre.cpp
 msgid "No Notifications"
 msgstr "Ei ilmoituksia"
+
+#: src/shell/notification/notification_centre_items.cpp
+#, python-brace-format
+msgid "{n} more notification"
+msgid_plural "{n} more notifications"
+msgstr[0] "{n} ilmoitus lisää"
+msgstr[1] "{n} ilmoitusta lisää"
+
+#: src/shell/notification/notification_centre_items.cpp
+msgid "Show Less"
+msgstr "Näytä vähemmän"
 
 #: src/shell/notification/notification_models.cpp
 msgid "Now"
@@ -492,10 +610,6 @@ msgstr "Tallenna valittu ikkuna"
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Record Selected Portion"
 msgstr "Tallenna valittu alue"
-
-#: src/shell/screenshot/capture_toolbar.cpp
-msgid "Options"
-msgstr "Valinnat"
 
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Capture"
@@ -665,6 +779,31 @@ msgstr "Muodosta laitepari"
 msgid "Allow"
 msgstr "Salli"
 
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+msgid "Show password"
+msgstr "Näytä salasana"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+#: src/shell/secrets/vpn_secret_fields.cpp
+msgid "Password"
+msgstr "Salasana"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
+
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Private Key Password Required"
 msgstr "Yksityisen avaimen salasana tarvitaan"
@@ -699,17 +838,8 @@ msgid "Enter the password for “{name}”."
 msgstr "Anna verkon ”{name}” salasana."
 
 #: src/shell/secrets/network_dialogs.cpp
-msgid "Show password"
-msgstr "Näytä salasana"
-
-#: src/shell/secrets/network_dialogs.cpp
 msgid "WEP key"
 msgstr "WEP-avain"
-
-#: src/shell/secrets/network_dialogs.cpp
-#: src/shell/secrets/vpn_secret_fields.cpp
-msgid "Password"
-msgstr "Salasana"
 
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Connect"
@@ -773,3 +903,7 @@ msgstr "Yleisnäkymä"
 #: data/cutefish-overview.desktop
 msgid "See all open windows and desktops at once"
 msgstr "Näytä kaikki avoimet ikkunat ja työpöydät kerralla"
+
+#: data/cutefish-overview.desktop
+msgid "overview;windows;desktops;desks;switch;"
+msgstr ""
