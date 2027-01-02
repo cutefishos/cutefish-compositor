@@ -50,6 +50,20 @@ TEST(MenuShortcut, ProgramsBindingCommandKeepCommandForTheCompositorsShortcuts)
     EXPECT_EQ("Command+N", menuShortcutText("n", kControl, command, false, true, &configuration));
 }
 
+TEST(MenuShortcut, SuperEntriesOfProgramsBindingCommandArePressedWithControl)
+{
+    const auto command = input::ShortcutConvention::Command;
+    const auto pc = input::ShortcutConvention::Pc;
+    constexpr uint32_t kSuper = ui::SuperModifier;
+
+    EXPECT_EQ("Ctrl+F", menuShortcutText("f", kSuper, command, false, true, nullptr));
+    EXPECT_EQ("Ctrl+Command+F", menuShortcutText("f", kControl | kSuper, command, false, true, nullptr));
+    // A real Super key keeps its name: no translation gives it to another key.
+    EXPECT_EQ("Super+F", menuShortcutText("f", kSuper, command, false, false, nullptr));
+    EXPECT_EQ("Super+F", menuShortcutText("f", kSuper, pc, false, true, nullptr));
+    EXPECT_EQ("Ctrl+Super+F", menuShortcutText("f", kControl | kSuper, pc, false, true, nullptr));
+}
+
 // Chromium exports Escape and Delete as the control characters they type.
 TEST(MenuShortcut, ControlCharacterKeysShowTheirNames)
 {
@@ -65,6 +79,22 @@ bool pressMatches(input::ShortcutConvention convention, const AcceleratorConfigu
                   const PressedKey &press, const std::string &key, uint32_t modifiers, bool terminal = false)
 {
     return MenuShortcutPress(convention, terminal, false, &configuration, press).matches(key, modifiers);
+}
+
+TEST(MenuShortcut, SuperEntriesOfProgramsBindingCommandMatchTheControlKey)
+{
+    const auto command = input::ShortcutConvention::Command;
+    constexpr uint32_t kSuper = ui::SuperModifier;
+    AcceleratorConfiguration configuration;
+    const auto matches = [&](uint32_t held, uint32_t modifiers) {
+        return MenuShortcutPress(command, false, true, &configuration, {'f', 'F', 'f', held}).matches("f", modifiers);
+    };
+
+    EXPECT_TRUE(matches(ControlDown, kSuper));
+    EXPECT_FALSE(matches(MetaDown, kSuper));
+    EXPECT_TRUE(matches(ControlDown | MetaDown, kControl | kSuper));
+    EXPECT_FALSE(matches(ControlDown, kControl | kSuper));
+    EXPECT_FALSE(matches(MetaDown, kControl | kSuper));
 }
 
 } // namespace

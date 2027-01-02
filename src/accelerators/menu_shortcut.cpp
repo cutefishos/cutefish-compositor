@@ -21,6 +21,8 @@ namespace {
 struct Resolved {
     uint32_t keysym = XKB_KEY_NoSymbol;
     input::PressedShortcut pressed;
+    // The entry is pressed with the Super key itself.
+    bool super = false;
 };
 
 Resolved resolve(const std::string &key, uint32_t modifiers, input::ShortcutConvention convention, bool terminal,
@@ -55,6 +57,13 @@ Resolved resolve(const std::string &key, uint32_t modifiers, input::ShortcutConv
         if (action && *action != AcceleratorAction::QuitApplication)
             pressed = {false, ctrl, alt, shift};
     }
+    // A program that binds Command receives the Control key as Super, so its
+    // Super entries are pressed with Control.
+    result.super = modifiers & ui::SuperModifier;
+    if (result.super && bindsCommand && convention == input::ShortcutConvention::Command) {
+        pressed.control = true;
+        result.super = false;
+    }
     result.pressed = pressed;
     return result;
 }
@@ -78,7 +87,7 @@ std::string menuShortcutText(const std::string &key, uint32_t modifiers, input::
         text += "Alt+";
     if (pressed.shift)
         text += "Shift+";
-    if (modifiers & ui::SuperModifier)
+    if (resolved.super)
         text += "Super+";
     if (key.size() == 1 && key[0] >= 'a' && key[0] <= 'z') {
         text += char(key[0] - 'a' + 'A');
@@ -144,7 +153,7 @@ bool MenuShortcutPress::matches(const std::string &key, uint32_t modifiers) cons
     uint32_t wanted = NoModifier;
     if (resolved.pressed.control)
         wanted |= ControlDown;
-    if (resolved.pressed.command || (modifiers & ui::SuperModifier))
+    if (resolved.pressed.command || resolved.super)
         wanted |= MetaDown;
     if (resolved.pressed.alt)
         wanted |= AltDown;
