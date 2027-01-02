@@ -131,6 +131,13 @@ std::optional<AgentApplication> RememberedApps::applicationOf(int64_t pid)
                                          file.st_ctim.tv_sec, file.st_ctim.tv_nsec)};
 }
 
+std::optional<AgentApplication> RememberedApps::applicationNamed(const std::string &appId)
+{
+    if (appId.empty() || appId.find('/') != std::string::npos)
+        return std::nullopt;
+    return AgentApplication {appId, "app-id"};
+}
+
 bool RememberedApps::allows(const AgentApplication &application) const
 {
     return std::any_of(m_entries.begin(), m_entries.end(), [&application](const Entry &entry) {

@@ -82,10 +82,20 @@ public:
     virtual void pointer(const base::PointF &position) = 0;
 };
 
+// Who asks for a control.
+struct Agent {
+    std::string name;
+    // 0 when unknown.
+    int64_t pid = 0;
+    // Set when the client asks for another application: that one's ID, empty
+    // when the client does not know it.
+    std::optional<std::string> behalfOf;
+};
+
 struct Environment {
-    // `pid` is 0 when unknown. `answer` runs once, at once or later; the returned
+    // `answer` runs once, at once or later; the returned
     // function withdraws the question before then.
-    std::function<std::function<void()>(const std::string &agentName, int64_t pid,
+    std::function<std::function<void()>(const Agent &agent,
                                         std::function<void(ConsentResult)> answer)>
             askConsent;
     // A window the user answers in person (a system dialog or a shell prompt,
@@ -135,7 +145,7 @@ public:
     // `owner` is its wl_client. A second pending or granted control is revoked at once
     // with Busy. The control ends when the returned handle is destroyed.
     std::unique_ptr<Control> request(ControlClient *client, const void *owner,
-                                     const std::string &agentName, int64_t pid = 0);
+                                     const Agent &agent);
 
     bool isActive() const;
 

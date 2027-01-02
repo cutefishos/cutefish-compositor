@@ -70,6 +70,26 @@ TEST_F(RememberedAppsTest, RememberedAcrossInstances)
     EXPECT_TRUE(apps.allows(application));
 }
 
+TEST_F(RememberedAppsTest, AnApplicationAskedForByNameIsRememberedAlone)
+{
+    const auto remote = RememberedApps::applicationNamed("org.example.Remote");
+    const auto other = RememberedApps::applicationNamed("org.example.Other");
+    ASSERT_TRUE(remote && other);
+    {
+        RememberedApps apps(file);
+        apps.remember(*remote, "Remote", "org.example.Remote");
+    }
+    RememberedApps apps(file);
+    EXPECT_TRUE(apps.allows(*remote));
+    EXPECT_FALSE(apps.allows(*other));
+    apps.forget("org.example.Remote");
+    EXPECT_FALSE(apps.allows(*remote));
+
+    // Nobody in particular, and what would read as a program's path.
+    EXPECT_FALSE(RememberedApps::applicationNamed(""));
+    EXPECT_FALSE(RememberedApps::applicationNamed("/usr/bin/agent"));
+}
+
 TEST_F(RememberedAppsTest, AnotherFileAtThePathIsAnotherApplication)
 {
     RememberedApps apps(file);

@@ -133,7 +133,7 @@ protected:
         input.setEventSink(&sink);
 
         Environment environment;
-        environment.askConsent = [this](const std::string &, int64_t,
+        environment.askConsent = [this](const computer_control::Agent &,
                                         std::function<void(ConsentResult)> reply) {
             ++questions;
             answer = std::move(reply);
@@ -211,7 +211,7 @@ protected:
 
     std::unique_ptr<Control> grant(FakeClient &client)
     {
-        auto control = controller->request(&client, &client, "Agent");
+        auto control = controller->request(&client, &client, {"Agent"});
         EXPECT_TRUE(answer);
         std::exchange(answer, {})(ConsentResult::Allowed);
         EXPECT_EQ(1, client.granteds);
@@ -225,7 +225,7 @@ protected:
 TEST_F(ComputerControlTest, NothingIsInjectedBeforeTheUserAgrees)
 {
     FakeClient client;
-    auto control = controller->request(&client, &client, "Agent");
+    auto control = controller->request(&client, &client, {"Agent"});
     EXPECT_EQ(1, questions);
     EXPECT_FALSE(controller->isActive());
 
@@ -248,14 +248,14 @@ TEST_F(ComputerControlTest, NothingIsInjectedBeforeTheUserAgrees)
 TEST_F(ComputerControlTest, ARefusalRevokes)
 {
     FakeClient denied;
-    auto control = controller->request(&denied, &denied, "Agent");
+    auto control = controller->request(&denied, &denied, {"Agent"});
     answer(ConsentResult::Denied);
     EXPECT_EQ(std::vector<RevokeReason> {RevokeReason::Denied}, denied.revokes);
     EXPECT_FALSE(controller->isActive());
     EXPECT_TRUE(activeChanges.empty());
 
     FakeClient unavailable;
-    auto other = controller->request(&unavailable, &unavailable, "Agent");
+    auto other = controller->request(&unavailable, &unavailable, {"Agent"});
     answer(ConsentResult::Unavailable);
     EXPECT_EQ(std::vector<RevokeReason> {RevokeReason::Unavailable}, unavailable.revokes);
 }
@@ -263,16 +263,16 @@ TEST_F(ComputerControlTest, ARefusalRevokes)
 TEST_F(ComputerControlTest, OneControlAtATime)
 {
     FakeClient first;
-    auto control = controller->request(&first, &first, "Agent");
+    auto control = controller->request(&first, &first, {"Agent"});
     FakeClient second;
-    auto other = controller->request(&second, &second, "Other");
+    auto other = controller->request(&second, &second, {"Other"});
     EXPECT_EQ(std::vector<RevokeReason> {RevokeReason::Busy}, second.revokes);
     EXPECT_EQ(1, questions);
 
     control.reset();
     EXPECT_EQ(1, withdrawals);
     FakeClient third;
-    auto last = controller->request(&third, &third, "Agent");
+    auto last = controller->request(&third, &third, {"Agent"});
     EXPECT_TRUE(third.revokes.empty());
     EXPECT_EQ(2, questions);
 }
@@ -281,13 +281,13 @@ TEST_F(ComputerControlTest, ABlockedSessionEndsControl)
 {
     blocked = true;
     FakeClient refused;
-    auto control = controller->request(&refused, &refused, "Agent");
+    auto control = controller->request(&refused, &refused, {"Agent"});
     EXPECT_EQ(std::vector<RevokeReason> {RevokeReason::Locked}, refused.revokes);
     EXPECT_EQ(0, questions);
 
     blocked = false;
     FakeClient pending;
-    auto asking = controller->request(&pending, &pending, "Agent");
+    auto asking = controller->request(&pending, &pending, {"Agent"});
     controller->sessionBlocked();
     EXPECT_EQ(std::vector<RevokeReason> {RevokeReason::Locked}, pending.revokes);
     EXPECT_EQ(1, withdrawals);
@@ -528,7 +528,7 @@ TEST_F(ComputerControlTest, OnlyTheGrantedClientMayCapture)
 {
     FakeClient client;
     int other = 0;
-    auto control = controller->request(&client, &client, "Agent");
+    auto control = controller->request(&client, &client, {"Agent"});
     EXPECT_FALSE(controller->allowsCapture(&client));
     answer(ConsentResult::Allowed);
     EXPECT_TRUE(controller->allowsCapture(&client));
@@ -560,7 +560,7 @@ TEST_F(ComputerControlTest, WindowsAreListedWhileGranted)
                 WindowInfo::Active},
                {3, "firefox", "Mail", base::Rect(), 0}};
     FakeClient client;
-    auto control = controller->request(&client, &client, "Agent");
+    auto control = controller->request(&client, &client, {"Agent"});
     control->listWindows();
     control->queryPointer();
     EXPECT_EQ((std::vector<Rejection> {Rejection::NotGranted, Rejection::NotGranted}),
@@ -618,7 +618,7 @@ TEST_F(ComputerControlTest, AWindowIsActivatedByItsHandle)
 TEST_F(ComputerControlTest, TheClipboardIsSetOnlyWhileGrantedAndNotPaused)
 {
     FakeClient client;
-    auto control = controller->request(&client, &client, "Agent");
+    auto control = controller->request(&client, &client, {"Agent"});
     control->setClipboard("pending");
     EXPECT_EQ(std::vector<Rejection> {Rejection::NotGranted}, client.rejections);
 

@@ -15,7 +15,7 @@
     the control for a short while.
   </description>
 
-  <interface name="cutefish_computer_control_manager_v1" version="1">
+  <interface name="cutefish_computer_control_manager_v1" version="2">
     <description summary="asks for control of the seat">
       A factory for cutefish_computer_control_v1 objects.
     </description>
@@ -39,9 +39,23 @@
       <arg name="agent_name" type="string"
            summary="the agent application's name, shown to the user"/>
     </request>
+
+    <request name="request_control_for_app" since="2">
+      <description summary="ask the user for control on behalf of an application">
+        As request_control, for a client that passes on the input of other
+        applications, such as the desktop portal. The user is asked about the
+        application app_id names, and allowing it from then on holds for that
+        application alone. An empty app_id is an application the client cannot
+        tell apart from others, which the user is asked about every time.
+      </description>
+      <arg name="id" type="new_id" interface="cutefish_computer_control_v1"/>
+      <arg name="app_name" type="string"
+           summary="the application's name, shown to the user; empty when unknown"/>
+      <arg name="app_id" type="string" summary="the application's ID, possibly empty"/>
+    </request>
   </interface>
 
-  <interface name="cutefish_computer_control_v1" version="1">
+  <interface name="cutefish_computer_control_v1" version="2">
     <description summary="one control of the seat">
       A control starts pending, becomes granted when the user allows it, and
       ends with revoked. A revoked control rejects every input request; asking
