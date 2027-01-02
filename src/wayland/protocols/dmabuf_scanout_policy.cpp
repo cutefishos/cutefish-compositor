@@ -50,8 +50,15 @@ void DmaBufScanoutPolicy::onWindowRemoved(wm::Window* window)
 
 void DmaBufScanoutPolicy::apply(wm::Window* window, bool removed)
 {
-    const bool candidate = !removed && window->stateType() == wm::WindowStateType::Fullscreen;
-    m_manager->setScanoutCandidate(window->rootSurface(), candidate);
+    using Role = DmaBufFeedbackManager::ScanoutRole;
+    Role role = Role::None;
+    if (!removed) {
+        if (window->stateType() == wm::WindowStateType::Fullscreen)
+            role = Role::Fullscreen;
+        else if (window->stateType() != wm::WindowStateType::Minimized)
+            role = Role::Overlay;
+    }
+    m_manager->setScanoutRole(window->rootSurface(), role);
 }
 
 } // namespace cutefish::wayland

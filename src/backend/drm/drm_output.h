@@ -129,6 +129,8 @@ public:
 
     // An empty list means the plane only has a legacy format list.
     std::map<uint32_t, std::vector<uint64_t>> primaryPlaneFormats() const;
+    std::map<uint32_t, std::vector<uint64_t>> validatedPrimaryPlaneFormats() const;
+    std::map<uint32_t, std::vector<uint64_t>> overlayPlaneFormats() const;
 
     base::Size physicalSizeMm() const { return m_config.physicalSizeMm; }
 

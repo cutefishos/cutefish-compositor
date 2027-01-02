@@ -65,6 +65,11 @@ public:
     // GEM handles are Mesa's then, so client buffers are imported through GBM.
     virtual gbm_device* gbmDevice() const = 0;
 
+    // Whether direct primeFdToHandle + DRM_IOCTL_GEM_CLOSE is safe on this
+    // KMS file (true only when the render GPU uses a separate drm_file,
+    // such as foreign-renderer or display-only kmsro nodes).
+    virtual bool canPrimeFallback() const { return gbmDevice() == nullptr; }
+
     virtual bool addFramebuffer(const FramebufferParams& params, uint32_t* framebufferId) = 0;
     // A plane still showing the framebuffer keeps showing it until a commit
     // replaces it (CLOSEFB), so a session's last frame outlives the session.

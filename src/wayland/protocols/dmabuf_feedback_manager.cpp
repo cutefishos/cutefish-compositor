@@ -298,7 +298,9 @@ DmaBufFeedbackManager::~DmaBufFeedbackManager()
 {
     // Each surface feedback inerts its resources on the way out.
     m_surfaceFeedbacks.clear();
-    for (compositor::Surface* surface : m_scanoutCandidates)
+    std::set<compositor::Surface*> observed = m_scanoutCandidates;
+    observed.insert(m_overlayCandidates.begin(), m_overlayCandidates.end());
+    for (compositor::Surface* surface : observed)
         surface->removeSurfaceObserver(this);
 }
 
@@ -351,8 +353,8 @@ void DmaBufFeedbackManager::getSurfaceFeedback(wl_client* client, wl_resource* d
             m_defaultFeedback->mainDeviceId(), TrancheFlags::kNone, m_formatsAndModifiers);
         auto feedback = std::make_unique<DmaBufFeedback>(m_defaultFeedback->mainDeviceId(),
                                                          std::move(tranche));
-        if (m_scanoutCandidates.contains(surface))
-            feedback->setScanoutTranche(makeScanoutTranche());
+        if (auto scanout = trancheForSurface(surface))
+            feedback->setScanoutTranche(std::move(scanout));
         it = m_surfaceFeedbacks.emplace_hint(
             it, surface,
             std::make_unique<DmaBufSurfaceFeedback>(this, surface, std::move(feedback)));
@@ -382,26 +384,61 @@ void DmaBufFeedbackManager::setScanoutFormats(std::function<ScanoutFormats()> pr
     refreshScanoutTranches();
 }
 
+void DmaBufFeedbackManager::setOverlayFormats(std::function<ScanoutFormats()> provider)
+{
+    m_overlayFormats = std::move(provider);
+    refreshScanoutTranches();
+}
+
+void DmaBufFeedbackManager::setScanoutRole(compositor::Surface* surface, ScanoutRole role)
+{
+    if (!surface)
+        return;
+    const bool wasFullscreen = m_scanoutCandidates.contains(surface);
+    const bool wasOverlay = m_overlayCandidates.contains(surface);
+    const bool wasObserved = wasFullscreen || wasOverlay;
+
+    const bool wantFullscreen = (role == ScanoutRole::Fullscreen);
+    const bool wantOverlay = (role == ScanoutRole::Overlay);
+    if (wasFullscreen == wantFullscreen && wasOverlay == wantOverlay)
+        return;
+
+    if (wantFullscreen)
+        m_scanoutCandidates.insert(surface);
+    else
+        m_scanoutCandidates.erase(surface);
+    if (wantOverlay)
+        m_overlayCandidates.insert(surface);
+    else
+        m_overlayCandidates.erase(surface);
+
+    const bool nowObserved = wantFullscreen || wantOverlay;
+    if (!wasObserved && nowObserved)
+        surface->addSurfaceObserver(this);
+    else if (wasObserved && !nowObserved)
+        surface->removeSurfaceObserver(this);
+
+    updateSurfaceTranche(surface);
+}
+
 void DmaBufFeedbackManager::setScanoutCandidate(compositor::Surface* surface, bool candidate)
 {
     if (!surface)
         return;
+    const bool wasObserved = m_scanoutCandidates.contains(surface)
+        || m_overlayCandidates.contains(surface);
     if (candidate ? !m_scanoutCandidates.insert(surface).second
                   : m_scanoutCandidates.erase(surface) == 0) {
         return;
     }
-    // A surface that is no candidate any more may already be gone; it is only
-    // touched while the set says it is alive.
-    if (candidate)
+    const bool nowObserved = m_scanoutCandidates.contains(surface)
+        || m_overlayCandidates.contains(surface);
+    if (!wasObserved && nowObserved)
         surface->addSurfaceObserver(this);
-    else
+    else if (wasObserved && !nowObserved)
         surface->removeSurfaceObserver(this);
 
-    const auto it = m_surfaceFeedbacks.find(surface);
-    if (it == m_surfaceFeedbacks.end())
-        return;
-    if (it->second->feedback()->setScanoutTranche(candidate ? makeScanoutTranche() : nullptr))
-        sendSurfaceFeedback(it->second.get());
+    updateSurfaceTranche(surface);
 }
 
 bool DmaBufFeedbackManager::isScanoutCandidate(const compositor::Surface* surface) const
@@ -409,19 +446,54 @@ bool DmaBufFeedbackManager::isScanoutCandidate(const compositor::Surface* surfac
     return m_scanoutCandidates.contains(const_cast<compositor::Surface*>(surface));
 }
 
+void DmaBufFeedbackManager::setOverlayCandidate(compositor::Surface* surface, bool candidate)
+{
+    if (!surface)
+        return;
+    const bool wasObserved = m_scanoutCandidates.contains(surface)
+        || m_overlayCandidates.contains(surface);
+    if (candidate ? !m_overlayCandidates.insert(surface).second
+                  : m_overlayCandidates.erase(surface) == 0) {
+        return;
+    }
+    const bool nowObserved = m_scanoutCandidates.contains(surface)
+        || m_overlayCandidates.contains(surface);
+    if (!wasObserved && nowObserved)
+        surface->addSurfaceObserver(this);
+    else if (wasObserved && !nowObserved)
+        surface->removeSurfaceObserver(this);
+
+    updateSurfaceTranche(surface);
+}
+
+bool DmaBufFeedbackManager::isOverlayCandidate(const compositor::Surface* surface) const
+{
+    return m_overlayCandidates.contains(const_cast<compositor::Surface*>(surface));
+}
+
 void DmaBufFeedbackManager::onSurfaceDestroying(compositor::Surface* surface)
 {
     m_scanoutCandidates.erase(surface);
+    m_overlayCandidates.erase(surface);
 }
 
 void DmaBufFeedbackManager::refreshScanoutTranches()
 {
     for (const auto& [surface, surfaceFeedback] : m_surfaceFeedbacks) {
-        if (!m_scanoutCandidates.contains(surface))
+        if (!m_scanoutCandidates.contains(surface) && !m_overlayCandidates.contains(surface))
             continue;
-        if (surfaceFeedback->feedback()->setScanoutTranche(makeScanoutTranche()))
+        if (surfaceFeedback->feedback()->setScanoutTranche(trancheForSurface(surface)))
             sendSurfaceFeedback(surfaceFeedback.get());
     }
+}
+
+void DmaBufFeedbackManager::updateSurfaceTranche(compositor::Surface* surface)
+{
+    const auto it = m_surfaceFeedbacks.find(surface);
+    if (it == m_surfaceFeedbacks.end())
+        return;
+    if (it->second->feedback()->setScanoutTranche(trancheForSurface(surface)))
+        sendSurfaceFeedback(it->second.get());
 }
 
 void DmaBufFeedbackManager::removeSurfaceFeedback(compositor::Surface* surface)
@@ -435,12 +507,24 @@ void DmaBufFeedbackManager::sendSurfaceFeedback(DmaBufSurfaceFeedback* surfaceFe
         sendFeedback(surfaceFeedback->feedback(), ref->resource());
 }
 
-std::unique_ptr<DmaBufFeedbackTranche> DmaBufFeedbackManager::makeScanoutTranche() const
+std::unique_ptr<DmaBufFeedbackTranche> DmaBufFeedbackManager::trancheForSurface(
+    const compositor::Surface* surface) const
 {
-    if (!m_defaultFeedback || !m_scanoutFormats)
+    auto* key = const_cast<compositor::Surface*>(surface);
+    if (m_scanoutCandidates.contains(key))
+        return makeTranche(m_scanoutFormats);
+    if (m_overlayCandidates.contains(key))
+        return makeTranche(m_overlayFormats);
+    return nullptr;
+}
+
+std::unique_ptr<DmaBufFeedbackTranche> DmaBufFeedbackManager::makeTranche(
+    const std::function<ScanoutFormats()>& provider) const
+{
+    if (!m_defaultFeedback || !provider)
         return nullptr;
 
-    const ScanoutFormats scanoutFormats = m_scanoutFormats();
+    const ScanoutFormats scanoutFormats = provider();
     IndexedDrmFormatsAndModifiers scanout;
     for (const auto& [format, modifierEntries] : m_formatsAndModifiers) {
         const auto planeIt = scanoutFormats.find(format);
@@ -448,10 +532,15 @@ std::unique_ptr<DmaBufFeedbackTranche> DmaBufFeedbackManager::makeScanoutTranche
             continue;
 
         std::map<size_t, uint64_t> entries;
-        if (modifierEntries.size() == 1 || planeIt->second.empty()) {
-            // Only the implicit modifier on one side or the other: the driver
-            // picks the layout, and a plane without IN_FORMATS takes what its
-            // legacy format list implies.
+        if (planeIt->second.empty()) {
+            // Legacy plane without IN_FORMATS: only advertise implicit or linear
+            // modifiers so GPU-tiled modifiers are never promised for scanout.
+            for (const auto& [tableIndex, modifier] : modifierEntries) {
+                if (modifier == DRM_FORMAT_MOD_INVALID || modifier == DRM_FORMAT_MOD_LINEAR)
+                    entries.emplace(tableIndex, modifier);
+            }
+        } else if (modifierEntries.size() == 1
+                   && modifierEntries.begin()->second == DRM_FORMAT_MOD_INVALID) {
             const auto it = modifierEntries.begin();
             entries.emplace(it->first, it->second);
         } else {

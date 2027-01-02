@@ -50,7 +50,8 @@ void releaseHandle(DrmDeviceApi *device, uint32_t handle)
     device->closeHandle(handle);
 }
 
-gbm_bo *importThroughGbm(gbm_device *gbm, const render::DmaBufAttributes &attributes)
+gbm_bo *importThroughGbm(gbm_device *gbm, const render::DmaBufAttributes &attributes,
+                         uint32_t usage)
 {
     gbm_import_fd_modifier_data data = {};
     data.width = static_cast<uint32_t>(attributes.size.width());
@@ -63,7 +64,7 @@ gbm_bo *importThroughGbm(gbm_device *gbm, const render::DmaBufAttributes &attrib
         data.strides[i] = static_cast<int>(attributes.planes[i].stride);
         data.offsets[i] = static_cast<int>(attributes.planes[i].offset);
     }
-    return gbm_bo_import(gbm, GBM_BO_IMPORT_FD_MODIFIER, &data, GBM_BO_USE_SCANOUT);
+    return gbm_bo_import(gbm, GBM_BO_IMPORT_FD_MODIFIER, &data, usage);
 }
 
 } // namespace
@@ -244,33 +245,39 @@ DrmFramebuffer::fromDmaBuf(DrmDeviceApi *device, const render::DmaBufAttributes 
     params.modifier = attributes.modifier;
     params.planeCount = attributes.planes.size();
 
-    // The renderer imported the buffer on this file too, so only Mesa may close
-    // these GEM handles.
-    if (gbm_device *gbm = device->gbmDevice()) {
-        gbm_bo *bo = importThroughGbm(gbm, attributes);
-        if (!bo)
-            return nullptr;
-        for (size_t i = 0; i < params.planeCount; ++i) {
-            const gbm_bo_handle handle = gbm_bo_get_handle_for_plane(bo, static_cast<int>(i));
-            if (handle.s32 <= 0) {
+    // Only import through GBM when KMS and GBM share a drm_file, so Mesa
+    // retains GEM handle ownership. On split kmsro or separate-drm_file setups
+    // (canPrimeFallback() == true), go straight to primeFdToHandle on the KMS
+    // fd so foreign render-GPU GEM handles are never passed to addFramebuffer.
+    if (!device->canPrimeFallback()) {
+        if (gbm_device *gbm = device->gbmDevice()) {
+            gbm_bo *bo = importThroughGbm(gbm, attributes, GBM_BO_USE_SCANOUT);
+            if (!bo)
+                bo = importThroughGbm(gbm, attributes, 0);
+            if (bo) {
+                bool handlesValid = true;
+                for (size_t i = 0; i < params.planeCount; ++i) {
+                    const gbm_bo_handle handle = gbm_bo_get_handle_for_plane(bo, static_cast<int>(i));
+                    if (handle.s32 <= 0) {
+                        handlesValid = false;
+                        break;
+                    }
+                    params.handles[i] = handle.u32;
+                    params.strides[i] = attributes.planes[i].stride;
+                    params.offsets[i] = attributes.planes[i].offset;
+                }
+
+                uint32_t id = 0;
+                if (handlesValid && device->addFramebuffer(params, &id)) {
+                    auto framebuffer = std::unique_ptr<DrmFramebuffer>(new DrmFramebuffer(
+                            device, id, attributes.size, params.format, params.modifier, {}));
+                    framebuffer->m_importedBo = bo;
+                    return framebuffer;
+                }
                 gbm_bo_destroy(bo);
-                return nullptr;
             }
-            params.handles[i] = handle.u32;
-            params.strides[i] = attributes.planes[i].stride;
-            params.offsets[i] = attributes.planes[i].offset;
         }
-
-        uint32_t id = 0;
-        if (!device->addFramebuffer(params, &id)) {
-            gbm_bo_destroy(bo);
-            return nullptr;
-        }
-
-        auto framebuffer = std::unique_ptr<DrmFramebuffer>(new DrmFramebuffer(
-                device, id, attributes.size, params.format, params.modifier, {}));
-        framebuffer->m_importedBo = bo;
-        return framebuffer;
+        return nullptr;
     }
 
     std::vector<uint32_t> handles;

@@ -1163,6 +1163,57 @@ TEST(SharedFileScanout, AClientBufferTakesTheRenderersHandleAndNeverClosesIt)
     ASSERT_NE(bo, nullptr);
 }
 
+TEST(SharedFileScanout, SeparateDrmFileSkipsGbmAndUsesPrimeHandles)
+{
+    const int fd = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        GTEST_SKIP() << "No render node to allocate buffers on";
+    gbm_device *gbm = gbm_create_device(fd);
+    if (!gbm) {
+        ::close(fd);
+        GTEST_SKIP() << "No GBM on the render node";
+    }
+    gbm_bo *bo = gbm_bo_create(gbm, 64, 64, GBM_FORMAT_XRGB8888,
+                               GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+    cutefish::testing::FakeDrmDevice device;
+    device.gbm = gbm;
+    device.primeFallback = true;
+    if (bo) {
+        cutefish::render::DmaBufAttributes attributes;
+        attributes.size = cutefish::base::Size(gbm_bo_get_width(bo), gbm_bo_get_height(bo));
+        attributes.format = gbm_bo_get_format(bo);
+        attributes.modifier = gbm_bo_get_modifier(bo);
+        for (int plane = 0; plane < gbm_bo_get_plane_count(bo); ++plane)
+            attributes.planes.push_back({cutefish::ScopedFd(gbm_bo_get_fd_for_plane(bo, plane)),
+                                         gbm_bo_get_offset(bo, plane),
+                                         gbm_bo_get_stride_for_plane(bo, plane)});
+        const uint32_t gbmHandle = gbm_bo_get_handle(bo).u32;
+        const auto handleIsOpen = [&] {
+            int exported = -1;
+            if (drmPrimeHandleToFD(fd, gbmHandle, DRM_CLOEXEC, &exported) != 0)
+                return false;
+            ::close(exported);
+            return true;
+        };
+
+        auto framebuffer = cutefish::backend::DrmFramebuffer::fromDmaBuf(&device, attributes);
+        ASSERT_TRUE(framebuffer);
+        ASSERT_EQ(device.openHandles.size(), 1u);
+        ASSERT_EQ(device.addFramebufferCalls.size(), 1u);
+        EXPECT_EQ(device.addFramebufferCalls.back().handles[0], device.openHandles.front());
+
+        framebuffer.reset();
+        EXPECT_TRUE(device.liveFramebuffers.empty());
+        EXPECT_TRUE(device.openHandles.empty());
+        EXPECT_EQ(device.closedHandles.size(), 1u);
+        EXPECT_TRUE(handleIsOpen());
+        gbm_bo_destroy(bo);
+    }
+    gbm_device_destroy(gbm);
+    ::close(fd);
+    ASSERT_NE(bo, nullptr);
+}
+
 TEST(CrossGpuScanout, CpuTransferRejectsOversizeAndCleansFailedFramebufferAllocation)
 {
     cutefish::testing::FakeDrmDevice device;
@@ -1296,6 +1347,109 @@ TEST_F(ScanoutTest, YuvNeedsColorStateEvenWhenAdvertisedByThePlane)
     ASSERT_EQ(result.size(), 1u);
     EXPECT_FALSE(result.front().isDirectScanout());
     EXPECT_EQ(m_device->testCommitCount(), 0u);
+}
+
+TEST_F(ScanoutTest, YuvPromotesWhenPlaneHasBt709AndLimitedRange)
+{
+    constexpr uint32_t kColorEncodingProp = 9001;
+    constexpr uint32_t kColorRangeProp = 9002;
+    auto config = makeConfig();
+    config.planes.front().formats[DRM_FORMAT_NV12] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.front().properties.insert(
+            "COLOR_ENCODING", kColorEncodingProp, 0,
+            {{"ITU-R BT.601 YCbCr", 0}, {"ITU-R BT.709 YCbCr", 1}});
+    config.planes.front().properties.insert(
+            "COLOR_RANGE", kColorRangeProp, 0,
+            {{"YCbCr limited range", 0}, {"YCbCr full range", 1}});
+    backend::ScanoutController controller(m_device.get(), std::move(config));
+    scene::OverlayPlan plan;
+    plan.primary = makeCandidate(std::make_shared<TestBuffer>(kOutputSize, DRM_FORMAT_NV12),
+                                 base::Rect(base::Point(), kOutputSize), 0);
+    const auto result = controller.validate(plan, compositedContent(), 42);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_TRUE(result.front().isDirectScanout());
+    ASSERT_EQ(m_device->testCommitCount(), 1u);
+    const auto &testReq = m_device->commits.back().request;
+    bool foundEncoding = false;
+    bool foundRange = false;
+    EXPECT_EQ(propertyValue(testReq, result.front().planeId, kColorEncodingProp, &foundEncoding), 1u);
+    EXPECT_EQ(propertyValue(testReq, result.front().planeId, kColorRangeProp, &foundRange), 0u);
+    EXPECT_TRUE(foundEncoding);
+    EXPECT_TRUE(foundRange);
+}
+
+TEST_F(ScanoutTest, YuvRejectsBt601OnlyPlaneWithoutSilentDowngrade)
+{
+    constexpr uint32_t kColorEncodingProp = 9001;
+    constexpr uint32_t kColorRangeProp = 9002;
+    auto config = makeConfig();
+    config.planes.front().formats[DRM_FORMAT_NV12] = {DRM_FORMAT_MOD_LINEAR};
+    config.planes.front().properties.insert(
+            "COLOR_ENCODING", kColorEncodingProp, 0,
+            {{"ITU-R BT.601 YCbCr", 0}});
+    config.planes.front().properties.insert(
+            "COLOR_RANGE", kColorRangeProp, 0,
+            {{"YCbCr limited range", 0}});
+    backend::ScanoutController controller(m_device.get(), std::move(config));
+    scene::OverlayPlan plan;
+    plan.primary = makeCandidate(std::make_shared<TestBuffer>(kOutputSize, DRM_FORMAT_NV12),
+                                 base::Rect(base::Point(), kOutputSize), 0);
+    const auto result = controller.validate(plan, compositedContent(), 42);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_FALSE(result.front().isDirectScanout());
+}
+
+TEST_F(ScanoutTest, HdrYuvAndFp16RemainExcludedWithoutColorMetadata)
+{
+    constexpr uint32_t kColorEncodingProp = 9001;
+    constexpr uint32_t kColorRangeProp = 9002;
+    auto config = makeConfig();
+#ifdef DRM_FORMAT_P010
+    config.planes.front().formats[DRM_FORMAT_P010] = {DRM_FORMAT_MOD_LINEAR};
+#endif
+#ifdef DRM_FORMAT_ABGR16161616F
+    config.planes.front().formats[DRM_FORMAT_ABGR16161616F] = {DRM_FORMAT_MOD_LINEAR};
+#endif
+    config.planes.front().properties.insert(
+            "COLOR_ENCODING", kColorEncodingProp, 0,
+            {{"ITU-R BT.709 YCbCr", 1}});
+    config.planes.front().properties.insert(
+            "COLOR_RANGE", kColorRangeProp, 0,
+            {{"YCbCr limited range", 0}});
+    backend::ScanoutController controller(m_device.get(), std::move(config));
+#ifdef DRM_FORMAT_P010
+    {
+        scene::OverlayPlan plan;
+        plan.primary = makeCandidate(std::make_shared<TestBuffer>(kOutputSize, DRM_FORMAT_P010),
+                                     base::Rect(base::Point(), kOutputSize), 0);
+        const auto result = controller.validate(plan, compositedContent(), 42);
+        ASSERT_EQ(result.size(), 1u);
+        EXPECT_FALSE(result.front().isDirectScanout());
+    }
+#endif
+#ifdef DRM_FORMAT_ABGR16161616F
+    {
+        scene::OverlayPlan plan;
+        plan.primary = makeCandidate(std::make_shared<TestBuffer>(kOutputSize, DRM_FORMAT_ABGR16161616F),
+                                     base::Rect(base::Point(), kOutputSize), 0);
+        const auto result = controller.validate(plan, compositedContent(), 42);
+        ASSERT_EQ(result.size(), 1u);
+        EXPECT_FALSE(result.front().isDirectScanout());
+    }
+#endif
+}
+
+TEST_F(ScanoutTest, TenBitRgbFormatsPromoteWhenPlaneAdvertisesThem)
+{
+    auto config = makeConfig();
+    config.planes.front().formats[DRM_FORMAT_ARGB2101010] = {DRM_FORMAT_MOD_LINEAR};
+    backend::ScanoutController controller(m_device.get(), std::move(config));
+    scene::OverlayPlan plan;
+    plan.primary = makeCandidate(std::make_shared<TestBuffer>(kOutputSize, DRM_FORMAT_ARGB2101010),
+                                 base::Rect(base::Point(), kOutputSize), 0);
+    const auto result = controller.validate(plan, compositedContent(), 42);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_TRUE(result.front().isDirectScanout());
 }
 } // namespace cutefish
 

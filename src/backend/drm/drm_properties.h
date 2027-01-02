@@ -21,6 +21,7 @@ public:
     struct Property {
         uint32_t id = 0;
         uint64_t value = 0;
+        std::unordered_map<std::string, uint64_t> enums;
     };
 
     DrmPropertyMap() = default;
@@ -28,7 +29,8 @@ public:
     // `objectType` is DRM_MODE_OBJECT_*; empty on failure.
     static DrmPropertyMap fromObject(int fd, uint32_t objectId, uint32_t objectType);
 
-    void insert(const std::string& name, uint32_t id, uint64_t value);
+    void insert(const std::string& name, uint32_t id, uint64_t value,
+                std::unordered_map<std::string, uint64_t> enums = {});
 
     bool contains(const std::string& name) const { return m_properties.contains(name); }
     std::optional<Property> find(const std::string& name) const;
@@ -36,6 +38,7 @@ public:
     // Zero when the property is absent; zero is never a valid property id.
     uint32_t id(const std::string& name) const;
     uint64_t value(const std::string& name, uint64_t fallback = 0) const;
+    std::optional<uint64_t> enumValue(const std::string& name, const std::string& enumName) const;
 
     std::vector<std::string> missing(const std::vector<std::string>& required) const;
 
