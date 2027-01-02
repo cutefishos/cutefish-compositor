@@ -769,3 +769,43 @@ msgstr ""
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
