@@ -498,6 +498,8 @@ add_library(cutefish-wm STATIC
     src/wm/toplevel_event_handler.h
     src/wm/toplevel_drag.cpp
     src/wm/toplevel_drag.h
+    src/wm/stranded_windows.cpp
+    src/wm/stranded_windows.h
     src/wm/window_manager.cpp
     src/wm/window_manager.h
     src/wm/quit_all.cpp

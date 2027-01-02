@@ -77,6 +77,25 @@ protected:
         manager.setDisplayManager(nullptr);
     }
 
+    void apply(std::vector<display::LogicalDisplay> logical)
+    {
+        std::vector<display::DisplayPlacement> placements;
+        if (logical.size() > 1) {
+            const bool left = logical[1].bounds.x() < logical[0].bounds.x();
+            placements.push_back({logical[1].id, logical[0].id,
+                                  left ? display::LayoutEdge::Left : display::LayoutEdge::Right, 0});
+        }
+        ASSERT_TRUE(displays.installApplied({"instance", 1, ++revision, {}, std::move(logical), placements}));
+    }
+
+    void unplugSecondary() { apply({logicalDisplay("a", kPrimary, true)}); }
+    void replugSecondary()
+    {
+        apply({logicalDisplay("a", kPrimary, true), logicalDisplay("b", kSecondary, false)});
+    }
+
+    uint64_t revision = 1;
+
     void pointerAt(const base::PointF &location) { seat.onPointerMotion(input::Timestamp(), location); }
 
     ShellSurface *mapApp(const std::string &applicationId, const base::Size &size,
@@ -242,6 +261,196 @@ TEST_F(MultiDisplayShellSurfaceTest, ARemovedDisplaysWindowsMoveToThePrimaryInPr
 
     maximized->window()->restore();
     EXPECT_EQ(base::Rect(600, 200, 400, 300), maximized->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowReturnsWhenItsRemovedDisplayComesBack)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *onSecondary = mapApp("files", base::Size(400, 300));
+    onSecondary->window()->setBounds(base::Rect(1400, 300, 400, 300));
+    ShellSurface *onPrimary = mapApp("terminal", base::Size(200, 100));
+    onPrimary->window()->setBounds(base::Rect(100, 100, 200, 100));
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    EXPECT_EQ(base::Rect(500, 400, 400, 300), onSecondary->window()->bounds());
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance",
+             1,
+             3,
+             {},
+             {logicalDisplay("a", kPrimary, true), logicalDisplay("b", kSecondary, false)},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+    EXPECT_EQ(base::Rect(1400, 300, 400, 300), onSecondary->window()->bounds());
+    EXPECT_EQ(base::Rect(100, 100, 200, 100), onPrimary->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowTheUserMovedStaysPutWhenTheDisplayComesBack)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *window = mapApp("files", base::Size(400, 300));
+    window->window()->setBounds(base::Rect(1400, 300, 400, 300));
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance", 1, 2, {}, {logicalDisplay("a", kPrimary, true)}, {}}));
+    window->window()->setBounds(base::Rect(50, 60, 400, 300));
+
+    ASSERT_TRUE(displays.installApplied(
+            {"instance",
+             1,
+             3,
+             {},
+             {logicalDisplay("a", kPrimary, true), logicalDisplay("b", kSecondary, false)},
+             {{displayId("b"), displayId("a"), display::LayoutEdge::Right, 0}}}));
+    EXPECT_EQ(base::Rect(50, 60, 400, 300), window->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowReturnsToAPrimaryDisplayThatComesBack)
+{
+    // The primary is always at the origin, so the laptop's display moves with each change.
+    const base::Rect external(0, 0, 800, 600);
+    const base::Rect laptopBeside(800, 0, 1000, 800);
+    apply({logicalDisplay("b", external, true), logicalDisplay("a", laptopBeside, false)});
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *onExternal = mapApp("files", base::Size(400, 300));
+    onExternal->window()->setBounds(base::Rect(300, 200, 400, 300));
+    ShellSurface *onLaptop = mapApp("terminal", base::Size(200, 100));
+    onLaptop->window()->setBounds(base::Rect(900, 100, 200, 100));
+
+    unplugSecondary();
+    EXPECT_TRUE(kPrimary.contains(onExternal->window()->bounds()));
+    EXPECT_EQ(base::Rect(100, 100, 200, 100), onLaptop->window()->bounds());
+
+    apply({logicalDisplay("b", external, true), logicalDisplay("a", laptopBeside, false)});
+    EXPECT_EQ(base::Rect(300, 200, 400, 300), onExternal->window()->bounds());
+    EXPECT_EQ(base::Rect(900, 100, 200, 100), onLaptop->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowReturnsToADisplayThatComesBackElsewhere)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *shell = mapApp("files", base::Size(400, 300));
+    shell->window()->setBounds(base::Rect(1300, 200, 400, 300));
+
+    unplugSecondary();
+    apply({logicalDisplay("a", kPrimary, true), logicalDisplay("b", base::Rect(-800, 0, 800, 600), false)});
+    EXPECT_EQ(base::Rect(-500, 200, 400, 300), shell->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowFitsADisplayThatComesBackSmaller)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *shell = mapApp("files", base::Size(400, 300));
+    shell->window()->setBounds(base::Rect(1390, 290, 400, 300));
+
+    unplugSecondary();
+    const base::Rect smaller(1000, 0, 640, 480);
+    apply({logicalDisplay("a", kPrimary, true), logicalDisplay("b", smaller, false)});
+    EXPECT_EQ(base::Rect(1240, 180, 400, 300), shell->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, MaximizedSnappedAndFullscreenWindowsReturnInTheirState)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *maximized = mapApp("files", base::Size(400, 300));
+    maximized->window()->setBounds(base::Rect(1300, 200, 400, 300));
+    maximized->window()->maximize();
+    ShellSurface *snapped = mapApp("terminal", base::Size(200, 100));
+    snapped->window()->setBounds(base::Rect(1100, 100, 200, 100));
+    snapped->window()->snapSecondary();
+    const base::Rect snappedBounds = snapped->window()->bounds();
+    ASSERT_TRUE(kSecondary.contains(snappedBounds));
+    ShellSurface *fullscreen = mapApp("video", base::Size(200, 100));
+    fullscreen->window()->setBounds(base::Rect(1200, 100, 200, 100));
+    fullscreen->setFullscreen(true);
+    ASSERT_EQ(kSecondary, fullscreen->window()->bounds());
+
+    unplugSecondary();
+    EXPECT_EQ(kPrimaryWorkArea, maximized->window()->bounds());
+    EXPECT_EQ(kPrimary, fullscreen->window()->bounds());
+
+    replugSecondary();
+    EXPECT_EQ(WindowStateType::Maximized, maximized->window()->stateType());
+    EXPECT_EQ(kSecondaryWorkArea, maximized->window()->bounds());
+    EXPECT_EQ(WindowStateType::SecondarySnapped, snapped->window()->stateType());
+    EXPECT_EQ(snappedBounds, snapped->window()->bounds());
+    EXPECT_EQ(WindowStateType::Fullscreen, fullscreen->window()->stateType());
+    EXPECT_EQ(kSecondary, fullscreen->window()->bounds());
+
+    maximized->window()->restore();
+    EXPECT_EQ(base::Rect(1300, 200, 400, 300), maximized->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowMinimizedMeanwhileReturnsToItsDisplay)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *shell = mapApp("files", base::Size(400, 300));
+    shell->window()->setBounds(base::Rect(1300, 200, 400, 300));
+
+    unplugSecondary();
+    shell->window()->minimize();
+    replugSecondary();
+    EXPECT_TRUE(shell->window()->state()->isMinimized());
+    shell->window()->restore();
+    EXPECT_EQ(base::Rect(1300, 200, 400, 300), shell->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowTheUserMaximizedMeanwhileStaysPut)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *shell = mapApp("files", base::Size(400, 300));
+    shell->window()->setBounds(base::Rect(1300, 200, 400, 300));
+
+    unplugSecondary();
+    shell->window()->maximize();
+    replugSecondary();
+    EXPECT_EQ(kPrimaryWorkArea, shell->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWorkAreaChangeMeanwhileDoesNotKeepAWindowFromReturning)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *maximized = mapApp("files", base::Size(400, 300));
+    maximized->window()->setBounds(base::Rect(1300, 200, 400, 300));
+    maximized->window()->maximize();
+
+    unplugSecondary();
+    // As a dock on the left does when it follows the primary display.
+    int dock = 0;
+    manager.setExclusiveZone(&dock, ScreenEdge::Left, 60, "Cutefish-a");
+    ASSERT_EQ(60, maximized->window()->bounds().x());
+
+    replugSecondary();
+    EXPECT_EQ(kSecondaryWorkArea, maximized->window()->bounds());
+    manager.clearExclusiveZone(&dock);
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowClosedMeanwhileIsForgotten)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *closed = mapApp("files", base::Size(400, 300));
+    closed->window()->setBounds(base::Rect(1300, 200, 400, 300));
+    ShellSurface *kept = mapApp("terminal", base::Size(200, 100));
+    kept->window()->setBounds(base::Rect(1100, 100, 200, 100));
+
+    unplugSecondary();
+    manager.destroyWindow(closed->window());
+    replugSecondary();
+    EXPECT_EQ(base::Rect(1100, 100, 200, 100), kept->window()->bounds());
+}
+
+TEST_F(MultiDisplayShellSurfaceTest, AWindowReturnsEachTimeItsDisplayComesBack)
+{
+    pointerAt(base::PointF(100, 100));
+    ShellSurface *shell = mapApp("files", base::Size(400, 300));
+    shell->window()->setBounds(base::Rect(1300, 200, 400, 300));
+    for (int i = 0; i < 2; ++i) {
+        unplugSecondary();
+        EXPECT_TRUE(kPrimary.contains(shell->window()->bounds()));
+        replugSecondary();
+        EXPECT_EQ(base::Rect(1300, 200, 400, 300), shell->window()->bounds());
+    }
 }
 
 TEST_F(MultiDisplayShellSurfaceTest, WindowsStayOnTheirDisplayWhenThePrimaryChanges)
