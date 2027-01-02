@@ -468,8 +468,7 @@ TEST_F(ControlCenterTest, SlidersMoveTheLevelsAndTheMediaCardControlsThePlayer)
 
     const ui::PointF origin = sound->mapToWindow({0, 0});
     const base::Rect popup = center->popupWindow(Panel::ControlCenter)->drawnBounds();
-    const double travel = sound->geometry().width - sound->geometry().height;
-    click(popup.x() + origin.x + sound->geometry().height / 2 + travel * 0.5, popup.y() + origin.y + 11);
+    click(popup.x() + origin.x + sound->fillEnd(0.5), popup.y() + origin.y + 11);
     EXPECT_NEAR(0.5, services->volumeValue, 0.011);
     EXPECT_FALSE(services->mutedValue);
 
@@ -479,7 +478,7 @@ TEST_F(ControlCenterTest, SlidersMoveTheLevelsAndTheMediaCardControlsThePlayer)
 
     shell::LevelSlider *display = view->brightnessSlider()->slider();
     const ui::PointF displayOrigin = display->mapToWindow({0, 0});
-    click(popup.x() + displayOrigin.x + display->geometry().height / 2, popup.y() + displayOrigin.y + 11);
+    click(popup.x() + displayOrigin.x + display->fillEnd(0), popup.y() + displayOrigin.y + 11);
     EXPECT_EQ(1, services->brightnessWrites);
     EXPECT_EQ(1, services->brightnessValue);
 
@@ -1998,23 +1997,22 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     frames(std::chrono::milliseconds(300));
     EXPECT_DOUBLE_EQ(1, slider->lift());
     const double side = shell::LevelSlider::kHeight * shell::LevelSlider::kLiftedScale;
+    const double lensWidth = shell::LevelTrack::kCapsuleKnobWidth * shell::LevelSlider::kLiftedScale;
     const auto lifted = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
-                                     [side](const render::BackdropItem &item) {
-                                         return std::abs(item.rect.width() - side) < 0.01
+                                     [side, lensWidth](const render::BackdropItem &item) {
+                                         return std::abs(item.rect.width() - lensWidth) < 0.01
                                                  && std::abs(item.rect.height() - side) < 0.01;
                                      });
     ASSERT_NE(lifted, surface->contentGlassItems().end());
     const render::BackdropItem lens = *lifted;
     EXPECT_NEAR(side, lens.rect.height(), 0.01);
-    EXPECT_NEAR(side, lens.rect.width(), 0.01);
+    EXPECT_NEAR(lensWidth, lens.rect.width(), 0.01);
     EXPECT_TRUE(lens.circular);
     EXPECT_EQ(1, lens.opacity);
     // About the knob's own centre, at the level's end.
-    const ui::PointF track = slider->mapToWindow({0, 0});
-    const double travel = slider->geometry().width - shell::LevelSlider::kHeight;
-    EXPECT_NEAR(track.x + shell::LevelSlider::kHeight / 2 + travel * slider->position(),
-                lens.rect.x() + lens.rect.width() / 2, 0.01);
-    EXPECT_NEAR(track.y + shell::LevelSlider::kHeight / 2, lens.rect.y() + lens.rect.height() / 2, 0.01);
+    const ui::PointF origin = slider->mapToWindow({0, 0});
+    EXPECT_NEAR(origin.x + slider->fillEnd(slider->position()), lens.rect.x() + lens.rect.width() / 2, 0.01);
+    EXPECT_NEAR(origin.y + shell::LevelSlider::kHeight / 2, lens.rect.y() + lens.rect.height() / 2, 0.01);
     // The lens itself: neither blur nor tint, and no further than it bends.
     // All the sliders' glass shares one capture, wide enough for the widest
     // bend among them.
@@ -2039,8 +2037,9 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     move(point.x() + 40, point.y());
     frames(std::chrono::milliseconds(50));
     const auto dragged = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
-                                      [side](const render::BackdropItem &item) {
-                                          return std::abs(item.rect.width() - side) < 0.01;
+                                      [side, lensWidth](const render::BackdropItem &item) {
+                                          return std::abs(item.rect.width() - lensWidth) < 0.01
+                                                  && std::abs(item.rect.height() - side) < 0.01;
                                       });
     ASSERT_NE(dragged, surface->contentGlassItems().end());
     EXPECT_NEAR(lens.rect.x() + 40, dragged->rect.x(), 2);
@@ -2054,12 +2053,12 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
                                        });
     ASSERT_NE(settling, surface->contentGlassItems().end());
     EXPECT_LT(settling->opacity, 1);
-    EXPECT_LT(settling->rect.width(), side);
+    EXPECT_LT(settling->rect.width(), lensWidth);
     frames(std::chrono::milliseconds(300));
     EXPECT_DOUBLE_EQ(0, slider->lift());
     EXPECT_FALSE(std::any_of(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
-                             [side](const render::BackdropItem &item) {
-                                 return std::abs(item.rect.width() - side) < 0.01
+                             [side, lensWidth](const render::BackdropItem &item) {
+                                 return std::abs(item.rect.width() - lensWidth) < 0.01
                                          && std::abs(item.rect.height() - side) < 0.01;
                              }));
 }
@@ -2086,9 +2085,10 @@ TEST_F(ControlCenterTest, GoingLetsGoOfAHeldSliderAndItsLens)
     frame();
     // The lens let go with the press; the going panel's sliders keep theirs.
     const double side = shell::LevelSlider::kHeight * shell::LevelSlider::kLiftedScale;
+    const double lensWidth = shell::LevelTrack::kCapsuleKnobWidth * shell::LevelSlider::kLiftedScale;
     EXPECT_FALSE(std::any_of(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
-                             [side](const render::BackdropItem &item) {
-                                 return std::abs(item.rect.width() - side) < 0.01
+                             [side, lensWidth](const render::BackdropItem &item) {
+                                 return std::abs(item.rect.width() - lensWidth) < 0.01
                                          && std::abs(item.rect.height() - side) < 0.01;
                              }));
     frames(std::chrono::milliseconds(400));

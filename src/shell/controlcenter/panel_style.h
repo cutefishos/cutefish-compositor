@@ -127,7 +127,7 @@ void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view
 // rolling off like a cylinder's, a lit rim inside its edge and a gloss
 // along its crown. `strength` fades the light, for a button at rest.
 void paintGlassButton(ui::Painter &painter, const ui::RectF &rect, double radius, ui::Color base,
-                      double strength = 1);
+                      double strength = 1, bool shadow = true, bool continuous = false);
 
 double cubicBezier(double x1, double y1, double x2, double y2, double t);
 double glide(double t);

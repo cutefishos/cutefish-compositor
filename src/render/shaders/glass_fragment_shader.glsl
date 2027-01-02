@@ -22,6 +22,8 @@ uniform float uSaturation;
 uniform vec2 uRim;
 // Above a half the lit edge reflects what lies across the glass.
 uniform float uRimReflects;
+uniform float uRimWidth;
+uniform float uBackdropHighlight;
 uniform vec4 uTint;
 uniform float uOpacity;
 // In device pixels; a client shape masks the quad.
@@ -99,6 +101,53 @@ vec3 refractedAt(vec2 p, vec2 offset, vec2 halfSize, float r, float band,
     return color;
 }
 
+// Backdrop-coloured highlights and the directional liquid rim are adapted
+// from ryohsuke1231/liquid-glass (MIT License, Copyright (c) 2026 Ryosuke
+// Watanabe). See LICENSE.liquid-glass.
+float oklabGamutRoom(float from, float delta) {
+    if (delta > 1.0e-6)
+        return (1.0 - from) / delta;
+    if (delta < -1.0e-6)
+        return -from / delta;
+    return 1.0;
+}
+
+vec3 toOklab(vec3 c) {
+    vec3 lin = pow(max(c, 0.0), vec3(2.2));
+    vec3 lms = vec3(
+        dot(lin, vec3(0.4122214708, 0.5363325363, 0.0514459929)),
+        dot(lin, vec3(0.2119034982, 0.6806995451, 0.1073969566)),
+        dot(lin, vec3(0.0883024619, 0.2817188376, 0.6299787005)));
+    lms = pow(max(lms, 0.0), vec3(1.0 / 3.0));
+    return vec3(
+        dot(lms, vec3(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(lms, vec3(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(lms, vec3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+
+vec3 oklabToLinear(vec3 lab) {
+    vec3 lms = vec3(
+        dot(lab, vec3(1.0, 0.3963377774, 0.2158037573)),
+        dot(lab, vec3(1.0, -0.1055613458, -0.0638541728)),
+        dot(lab, vec3(1.0, -0.0894841775, -1.2914855480)));
+    lms = lms * lms * lms;
+    return vec3(
+        dot(lms, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
+        dot(lms, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
+        dot(lms, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
+}
+
+vec3 backdropHighlight(vec3 base, vec3 lit, float light) {
+    vec3 litLab = toOklab(lit);
+    vec2 baseChroma = toOklab(base).yz * 1.25;
+    litLab.yz = mix(litLab.yz, baseChroma, clamp(light * 4.0, 0.0, 1.0));
+    vec3 from = pow(max(lit, 0.0), vec3(2.2));
+    vec3 delta = oklabToLinear(litLab) - from;
+    float t = min(min(oklabGamutRoom(from.r, delta.r), oklabGamutRoom(from.g, delta.g)),
+                  min(oklabGamutRoom(from.b, delta.b), 1.0));
+    return pow(clamp(from + delta * max(t, 0.0), 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
 void shade() {
     vec2 halfSize = uLens.zw * 0.5;
     vec2 p = vTexCoord * uSize - uLens.xy - halfSize;
@@ -137,6 +186,38 @@ void shade() {
     float luma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
     refracted = max(mix(vec3(luma), refracted, uSaturation), 0.0);
     vec3 color = mix(refracted, uTint.rgb, uTint.a);
+    if (uRimWidth > 0.0001) {
+        // Liquid glass: inner AO on the side away from the light, a wide lit
+        // band where the surface faces it, and highlights that keep the hue
+        // of what lies behind the glass.
+        vec3 normal = normalAt(insideLens(p, halfSize, r), halfSize, r, band);
+        float occluded = 1.0 - smoothstep(0.0, max(uAmbient.y, 0.001), -sd);
+        float lightMask = pow(abs(dot(normal, uLight)), 1.9);
+        color *= 1.0 - occluded * uAmbient.x * (1.0 - lightMask);
+        float rimWidth = max(uRimWidth * uRim.y, 0.001);
+        float edgeBand = 1.0 - smoothstep(0.0, rimWidth, abs(sd));
+        float rimFresnel = pow(1.0 - clamp(normal.z, 0.0, 1.0), 3.0);
+        float rimShape = mix(pow(edgeBand, 0.85), rimFresnel, 0.55) * edgeBand;
+        float rimLight = rimShape * lightMask * uRim.x;
+        float specular = 0.0;
+        float sheen = 0.0;
+        if (uSpecular.x > 0.0 || uSpecular.z > 0.0) {
+            vec3 reflected = reflect(-uLight, normal);
+            specular = pow(max(reflected.z, 0.0), max(uSpecular.y, 1.0)) * uSpecular.x;
+            specular *= clamp(edgeBand + 0.65, 0.0, 1.0);
+            sheen = pow(max(dot(normal, uLight), 0.0), 1.65) * uSpecular.z;
+            sheen *= mix(1.0, 0.55, edgeBand);
+        }
+        float added = specular + sheen + rimLight;
+        vec3 base = color;
+        vec3 lit = base + added - base * added;
+        if (uBackdropHighlight > 0.5 && added > 0.0)
+            lit = backdropHighlight(base, lit, added);
+        float peak = max(lit.r, max(lit.g, lit.b));
+        if (peak > 1.0)
+            lit /= peak;
+        color = max(lit, 0.0);
+    } else {
     if (uAmbient.x > 0.0) {
         float occluded = 1.0 - smoothstep(0.0, max(uAmbient.y, 0.001), -sd);
         color *= 1.0 - occluded * uAmbient.x;
@@ -202,6 +283,7 @@ void shade() {
         float shade = (0.3 + 0.7 * outward.x * outward.x) * (1.0 - smoothstep(shadeWidth - 0.5, shadeWidth + 0.5, inset));
         color = mix(color, color * (1.0 - 0.1 * uRim.x) - 0.05 * uRim.x, shade);
         color = clamp(color, 0.0, 1.0);
+    }
     }
 
     // The clip's coverage masks the result, so the lens does not antialias its

@@ -310,6 +310,7 @@ double LevelSlider::position() const
 void LevelSlider::setIcon(std::string file)
 {
     m_track->setIcon(std::move(file));
+    notifyGlassHost();
 }
 
 const std::string &LevelSlider::icon() const
@@ -360,9 +361,11 @@ void LevelSlider::dragTo(double x)
             setFromFraction(x / geometry().width);
         return;
     }
-    const double travel = geometry().width - geometry().height;
+    const ui::RectF rail = m_track->trackRect();
+    const double knob = m_track->knobWidth();
+    const double travel = rail.width - knob;
     if (travel > 0)
-        setFromFraction((x - geometry().height / 2) / travel);
+        setFromFraction((x - rail.x - knob / 2) / travel);
 }
 
 void LevelSlider::layout()

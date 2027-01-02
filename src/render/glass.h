@@ -44,6 +44,11 @@ struct GlassParams {
     float specularIntensity = 0.0f;
     float shininess = 42.0f;
     float sheen = 0.0f;
+    // A directional rim band this many logical pixels wide, lit on the side
+    // facing the light; zero keeps the built-in top-edge line.
+    float rimWidth = 0.0f;
+    // Highlights take their hue from the backdrop instead of washing out.
+    float backdropHighlight = 0.0f;
     float ambientOcclusion = 0.0f;
     float ambientOcclusionRadius = 4.0f;
     // 1 leaves the backdrop as it is.
@@ -110,6 +115,7 @@ inline bool operator==(const GlassParams &a, const GlassParams &b)
             && a.displacement == b.displacement && a.chroma == b.chroma
             && a.lightAngle == b.lightAngle && a.specularIntensity == b.specularIntensity
             && a.shininess == b.shininess && a.sheen == b.sheen
+            && a.rimWidth == b.rimWidth && a.backdropHighlight == b.backdropHighlight
             && a.ambientOcclusion == b.ambientOcclusion
             && a.ambientOcclusionRadius == b.ambientOcclusionRadius
             && a.saturation == b.saturation && a.rim == b.rim && a.rimStyle == b.rimStyle
