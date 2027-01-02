@@ -240,6 +240,21 @@ TEST_F(DockFoldersTest, AFileIsKeptByItselfAndTakesNoFiles)
     EXPECT_TRUE(folders->at(1).file);
 }
 
+TEST_F(DockFoldersTest, KeepsNoMoreThanTheMost)
+{
+    start("[Dock]\nFolders=@Invalid()\n");
+    const auto path = [this](int i) { return directory.filePath("kept " + std::to_string(i)); };
+    for (int i = 0; i < DockFolders::kMost - 1; ++i)
+        EXPECT_TRUE(folders->add(path(i)));
+    EXPECT_TRUE(folders->canAdd({path(100)}));
+    EXPECT_FALSE(folders->canAdd({path(100), path(101)}));
+    EXPECT_FALSE(folders->canAdd({path(0)}));
+    EXPECT_TRUE(folders->add(path(100)));
+    EXPECT_FALSE(folders->canAdd({path(101)}));
+    EXPECT_FALSE(folders->add(path(101)));
+    EXPECT_EQ(DockFolders::kMost, folders->count());
+}
+
 TEST_F(DockFoldersTest, AddsMovesChangesAndRemovesAndSavesEachTime)
 {
     start("[Dock]\nFolders=@Invalid()\n");

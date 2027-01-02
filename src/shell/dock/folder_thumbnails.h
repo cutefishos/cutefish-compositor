@@ -5,9 +5,11 @@
 #ifndef CUTEFISH_SHELL_DOCK_FOLDER_THUMBNAILS_H_
 #define CUTEFISH_SHELL_DOCK_FOLDER_THUMBNAILS_H_
 
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,10 +34,17 @@ public:
     FolderThumbnails();
     ~FolderThumbnails();
 
-    // Null until read, and for a file that has none.
-    std::shared_ptr<const ui::Image> find(const std::string &path, double modified) const;
+    // The folders and the files to hold pictures of; only these are read. Those
+    // of anything else go: true when there were some.
+    bool setSources(std::set<std::string> paths);
+    // Null until read, and for a file that has none. Past the most, those
+    // looked up longest ago go first.
+    std::shared_ptr<const ui::Image> find(const std::string &path, double modified);
     // Reads those not read yet, the first first and ahead of what waits.
     void request(const std::vector<FolderEntry> &entries);
+
+    // How many files are held, with a picture or known to have none.
+    size_t count() const { return m_kept.size(); }
 
     // Some arrived.
     base::Signal<> changed;
@@ -62,12 +71,16 @@ private:
     struct Kept {
         double modified = 0;
         std::shared_ptr<const ui::Image> image;
+        uint64_t used = 0;
     };
 
+    bool isWanted(const std::string &path) const;
     void next();
     static Read read(const Wanted &wanted);
 
+    std::set<std::string> m_sources;
     std::map<std::string, Kept> m_kept;
+    uint64_t m_uses = 0;
     std::deque<Wanted> m_queue;
     base::Job m_job;
     bool m_busy = false;

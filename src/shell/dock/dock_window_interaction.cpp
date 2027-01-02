@@ -577,12 +577,7 @@ void DockWindow::dropEnter(ui::DropOffer *offer, const ui::PointF &position)
                         m_drop.fileTypes = std::move(files.types);
                         m_drop.loose = std::move(files.loose);
                         m_drop.device = files.device;
-                        // Anything the dock does not hold yet can be kept in it.
-                        m_drop.keepable = !m_drop.paths.empty();
-                        for (const std::string &path : m_drop.paths) {
-                            if (m_dock->folders().indexOf(path) >= 0)
-                                m_drop.keepable = false;
-                        }
+                        m_drop.keepable = m_dock->folders().canAdd(m_drop.paths);
                         if (m_drop.offer)
                             m_shell->host()->drag()->refresh(m_drop.offer);
                     });

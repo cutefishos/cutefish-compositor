@@ -20,6 +20,7 @@
 #include "base/thread_pool.h"
 #include "base/timer.h"
 #include "render/glass.h"
+#include "shell/common/pending_calls.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_magnification.h"
 #include "shell/dock/dock_metrics.h"
@@ -151,7 +152,7 @@ private:
         bool gap = false;
         // A folder of the dock under way.
         bool folder = false;
-        // Whether the dock holds none of the dropped files yet.
+        // Whether the dock can keep all the dropped files.
         bool keepable = false;
         // The files that may leave their place: not the user's standard folders.
         std::vector<std::string> loose;
@@ -224,6 +225,7 @@ private:
     void loadInitialIcons();
     void rebuildFolders();
     void showPiles();
+    void showInFiles(const std::string &path);
     void folderClicked(DockIcon *icon);
     void openStack(DockIcon *icon);
     void addFolderMenu(ui::Menu &menu, const std::string &path);
@@ -256,6 +258,7 @@ private:
     std::unique_ptr<DockPresentation> m_folders;
     std::map<std::string, DockIcon *> m_folderIcons;
     std::unique_ptr<FolderThumbnails> m_thumbnails;
+    PendingCalls m_calls;
     base::Subscription m_thumbnailsChanged;
     std::unique_ptr<DockStack> m_stack;
     std::map<std::string, DockIcon *> m_applicationIcons;

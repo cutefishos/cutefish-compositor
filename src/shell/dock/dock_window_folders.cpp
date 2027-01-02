@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
+#include "base/dbus.h"
 #include "base/i18n.h"
+#include "base/process.h"
 #include "base/thread_pool.h"
-#include "shell/common/app_launcher.h"
+#include "base/url.h"
 #include "shell/dock/dock.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_presentation.h"
@@ -133,9 +136,10 @@ void DockWindow::rebuildFolders()
     if (!m_thumbnails) {
         m_thumbnails = std::make_unique<FolderThumbnails>();
         m_thumbnailsChanged = m_thumbnails->changed.connect([this] {
-            showPiles();
+            // The piles last: what was looked up last is kept longest.
             if (m_stack)
                 m_stack->picturesChanged();
+            showPiles();
         });
     }
     std::vector<std::string> keys;
@@ -162,6 +166,8 @@ void DockWindow::rebuildFolders()
     }
     m_folderIcons = std::move(icons);
     m_folders->setKeys(keys);
+    if (m_thumbnails->setSources({keys.begin(), keys.end()}))
+        m_shell->releaseFreedMemorySoon();
     showPiles();
     // An open stack's own request stays ahead of the piles'.
     if (!m_stack || !m_stack->window())
@@ -309,11 +315,30 @@ void DockWindow::addFolderMenu(ui::Menu &menu, const std::string &path)
     }
     ui::Menu *options = menu.addSubmenu(tr("Options"));
     options->addItem(tr("Remove from Dock"), [&folders, path] { folders.remove(path); });
-    const size_t shown = options->addItem(tr("Show in Files"), [path] { ApplicationLauncher::openInFileManager(path); });
+    const size_t shown = options->addItem(tr("Show in Files"), [this, path] { showInFiles(path); });
     options->setItemEnabled(shown, !folder->missing);
     const size_t open = menu.addItem(i18n::format(tr("Open “{name}”"), {{"name", folder->name}}),
                                      [path, file] { DockFolders::open(path, !file); });
     menu.setItemEnabled(open, !folder->missing);
+}
+
+void DockWindow::showInFiles(const std::string &path)
+{
+    if (!m_shell->bus())
+        return;
+    const base::dbus::Proxy fileManager(m_shell->bus(), "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                                        "org.freedesktop.FileManager1");
+    m_calls.track([&](std::function<void()> finished) {
+        return fileManager.callAsync(
+                "ShowItems",
+                [path, finished](const base::dbus::Reply &reply) {
+                    // Without a file manager to ask, open the folder it is in.
+                    if (reply.isError())
+                        base::Process::startDetached("xdg-open", {std::filesystem::path(path).parent_path().string()});
+                    finished();
+                },
+                std::vector<std::string> {base::url::fromLocalFile(path)}, std::string());
+    });
 }
 
 bool DockWindow::dropsFolders() const
@@ -381,8 +406,9 @@ bool DockWindow::ontoFolder(const ui::PointF &position) const
 uint32_t DockWindow::folderDropAction(const DockIcon *icon) const
 {
     const DockFolder *folder = m_dock->folders().find(icon->key());
-    if (!folder || !m_drop.offer || !m_dock->folders().takesFiles(icon->key()) || !m_drop.fileTypes
-        || DockFolders::takenBy(folder->path, m_drop.loose).empty())
+    // Near its edges they were meant for the dock, even when it has no room for them.
+    if (!folder || !m_drop.offer || !m_dock->folders().takesFiles(icon->key()) || !ontoFolder(m_drop.position)
+        || !m_drop.fileTypes || DockFolders::takenBy(folder->path, m_drop.loose).empty())
         return ui::NoAction;
     // As the file manager does: moved on one file system, copied from another.
     const uint32_t allowed = m_drop.offer->sourceActions();

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <numbers>
 
 #include <linux/input-event-codes.h>
@@ -14,6 +15,7 @@
 #include "base/file.h"
 #include "base/settings.h"
 #include "base/transform.h"
+#include "base/url.h"
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
 #include "fake_renderer.h"
@@ -102,6 +104,27 @@ protected:
 
 private:
     std::string m_data;
+};
+
+// Takes any drop, as the desktop does files.
+class DropView final : public ui::View
+{
+public:
+    bool acceptsPointer() const override { return true; }
+    bool canDrop(const ui::DropOffer &) const override { return true; }
+
+    int drops = 0;
+
+protected:
+    uint32_t dragUpdate(const ui::DragEvent &) override
+    {
+        return ui::dropActions(ui::CopyAction | ui::MoveAction, ui::MoveAction);
+    }
+    uint32_t drop(const ui::DragEvent &) override
+    {
+        ++drops;
+        return ui::MoveAction;
+    }
 };
 
 class DockStackTest : public testing::Test
@@ -361,6 +384,48 @@ TEST(FolderThumbnailsTest, LoadsAPictureNoLargerThanItIsShown)
     EXPECT_TRUE(shell::FolderThumbnails::load(directory.filePath("none.png")).isNull());
 }
 
+TEST(FolderThumbnailsTest, HoldsNoMoreThanTheMostAndThoseLookedUpLastTheLongest)
+{
+    test::TemporaryDirectory directory;
+    const std::string picture = directory.filePath("picture.png");
+    ASSERT_TRUE(filled(4, 4).savePng(picture));
+    std::map<std::string, std::vector<shell::FolderEntry>> folders;
+    for (const std::string name : {"a", "b"}) {
+        std::filesystem::create_directories(directory.filePath(name));
+        for (int i = 0; i < 210; ++i) {
+            const std::string path = directory.filePath(name + "/" + std::to_string(i) + ".png");
+            std::filesystem::copy_file(picture, path);
+            folders[name].push_back(shell::readEntry(path));
+        }
+    }
+    shell::FolderThumbnails thumbnails;
+    const auto shown = [&](const shell::FolderEntry &entry) {
+        return thumbnails.find(entry.path, entry.modified) != nullptr;
+    };
+    thumbnails.setSources({directory.filePath("a"), directory.filePath("b")});
+    thumbnails.request(folders["a"]);
+    ASSERT_TRUE(test::runUntil([&] { return thumbnails.count() == 210; }));
+    EXPECT_TRUE(shown(folders["a"][0]));
+
+    thumbnails.request(folders["b"]);
+    ASSERT_TRUE(test::runUntil([&] {
+        EXPECT_LE(thumbnails.count(), shell::FolderThumbnails::kMost);
+        return shown(folders["b"].back());
+    }));
+    EXPECT_EQ(shell::FolderThumbnails::kMost, thumbnails.count());
+    EXPECT_TRUE(shown(folders["a"][0]));
+    EXPECT_FALSE(shown(folders["a"][1]));
+
+    // Without its folder nothing of it stays, nor does what was being read.
+    EXPECT_TRUE(thumbnails.setSources({directory.filePath("a")}));
+    EXPECT_FALSE(shown(folders["b"].back()));
+    EXPECT_LE(thumbnails.count(), size_t(210));
+    thumbnails.request(folders["a"]);
+    thumbnails.setSources({});
+    test::runFor(std::chrono::milliseconds(200));
+    EXPECT_EQ(0u, thumbnails.count());
+}
+
 TEST_F(DockStackTest, AFolderSitsBeforeTheTrashWithItsFirstEntriesPiledUp)
 {
     fill(4);
@@ -468,6 +533,13 @@ TEST_F(DockStackTest, APictureStandsForItsIconInTheFanAndOnThePile)
     ASSERT_TRUE(settleStack(dock));
     stack->close(false);
 }
+
+// In the fan and in the grid.
+class DockStackViewTest : public DockStackTest, public testing::WithParamInterface<const char *>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(Views, DockStackViewTest, testing::Values("stack:fan:name", "stack:grid:name"));
 
 // Nothing has asked for the last entry's picture before the folder opens.
 TEST_F(DockStackTest, PicturesArrivingWhileItOpensLeaveItsWayOutAlone)
@@ -600,6 +672,91 @@ TEST_F(DockStackTest, AnEntryPulledOutOfTheFanIsCarriedAwayAsAFile)
     release(201);
     ASSERT_TRUE(test::runUntil([&] { return !seat.drag()->busy() && !stack->window(); }));
     EXPECT_FALSE(stack->isDragging());
+}
+
+TEST_P(DockStackViewTest, AnEntryDroppedWhereItsFolderWasOpenLandsBehindIt)
+{
+    fill(3);
+    auto desktop = std::make_unique<shell::ShellWindow>(shell.get(), wm::WindowRole::Desktop);
+    auto content = std::make_unique<DropView>();
+    DropView *behind = content.get();
+    desktop->setContentView(std::move(content));
+    desktop->setGeometry(kOutput);
+    desktop->show();
+    auto *dock = openDock(withFolder(GetParam()));
+    const base::PointF centre = centreOf(dock, dock->folderIcon(folder));
+    click(1, centre.x(), centre.y());
+    DockStack *stack = dock->stack();
+    ASSERT_NE(nullptr, stack);
+    ASSERT_TRUE(settleStack(dock));
+    const base::Rect popup =
+            shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(stack->window()))->geometry();
+    const auto middle = [&](size_t index) {
+        const ui::RectF row = stack->bounds(index);
+        return base::PointF(popup.x() + row.x + row.width / 2, popup.y() + row.y + row.height / 2);
+    };
+    const base::PointF held = middle(0);
+    const base::PointF dropped = middle(2);
+    beginDrag(100, held, {held.x() + 40, held.y() - 40});
+    ASSERT_TRUE(seat.drag()->active());
+    move(200, dropped.x(), dropped.y());
+    move(201, dropped.x() + 1, dropped.y());
+    EXPECT_TRUE(seat.drag()->targetAcceptsDrop());
+    release(202);
+    ASSERT_TRUE(stackGone(dock));
+    EXPECT_EQ(1, behind->drops);
+}
+
+TEST_P(DockStackViewTest, TheWayIntoTheFolderIsNotCarriedAway)
+{
+    fill(3);
+    auto *dock = openDock(withFolder(GetParam()));
+    const base::PointF centre = centreOf(dock, dock->folderIcon(folder));
+    click(1, centre.x(), centre.y());
+    DockStack *stack = dock->stack();
+    ASSERT_NE(nullptr, stack);
+    ASSERT_TRUE(settleStack(dock));
+    ASSERT_TRUE(stack->entries()[3].opener);
+    const base::Rect popup =
+            shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(stack->window()))->geometry();
+    const ui::RectF row = stack->bounds(3);
+    const base::PointF held(popup.x() + row.x + row.width / 2, popup.y() + row.y + row.height / 2);
+    beginDrag(100, held, {held.x() + 80, held.y() - 40});
+    test::processPendingEvents();
+    EXPECT_FALSE(seat.drag()->active());
+    EXPECT_FALSE(stack->isDragging());
+    EXPECT_TRUE(stack->isOpen());
+    release(200);
+}
+
+TEST_F(DockStackTest, FilesThatWouldOverfillTheDockAreRefused)
+{
+    auto *dock = openDock(withFolder());
+    std::string uris;
+    for (int i = 0; i < shell::DockFolders::kMost; ++i) {
+        const std::string name = "loose " + std::to_string(i) + ".txt";
+        directory.write(name, "x");
+        uris += base::url::fromLocalFile(directory.filePath(name)) + "\n";
+    }
+    auto window = std::make_unique<shell::ShellWindow>(shell.get(), wm::WindowRole::Panel);
+    auto content = std::make_unique<DragSourceView>(uris);
+    DragSourceView *source = content.get();
+    window->setContentView(std::move(content));
+    window->setGeometry(base::Rect(0, 0, 200, kMenuBar));
+    window->show();
+    frame();
+
+    const base::PointF trash = centreOf(dock, dock->trashIcon());
+    const base::PointF edge(trash.x() - 40, trash.y());
+    beginDrag(1, {50, 10}, {edge.x(), edge.y() - 300});
+    move(10, edge.x(), edge.y());
+    test::runFor(std::chrono::milliseconds(200));
+    move(11, edge.x() + 1, edge.y());
+    EXPECT_LT(dock->folderPresentation()->placeholder(), 0);
+    release(20);
+    ASSERT_TRUE(test::runUntil([&] { return !source->finished.empty(); }));
+    EXPECT_EQ(ui::NoAction, source->finished.front());
+    EXPECT_EQ(1, dock->dock().folders().count());
 }
 
 TEST_F(DockStackTest, AFanShowsItsFirstEntriesAndSaysHowManyMoreThereAre)

@@ -68,6 +68,8 @@ class DockFolders : public ListModelSignals
 public:
     // The most entries a fan shows before Automatic turns to the grid.
     static constexpr int kFanLimit = 10;
+    // More leave the dock's icons too small to use.
+    static constexpr int kMost = 20;
 
     explicit DockFolders(std::string settingsPath);
     ~DockFolders();
@@ -85,7 +87,10 @@ public:
     // Whether files can be put into what is kept at `path`.
     bool takesFiles(const std::string &path) const;
 
-    // At `row`, or last for -1. False for a folder already there.
+    // Whether all of these can be kept too: none is yet and there is room.
+    bool canAdd(const std::vector<std::string> &paths) const;
+    // At `row`, or last for -1. False for a folder already there and once the
+    // dock holds the most.
     bool add(const std::string &path, int row = -1);
     void remove(const std::string &path);
     void move(int from, int to);

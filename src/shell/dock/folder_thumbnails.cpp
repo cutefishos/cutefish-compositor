@@ -149,26 +149,34 @@ ui::Image FolderThumbnails::load(const std::string &path)
     return imageOf(ui::Bitmap::decodeFile(path, box, ui::Bitmap::Scaling::Fit, true));
 }
 
-std::shared_ptr<const ui::Image> FolderThumbnails::find(const std::string &path, double modified) const
+bool FolderThumbnails::isWanted(const std::string &path) const
+{
+    return m_sources.contains(path) || m_sources.contains(std::filesystem::path(path).parent_path().string());
+}
+
+bool FolderThumbnails::setSources(std::set<std::string> paths)
+{
+    if (paths == m_sources)
+        return false;
+    m_sources = std::move(paths);
+    std::erase_if(m_queue, [this](const Wanted &wanted) { return !isWanted(wanted.path); });
+    return std::erase_if(m_kept, [this](const auto &kept) { return !isWanted(kept.first); }) > 0;
+}
+
+std::shared_ptr<const ui::Image> FolderThumbnails::find(const std::string &path, double modified)
 {
     const auto it = m_kept.find(path);
-    return it != m_kept.end() && it->second.modified == modified ? it->second.image : nullptr;
+    if (it == m_kept.end() || it->second.modified != modified)
+        return nullptr;
+    it->second.used = ++m_uses;
+    return it->second.image;
 }
 
 void FolderThumbnails::request(const std::vector<FolderEntry> &entries)
 {
-    if (m_kept.size() > kMost) {
-        // Room for these; whatever else is shown again is read again.
-        std::map<std::string, Kept> kept;
-        for (const FolderEntry &entry : entries) {
-            if (const auto it = m_kept.find(entry.path); it != m_kept.end())
-                kept.insert(*it);
-        }
-        m_kept = std::move(kept);
-    }
     std::deque<Wanted> queue;
     for (const FolderEntry &entry : entries) {
-        if (entry.directory || queue.size() >= kMost)
+        if (entry.directory || queue.size() >= kMost || !isWanted(entry.path))
             continue;
         const auto it = m_kept.find(entry.path);
         if (it != m_kept.end() && it->second.modified == entry.modified)
@@ -208,13 +216,21 @@ void FolderThumbnails::next()
                 m_busy = false;
                 bool any = false;
                 for (Read &result : results) {
+                    if (!isWanted(result.path))
+                        continue;
                     Kept kept;
                     kept.modified = result.modified;
+                    kept.used = ++m_uses;
                     if (!result.image.isNull()) {
                         kept.image = std::make_shared<const ui::Image>(std::move(result.image));
                         any = true;
                     }
                     m_kept[result.path] = std::move(kept);
+                }
+                while (m_kept.size() > kMost) {
+                    m_kept.erase(std::min_element(m_kept.begin(), m_kept.end(), [](const auto &a, const auto &b) {
+                        return a.second.used < b.second.used;
+                    }));
                 }
                 if (any)
                     changed();

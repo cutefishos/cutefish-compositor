@@ -102,7 +102,7 @@ protected:
     void paint(ui::Painter &painter) override
     {
         const ui::Theme &theme = ui::Theme::current();
-        if (m_hovered || m_selected) {
+        if (m_selected) {
             ui::Color fill = theme.text;
             fill.a = 30;
             painter.drawSmoothRectangle(localRect().adjusted(2, 1, -2, -1), theme.bigRadius, fill);
@@ -117,18 +117,6 @@ protected:
         }
     }
 
-    void pointerEnter() override
-    {
-        m_hovered = true;
-        requestPaint();
-    }
-
-    void pointerLeave() override
-    {
-        m_hovered = false;
-        requestPaint();
-    }
-
     void pointerPress(const ui::PointerEvent &event) override
     {
         m_pressed = true;
@@ -137,7 +125,7 @@ protected:
 
     void pointerMove(const ui::PointerEvent &event) override
     {
-        if (!m_pressed || !pulled(m_pressedAt, event.position))
+        if (!m_pressed || !m_stack->canDrag(m_index) || !pulled(m_pressedAt, event.position))
             return;
         m_pressed = false;
         m_stack->drag(m_index, this);
@@ -155,7 +143,6 @@ private:
     const size_t m_index;
     FileThemeIcon *m_icon = nullptr;
     ui::Label *m_name = nullptr;
-    bool m_hovered = false;
     bool m_selected = false;
     bool m_pressed = false;
     ui::PointF m_pressedAt;
@@ -287,6 +274,7 @@ void DockStack::destroy()
     m_window->hide();
     m_window.reset();
     m_entries.clear();
+    m_listed.clear();
     m_dragging = false;
     m_closing = false;
     m_progress = 0;
@@ -385,9 +373,20 @@ void DockStack::close(bool animated)
         return;
     }
     m_closing = true;
-    // A drag out of the popup still needs it to hear the drag's end.
-    if (ShellWindow *window = popup(); window && !m_dragging)
-        window->setAcceptsInput(false);
+    const auto letThrough = [this] {
+        if (ShellWindow *window = popup(); window && m_closing)
+            window->setAcceptsInput(false);
+    };
+    if (!m_dragging) {
+        letThrough();
+    } else {
+        // Only once the drag has begun, which needs the press the popup holds.
+        // What is behind the popup takes the drop.
+        core::mainLoop()->post([alive = m_alive, letThrough] {
+            if (*alive)
+                letThrough();
+        });
+    }
     animate(0, m_view == DockFolder::View::Fan ? kFanClose : kGridClose);
 }
 
@@ -469,8 +468,11 @@ void DockStack::build(const DockFolder &folder)
 void DockStack::findPictures()
 {
     for (Entry &entry : m_entries) {
-        if (!entry.opener && !entry.directory)
-            entry.image = m_thumbnails->find(entry.path, entry.modified);
+        if (entry.opener || entry.directory)
+            continue;
+        // One shown already stays until another replaces it.
+        if (std::shared_ptr<const ui::Image> picture = m_thumbnails->find(entry.path, entry.modified))
+            entry.image = std::move(picture);
     }
 }
 
@@ -787,7 +789,7 @@ class DragFace final : public ui::View
 {
 public:
     DragFace(const DockStack::Entry &entry, double side)
-        : m_image(entry.opener ? nullptr : entry.image)
+        : m_image(entry.image)
     {
         setGeometry({0, 0, side, side});
         if (!m_image)
@@ -807,9 +809,14 @@ private:
 
 } // namespace
 
+bool DockStack::canDrag(size_t index) const
+{
+    return !m_closing && !m_dragging && index < m_entries.size() && !m_entries[index].opener;
+}
+
 void DockStack::drag(size_t index, ui::View *from)
 {
-    if (m_closing || m_dragging || index >= m_entries.size())
+    if (!canDrag(index))
         return;
     const Entry &entry = m_entries[index];
     constexpr double kSide = 64;

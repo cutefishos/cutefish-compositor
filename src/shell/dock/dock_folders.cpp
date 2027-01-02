@@ -272,10 +272,17 @@ void DockFolders::changed(const std::string &path)
         dataChanged(row, row);
 }
 
+bool DockFolders::canAdd(const std::vector<std::string> &paths) const
+{
+    return !paths.empty() && m_slots.size() + paths.size() <= size_t(kMost)
+            && std::none_of(paths.begin(), paths.end(),
+                            [this](const std::string &path) { return indexOf(cleaned(path)) >= 0; });
+}
+
 bool DockFolders::add(const std::string &path, int row)
 {
     const std::string folder = cleaned(path);
-    if (folder.empty() || indexOf(folder) >= 0)
+    if (folder.empty() || count() >= kMost || indexOf(folder) >= 0)
         return false;
     const int at = row < 0 ? count() : std::min(row, count());
     m_slots.insert(m_slots.begin() + at, makeSlot(folder));

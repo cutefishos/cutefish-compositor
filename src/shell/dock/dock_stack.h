@@ -104,6 +104,8 @@ public:
 
     void activate(size_t index);
     void select(int index);
+    // Not the way into the folder: that would carry the folder itself off.
+    bool canDrag(size_t index) const;
     // Carries an entry away as a file, from the view whose press holds it.
     void drag(size_t index, ui::View *from);
     bool isDragging() const { return m_dragging; }

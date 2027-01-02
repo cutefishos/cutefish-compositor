@@ -72,7 +72,6 @@ public:
     explicit Fan(DockStack *stack)
         : m_stack(stack)
     {
-        setTracksHover(true);
     }
 
     // The sizes of the names' pills.
@@ -97,8 +96,6 @@ public:
         }
         return pills;
     }
-
-    int hovered() const { return m_hovered; }
 
     // Once the theme has the icons at `side`.
     void drawIcons(double side, double scale)
@@ -168,7 +165,7 @@ protected:
                 painter.restore();
             }
             if (named > 0) {
-                const bool lit = int(i) == m_hovered || int(i) == m_stack->m_selected;
+                const bool lit = int(i) == m_stack->m_selected;
                 const ui::RectF pill {centre.x + row.label.x, centre.y + row.label.y, row.label.width,
                                       row.label.height};
                 painter.drawSmoothRectangle(pill, pill.height / 2,
@@ -181,14 +178,6 @@ protected:
         }
     }
 
-    void hoverMove(const ui::PointerEvent &event) override { setHovered(rowAt(event.position)); }
-
-    void hoverChanged() override
-    {
-        if (!isHovered())
-            setHovered(-1);
-    }
-
     void pointerPress(const ui::PointerEvent &event) override
     {
         m_pressed = rowAt(event.position);
@@ -199,7 +188,7 @@ protected:
 
     void pointerMove(const ui::PointerEvent &event) override
     {
-        if (m_pressed < 0 || !pulled(m_pressedAt, event.position))
+        if (m_pressed < 0 || !m_stack->canDrag(size_t(m_pressed)) || !pulled(m_pressedAt, event.position))
             return;
         m_stack->drag(size_t(std::exchange(m_pressed, -1)), this);
     }
@@ -219,17 +208,8 @@ private:
         ui::Image drawn;
     };
 
-    void setHovered(int row)
-    {
-        if (row == m_hovered)
-            return;
-        m_hovered = row;
-        requestPaint();
-    }
-
     DockStack *m_stack;
     std::vector<Row> m_rows;
-    int m_hovered = -1;
     int m_pressed = -1;
     ui::PointF m_pressedAt;
 };
