@@ -32,7 +32,7 @@ namespace cutefish::shell {
 
 static constexpr int kBarHeight = 32;
 
-class ControlCenter::PopupRoot final : public ui::View, public KnobGlassHost
+class ControlCenter::PopupRoot final : public ui::View, public SliderGlassHost
 {
 public:
     explicit PopupRoot(std::unique_ptr<ui::View> content)
@@ -63,12 +63,12 @@ public:
     std::function<void()> onEscape;
     // A press in the margins, where the window holds no content.
     std::function<void()> onPressOutside;
-    std::function<void()> onKnobGlassChanged;
+    std::function<void()> onSliderGlassChanged;
 
-    void knobGlassChanged() override
+    void sliderGlassChanged() override
     {
-        if (onKnobGlassChanged)
-            onKnobGlassChanged();
+        if (onSliderGlassChanged)
+            onSliderGlassChanged();
     }
 
     bool acceptsPointer() const override { return bool(onPressOutside); }
@@ -79,6 +79,12 @@ protected:
         m_content->setGeometry(contentRect());
         if (onLayout)
             onLayout();
+    }
+
+    void childrenLaidOut() override
+    {
+        if (onSliderGlassChanged)
+            onSliderGlassChanged();
     }
 
     void pointerPress(const ui::PointerEvent &event) override
@@ -379,8 +385,10 @@ void ControlCenter::openPanelAt(Panel panel, ShellWindow *bar, const base::Rect 
         // The modules' glass follows them, in whichever window holds them.
         pager->onGlassChanged = [this, laidOut = pager.get()] {
             for (Open *shown : {&m_open[0], &m_closing}) {
-                if (shown->pager == laidOut)
+                if (shown->pager == laidOut) {
                     applyModulesGlass(*shown);
+                    applySliderGlass(*shown);
+                }
             }
         };
         content = std::move(pager);
@@ -435,13 +443,13 @@ void ControlCenter::openPanelAt(Panel panel, ShellWindow *bar, const base::Rect 
     auto root = std::make_unique<PopupRoot>(std::move(content));
     open.root = root.get();
     open.root->onEscape = [this, panel] { escape(panel); };
-    open.root->onKnobGlassChanged = [this, root = open.root] {
+    open.root->onSliderGlassChanged = [this, root = open.root] {
         for (Open &shown : m_open) {
             if (shown.root == root)
-                applyKnobGlass(shown);
+                applySliderGlass(shown);
         }
         if (m_closing.root == root)
-            applyKnobGlass(m_closing);
+            applySliderGlass(m_closing);
     };
     if (open.controlCenter && open.controlCenter->isSeparate()) {
         open.root->onPressOutside = [this, panel] {
@@ -588,16 +596,16 @@ void ControlCenter::applyModulesGlass(Open &open)
     window->setBackgroundBlurItems(open.glassItems, open.glass, room);
 }
 
-void ControlCenter::applyKnobGlass(Open &open)
+void ControlCenter::applySliderGlass(Open &open)
 {
     ShellWindow *window = shellWindow(open);
     if (!window || !open.root)
         return;
-    std::vector<render::BackdropItem> items = LevelSlider::knobGlass(open.root);
-    if (items == open.knobItems)
+    std::vector<render::BackdropItem> items = LevelSlider::glass(open.root);
+    if (items == open.sliderGlassItems)
         return;
-    open.knobItems = std::move(items);
-    window->setContentGlass(open.knobItems, LevelSlider::knobGlassParams());
+    open.sliderGlassItems = std::move(items);
+    window->setContentGlass(open.sliderGlassItems, panel::sliderGlassBackdrop());
 }
 
 void ControlCenter::applyPresence(Open &open)
@@ -613,6 +621,7 @@ void ControlCenter::applyPresence(Open &open)
     content->setOpacity(presence.contentOpacity());
     content->setTransform(style ? presence.contentTransform(*style) : ui::Transform {});
     applyGlass(open, ShellComponent::ControlCenter);
+    applySliderGlass(open);
 }
 
 std::unique_ptr<GlassPresenceAnimator> ControlCenter::makePresence()

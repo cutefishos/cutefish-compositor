@@ -94,8 +94,8 @@ private:
         render::GlassParams glass;
         // Where those stay while a page grows out of its module.
         base::RectF glassRoom;
-        // Held sliders' knobs, lifted into lenses over the window's content.
-        std::vector<render::BackdropItem> knobItems;
+        // Sliders' glass over the window's content, as the window has it.
+        std::vector<render::BackdropItem> sliderGlassItems;
     };
 
     static size_t index(Panel panel);
@@ -116,7 +116,7 @@ private:
     // modules separate.
     void applyModulesGlass(Open &open);
     // The lenses over a panel's held slider knobs, where the look lifts them.
-    void applyKnobGlass(Open &open);
+    void applySliderGlass(Open &open);
     // The Control Center's modules or page on the screen, and the room its
     // window has around them for the frost to fade out in.
     base::Rect controlCenterFrame(ShellWindow *bar, const base::Rect &anchor) const;

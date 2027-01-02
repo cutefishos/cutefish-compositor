@@ -1012,7 +1012,9 @@ void ShellStyleComponentsTest::checkHungOsdPointer(bool withPresenceAndLens)
     ASSERT_TRUE(osd->slider()->isPressed());
     EXPECT_GT(values->m_volume, 0.7);
     EXPECT_LT(values->m_volume, 0.8);
-    EXPECT_EQ(withPresenceAndLens ? 1u : 0u, osd->window()->surface()->contentGlassItems().size());
+    // Track and knob glass either way; with a lens the knob's glass is the
+    // lens's.
+    EXPECT_EQ(2u, osd->window()->surface()->contentGlassItems().size());
 
     // Opening a bar item mid-drag dismisses the OSD without a button release.
     osd->dismiss();

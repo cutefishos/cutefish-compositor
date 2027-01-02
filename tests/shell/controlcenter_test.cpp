@@ -1293,8 +1293,15 @@ TEST_F(ControlCenterTest, SeparateModulesDrawTheirContentsAtTheirOwnSizes)
     frames(std::chrono::milliseconds(300));
     EXPECT_NEAR(0.25, services->volumeValue, 0.006);
     EXPECT_DOUBLE_EQ(1, slider->lift());
-    ASSERT_EQ(1u, surface->contentGlassItems().size());
-    const render::BackdropItem lens = surface->contentGlassItems()[0];
+    // The line's track glass and the lifted lens; the resting knob's own
+    // glass has faded into the lens.
+    const auto lifted = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                                     [](const render::BackdropItem &item) {
+                                         return std::abs(item.rect.height() - 12 * 1.6) < 0.01
+                                                 && std::abs(item.rect.width() - 18 * 1.6) < 0.01;
+                                     });
+    ASSERT_NE(lifted, surface->contentGlassItems().end());
+    const render::BackdropItem lens = *lifted;
     EXPECT_NEAR(18 * 1.6, lens.rect.width(), 0.01);
     EXPECT_NEAR(12 * 1.6, lens.rect.height(), 0.01);
     EXPECT_NEAR(origin.x + slider->fillEnd(slider->position()), lens.rect.x() + lens.rect.width() / 2, 0.01);
@@ -1303,7 +1310,12 @@ TEST_F(ControlCenterTest, SeparateModulesDrawTheirContentsAtTheirOwnSizes)
     EXPECT_NEAR(12 * 1.6 / 2, lens.glass->bevel, 0.01);
     release();
     frames(std::chrono::milliseconds(300));
-    EXPECT_TRUE(surface->contentGlassItems().empty());
+    // The lens is gone; the lines' track glass stays.
+    EXPECT_FALSE(std::any_of(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                             [](const render::BackdropItem &item) {
+                                 return std::abs(item.rect.height() - 12 * 1.6) < 0.01;
+                             }));
+    EXPECT_FALSE(surface->contentGlassItems().empty());
     EXPECT_FALSE(center->controlCenterPager()->isShowingDetail());
     // Still under the pointer, on the line.
     EXPECT_EQ(1, slider->knobOpacity());
@@ -1969,7 +1981,10 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     frames(std::chrono::milliseconds(300));
     EXPECT_TRUE(slider->isPressed());
     EXPECT_EQ(0, slider->lift());
-    EXPECT_TRUE(surface->contentGlassItems().empty());
+    // At rest the sliders wear their track and knob glass; holding the knob
+    // solid changes none of it.
+    EXPECT_FALSE(surface->contentGlassItems().empty());
+    EXPECT_EQ(4u, surface->contentGlassItems().size());
     release();
     frames(std::chrono::milliseconds(300));
 
@@ -1982,9 +1997,14 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     press(point.x(), point.y());
     frames(std::chrono::milliseconds(300));
     EXPECT_DOUBLE_EQ(1, slider->lift());
-    ASSERT_EQ(1u, surface->contentGlassItems().size());
-    const render::BackdropItem lens = surface->contentGlassItems()[0];
     const double side = shell::LevelSlider::kHeight * shell::LevelSlider::kLiftedScale;
+    const auto lifted = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                                     [side](const render::BackdropItem &item) {
+                                         return std::abs(item.rect.width() - side) < 0.01
+                                                 && std::abs(item.rect.height() - side) < 0.01;
+                                     });
+    ASSERT_NE(lifted, surface->contentGlassItems().end());
+    const render::BackdropItem lens = *lifted;
     EXPECT_NEAR(side, lens.rect.height(), 0.01);
     EXPECT_NEAR(side, lens.rect.width(), 0.01);
     EXPECT_TRUE(lens.circular);
@@ -1995,18 +2015,22 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     EXPECT_NEAR(track.x + shell::LevelSlider::kHeight / 2 + travel * slider->position(),
                 lens.rect.x() + lens.rect.width() / 2, 0.01);
     EXPECT_NEAR(track.y + shell::LevelSlider::kHeight / 2, lens.rect.y() + lens.rect.height() / 2, 0.01);
-    // Only the lens: neither blur nor tint, and no further than it bends.
+    // The lens itself: neither blur nor tint, and no further than it bends.
+    // All the sliders' glass shares one capture, wide enough for the widest
+    // bend among them.
     const render::GlassParams glass = surface->contentGlass();
-    EXPECT_EQ(shell::LevelSlider::knobGlassParams(), glass);
-    EXPECT_EQ(0, glass.blurSigma);
-    EXPECT_EQ(0, glass.tintAlpha);
-    EXPECT_EQ(1, glass.saturation);
-    EXPECT_GT(glass.displacement, 0);
-    EXPECT_GT(glass.sampleReach, 0);
-    EXPECT_LT(glass.sampleReach, 30);
+    EXPECT_EQ(shell::panel::sliderGlassBackdrop(), glass);
+    ASSERT_TRUE(lens.glass);
+    EXPECT_EQ(shell::LevelSlider::knobGlassParams(side), *lens.glass);
+    EXPECT_EQ(0, lens.glass->blurSigma);
+    EXPECT_EQ(0, lens.glass->tintAlpha);
+    EXPECT_GT(lens.glass->displacement, 0);
+    EXPECT_GT(lens.glass->sampleReach, 0);
+    EXPECT_LT(lens.glass->sampleReach, 30);
     // Nor does Reduce Transparency make it a solid over the track.
     render::setOpaqueBackdrop(render::Color {0.5, 0.5, 0.5, 1});
-    EXPECT_FALSE(render::usesOpaqueBackdrop(shell::LevelSlider::knobGlassParams()));
+    EXPECT_FALSE(render::usesOpaqueBackdrop(shell::LevelSlider::knobGlassParams(side)));
+    EXPECT_FALSE(render::usesOpaqueBackdrop(glass));
     render::setOpaqueBackdrop(std::nullopt);
     // The panel's own glass is as it was.
     EXPECT_EQ(shell::panel::panelGlass(), center->popupWindow(Panel::ControlCenter)->surface()->glass());
@@ -2014,18 +2038,35 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     // Dragged, the lens follows the knob.
     move(point.x() + 40, point.y());
     frames(std::chrono::milliseconds(50));
-    ASSERT_EQ(1u, surface->contentGlassItems().size());
-    EXPECT_NEAR(lens.rect.x() + 40, surface->contentGlassItems()[0].rect.x(), 2);
+    const auto dragged = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                                      [side](const render::BackdropItem &item) {
+                                          return std::abs(item.rect.width() - side) < 0.01;
+                                      });
+    ASSERT_NE(dragged, surface->contentGlassItems().end());
+    EXPECT_NEAR(lens.rect.x() + 40, dragged->rect.x(), 2);
 
     // Let go: back to the solid knob, the lens gone.
     release();
     frames(std::chrono::milliseconds(32));
-    ASSERT_EQ(1u, surface->contentGlassItems().size());
-    EXPECT_LT(surface->contentGlassItems()[0].opacity, 1);
-    EXPECT_LT(surface->contentGlassItems()[0].rect.width(), side);
+    const auto settling = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                                       [&lens](const render::BackdropItem &item) {
+                                           return std::abs(item.rect.x() + item.rect.width() / 2
+                                                           - (lens.rect.x() + lens.rect.width() / 2))
+                                                   < std::abs(item.rect.width() - lens.rect.width()) + 10
+                                                   && item.glass && item.glass->tintAlpha == 0
+                                                   && item.rect.width() <= lens.rect.width() + 0.01
+                                                   && item.rect.width() > 0;
+                                       });
+    ASSERT_NE(settling, surface->contentGlassItems().end());
+    EXPECT_LT(settling->opacity, 1);
+    EXPECT_LT(settling->rect.width(), side);
     frames(std::chrono::milliseconds(300));
     EXPECT_DOUBLE_EQ(0, slider->lift());
-    EXPECT_TRUE(surface->contentGlassItems().empty());
+    EXPECT_FALSE(std::any_of(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                             [side](const render::BackdropItem &item) {
+                                 return std::abs(item.rect.width() - side) < 0.01
+                                         && std::abs(item.rect.height() - side) < 0.01;
+                             }));
 }
 
 TEST_F(ControlCenterTest, GoingLetsGoOfAHeldSliderAndItsLens)
@@ -2042,13 +2083,19 @@ TEST_F(ControlCenterTest, GoingLetsGoOfAHeldSliderAndItsLens)
     press(point.x(), point.y());
     frames(std::chrono::milliseconds(300));
     ASSERT_TRUE(slider->isPressed());
-    ASSERT_EQ(1u, surface->contentGlassItems().size());
+    ASSERT_FALSE(surface->contentGlassItems().empty());
 
     center->closePanels();
     EXPECT_FALSE(slider->isPressed());
     EXPECT_EQ(0, slider->lift());
     frame();
-    EXPECT_TRUE(surface->contentGlassItems().empty());
+    // The lens let go with the press; the going panel's sliders keep theirs.
+    const double side = shell::LevelSlider::kHeight * shell::LevelSlider::kLiftedScale;
+    EXPECT_FALSE(std::any_of(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
+                             [side](const render::BackdropItem &item) {
+                                 return std::abs(item.rect.width() - side) < 0.01
+                                         && std::abs(item.rect.height() - side) < 0.01;
+                             }));
     frames(std::chrono::milliseconds(400));
     release();
 }

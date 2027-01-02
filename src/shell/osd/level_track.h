@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_OSD_LEVEL_TRACK_H_
 #define CUTEFISH_SHELL_OSD_LEVEL_TRACK_H_
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,6 +39,10 @@ public:
     void setKnobOpacity(double opacity);
     // The knob as drawn, in the track's coordinates.
     ui::RectF knobRect() const;
+    // The track itself as drawn: the whole capsule, or the line across it.
+    ui::RectF trackRect() const;
+    // The drawn position moved: a glide stepped, or a snap landed.
+    std::function<void()> onPositionDrawn;
     // A thin line with a small knob centred on the fill's end, in place of
     // the capsule.
     void setLine(bool line);

@@ -28,16 +28,20 @@ class HoverFade;
 class LevelTrack;
 class SvgIcon;
 
-// Draws the lenses held knobs lift into (LevelSlider::knobGlass()) over its
-// window's content; a slider with no host above it keeps its solid knob.
-class KnobGlassHost
+// Draws a slider's glass (LevelSlider::glassItems()) over its window's
+// content: the track, the knob resting on it and, while held under a look
+// that lifts it, the lens the knob grows into. A slider with no host above
+// it keeps its painted knob.
+class SliderGlassHost
 {
 public:
-    virtual ~KnobGlassHost() = default;
+    virtual ~SliderGlassHost() = default;
 
-    // A knob under it lifted, settled or moved.
-    virtual void knobGlassChanged() = 0;
+    // A slider under it was laid out, lifted, settled or moved.
+    virtual void sliderGlassChanged() = 0;
 };
+
+using KnobGlassHost = SliderGlassHost;
 
 class LevelSlider : public ui::View
 {
@@ -77,10 +81,15 @@ public:
     double lift() const { return m_lift; }
     // The lifted knob's lens, in window coordinates; none at rest.
     std::optional<render::BackdropItem> knobGlass() const;
+    // All of this slider's glass in window coordinates: its track, the knob
+    // resting on it (fading as the knob lifts) and the lifted lens.
+    std::vector<render::BackdropItem> glassItems() const;
     // `side` is the lifted knob's smaller side.
     static render::GlassParams knobGlassParams(double side = kHeight * kLiftedScale);
     // Every lifted knob's lens under `root`.
     static std::vector<render::BackdropItem> knobGlass(const ui::View *root);
+    // Every slider's glass under `root`.
+    static std::vector<render::BackdropItem> glass(const ui::View *root);
     // Lets go of every held slider under `root`.
     static void cancelPresses(ui::View *root);
 
@@ -106,7 +115,8 @@ private:
     void setLift(double lift);
     void setPressed(bool pressed);
     void updateKnob();
-    KnobGlassHost *knobGlassHost() const;
+    SliderGlassHost *sliderGlassHost() const;
+    void notifyGlassHost() const;
 
     LevelTrack *m_track;
     double m_from = 0;

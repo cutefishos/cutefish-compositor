@@ -347,11 +347,11 @@ void CardItem::paint(ui::Painter &painter)
     if (m_shape == Shape::Circle) {
         // Its glass is the plate at rest.
         if (m_checked || pressed)
-            painter.fillRoundedRect(localRect(), geometry().width / 2, plate);
+            panel::paintGlassButton(painter, localRect(), geometry().width / 2, plate);
         return;
     }
     const ui::RectF rect = panel::parityPlate(plateRect(), iconSize(), painter.scale());
-    painter.fillRoundedRect(rect, rect.width / 2, plate);
+    panel::paintGlassButton(painter, rect, rect.width / 2, plate);
 }
 
 void CardItem::pointerPress(const ui::PointerEvent &event)
@@ -413,13 +413,15 @@ void IconButton::layout()
 
 void IconButton::paint(ui::Painter &painter)
 {
-    if (!isEnabled() || !isHovered())
+    if (!isEnabled() || (!isHovered() && !m_pressed))
         return;
+    // Bare glyphs on the glass at rest; under the pointer the button
+    // comes forward as a glass capsule, brighter yet while pressed.
     const bool dark = panel::isDark(m_surface);
     const bool pressed = m_pressed && m_inside;
     const ui::Color color = panel::on(m_surface, pressed ? (dark ? 0.3 : 0.2) : (dark ? 0.2 : 0.1));
     const ui::RectF rect = localRect();
-    painter.fillRoundedRect(rect, rect.height / 2, color);
+    panel::paintGlassButton(painter, rect, rect.height / 2, color);
 }
 
 void IconButton::hoverChanged()
