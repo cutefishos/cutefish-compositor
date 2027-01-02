@@ -497,6 +497,44 @@ TEST_F(ImageCaptureTest, LaterFramesWaitForACompositionInsteadOfForcingOne)
     EXPECT_EQ(ready, 2);
 }
 
+TEST_F(ImageCaptureTest, AChangeDrawnBetweenTwoFramesIsNotLeftWaiting)
+{
+    makeFrame();
+    submit();
+    manager->presented(17, 1000000123);
+    ASSERT_TRUE(roundtrip());
+    ASSERT_EQ(ready, 1);
+
+    const auto nextFrame = [this] {
+        ext_image_copy_capture_frame_v1_destroy(frame);
+        frame = nullptr;
+        wl_buffer_destroy(buffer);
+        buffer = nullptr;
+        munmap(pixels, 4096);
+        pixels = MAP_FAILED;
+        close(fd);
+        fd = -1;
+        makeFrame();
+        repaint = false;
+        ext_image_copy_capture_frame_v1_capture(frame);
+        ASSERT_TRUE(roundtrip());
+    };
+
+    // A client that paces itself has no frame waiting while the screen is drawn.
+    manager->renderPending(renderer, [](bool) { });
+    manager->presented(17, 1000000200);
+    nextFrame();
+    EXPECT_TRUE(repaint);
+
+    // Once it has caught up, a still screen costs nothing again.
+    manager->renderPending(renderer, [](bool) { });
+    manager->presented(17, 1000000300);
+    ASSERT_TRUE(roundtrip());
+    ASSERT_EQ(ready, 2);
+    nextFrame();
+    EXPECT_FALSE(repaint);
+}
+
 TEST_F(ImageCaptureTest, CursorMotionIsDamageToACursorPaintingSession)
 {
     auto *withCursors = ext_image_copy_capture_manager_v1_create_session(

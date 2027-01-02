@@ -75,6 +75,9 @@ struct Session {
     // A session's first frame is composed on demand; after that a capture
     // waits for the next composition, so a static screen costs nothing.
     bool delivered = false;
+    // The output was composed while no frame of this session waited for it, so
+    // the next frame asks for a composition instead of waiting for one.
+    bool missed = false;
     // Its history starts empty, so the first frame reports everything.
     scene::DamageTracker tracker;
     base::Rect lastCursor;
@@ -233,7 +236,7 @@ void capture(wl_client *client, wl_resource *resource)
     }
     session->state->pending.push_back(
             *static_cast<std::shared_ptr<Frame> *>(wl_resource_get_user_data(resource)));
-    if (!session->delivered)
+    if (!session->delivered || session->missed)
         session->state->repaint();
 }
 
@@ -636,6 +639,14 @@ void ImageCaptureManager::renderPending(render::Renderer &renderer, const Painte
         ui::Bitmap image;
     };
     Capture captures[2];
+    for (const auto &weak : state->sessions) {
+        const auto session = weak.lock();
+        if (!session || !session->source || !session->source->active
+            || session->source->renderedOn() != outputContext.outputId)
+            continue;
+        session->missed = !session->frame || !session->frame->captured || session->frame->finished
+                || session->frame->generation;
+    }
     const bool allowed = !state->captureAllowed || state->captureAllowed();
     const base::Rect cursorBounds = painters.cursorBounds ? painters.cursorBounds() : base::Rect();
     for (const auto &frame : pending) {
