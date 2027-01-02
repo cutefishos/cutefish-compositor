@@ -546,12 +546,12 @@ void DockWindow::updateStatusItemsHost()
         items->setBarOrigin(geometry.topLeft());
         items->setLimits(MenuBarWindow::kHeight, std::max(MenuBarWindow::kHeight, geometry.width() / 3));
         items->setAppearance(m_status->lightContents(), m_status->textColor().argb());
-        m_status->setStatusItemsActive(true);
         m_hostingStatusItems = true;
+        m_status->setStatusItemsActive(true);
     } else {
+        m_hostingStatusItems = false;
         m_status->setStatusItemsActive(false);
         m_menuBarWindow->hostStatusItems();
-        m_hostingStatusItems = false;
     }
 }
 
