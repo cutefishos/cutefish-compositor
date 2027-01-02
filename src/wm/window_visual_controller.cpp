@@ -98,6 +98,7 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
         state.drawOutline = true;
         state.outlineWidthPx = style.outlineWidthPx;
     }
+    state.fullscreenBackdrop = window.stateType() == WindowStateType::Fullscreen;
     state.outlineColor = window.isActive() ? style.activeOutline : style.inactiveOutline;
     state.highlightColor = style.highlight;
     if (modalTransient(&window) || !window.isResponsive())

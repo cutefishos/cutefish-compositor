@@ -273,3 +273,19 @@ TEST_F(AcceleratorTest, QAndHQuitAndHideTheSelectedApplication)
     release(KEY_LEFTALT);
     EXPECT_EQ(viewer, manager.activation()->activeWindow());
 }
+
+TEST_F(AcceleratorTest, SwitchingReleasesKeyboardGrabOnAnotherWindow)
+{
+    wm::Window *editor = manager.createWindow(
+            makeSurface({300, 200}), {.requestedSize = {300, 200}, .applicationId = "editor"});
+    wm::Window *viewer = manager.createWindow(
+            makeSurface({300, 200}), {.requestedSize = {300, 200}, .applicationId = "viewer"});
+    manager.activation()->activate(editor);
+    manager.activation()->activate(viewer);
+    manager.setKeyboardGrab(viewer);
+    ASSERT_EQ(viewer, manager.keyboardGrab());
+
+    chord({KEY_LEFTALT}, KEY_TAB);
+    EXPECT_EQ(editor, manager.activation()->activeWindow());
+    EXPECT_EQ(nullptr, manager.keyboardGrab());
+}

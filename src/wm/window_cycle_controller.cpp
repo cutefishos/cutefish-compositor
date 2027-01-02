@@ -249,6 +249,10 @@ void WindowCycleController::switchToApplication(const std::vector<Window *> &win
     Window *target = shown != windows.end() ? *shown : windows.front();
     if (target->state()->isMinimized())
         target->restore();
+    if (Window *grab = m_manager->keyboardGrab();
+        grab && grab != target && m_manager->allowsActivation()) {
+        m_manager->releaseKeyboardGrab();
+    }
     m_manager->activation()->activate(target);
 }
 

@@ -236,7 +236,13 @@ bool PointerConstraints::breakByUserAction()
 
 void PointerConstraints::onPointerPressed(compositor::Surface *surface)
 {
-    if (m_capturePermitted || !m_constraints.contains(surface))
+    if (m_capturePermitted || !surface)
+        return;
+    const compositor::Surface *root = rootSurface(surface);
+    const bool matched = std::any_of(
+            m_constraints.begin(), m_constraints.end(),
+            [root](const auto &entry) { return rootSurface(entry.first) == root; });
+    if (!matched)
         return;
     m_capturePermitted = true;
     update();

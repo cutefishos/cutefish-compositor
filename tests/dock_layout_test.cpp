@@ -6,6 +6,7 @@
 
 #include "base/geometry.h"
 #include "compositor/compositor.h"
+#include "compositor/sub_surface.h"
 #include "compositor/surface.h"
 #include "fake_renderer.h"
 #include "input/input_manager.h"
@@ -227,6 +228,44 @@ TEST_P(FullscreenPointerConstraintDockTest, ConstraintCancelsEdgeRevealAndLaunch
 INSTANTIATE_TEST_SUITE_P(PointerConstraints, FullscreenPointerConstraintDockTest,
         testing::Values(input::PointerConstraintDelegate::Kind::Confine,
                         input::PointerConstraintDelegate::Kind::Lock));
+
+TEST_F(DockLayoutTest, PointerPressOnSubsurfacePermitsRootConstraint)
+{
+    TestPointerDelegate pointerDelegate;
+    input::Pointer pointer(&pointerDelegate, &seat);
+    Window *window = makeWindow(base::Rect(100, 100, 300, 200));
+    compositor::Surface *child = makeSurface({100, 100});
+    auto sub = compositor::SubSurface::create(child, window->rootSurface());
+    ASSERT_NE(sub, nullptr);
+    window->activate();
+    input.onPointerMotionLogical(at(1), base::PointF(200, 200));
+    ASSERT_EQ(window->rootSurface(), seat.pointerFocus());
+    seat.pointerConstraints()->breakByUserAction();
+
+    TestConstraint constraint(seat.pointerConstraints(), window->rootSurface(),
+                              input::PointerConstraintDelegate::Kind::Confine);
+    EXPECT_EQ(nullptr, seat.pointerConstraints()->active());
+
+    seat.pointerConstraints()->onPointerPressed(child);
+    EXPECT_EQ(&constraint, seat.pointerConstraints()->active());
+}
+
+TEST_F(DockLayoutTest, TopmostFullscreenWindowSuppressesDockWhenInactive)
+{
+    Window *panel = makeWindow(base::Rect(0, 0, 1000, 30));
+    panel->setRole(WindowRole::Panel);
+    Window *fullscreen = makeWindow(kOutput);
+    Window *other = makeWindow(base::Rect(100, 100, 300, 200));
+    fullscreen->setFullscreen(true);
+    fullscreen->rootSurface()->setFullscreenBars(30, true);
+    manager.raise(fullscreen);
+    manager.activation()->activate(other);
+    finishSlide();
+
+    moveTo(base::PointF(500, 2));
+    waitForReveal();
+    EXPECT_EQ(DockAutoHideState::Shown, layout.autoHideState(panel));
+}
 
 TEST_F(DockLayoutTest, PanelOnlyGivesWayToFullscreen)
 {
