@@ -111,7 +111,7 @@ public:
     // Deltas are in desks, times in milliseconds on the steady clock.
     bool startSwipeAnimation(bool moveLeft);
     void updateSwipeAnimation(double deskDelta, double timeMs);
-    void endSwipeAnimation(double timeMs);
+    void endSwipeAnimation(double timeMs, bool cancelled = false);
 
     bool moveWindowFromActiveDeskTo(Window *window, Desk *target);
     void sendToDeskAtIndex(Window *window, int index);

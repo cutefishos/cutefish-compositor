@@ -131,7 +131,7 @@ public:
     void startTracking();
     void updateTracking(double delta, double timeMs);
     // Returns where the progress heads, 0 or 1.
-    double endTracking(double timeMs);
+    double endTracking(double timeMs, std::optional<double> forcedTarget = std::nullopt);
     bool isTracking() const { return m_motion == Motion::Tracking; }
     bool isSettled() const { return m_motion == Motion::Still; }
 
