@@ -399,7 +399,7 @@ bool DrmOutput::init(render::EglRenderer *renderer, std::unique_ptr<render::EglR
     m_scanout->setColorTransform(m_colorTransform);
 
     m_cursor = DrmCursor::create(m_device, m_config.crtcId);
-    m_scanout->setHardwareCursor(m_cursor != nullptr);
+    // Leave the plane unclaimed so the first modeset clears the previous master's cursor.
 
     CF_INFO(cfDrm).printf("Render target initialized for %s: %zu overlay planes, hardware cursor %s",
                           m_config.name.c_str(), m_scanout->maxOverlays(),
@@ -846,6 +846,8 @@ void DrmOutput::disable()
     }
     if (m_cursor)
         m_cursor->hide();
+    if (m_scanout)
+        m_scanout->setHardwareCursor(false);
     m_enabled = false;
     m_lastPresentedSecure = false;
     destroyModeBlob();
@@ -1408,7 +1410,10 @@ bool DrmOutput::setCursorImage(const render::CursorImage &image)
         return true;
     if (!m_cursor)
         return false;
-    return m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot);
+    if (!m_cursor->setImage(image.pixels, image.size, image.stride, image.hotspot))
+        return false;
+    m_scanout->setHardwareCursor(true);
+    return true;
 }
 
 void DrmOutput::hideCursor()

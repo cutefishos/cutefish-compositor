@@ -392,6 +392,38 @@ protected:
     }
 };
 
+TEST_F(DrmOutputTest, InitialModesetClearsInheritedCursorEvenWithHardwareCursorSupport)
+{
+    device.maxCursor = {64, 64};
+    backend::DrmPlane cursor;
+    cursor.id = 12;
+    cursor.type = DRM_PLANE_TYPE_CURSOR;
+    cursor.possibleCrtcs = 1;
+    uint32_t property = 50;
+    for (const auto &name : Output::requiredPlaneProperties())
+        cursor.properties.insert(name, property++, 0);
+    cursor.properties.insert("CRTC_ID", 60, 7);
+    cursor.properties.insert("FB_ID", 61, 99);
+    initialConfig.planes.push_back(cursor);
+
+    auto output = secondOutput(false, &device);
+    ASSERT_TRUE(output);
+    ASSERT_TRUE(output->enable());
+    ASSERT_FALSE(device.commits.empty());
+    const auto &commit = device.commits.back();
+    ASSERT_FALSE(commit.flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    std::set<uint32_t> cleared;
+    for (const auto &entry : commit.request.properties) {
+        if (entry.objectId == cursor.id && entry.value == 0)
+            cleared.insert(entry.propertyId);
+    }
+    EXPECT_TRUE(cleared.contains(60));
+    EXPECT_TRUE(cleared.contains(61));
+
+    const std::vector<uint8_t> pixels(24 * 24 * 4, 0xFF);
+    EXPECT_TRUE(output->setCursorImage({pixels.data(), {24, 24}, 24 * 4, {0, 0}}));
+}
+
 TEST_F(DrmOutputTest, ProbedCursorIsThePreviousMastersCursorPlane)
 {
     auto config = initialConfig;
