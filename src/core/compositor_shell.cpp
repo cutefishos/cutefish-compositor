@@ -798,7 +798,7 @@ void CompositorShell::initShell()
     auto dock = std::make_unique<shell::Dock>(environment.bus, m_shell->tasks(), m_shell->launcher(),
                                               preferencesFile("shell"));
     shell::Dock *dockService = dock.get();
-    auto *dockWindow = m_shell->addComponent(std::make_unique<shell::DockWindow>(m_shell.get(), std::move(dock)));
+    auto *dockWindow = m_shell->addComponent(std::make_unique<shell::DockWindow>(m_shell.get(), std::move(dock), wallpaper));
     auto *clipboard = m_shell->addComponent(std::make_unique<shell::ClipboardPicker>(
             m_shell.get(), std::make_unique<shell::ClipboardHistory>(environment.bus, *m_seat.selection())));
     m_shell->addComponent(std::make_unique<shell::NotRespondingSheets>(m_shell.get()));

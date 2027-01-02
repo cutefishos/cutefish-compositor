@@ -10,15 +10,31 @@
 #include "base/file.h"
 #include "base/paths.h"
 #include "base/settings.h"
+#include "compositor/compositor.h"
 #include "dbus_test_client.h"
+#include "fake_renderer.h"
+#include "input/input_manager.h"
+#include "input/seat.h"
 #include "loop_test_util.h"
+#include "render/renderer.h"
+#include "scene/node.h"
+#include "scene/scene.h"
 #include "shell/common/app_launcher.h"
 #include "shell/common/file_thread.h"
 #include "shell/common/task_manager.h"
 #include "shell/dock/dock.h"
+#include "shell/dock/dock_icon.h"
+#include "shell/dock/dock_window.h"
+#include "shell/shell.h"
+#include "shell/shell_data.h"
+#include "shell/shell_window.h"
+#include "shell/wallpaper/wallpaper.h"
 #include "shell_test_util.h"
 #include "temporary_directory.h"
+#include "ui/bitmap.h"
+#include "ui/embedded_window.h"
 #include "ui/theme.h"
+#include "wm/window_manager.h"
 
 using namespace cutefish;
 namespace dbus = base::dbus;
@@ -598,4 +614,227 @@ TEST_F(DockTest, WatchesOnlyVolumesThatCanHoldATrash)
     EXPECT_FALSE(state.entries.contains(runtime));
     EXPECT_TRUE(state.entries.contains(stick));
     EXPECT_TRUE(state.entries.contains(data));
+}
+
+namespace {
+
+class DockForegroundTest : public testing::Test
+{
+protected:
+    const base::Rect kOutput {0, 0, 1440, 960};
+
+    scene::Scene scene;
+    scene::Node *surfaceContainer = scene.root()->addChild(std::make_unique<scene::Node>("surfaces"));
+    compositor::Compositor compositor {surfaceContainer};
+    testsupport::FakeRenderer renderer;
+    input::Seat seat {&compositor};
+    input::InputManager input {&seat};
+    wm::WindowManager manager {&compositor, &seat};
+    test::TemporaryDirectory directory;
+    test::FakeApplications *applications = nullptr;
+    test::FakeTaskWindows *windows = nullptr;
+    std::unique_ptr<shell::Shell> shell;
+    shell::Wallpaper *wallpaper = nullptr;
+    ui::Theme savedTheme;
+
+    void SetUp() override
+    {
+        savedTheme = ui::Theme::current();
+        render::setOpaqueBackdrop(std::nullopt);
+        shell::setShellDataDirectoryForTesting(CUTEFISH_SOURCE_DIR "/data/shell");
+        scene.setSize(kOutput.size());
+        manager.setOutputBounds(kOutput);
+        input.setBounds(kOutput.size());
+        input.setEventSink(&manager);
+        shell::ShellEnvironment environment {&compositor, &manager, &seat, nullptr};
+        environment.servicesSettings = directory.filePath("services.conf");
+        shell = std::make_unique<shell::Shell>(environment);
+        auto apps = std::make_unique<test::FakeApplications>();
+        applications = apps.get();
+        applications->addSimple("files", "Files", "folder");
+        applications->addSimple("terminal", "Terminal", "utilities-terminal");
+        applications->scan();
+        shell->setApplications(std::move(apps));
+        auto tasks = std::make_unique<test::FakeTaskWindows>();
+        windows = tasks.get();
+        shell->setTaskWindows(std::move(tasks));
+        wallpaper = shell->addComponent(
+                std::make_unique<shell::Wallpaper>(shell.get(), directory.filePath("cache")));
+    }
+
+    void TearDown() override
+    {
+        render::setOpaqueBackdrop(std::nullopt);
+        ui::Theme::setCurrent(savedTheme);
+        shell.reset();
+        seat.shutdown();
+    }
+
+    shell::DockWindow *openDock(shell::Wallpaper *backdrop, const std::string &settings = "[Dock]\nPinned=files\n")
+    {
+        directory.write("shell.conf", settings);
+        auto dock = std::make_unique<shell::Dock>(
+                nullptr, shell->tasks(), shell->launcher(), directory.filePath("shell.conf"),
+                std::make_unique<shell::TrashMonitor>(directory.filePath("mountinfo"), directory.filePath("Trash")));
+        auto *window = shell->addComponent(std::make_unique<shell::DockWindow>(shell.get(), std::move(dock), backdrop));
+        EXPECT_TRUE(test::runUntil([&] {
+            return window->dock().applications().isLoaded() && window->dock().settings().isReady()
+                    && !window->primaryGeometry().isEmpty();
+        }));
+        return window;
+    }
+
+    std::string writePicture(const std::string &name, const std::function<uint32_t(int, int)> &pixel)
+    {
+        ui::Bitmap image(128, 128, ui::Bitmap::Format::Argb32Premultiplied);
+        for (int y = 0; y < 128; ++y) {
+            for (int x = 0; x < 128; ++x)
+                image.setPixel(x, y, pixel(x, y));
+        }
+        const std::string path = directory.filePath(name);
+        EXPECT_TRUE(image.savePng(path));
+        return path;
+    }
+
+    void showPicture(const std::string &path)
+    {
+        shell::Wallpaper::Background background;
+        background.path = path;
+        wallpaper->setBackground(background);
+        ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
+    }
+
+    static uint32_t dividerPixel(shell::DockWindow *dock)
+    {
+        const ui::Bitmap grabbed = dock->window()->window()->contentView()->grab(1.0);
+        const base::Rect panel = dock->panelRect();
+        const base::RectF div = dock->divider();
+        const int x = int(std::floor(panel.x() + div.x() + div.width() / 2));
+        const int y = int(std::floor(panel.y() + div.y() + div.height() / 2));
+        return grabbed.pixel(x, y);
+    }
+
+    static uint32_t runningDotPixel(shell::DockIcon *icon)
+    {
+        const ui::Bitmap grabbed = icon->grab(1.0);
+        const ui::RectF iconRect = icon->iconRect();
+        const int startY = int(std::ceil(iconRect.y + iconRect.height)) + 1;
+        uint32_t best = 0;
+        uint32_t bestAlpha = 0;
+        for (int y = startY; y < grabbed.height(); ++y) {
+            for (int x = 0; x < grabbed.width(); ++x) {
+                const uint32_t p = grabbed.pixel(x, y);
+                const uint32_t a = (p >> 24) & 0xff;
+                if (a > bestAlpha) {
+                    bestAlpha = a;
+                    best = p;
+                }
+            }
+        }
+        return best;
+    }
+
+    static int channelRed(uint32_t premulArgb)
+    {
+        const uint32_t a = (premulArgb >> 24) & 0xff;
+        if (a == 0)
+            return -1;
+        const uint32_t r = (premulArgb >> 16) & 0xff;
+        return int(std::lround(double(r) * 255.0 / a));
+    }
+};
+
+} // namespace
+
+TEST_F(DockForegroundTest, AdaptsDividersAndRunningDotsToRenderedGlassLuminance)
+{
+    ui::Theme::setCurrent(ui::Theme::light());
+    auto *dock = openDock(wallpaper);
+
+    // Before a wallpaper is committed, fall back to the current theme mode.
+    EXPECT_FALSE(dock->useLightForeground());
+
+    shell::TaskWindow task;
+    task.appId = "files";
+    task.title = "Files";
+    windows->add(task);
+    shell::DockIcon *filesIcon = dock->applicationIcon("files");
+    ASSERT_NE(nullptr, filesIcon);
+    ASSERT_TRUE(filesIcon->isDotShown());
+
+    // Light Mode over a black wallpaper: rendered glass body is dark -> light divider and dot.
+    showPicture(writePicture("black.png", [](int, int) { return 0xff000000u; }));
+    EXPECT_TRUE(dock->useLightForeground());
+    const uint32_t lightDiv = dividerPixel(dock);
+    EXPECT_NEAR(204, int((lightDiv >> 24) & 0xff), 2);
+    EXPECT_GT(channelRed(lightDiv), 240);
+    const uint32_t lightDot = runningDotPixel(filesIcon);
+    EXPECT_GT((lightDot >> 24) & 0xff, 200u);
+    EXPECT_GT(channelRed(lightDot), 240);
+
+    // Dark Mode over a white wallpaper (Reduce Transparency off): glass body is bright -> dark divider and dot.
+    ui::Theme::setCurrent(ui::Theme::dark());
+    showPicture(writePicture("white.png", [](int, int) { return 0xffffffffu; }));
+    EXPECT_FALSE(dock->useLightForeground());
+    const uint32_t darkDiv = dividerPixel(dock);
+    EXPECT_NEAR(204, int((darkDiv >> 24) & 0xff), 2);
+    EXPECT_LT(channelRed(darkDiv), 15);
+    const uint32_t darkDot = runningDotPixel(filesIcon);
+    EXPECT_GT((darkDot >> 24) & 0xff, 200u);
+    EXPECT_LT(channelRed(darkDot), 80);
+
+    // Light Mode over a black wallpaper with Reduce Transparency ON: 70% light glass body -> dark foreground.
+    ui::Theme::setCurrent(ui::Theme::light());
+    showPicture(directory.filePath("black.png"));
+    EXPECT_TRUE(dock->useLightForeground());
+    render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1.0f});
+    ui::Theme::setCurrent(ui::Theme::light());
+    EXPECT_FALSE(dock->useLightForeground());
+    EXPECT_LT(channelRed(dividerPixel(dock)), 15);
+    EXPECT_LT(channelRed(runningDotPixel(filesIcon)), 80);
+    render::setOpaqueBackdrop(std::nullopt);
+    ui::Theme::setCurrent(ui::Theme::light());
+    EXPECT_TRUE(dock->useLightForeground());
+}
+
+TEST_F(DockForegroundTest, UpdatesOnBottomWallpaperChangeAndDirectionMove)
+{
+    ui::Theme::setCurrent(ui::Theme::light());
+    auto *dock = openDock(wallpaper);
+
+    // Both wallpapers have a black top strip so the menu bar verdict never changes,
+    // while the bottom switches from white to black.
+    const std::string blackTopWhiteBottom =
+            writePicture("bt-wb.png", [](int, int y) { return y < 64 ? 0xff000000u : 0xffffffffu; });
+    const std::string blackTopBlackBottom =
+            writePicture("bt-bb.png", [](int, int) { return 0xff000000u; });
+
+    showPicture(blackTopWhiteBottom);
+    EXPECT_FALSE(dock->useLightForeground());
+    showPicture(blackTopBlackBottom);
+    EXPECT_TRUE(dock->useLightForeground());
+
+    // Split left-black / right-white wallpaper: moving the dock between Left and Right flips foreground.
+    const std::string leftBlackRightWhite =
+            writePicture("lb-rw.png", [](int x, int) { return x < 64 ? 0xff000000u : 0xffffffffu; });
+    showPicture(leftBlackRightWhite);
+
+    dock->dock().settings().setDirection(shell::DockSettings::Left);
+    EXPECT_TRUE(dock->useLightForeground());
+    dock->dock().settings().setDirection(shell::DockSettings::Right);
+    EXPECT_FALSE(dock->useLightForeground());
+    dock->dock().settings().setDirection(shell::DockSettings::Bottom);
+}
+
+TEST_F(DockForegroundTest, FallsBackToThemeModeWithoutWallpaper)
+{
+    ui::Theme::setCurrent(ui::Theme::light());
+    auto *dock = openDock(nullptr);
+    EXPECT_FALSE(dock->useLightForeground());
+
+    ui::Theme::setCurrent(ui::Theme::dark());
+    EXPECT_TRUE(dock->useLightForeground());
+
+    ui::Theme::setCurrent(ui::Theme::light());
+    EXPECT_FALSE(dock->useLightForeground());
 }

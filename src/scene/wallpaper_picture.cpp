@@ -3,20 +3,34 @@
 
 #include "scene/wallpaper_picture.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "render/renderer.h"
 #include "render/texture.h"
 
 namespace cutefish::scene {
 
-WallpaperPicture::WallpaperPicture(ui::Bitmap image, ui::Bitmap barStrip, int barRows)
+WallpaperPicture::WallpaperPicture(ui::Bitmap image, ui::Bitmap barStrip, int barRows, ui::Bitmap thumbnail)
     : m_size(image.size())
     , m_image(std::move(image))
     , m_barStrip(std::move(barStrip))
+    , m_thumbnail(thumbnail.isNull() && !m_image.isNull() ? makeThumbnail(m_image) : std::move(thumbnail))
     , m_barRows(barRows)
 {
 }
 
 WallpaperPicture::~WallpaperPicture() = default;
+
+ui::Bitmap WallpaperPicture::makeThumbnail(const ui::Bitmap &image)
+{
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0)
+        return {};
+    const int width = std::min(64, image.width());
+    const int height = std::clamp(int(std::lround(double(width) * image.height() / image.width())), 1,
+                                  image.height());
+    return image.scaled(width, height, true).converted(ui::Bitmap::Format::Argb32Premultiplied);
+}
 
 void WallpaperPicture::setBarStrip(ui::Bitmap barStrip, int barRows)
 {

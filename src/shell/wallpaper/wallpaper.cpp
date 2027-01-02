@@ -211,12 +211,14 @@ void Wallpaper::setBackground(const Background &background)
 void Wallpaper::updateOutputs()
 {
     const std::vector<Shell::Output> &outputs = m_shell->outputs();
+    bool layoutChanged = false;
     std::erase_if(m_screens, [&](const std::unique_ptr<Screen> &screen) {
         const bool gone = std::none_of(outputs.begin(), outputs.end(), [&](const Shell::Output &output) {
             return output.name == screen->output.name;
         });
         if (!gone)
             return false;
+        layoutChanged = true;
         if (screen->captureSource) {
             screen->captureSource->node = nullptr;
             screen->captureSource->active = false;
@@ -253,6 +255,8 @@ void Wallpaper::updateOutputs()
         const int barRows = barRowsFor(output.bounds.size(), output.pixelSize);
         const bool reloads = fresh || output.pixelSize != screen->device || barRows != screen->barRows
                 || output.primary != screen->output.primary;
+        if (fresh || output.bounds != screen->output.bounds)
+            layoutChanged = true;
         screen->output = output;
         screen->device = output.pixelSize;
         screen->barRows = barRows;
@@ -268,6 +272,8 @@ void Wallpaper::updateOutputs()
     if (wm::WindowManager *manager = m_shell->windowManager())
         manager->overview()->setWallpaperNodes(nodes());
     updateShownPictures();
+    if (layoutChanged)
+        backdropChanged();
 }
 
 void Wallpaper::reload(Screen &screen)
@@ -294,6 +300,7 @@ void Wallpaper::reload(Screen &screen)
             publish(true, BarBackdrop::styleForSample(BarBackdrop::sampleColor(background.color)));
         updateGradient();
         updateShownPictures();
+        backdropChanged();
         return;
     }
     if (screen.device.isEmpty())
@@ -352,6 +359,7 @@ void Wallpaper::tryCommit(Screen &screen)
             screen.showingColor = true;
             screen.node->setColor(opaqueColor(background.color));
             updateGradient();
+            backdropChanged();
         }
         return;
     }
@@ -394,6 +402,7 @@ void Wallpaper::tryCommit(Screen &screen)
         present(screen);
     updateGradient();
     updateShownPictures();
+    backdropChanged();
 }
 
 void Wallpaper::restrip(Screen &screen, const std::shared_ptr<scene::WallpaperPicture> &picture)
@@ -491,6 +500,87 @@ std::vector<const scene::Node *> Wallpaper::nodes() const
     for (const std::unique_ptr<Screen> &screen : m_screens)
         result.push_back(screen->node);
     return result;
+}
+
+std::optional<BarBackdrop::Sample> Wallpaper::sampleArea(const base::Rect &globalRect,
+                                                         const std::string &outputName) const
+{
+    if (globalRect.isEmpty())
+        return std::nullopt;
+    const Screen *target = nullptr;
+    if (!outputName.empty()) {
+        for (const std::unique_ptr<Screen> &screen : m_screens) {
+            if (screen->output.name == outputName) {
+                target = screen.get();
+                break;
+            }
+        }
+    }
+    if (!target) {
+        for (const std::unique_ptr<Screen> &screen : m_screens) {
+            if (!screen->output.bounds.intersected(globalRect).isEmpty()) {
+                target = screen.get();
+                if (screen->output.primary)
+                    break;
+            }
+        }
+    }
+    if (!target)
+        return std::nullopt;
+    const base::Rect &bounds = target->output.bounds;
+    const base::Rect intersected = globalRect.intersected(bounds);
+    if (bounds.isEmpty() || intersected.isEmpty())
+        return std::nullopt;
+
+    if (target->showingColor) {
+        const render::Color opaque = opaqueColor(m_background.color);
+        BarBackdrop::Sample sample;
+        sample.valid = true;
+        sample.red = double(opaque.r) * 255.0;
+        sample.green = double(opaque.g) * 255.0;
+        sample.blue = double(opaque.b) * 255.0;
+        return sample;
+    }
+    if (!target->showingImage)
+        return std::nullopt;
+    const std::shared_ptr<scene::WallpaperPicture> picture = target->node->picture();
+    if (!picture)
+        return std::nullopt;
+    const ui::Bitmap &thumbnail = picture->thumbnail();
+    if (thumbnail.isNull() || thumbnail.width() <= 0 || thumbnail.height() <= 0)
+        return std::nullopt;
+
+    const base::Rect local = intersected.translated(-bounds.topLeft());
+    const int thumbW = thumbnail.width();
+    const int thumbH = thumbnail.height();
+    const int outW = bounds.width();
+    const int outH = bounds.height();
+    const int x0 = std::clamp(int(std::floor(double(local.left()) * thumbW / outW)), 0, thumbW - 1);
+    const int x1 = std::clamp(int(std::ceil(double(local.right()) * thumbW / outW)), x0 + 1, thumbW);
+    const int y0 = std::clamp(int(std::floor(double(local.top()) * thumbH / outH)), 0, thumbH - 1);
+    const int y1 = std::clamp(int(std::ceil(double(local.bottom()) * thumbH / outH)), y0 + 1, thumbH);
+
+    int64_t red = 0;
+    int64_t green = 0;
+    int64_t blue = 0;
+    for (int y = y0; y < y1; ++y) {
+        const auto *line = reinterpret_cast<const uint32_t *>(thumbnail.constScanLine(y));
+        for (int x = x0; x < x1; ++x) {
+            const uint32_t pixel = line[x] | 0xff000000u;
+            red += (pixel >> 16) & 0xff;
+            green += (pixel >> 8) & 0xff;
+            blue += pixel & 0xff;
+        }
+    }
+    const int64_t pixels = int64_t(x1 - x0) * (y1 - y0);
+    if (pixels <= 0)
+        return std::nullopt;
+    BarBackdrop::Sample sample;
+    sample.valid = true;
+    sample.red = double(red) / pixels;
+    sample.green = double(green) / pixels;
+    sample.blue = double(blue) / pixels;
+    return sample;
 }
 
 std::shared_ptr<compositor::CaptureSource> Wallpaper::desktopCaptureSource(wm::Window *desktop,

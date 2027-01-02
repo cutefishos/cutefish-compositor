@@ -151,6 +151,15 @@ TEST(WallpaperCacheTest, APictureKeepsTheStripItsBarIsJudgedFrom)
     EXPECT_DOUBLE_EQ(whole.blue, kept.blue);
     EXPECT_DOUBLE_EQ(whole.detail, kept.detail);
     EXPECT_LE(picture->barStrip().sizeInBytes(), size_t(16 * 1024));
+    ASSERT_FALSE(picture->thumbnail().isNull());
+    EXPECT_EQ(base::Size(64, 43), picture->thumbnail().size());
+    EXPECT_EQ(ui::Bitmap::Format::Argb32Premultiplied, picture->thumbnail().format());
+    EXPECT_LE(picture->thumbnail().sizeInBytes(), size_t(16 * 1024));
+
+    testsupport::FakeRenderer renderer;
+    ASSERT_NE(nullptr, picture->texture(renderer));
+    EXPECT_TRUE(picture->image().isNull());
+    EXPECT_FALSE(picture->thumbnail().isNull());
 }
 
 TEST(WallpaperCacheTest, SharesOneDecodeAndKeepsItForTheNextSession)
@@ -374,6 +383,8 @@ TEST(WallpaperCacheTest, APictureAskedForAfterItsPixelsGetsItsStrip)
     const std::shared_ptr<scene::WallpaperPicture> after = loadPicture({32, 24});
     ASSERT_NE(nullptr, after);
     EXPECT_EQ(0xff808080u, after->barStrip().pixel(1, 1));
+    ASSERT_FALSE(after->thumbnail().isNull());
+    EXPECT_EQ(0xff808080u, after->thumbnail().pixel(1, 1));
 
     ui::Bitmap pixels;
     const std::shared_ptr<void> first =
@@ -656,4 +667,75 @@ TEST_F(WallpaperTest, CaptureTakesTheWallpaperWithTheDesktopOverIt)
     EXPECT_EQ(kOutput, renderer.calls.front().rect);
     EXPECT_NE(renderer.calls.front().texture, renderer.calls.back().texture);
     EXPECT_EQ(nullptr, wallpaper->desktopCaptureSource(desktop, "elsewhere"));
+}
+
+TEST_F(WallpaperTest, SamplesRegionsFromPicturesAndSolidColours)
+{
+    EXPECT_FALSE(wallpaper->sampleArea(base::Rect(0, 0, 100, 100)).has_value());
+
+    ui::Bitmap split(128, 128, ui::Bitmap::Format::Argb32Premultiplied);
+    for (int y = 0; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x)
+            split.setPixel(x, y, y < 64 ? 0xffffffffu : 0xff000000u);
+    }
+    const std::string whiteTopBlackBottom = directory.filePath("white-top-black-bottom.png");
+    ASSERT_TRUE(split.savePng(whiteTopBlackBottom));
+
+    int backdropChanges = 0;
+    const base::Subscription backdropSub = wallpaper->backdropChanged.connect([&] { ++backdropChanges; });
+
+    showPicture(whiteTopBlackBottom);
+    ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady(); }, std::chrono::seconds(10)));
+    EXPECT_GE(backdropChanges, 1);
+
+    const auto top = wallpaper->sampleArea(base::Rect(100, 0, 400, 100));
+    ASSERT_TRUE(top.has_value());
+    EXPECT_GT(top->red, 250.0);
+    EXPECT_GT(top->green, 250.0);
+    EXPECT_GT(top->blue, 250.0);
+
+    const auto bottom = wallpaper->sampleArea(base::Rect(100, 860, 400, 100));
+    ASSERT_TRUE(bottom.has_value());
+    EXPECT_LT(bottom->red, 5.0);
+    EXPECT_LT(bottom->green, 5.0);
+    EXPECT_LT(bottom->blue, 5.0);
+
+    EXPECT_FALSE(wallpaper->sampleArea(base::Rect()).has_value());
+    EXPECT_FALSE(wallpaper->sampleArea(base::Rect(2000, 2000, 100, 100)).has_value());
+
+    // Changing only the bottom half keeps the menu bar's verdict unchanged,
+    // while still notifying backdrop observers.
+    for (int y = 64; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x)
+            split.setPixel(x, y, 0xffff0000u);
+    }
+    const std::string whiteTopRedBottom = directory.filePath("white-top-red-bottom.png");
+    ASSERT_TRUE(split.savePng(whiteTopRedBottom));
+
+    int judgementChanges = 0;
+    const base::Subscription judgementSub = wallpaper->judgementChanged.connect([&] { ++judgementChanges; });
+    const int beforeBackdropChanges = backdropChanges;
+    showPicture(whiteTopRedBottom);
+    ASSERT_TRUE(test::runUntil([&] { return wallpaper->isReady() && backdropChanges > beforeBackdropChanges; },
+                               std::chrono::seconds(10)));
+    EXPECT_EQ(0, judgementChanges);
+
+    const auto redBottom = wallpaper->sampleArea(base::Rect(100, 860, 400, 100));
+    ASSERT_TRUE(redBottom.has_value());
+    EXPECT_GT(redBottom->red, 250.0);
+    EXPECT_LT(redBottom->green, 5.0);
+    EXPECT_LT(redBottom->blue, 5.0);
+
+    // Translucent solid background colour is sampled as opaque over black.
+    shell::Wallpaper::Background solid;
+    solid.type = 1;
+    solid.color = ui::Color {200, 100, 50, 128};
+    const int beforeSolid = backdropChanges;
+    wallpaper->setBackground(solid);
+    EXPECT_GT(backdropChanges, beforeSolid);
+    const auto sampledColor = wallpaper->sampleArea(base::Rect(100, 860, 400, 100));
+    ASSERT_TRUE(sampledColor.has_value());
+    EXPECT_NEAR(200.0 * 128.0 / 255.0, sampledColor->red, 0.5);
+    EXPECT_NEAR(100.0 * 128.0 / 255.0, sampledColor->green, 0.5);
+    EXPECT_NEAR(50.0 * 128.0 / 255.0, sampledColor->blue, 0.5);
 }

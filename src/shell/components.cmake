@@ -35,7 +35,7 @@ add_library(cutefish-shell-dock-view STATIC
     src/shell/dock/dock_window_interaction.cpp
     src/shell/dock/dock_window_layout.cpp
 )
-target_link_libraries(cutefish-shell-dock-view PUBLIC cutefish-shell cutefish-shell-dock)
+target_link_libraries(cutefish-shell-dock-view PUBLIC cutefish-shell cutefish-shell-dock cutefish-shell-wallpaper)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-dock-view)
 
 add_library(cutefish-shell-clipboard-view STATIC

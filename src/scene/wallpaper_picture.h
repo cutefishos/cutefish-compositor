@@ -22,8 +22,8 @@ class WallpaperPicture
 {
 public:
     // Premultiplied 0xAARRGGBB; `barStrip`, what a bar `barRows` device pixels
-    // high is judged from, stays.
-    WallpaperPicture(ui::Bitmap image, ui::Bitmap barStrip, int barRows);
+    // high is judged from, and `thumbnail` stay once the decode is uploaded.
+    WallpaperPicture(ui::Bitmap image, ui::Bitmap barStrip, int barRows, ui::Bitmap thumbnail = {});
     ~WallpaperPicture();
 
     WallpaperPicture(const WallpaperPicture &) = delete;
@@ -33,9 +33,11 @@ public:
     // Null once uploaded.
     const ui::Bitmap &image() const { return m_image; }
     const ui::Bitmap &barStrip() const { return m_barStrip; }
+    const ui::Bitmap &thumbnail() const { return m_thumbnail; }
     int barRows() const { return m_barRows; }
     // For a bar of another height, cut from a decode of the same picture.
     void setBarStrip(ui::Bitmap barStrip, int barRows);
+    static ui::Bitmap makeThumbnail(const ui::Bitmap &image);
 
     // Uploaded on the first call; null on another renderer once the decode is gone.
     render::Texture *texture(render::Renderer &renderer);
@@ -46,6 +48,7 @@ private:
     const base::Size m_size;
     ui::Bitmap m_image;
     ui::Bitmap m_barStrip;
+    ui::Bitmap m_thumbnail;
     int m_barRows = 0;
     std::unique_ptr<render::Texture> m_texture;
     const render::Renderer *m_renderer = nullptr;

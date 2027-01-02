@@ -25,8 +25,11 @@
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
 #include "shell/shell_window.h"
+#include "shell/wallpaper/bar_backdrop.h"
+#include "shell/wallpaper/wallpaper.h"
 #include "toolkit/compositor_colors.h"
 #include "ui/application.h"
+#include "ui/color_provider.h"
 #include "ui/embedded_window.h"
 #include "ui/event.h"
 #include "ui/frame_client.h"
@@ -157,13 +160,16 @@ protected:
     void layout() override
     {
         if (m_dock->m_glassDark != ui::Theme::current().darkMode
-            || m_dock->m_glassOpaque != render::opaqueBackdrop().has_value())
+            || m_dock->m_glassOpaque != render::opaqueBackdrop().has_value()) {
             m_dock->updateGlass();
+            m_dock->updateForeground();
+        }
     }
 
     void paint(ui::Painter &painter) override
     {
-        const ui::Color line = ui::color(toolkit::CompositorColor::DockDivider);
+        const ui::Color line =
+                ui::ColorProvider::forMode(m_dock->useLightForeground()).get(toolkit::CompositorColor::DockDivider);
         const base::Rect panel = m_dock->panelRect();
         const auto draw = [&](const base::RectF &rect, double opacity) {
             if (rect.isEmpty() || opacity <= 0)
@@ -206,10 +212,12 @@ void DockWindow::callLaunchpad(base::dbus::Connection *bus, const char *method)
                                  method));
 }
 
-DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
+DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock, Wallpaper *wallpaper)
     : m_shell(shell)
     , m_dock(std::move(dock))
+    , m_wallpaper(wallpaper)
     , m_initialIconsWait(core::mainLoop())
+    , m_lightForeground(ui::Theme::current().darkMode)
     , m_raiseTimer(core::mainLoop())
     , m_reorderTimer(core::mainLoop())
     , m_tooltipHide(core::mainLoop())
@@ -347,12 +355,17 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
         hideTooltip();
         resize(false);
         updateGlass();
+        updateForeground();
     }));
-    m_subscriptions.push_back(settings.glassTintChanged.connect([this] { updateGlass(); }));
+    m_subscriptions.push_back(settings.glassTintChanged.connect([this] {
+        updateGlass();
+        updateForeground();
+    }));
     m_subscriptions.push_back(m_shell->styleChanged.connect([this] {
         hideTooltip();
         resize(false);
         updateGlass();
+        updateForeground();
     }));
     m_subscriptions.push_back(settings.minimizedAreaChanged.connect([this] {
         m_sentTargets.clear();
@@ -364,6 +377,9 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
     }));
     m_subscriptions.push_back(m_dock->trash().emptyChanged.connect([this] { rebuild(); }));
     m_subscriptions.push_back(ui::Application::instance()->languageChanged.connect([this] { retranslate(); }));
+    m_subscriptions.push_back(ui::Theme::changed().connect([this] { updateForeground(); }));
+    if (m_wallpaper)
+        m_subscriptions.push_back(m_wallpaper->backdropChanged.connect([this] { updateForeground(); }));
     m_subscriptions.push_back(m_shell->outputsChanged.connect([this] { resize(false); }));
     m_subscriptions.push_back(m_shell->windowManager()->exclusiveZonesChanged.connect([this] {
         if (windowRect(windowThickness()) != m_windowRect)
@@ -398,6 +414,7 @@ DockWindow::DockWindow(Shell *shell, std::unique_ptr<Dock> dock)
 
     rebuild();
     resize(false);
+    updateForeground();
 }
 
 DockWindow::~DockWindow()
@@ -753,6 +770,48 @@ void DockWindow::updateGlass()
     m_glassDark = ui::Theme::current().darkMode;
     m_glassOpaque = render::opaqueBackdrop().has_value();
     m_window->setBackgroundBlur(blur, int(std::lround(radius)), params);
+}
+
+void DockWindow::updateForeground()
+{
+    const render::GlassParams params = glass();
+    double r = 0;
+    double g = 0;
+    double b = 0;
+    bool hasBackdrop = false;
+
+    if (m_wallpaper) {
+        const base::Rect rect = m_drop.gap ? m_announcedGeometry : primaryGeometry();
+        if (const std::optional<BarBackdrop::Sample> sample =
+                    m_wallpaper->sampleArea(rect, m_window->outputName())) {
+            r = sample->red / 255.0;
+            g = sample->green / 255.0;
+            b = sample->blue / 255.0;
+            hasBackdrop = true;
+        }
+    }
+
+    bool light = ui::Theme::current().darkMode;
+    if (hasBackdrop) {
+        // Matches glass_fragment_shader.glsl's saturation and tint body mix.
+        const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const auto saturate = [&](double channel) {
+            return std::clamp(luma + (channel - luma) * double(params.saturation), 0.0, 1.0);
+        };
+        const double alpha = std::clamp(double(params.tintAlpha), 0.0, 1.0);
+        const double bodyR = saturate(r) * (1.0 - alpha) + double(params.tintRed) * alpha;
+        const double bodyG = saturate(g) * (1.0 - alpha) + double(params.tintGreen) * alpha;
+        const double bodyB = saturate(b) * (1.0 - alpha) + double(params.tintBlue) * alpha;
+        const double luminance = BarBackdrop::relativeLuminance(bodyR * 255.0, bodyG * 255.0, bodyB * 255.0);
+        light = BarBackdrop::prefersWhite(luminance);
+    }
+
+    if (light == m_lightForeground)
+        return;
+    m_lightForeground = light;
+    m_panel->requestPaint();
+    for (const auto &[id, icon] : m_applicationIcons)
+        icon->requestPaint();
 }
 
 void DockWindow::updateStrut()

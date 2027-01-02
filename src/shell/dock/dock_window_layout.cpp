@@ -516,6 +516,7 @@ void DockWindow::announceGeometry()
     if (m_drop.gap || m_announcedGeometry == primaryGeometry())
         return;
     m_announcedGeometry = primaryGeometry();
+    updateForeground();
     m_dock->notifyPrimaryGeometryChanged();
 }
 

@@ -50,11 +50,12 @@ class DockIcon;
 class DockPresentation;
 class DockTooltip;
 class ShellWindow;
+class Wallpaper;
 
 class DockWindow : public Component
 {
 public:
-    DockWindow(Shell *shell, std::unique_ptr<Dock> dock);
+    DockWindow(Shell *shell, std::unique_ptr<Dock> dock, Wallpaper *wallpaper = nullptr);
     ~DockWindow() override;
 
     Dock &dock() { return *m_dock; }
@@ -67,6 +68,7 @@ public:
     int edgeGap() const;
     int windowAcross(int thickness) const;
     render::GlassParams glass() const;
+    bool useLightForeground() const { return m_lightForeground; }
     double cornerRadius() const;
 
     std::vector<DockIcon *> icons() const;
@@ -156,6 +158,7 @@ private:
     void updateInputRegion();
     void updateStrut();
     void updateGlass();
+    void updateForeground();
     void updateMinimizeTargets();
     void handOffLanded();
     double pixelRatio() const;
@@ -210,6 +213,7 @@ private:
 
     Shell *m_shell;
     std::unique_ptr<Dock> m_dock;
+    Wallpaper *m_wallpaper = nullptr;
     std::unique_ptr<ShellWindow> m_window;
     ui::View *m_panel = nullptr;
     std::unique_ptr<DockPresentation> m_applications;
@@ -236,6 +240,7 @@ private:
     std::unique_ptr<MagnificationFrames> m_magnificationFrames;
     bool m_glassDark = false;
     bool m_glassOpaque = false;
+    bool m_lightForeground = false;
     base::RectF m_divider;
     base::RectF m_trailingDivider;
     double m_trailingOpacity = 0;

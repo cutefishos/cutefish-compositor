@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,12 @@ public:
     const BarBackdrop::Style &style() const { return m_style; }
     // The judgement changed, in the same loop turn as the picture it is for.
     base::Signal<> judgementChanged;
+    // What a screen shows changed (picture, colour or output geometry).
+    base::Signal<> backdropChanged;
+    // Mean opaque RGB under `globalRect` on `outputName` (or the intersecting
+    // screen when empty); nullopt until that screen shows a picture or colour.
+    std::optional<BarBackdrop::Sample> sampleArea(const base::Rect &globalRect,
+                                                  const std::string &outputName = {}) const;
     // The menu bar's own fill replaces the gradient under it.
     void setGradientSuppressed(bool suppressed);
 

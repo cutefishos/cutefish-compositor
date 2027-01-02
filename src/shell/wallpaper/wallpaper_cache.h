@@ -90,6 +90,7 @@ private:
     struct Decoded {
         ui::Bitmap image;
         ui::Bitmap barStrip;
+        ui::Bitmap thumbnail;
     };
 
     struct InFlight {

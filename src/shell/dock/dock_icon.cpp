@@ -666,7 +666,8 @@ void DockIcon::paint(ui::Painter &painter)
     if (m_dragHidden)
         return;
     if (isDotShown() && m_dotRect.width > 0) {
-        painter.drawSmoothRectangle(m_dotRect, m_dotRect.width / 2, ui::Theme::current().text);
+        const ui::Color color = m_dock->useLightForeground() ? ui::Theme::dark().text : ui::Theme::light().text;
+        painter.drawSmoothRectangle(m_dotRect, m_dotRect.width / 2, color);
     }
 }
 
