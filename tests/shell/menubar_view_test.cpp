@@ -6,9 +6,12 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <filesystem>
 #include <thread>
 
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -874,6 +877,27 @@ TEST_F(MenuBarViewTest, AKeysLevelPopupHangsFromItsItemAndLightsIt)
     bar->setLevelPopup(nullptr);
     EXPECT_EQ(nullptr, popup.items);
     bar->removePanels(&panels);
+}
+
+TEST(VideoDeviceWatchTest, ADirectCameraCaptureShowsUpWhenItsDeviceAppears)
+{
+    test::TemporaryDirectory directory;
+    directory.write("dev/.keep", "");
+    shell::VideoDeviceWatch watch(directory.filePath("dev"), "/proc");
+    int changes = 0;
+    base::Subscription subscription = watch.usesChanged.connect([&changes] { ++changes; });
+
+    ASSERT_TRUE(directory.write("dev/video0", ""));
+    const std::string device = std::filesystem::canonical(directory.filePath("dev/video0")).string();
+    const int fd = ::open(device.c_str(), O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    test::runFor(std::chrono::milliseconds(1300));
+    ::close(fd);
+
+    EXPECT_EQ(1, changes);
+    ASSERT_EQ(1u, watch.uses().size());
+    EXPECT_EQ(shell::DeviceUse::Camera, watch.uses().front().kind);
+    EXPECT_EQ(uint32_t(::getpid()), watch.uses().front().pid);
 }
 
 TEST(MenuPopupTest, LabelsLoseTheirMnemonics)

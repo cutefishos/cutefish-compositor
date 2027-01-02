@@ -103,7 +103,7 @@ public:
 
 private:
     void readEvents();
-    void watchDevices();
+    bool watchDevices();
 
     std::string m_deviceDirectory;
     std::string m_processDirectory;
@@ -113,6 +113,7 @@ private:
     // Watch descriptor to device path.
     std::map<int, std::string> m_devices;
     base::Timer m_settle;
+    base::Timer m_rescan;
     DeviceUses m_uses;
 };
 
