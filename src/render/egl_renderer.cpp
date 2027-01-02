@@ -141,6 +141,12 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
     uniforms.alpha = program.uniform("uAlpha");
     uniforms.swizzle = program.uniform("uSwizzle");
     uniforms.hasAlpha = program.uniform("uHasAlpha");
+    uniforms.colorConvert = program.uniform("uColorConvert");
+    uniforms.colorMatrix = program.uniform("uColorMatrix");
+    uniforms.srcTf = program.uniform("uSrcTf");
+    uniforms.srcPower = program.uniform("uSrcPower");
+    uniforms.dstTf = program.uniform("uDstTf");
+    uniforms.dstPower = program.uniform("uDstPower");
     // The sampler always reads unit 0.
     glUseProgram(program);
     glUniform1i(uniforms.texture, 0);
