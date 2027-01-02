@@ -79,6 +79,10 @@ public:
     void setAgentControl(bool active);
     std::function<void()> onStopAgentControl;
 
+    // The dock takes the status items while the bar is hidden.
+    void releaseStatusItems();
+    void hostStatusItems();
+
     SystemTrayView *tray() const { return m_tray; }
     StatusItemsView *statusItems() const { return m_statusItems; }
     StatusIcon *volumeIcon() const { return m_volume; }
@@ -128,6 +132,7 @@ private:
     StopItem *m_recording = nullptr;
     StopItem *m_agentControl = nullptr;
     StatusItemsView *m_statusItems = nullptr;
+    bool m_statusItemsHostedByDock = false;
     SystemTrayView *m_tray = nullptr;
     StatusIcon *m_volume = nullptr;
     StatusIcon *m_bluetooth = nullptr;

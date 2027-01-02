@@ -178,6 +178,7 @@ void DockWindow::resize(bool animate)
     if (!m_windowRect.isEmpty())
         m_window->setGeometry(m_windowRect);
     m_surfaceLength = settings.direction() == DockSettings::Bottom ? m_windowRect.width() : m_windowRect.height();
+    updateStatusItemsHost();
     prepareMagnification();
     layoutItems();
     updateInputRegion();
@@ -473,6 +474,8 @@ void DockWindow::layoutItems()
     const bool showStatus = statusShown();
     const bool wasStatusVisible = m_status->isVisible();
     m_status->setVisible(showStatus);
+    if (showStatus != wasStatusVisible)
+        updateStatusItemsHost();
     if (showStatus) {
         // Outside the app panel, against the right edge of the dock window,
         // with no glass behind it.

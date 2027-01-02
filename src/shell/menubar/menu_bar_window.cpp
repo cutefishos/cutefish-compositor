@@ -299,6 +299,28 @@ void MenuBarWindow::updateStatusItemLimits()
     items->setLimits(kHeight, std::max(kHeight, geometry.width() / 3));
 }
 
+void MenuBarWindow::releaseStatusItems()
+{
+    m_statusItemsHostedByDock = true;
+    if (m_statusItems)
+        m_statusItems->setActive(false);
+}
+
+void MenuBarWindow::hostStatusItems()
+{
+    m_statusItemsHostedByDock = false;
+    if (!m_statusItems)
+        return;
+    m_statusItems->setActive(true);
+    if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr) {
+        items->setBar(m_window->surface(), m_window->shellSurface());
+        updateStatusItemLimits();
+        items->setAppearance(lightContents(), textColor().argb());
+    }
+    m_statusItems->barChanged();
+    m_statusItems->requestLayout();
+}
+
 void MenuBarWindow::setWallpaper(Wallpaper *wallpaper)
 {
     if (m_wallpaper)
@@ -351,9 +373,10 @@ void MenuBarWindow::updateLook()
     if (m_appMenus)
         m_appMenus->barChanged();
     m_tray->barChanged();
-    m_statusItems->barChanged();
-    if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr) {
-        items->setAppearance(light, textColor().argb());
+    if (!m_statusItemsHostedByDock) {
+        m_statusItems->barChanged();
+        if (wm::StatusItems *items = m_shell->windowManager() ? m_shell->windowManager()->statusItems() : nullptr)
+            items->setAppearance(light, textColor().argb());
     }
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control})
         icon->updateLook();

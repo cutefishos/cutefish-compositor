@@ -17,7 +17,9 @@
 #include "shell/menubar/menu_bar.h"
 #include "shell/menubar/menu_bar_panels.h"
 #include "shell/menubar/status_icon.h"
+#include "shell/menubar/status_items_view.h"
 #include "ui/cell_layout.h"
+#include "ui/event.h"
 #include "ui/theme.h"
 
 namespace cutefish::shell {
@@ -34,6 +36,28 @@ DockStatus::DockStatus()
     m_recording->onClicked = [this](const ui::PointerEvent &) {
         if (onStopRecording)
             onStopRecording();
+    };
+    m_agentControl = m_row->addChild<StopItem>(this);
+    m_agentControl->setName("agent-control");
+    m_agentControl->setVisible(false);
+    m_agentControl->onClicked = [this](const ui::PointerEvent &) {
+        if (onStopAgentControl)
+            onStopAgentControl();
+    };
+    m_statusItems = m_row->addChild<StatusItemsView>(this, nullptr);
+    m_statusItems->setName("status-items");
+    m_statusItems->setActive(false);
+    m_statusItems->setVisible(false);
+    m_statusItems->onWidthChanged = [this] {
+        updateOptionalVisibility();
+        updateLayout();
+    };
+    m_tray = m_row->addChild<SystemTrayView>(this, nullptr, SystemTrayView::Host {});
+    m_tray->setName("tray");
+    m_tray->setVisible(false);
+    m_tray->onCountChanged = [this] {
+        updateOptionalVisibility();
+        updateLayout();
     };
     m_volume = m_row->addChild<StatusIcon>(this);
     m_volume->setName("volume");
@@ -57,25 +81,31 @@ DockStatus::DockStatus()
     m_clock->onPreferredWidthChanged = [this] { updateLayout(); };
 
     const auto request = [this](MenuBarPanels::Panel panel, ui::View *item) {
+        closeMenus();
         if (onPanelRequested)
             onPanelRequested(panel, item);
     };
-    m_volume->onClicked = [request, this](const ui::PointerEvent &) {
-        request(MenuBarPanels::Panel::Volume, m_volume);
+    const auto statusClick = [this, request](StatusIcon *icon, MenuBarPanels::Panel panel,
+                                             std::optional<MenuBar::Control> control) {
+        return [this, icon, panel, control, request](const ui::PointerEvent &event) {
+            if (event.button == ui::MouseButton::Right && control) {
+                closeMenus();
+                if (onControlMenuRequested)
+                    onControlMenuRequested(icon, *control);
+                return;
+            }
+            request(panel, icon);
+        };
     };
-    m_bluetooth->onClicked = [request, this](const ui::PointerEvent &) {
-        request(MenuBarPanels::Panel::Bluetooth, m_bluetooth);
-    };
-    m_network->onClicked = [request, this](const ui::PointerEvent &) {
-        request(MenuBarPanels::Panel::Network, m_network);
-    };
-    m_battery->onClicked = [request, this](const ui::PointerEvent &) {
-        request(MenuBarPanels::Panel::Battery, m_battery);
-    };
+    m_volume->onClicked = statusClick(m_volume, MenuBarPanels::Panel::Volume, MenuBar::Control::Sound);
+    m_bluetooth->onClicked = statusClick(m_bluetooth, MenuBarPanels::Panel::Bluetooth, MenuBar::Control::Bluetooth);
+    m_network->onClicked = statusClick(m_network, MenuBarPanels::Panel::Network, MenuBar::Control::WiFi);
+    m_battery->onClicked = statusClick(m_battery, MenuBarPanels::Panel::Battery, MenuBar::Control::Battery);
     m_control->onClicked = [request, this](const ui::PointerEvent &) {
         request(MenuBarPanels::Panel::ControlCenter, m_control);
     };
     m_user->onClicked = [this](const ui::PointerEvent &) {
+        closeMenus();
         if (onUserMenuRequested)
             onUserMenuRequested(m_user);
     };
@@ -133,6 +163,49 @@ void DockStatus::setRecording(bool recording)
     updateLayout();
 }
 
+void DockStatus::setAgentControl(bool active)
+{
+    if (m_agentControl->isVisible() == active)
+        return;
+    m_agentControl->setVisible(active);
+    updateLayout();
+}
+
+void DockStatus::setStatusItems(wm::StatusItems *items)
+{
+    m_statusItems->setItems(items);
+    updateOptionalVisibility();
+    updateLayout();
+}
+
+void DockStatus::setTray(SystemTrayModel *model, SystemTrayView::Host host)
+{
+    m_tray->setModel(model, std::move(host));
+    updateOptionalVisibility();
+    updateLayout();
+}
+
+void DockStatus::setStatusItemsActive(bool active)
+{
+    m_statusItems->setActive(active);
+    if (active)
+        updateLayout();
+}
+
+void DockStatus::setDeviceUsage(bool camera, bool microphone, bool systemAudio)
+{
+    m_control->setIndicatorColor(camera            ? std::optional<ui::Color>(ui::accent::green)
+                                 : microphone      ? std::optional<ui::Color>(ui::accent::orange)
+                                 : systemAudio     ? std::optional<ui::Color>(ui::accent::purple)
+                                                   : std::nullopt);
+    updateLayout();
+}
+
+void DockStatus::closeMenus()
+{
+    m_tray->closeMenu();
+}
+
 void DockStatus::setIndicators(MenuBarIndicators *indicators)
 {
     if (indicators == m_indicators)
@@ -146,7 +219,15 @@ void DockStatus::setIndicators(MenuBarIndicators *indicators)
 
 double DockStatus::preferredWidth() const
 {
-    double width = m_recording->isVisible() ? m_recording->preferredWidth() : 0;
+    double width = 0;
+    if (m_recording->isVisible())
+        width += m_recording->preferredWidth();
+    if (m_agentControl->isVisible())
+        width += m_agentControl->preferredWidth();
+    if (m_statusItems->isVisible())
+        width += m_statusItems->preferredWidth();
+    if (m_tray->isVisible())
+        width += m_tray->preferredWidth();
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control, m_user}) {
         if (icon->isVisible())
             width += icon->preferredWidth();
@@ -171,6 +252,9 @@ bool DockStatus::lightContents() const
 void DockStatus::updateLook()
 {
     m_recording->updateLook();
+    m_agentControl->updateLook();
+    m_statusItems->barChanged();
+    m_tray->barChanged();
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control, m_user})
         icon->updateLook();
     m_clock->updateLook();
@@ -246,6 +330,12 @@ void DockStatus::armClock()
     m_clockTimer.start();
 }
 
+void DockStatus::updateOptionalVisibility()
+{
+    m_statusItems->setVisible(m_statusItems->count() > 0);
+    m_tray->setVisible(m_tray->count() > 0);
+}
+
 void DockStatus::updateLayout()
 {
     const auto preferred = [](ui::View *view, double width) {
@@ -256,6 +346,9 @@ void DockStatus::updateLayout()
             view->setLayoutHints(hints);
     };
     preferred(m_recording, m_recording->preferredWidth());
+    preferred(m_agentControl, m_agentControl->preferredWidth());
+    preferred(m_statusItems, m_statusItems->preferredWidth());
+    preferred(m_tray, m_tray->preferredWidth());
     for (StatusIcon *icon : {m_volume, m_bluetooth, m_network, m_battery, m_control, m_user})
         preferred(icon, icon->preferredWidth());
     preferred(m_clock, m_clock->preferredWidth());

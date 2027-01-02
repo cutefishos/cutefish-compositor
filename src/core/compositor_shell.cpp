@@ -837,10 +837,14 @@ void CompositorShell::initShell()
         return m_dockLayout.workspaceStateFor(output) == wm::WorkspaceState::Fullscreen;
     });
     if (m_computerControl) {
-        bar->setAgentControl(m_computerControl->isActive());
+        const auto agentControlChanged = [bar, dockWindow](bool active) {
+            bar->setAgentControl(active);
+            dockWindow->status()->setAgentControl(active);
+        };
+        agentControlChanged(m_computerControl->isActive());
         bar->onStopAgentControl = [this] { m_computerControl->stop(); };
-        m_menuBarAgentControl = m_computerControl->activeChanged.connect(
-                [bar](bool active) { bar->setAgentControl(active); });
+        dockWindow->status()->onStopAgentControl = [this] { m_computerControl->stop(); };
+        m_menuBarAgentControl = m_computerControl->activeChanged.connect(agentControlChanged);
     }
     bar->setAppMenus(std::make_unique<shell::AppMenusView>(m_shell.get(), bar->appMenusHost()));
     const auto recordingChanged = [bar, dockWindow, screenshot] {
@@ -867,8 +871,12 @@ void CompositorShell::initShell()
                                  application.systemAudio});
             return users;
         });
-        m_shellSubscriptions.push_back(
-                usage->applicationsChanged.connect([controlCenter] { controlCenter->deviceUsersChanged(); }));
+        const auto usageChanged = [controlCenter, dockWindow, usage] {
+            controlCenter->deviceUsersChanged();
+            dockWindow->status()->setDeviceUsage(usage->camera(), usage->microphone(), usage->systemAudio());
+        };
+        usageChanged();
+        m_shellSubscriptions.push_back(usage->applicationsChanged.connect(usageChanged));
     }
     bar->addPanels(notifications);
     if (!m_options.noDrm) {

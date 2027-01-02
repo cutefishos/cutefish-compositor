@@ -50,6 +50,8 @@ public:
     SystemTrayView(BarContext *bar, SystemTrayModel *model, Host host);
     ~SystemTrayView() override;
 
+    void setModel(SystemTrayModel *model, Host host);
+
     int count() const { return int(m_items.size()); }
     TrayItemView *item(int row) const;
     double preferredWidth() const { return kItemWidth * count(); }
@@ -79,7 +81,7 @@ private:
     double slotX(int row) const;
 
     BarContext *m_bar;
-    SystemTrayModel *m_model;
+    SystemTrayModel *m_model = nullptr;
     Host m_host;
     std::vector<TrayItemView *> m_items;
     std::unique_ptr<MenuPopup> m_popup;

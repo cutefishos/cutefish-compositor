@@ -18,20 +18,44 @@ static constexpr double kInset = BarContext::kHighlightGap / 2;
 
 StatusItemsView::StatusItemsView(BarContext *bar, wm::StatusItems *items)
     : m_bar(bar)
-    , m_items(items)
 {
-    if (m_items)
-        m_changed = m_items->changed.connect([this] { rebuild(); });
-    rebuild();
+    setItems(items);
 }
 
 StatusItemsView::~StatusItemsView()
 {
     m_changed.reset();
-    if (!m_items)
+    if (!m_items || !m_active)
         return;
     for (wm::StatusItem *item : m_items->items())
         item->unplace();
+}
+
+void StatusItemsView::setItems(wm::StatusItems *items)
+{
+    if (m_items == items)
+        return;
+    m_changed.reset();
+    for (StatusItemSlot *slot : m_slots) {
+        slot->setItem(nullptr);
+        slot->setVisible(false);
+        std::shared_ptr<ui::View> retired(takeChild(slot));
+        core::mainLoop()->post([retired] {});
+    }
+    m_slots.clear();
+    m_items = items;
+    if (m_items)
+        m_changed = m_items->changed.connect([this] { rebuild(); });
+    rebuild();
+}
+
+void StatusItemsView::setActive(bool active)
+{
+    if (m_active == active)
+        return;
+    m_active = active;
+    if (m_active)
+        requestLayout();
 }
 
 double StatusItemsView::preferredWidth() const
@@ -89,6 +113,8 @@ void StatusItemsView::layout()
 
 void StatusItemsView::placeItems()
 {
+    if (!m_active)
+        return;
     const ui::PointF origin = mapToWindow({0, 0});
     double cursor = origin.x;
     const double height = geometry().height;

@@ -108,12 +108,33 @@ static ui::Image toImage(const ui::Bitmap &bitmap)
 
 SystemTrayView::SystemTrayView(BarContext *bar, SystemTrayModel *model, Host host)
     : m_bar(bar)
-    , m_model(model)
-    , m_host(std::move(host))
     , m_menuWait(core::mainLoop())
 {
     setClipsChildren(true);
     m_menuWait.setSingleShot(true);
+    setModel(model, std::move(host));
+}
+
+void SystemTrayView::setModel(SystemTrayModel *model, Host host)
+{
+    m_host = std::move(host);
+    if (m_model == model)
+        return;
+    closeMenu();
+    m_menuLoaded.reset();
+    m_subscriptions.clear();
+    if (m_popup) {
+        m_popup->detach();
+        m_popup.reset();
+    }
+    m_popupItem = nullptr;
+    for (TrayItemView *gone : m_items) {
+        gone->setVisible(false);
+        std::shared_ptr<ui::View> retired(takeChild(gone));
+        core::mainLoop()->post([retired] {});
+    }
+    m_items.clear();
+    m_model = model;
     if (m_model) {
         const auto reset = [this] { rebuild(); };
         m_subscriptions.push_back(m_model->rowsInserted.connect([reset](int, int) { reset(); }));

@@ -6,29 +6,38 @@
 #define CUTEFISH_SHELL_DOCK_DOCK_STATUS_H_
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "base/signal.h"
 #include "base/timer.h"
 #include "shell/menubar/bar_item.h"
+#include "shell/menubar/menu_bar.h"
 #include "shell/menubar/menu_bar_panels.h"
+#include "shell/menubar/system_tray_view.h"
 #include "ui/view.h"
 
 namespace cutefish::ui {
 class RowLayout;
 } // namespace cutefish::ui
 
+namespace cutefish::wm {
+class StatusItems;
+} // namespace cutefish::wm
+
 namespace cutefish::shell {
 
 class ClockItem;
-class MenuBar;
 class MenuBarIndicators;
 class StatusIcon;
+class StatusItemsView;
 class StopItem;
+class SystemTrayModel;
 
 // The menu bar's status cluster, shown in the dock while the bar is hidden:
-// the recording stop button, volume, network, Bluetooth, battery and the clock.
+// stop buttons, status items, tray, volume, network, Bluetooth, battery, the
+// control center, the user menu and the clock.
 class DockStatus : public ui::View, public BarContext
 {
 public:
@@ -42,6 +51,12 @@ public:
     void setMenuBar(MenuBar *menuBar);
     void setIndicators(MenuBarIndicators *indicators);
     void setRecording(bool recording);
+    void setAgentControl(bool active);
+    void setStatusItems(wm::StatusItems *items);
+    void setTray(SystemTrayModel *model, SystemTrayView::Host host);
+    void setStatusItemsActive(bool active);
+    void setDeviceUsage(bool camera, bool microphone, bool systemAudio);
+    void closeMenus();
 
     double preferredWidth() const;
     double preferredHeight() const;
@@ -50,7 +65,9 @@ public:
     std::function<void()> onWidthChanged;
     std::function<void(MenuBarPanels::Panel, ui::View *)> onPanelRequested;
     std::function<void(StatusIcon *)> onUserMenuRequested;
+    std::function<void(StatusIcon *, MenuBar::Control)> onControlMenuRequested;
     std::function<void()> onStopRecording;
+    std::function<void()> onStopAgentControl;
 
     bool lightContents() const override;
 
@@ -63,6 +80,7 @@ private:
     void updateIndicators();
     void updateClockFormat();
     void updateClock();
+    void updateOptionalVisibility();
     void updateLayout();
     void armClock();
 
@@ -70,6 +88,9 @@ private:
     MenuBarIndicators *m_indicators = nullptr;
     ui::RowLayout *m_row = nullptr;
     StopItem *m_recording = nullptr;
+    StopItem *m_agentControl = nullptr;
+    StatusItemsView *m_statusItems = nullptr;
+    SystemTrayView *m_tray = nullptr;
     StatusIcon *m_volume = nullptr;
     StatusIcon *m_bluetooth = nullptr;
     StatusIcon *m_network = nullptr;

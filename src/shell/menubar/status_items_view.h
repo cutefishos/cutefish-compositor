@@ -29,6 +29,11 @@ public:
     StatusItemsView(BarContext *bar, wm::StatusItems *items);
     ~StatusItemsView() override;
 
+    void setItems(wm::StatusItems *items);
+    // Inactive views keep the slots rebuilt but leave placing to the active one.
+    void setActive(bool active);
+    bool isActive() const { return m_active; }
+
     int count() const { return int(m_slots.size()); }
     StatusItemSlot *slot(int index) const { return m_slots[size_t(index)]; }
     double preferredWidth() const;
@@ -46,9 +51,10 @@ private:
     void rebuild();
 
     BarContext *m_bar;
-    wm::StatusItems *m_items;
+    wm::StatusItems *m_items = nullptr;
     std::vector<StatusItemSlot *> m_slots;
     base::Subscription m_changed;
+    bool m_active = true;
 };
 
 class StatusItemSlot : public BarItem
