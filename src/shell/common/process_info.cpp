@@ -4,6 +4,7 @@
 
 #include "shell/common/process_info.h"
 
+#include <filesystem>
 #include <optional>
 #include <vector>
 
@@ -33,6 +34,23 @@ static std::string fileName(const std::string &path)
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+static std::string appImageFromEnviron(int64_t pid)
+{
+    const std::optional<std::string> environ = base::file::read("/proc/" + std::to_string(pid) + "/environ");
+    if (!environ || environ->empty())
+        return {};
+    for (const std::string &entry : base::strings::split(*environ, '\0')) {
+        if (entry.starts_with("APPIMAGE=") && entry.size() > 9)
+            return entry.substr(9);
+    }
+    return {};
+}
+
+static bool isAppImageMount(const std::string &path)
+{
+    return path.starts_with("/tmp/.mount_");
+}
+
 ProcessCommand processCommand(int64_t pid)
 {
     if (pid <= 0)
@@ -58,6 +76,20 @@ ProcessCommand processCommand(int64_t pid)
         }
         if (program.empty())
             return {};
+    }
+
+    // An AppImage mounts its payload under /tmp/.mount_*; only inspect the
+    // client's environ in that case so ordinary processes pay no extra I/O.
+    bool mountedAppImage = isAppImageMount(program);
+    if (!mountedAppImage && !program.starts_with('/')) {
+        std::error_code error;
+        const std::string exe = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", error).string();
+        mountedAppImage = !error && isAppImageMount(exe);
+    }
+    if (mountedAppImage) {
+        const std::string appImage = appImageFromEnviron(pid);
+        if (!appImage.empty())
+            return {appImage, fileName(appImage)};
     }
 
     return {program, fileName(program)};

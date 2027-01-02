@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 
+#include "base/appimage.h"
 #include "base/application_bundle.h"
 #include "base/file.h"
 #include "base/i18n.h"
@@ -176,9 +177,16 @@ DockItem *DockModel::findByDesktop(const std::string &desktopFile, DesktopEntryP
     return findById(desktopFile);
 }
 
+static std::string standalonePath(const std::string &path)
+{
+    if (std::string bundle = base::bundle::bundlePath(path); !bundle.empty())
+        return bundle;
+    return base::appimage::appImagePath(path);
+}
+
 static bool isBundle(const DockItem &item)
 {
-    return !base::bundle::bundlePath(item.desktopPath).empty();
+    return !standalonePath(item.desktopPath).empty();
 }
 
 static void showMissingBundle(DockItem *item)
@@ -236,13 +244,13 @@ void DockModel::updateFromEntry(DockItem *item, const base::DesktopEntry &entry)
     item->id = entry.id;
     if (!entry.icon.empty())
         item->iconName = entry.icon;
-    else if (entry.bundle)
+    else if (entry.isStandalone())
         item->iconName = "application-x-executable";
     if (!entry.name.empty())
         item->visibleName = entry.name;
     item->desktopPath = entry.path;
-    // A bundle outside ~/Applications is not listed, yet it runs.
-    if (entry.shouldShow() || entry.bundle) {
+    // A bundle or AppImage outside ~/Applications is not listed, yet it runs.
+    if (entry.shouldShow() || entry.isStandalone()) {
         item->uninstalled = false;
         item->missing = false;
     }
@@ -694,7 +702,7 @@ void DockModel::loadPins(const std::optional<std::vector<std::string>> &saved)
     for (const std::string &id : ids) {
         const DesktopEntryPtr entry = m_applications.byId(id);
         const bool listed = std::any_of(items.begin(), items.end(), [&id](const auto &item) { return item->id == id; });
-        const std::string bundle = base::bundle::bundlePath(id);
+        const std::string bundle = standalonePath(id);
         if ((!entry && bundle.empty()) || listed)
             continue;
         auto item = std::make_unique<DockItem>();
