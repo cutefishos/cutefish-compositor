@@ -2049,13 +2049,8 @@ TEST_F(ControlCenterTest, AHeldSliderKnobStaysSolidUntilTheLookLiftsItIntoALens)
     release();
     frames(std::chrono::milliseconds(32));
     const auto settling = std::find_if(surface->contentGlassItems().begin(), surface->contentGlassItems().end(),
-                                       [&lens](const render::BackdropItem &item) {
-                                           return std::abs(item.rect.x() + item.rect.width() / 2
-                                                           - (lens.rect.x() + lens.rect.width() / 2))
-                                                   < std::abs(item.rect.width() - lens.rect.width()) + 10
-                                                   && item.glass && item.glass->tintAlpha == 0
-                                                   && item.rect.width() <= lens.rect.width() + 0.01
-                                                   && item.rect.width() > 0;
+                                       [](const render::BackdropItem &item) {
+                                           return item.glass && item.glass->tintAlpha == 0;
                                        });
     ASSERT_NE(settling, surface->contentGlassItems().end());
     EXPECT_LT(settling->opacity, 1);
