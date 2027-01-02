@@ -55,7 +55,7 @@ static int64_t badgeCount(const ApplicationBadges &badges, const LaunchpadModel 
     if (!LaunchpadItem::isFolderId(id))
         return badges.count(id);
     int64_t count = 0;
-    if (const LaunchpadItem *folder = model.item(id)) {
+    if (const LaunchpadItem *folder = model.visibleItem(id)) {
         for (const LaunchpadItem &child : folder->children)
             count += badges.count(child.id);
     }
@@ -687,7 +687,7 @@ void LaunchpadView::launchSelected()
 
 void LaunchpadView::openFolder(const std::string &folder, bool editName)
 {
-    if (isSearching() || !m_launchpad.applications().item(folder))
+    if (isSearching() || !m_launchpad.applications().visibleItem(folder))
         return;
     if (m_menu)
         m_menu->close();
@@ -968,7 +968,7 @@ void LaunchpadView::openMenu(LaunchpadCell *cell, ui::PointF windowPosition)
                 menu->addItem(tr("Remove from Folder"), [&model, id] { model.removeFromFolder(id); });
             }
             ui::Menu *moveTo = nullptr;
-            for (const LaunchpadItem &item : model.allItems()) {
+            for (const LaunchpadItem &item : model.visibleItems()) {
                 if (!item.isFolder() || item.id == current)
                     continue;
                 if (!moveTo)
@@ -1074,7 +1074,7 @@ void LaunchpadView::applyMove()
     int from = -1;
     if (folder.empty()) {
         from = model.findById(id);
-    } else if (const LaunchpadItem *item = model.item(folder)) {
+    } else if (const LaunchpadItem *item = model.visibleItem(folder)) {
         const auto &children = item->children;
         const auto found = std::find_if(children.begin(), children.end(),
                                         [&id](const LaunchpadItem &child) { return child.id == id; });
@@ -1206,7 +1206,7 @@ bool LaunchpadView::updateFolderDragTarget(ui::PointF position)
         }
         std::string hovered;
         const int index = m_folder->indexAt(position);
-        const LaunchpadItem *item = model.item(folder);
+        const LaunchpadItem *item = model.visibleItem(folder);
         if (index >= 0 && item && size_t(index) < item->children.size())
             hovered = item->children[size_t(index)].id;
         setHovered(hovered);
@@ -1289,7 +1289,7 @@ void LaunchpadView::preloadIcons()
             base::Size(int(std::lround(window->size().width)), int(std::lround(window->size().height))),
             m_margins);
     std::vector<std::string> names;
-    for (const LaunchpadItem &item : m_launchpad.applications().allItems()) {
+    for (const LaunchpadItem &item : m_launchpad.applications().visibleItems()) {
         if (!item.isFolder())
             names.push_back(item.iconName.empty() ? "application-x-desktop" : item.iconName);
         for (const LaunchpadItem &child : item.children)

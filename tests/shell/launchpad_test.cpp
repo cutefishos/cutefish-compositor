@@ -12,6 +12,7 @@
 #include "shell/common/app_launcher.h"
 #include "shell/common/file_thread.h"
 #include "shell/common/task_manager.h"
+#include "shell/dock/dock.h"
 #include "shell/launchpad/launchpad.h"
 #include "shell_test_util.h"
 #include "temporary_directory.h"
@@ -349,6 +350,127 @@ TEST_F(LaunchpadTest, ShowsHidesAndRemembersOpenedApplications)
     windows.add(window);
     EXPECT_EQ(launchpad->takeOpenedApplications(), (std::vector<std::string>{"zeta"}));
     EXPECT_TRUE(launchpad->takeOpenedApplications().empty());
+}
+
+class LaunchpadDockTest : public testing::Test
+{
+protected:
+    LaunchpadDockTest()
+    {
+        applications.addSimple("zeta", "Zeta");
+        applications.addSimple("alpha", "Alpha");
+        applications.addSimple("mid", "Middle");
+    }
+
+    void start(const std::string &pins = {})
+    {
+        if (!pins.empty())
+            directory.write("shell.conf", "[Dock]\nPinned=" + pins + "\n");
+        dock = std::make_unique<shell::Dock>(
+                nullptr, tasks, starter, directory.filePath("shell.conf"),
+                std::make_unique<shell::TrashMonitor>(directory.filePath("mountinfo"),
+                                                      directory.filePath("Trash")));
+        launchpad = std::make_unique<shell::Launchpad>(nullptr, tasks, starter, dock.get(),
+                                                       directory.filePath("shell.conf"));
+        applications.scan();
+    }
+
+    shell::LaunchpadModel &model() { return launchpad->applications(); }
+
+    std::vector<std::string> ids()
+    {
+        std::vector<std::string> list;
+        for (const auto &item : model().rows())
+            list.push_back(item.id);
+        return list;
+    }
+
+    std::vector<std::string> children(const std::string &folder)
+    {
+        std::vector<std::string> list;
+        if (const shell::LaunchpadItem *item = model().visibleItem(folder)) {
+            for (const auto &child : item->children)
+                list.push_back(child.id);
+        }
+        return list;
+    }
+
+    test::TemporaryDirectory directory;
+    test::FakeApplications applications;
+    test::FakeTaskWindows windows;
+    shell::TaskManager tasks{windows, applications, [](int64_t) { return shell::ProcessCommand(); }};
+    shell::ApplicationLauncher starter{nullptr};
+    std::unique_ptr<shell::Dock> dock;
+    std::unique_ptr<shell::Launchpad> launchpad;
+};
+
+TEST_F(LaunchpadDockTest, PinnedApplicationsAreHiddenAndReturnOnUnpin)
+{
+    start("zeta");
+    ASSERT_TRUE(test::runUntil([&] { return dock->applications().isLoaded() && model().count() == 2; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"alpha", "mid"}));
+
+    model().search("zeta");
+    EXPECT_TRUE(ids().empty());
+    model().search("");
+
+    dock->applications().addItem("alpha");
+    ASSERT_TRUE(test::runUntil([&] { return model().count() == 1; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"mid"}));
+
+    dock->applications().removeItem("alpha");
+    dock->applications().removeItem("zeta");
+    ASSERT_TRUE(test::runUntil([&] { return model().count() == 3; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"alpha", "mid", "zeta"}));
+    shell::waitForFileThread();
+}
+
+TEST_F(LaunchpadDockTest, PinnedApplicationsKeepTheirPlaceInFolders)
+{
+    start();
+    ASSERT_TRUE(test::runUntil([&] { return dock->applications().isLoaded() && model().count() == 3; }));
+    const std::string folder = model().merge("zeta", "alpha", "Work");
+    ASSERT_EQ(folder, "folder:1");
+    EXPECT_EQ(ids(), (std::vector<std::string>{"folder:1", "mid"}));
+    EXPECT_EQ(children(folder), (std::vector<std::string>{"alpha", "zeta"}));
+
+    dock->applications().addItem("zeta");
+    ASSERT_TRUE(test::runUntil([&] { return children(folder) == std::vector<std::string>{"alpha"}; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"folder:1", "mid"}));
+    model().search("zeta");
+    EXPECT_TRUE(ids().empty());
+    model().search("");
+
+    dock->applications().addItem("alpha");
+    ASSERT_TRUE(test::runUntil([&] { return model().count() == 1; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"mid"}));
+    EXPECT_EQ(model().visibleItem(folder), nullptr);
+
+    dock->applications().removeItem("zeta");
+    ASSERT_TRUE(test::runUntil([&] { return model().visibleItem(folder) != nullptr; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"folder:1", "mid"}));
+    EXPECT_EQ(children(folder), (std::vector<std::string>{"zeta"}));
+
+    dock->applications().removeItem("alpha");
+    ASSERT_TRUE(test::runUntil([&] { return children(folder).size() == 2; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"folder:1", "mid"}));
+    EXPECT_EQ(children(folder), (std::vector<std::string>{"alpha", "zeta"}));
+    shell::waitForFileThread();
+}
+
+TEST_F(LaunchpadDockTest, ReorderingAroundPinnedApplicationsKeepsTheOrder)
+{
+    start("alpha");
+    ASSERT_TRUE(test::runUntil([&] { return dock->applications().isLoaded() && model().count() == 2; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"mid", "zeta"}));
+
+    model().move(1, 0);
+    EXPECT_EQ(ids(), (std::vector<std::string>{"zeta", "mid"}));
+
+    dock->applications().removeItem("alpha");
+    ASSERT_TRUE(test::runUntil([&] { return model().count() == 3; }));
+    EXPECT_EQ(ids(), (std::vector<std::string>{"alpha", "zeta", "mid"}));
+    shell::waitForFileThread();
 }
 
 TEST(LaunchpadSearchTest, MatchesTheQtLauncherOnTheReferenceApplications)

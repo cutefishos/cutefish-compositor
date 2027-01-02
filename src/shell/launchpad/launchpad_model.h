@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_LAUNCHPAD_LAUNCHPAD_MODEL_H_
 #define CUTEFISH_SHELL_LAUNCHPAD_LAUNCHPAD_MODEL_H_
 
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -46,8 +47,10 @@ class LaunchpadModel : public ListModelSignals
 public:
     static constexpr std::chrono::milliseconds kSaveDelay{1000};
 
-    // Both must outlive the model.
-    LaunchpadModel(Applications &applications, ApplicationLauncher &launcher, std::string path);
+    // Both must outlive the model. `isPinned` hides an application from the
+    // launchpad while it is pinned to the dock; without it nothing is hidden.
+    LaunchpadModel(Applications &applications, ApplicationLauncher &launcher, std::string path,
+                   std::function<bool(const std::string &)> isPinned = {});
     ~LaunchpadModel();
 
     LaunchpadModel(const LaunchpadModel &) = delete;
@@ -56,12 +59,19 @@ public:
     const std::vector<LaunchpadItem> &rows() const { return m_rows.rows(); }
     int count() const { return int(m_rows.rows().size()); }
     const std::vector<LaunchpadItem> &allItems() const { return m_items; }
+    // The top-level items as shown without a search.
+    const std::vector<LaunchpadItem> &visibleItems() const { return m_visible; }
 
     void search(const std::string &key);
-    // -1 for none, also for an application in a folder.
+    // Rebuilds the visible items after their pinned state changed.
+    void refreshVisibility();
+    // Index in visibleItems(), ignoring a search; -1 for none, also for an
+    // application in a folder.
     int findById(const std::string &id) const;
     // Null when absent.
     const LaunchpadItem *item(const std::string &id) const;
+    // Null when absent or hidden because it is pinned.
+    const LaunchpadItem *visibleItem(const std::string &id) const;
     // Empty at the top level.
     std::string folderOf(const std::string &id) const;
     void clearNewInstalled(const std::vector<std::string> &ids);
@@ -110,17 +120,24 @@ private:
     // False while either is still loading.
     bool reconcile();
     LaunchpadItem *findItem(const std::string &id);
+    int itemIndex(const std::string &id) const;
+    bool hiddenByDock(const std::string &id) const;
     std::optional<LaunchpadItem> takeApplication(const std::string &id);
     std::vector<LaunchpadItem> itemsWithAbsent() const;
     std::string newFolderId() const;
     void changed();
+    void syncVisible();
     void updateRows();
     void delaySave();
 
     Applications &m_applications;
     ApplicationLauncher &m_launcher;
+    std::function<bool(const std::string &)> m_isPinned;
     std::string m_path;
+    // Everything in the saved order.
     std::vector<LaunchpadItem> m_items;
+    // m_items without the applications pinned to the dock.
+    std::vector<LaunchpadItem> m_visible;
     std::vector<Absent> m_absent;
     SyncedList<LaunchpadItem> m_rows;
     std::string m_searchKey;

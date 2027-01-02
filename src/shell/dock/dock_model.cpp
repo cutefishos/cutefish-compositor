@@ -511,6 +511,7 @@ void DockModel::unPinAt(int from, int row)
         changed(item);
     }
     savePins();
+    pinsChanged();
 }
 
 static bool listsType(const std::vector<std::string> &listed, const std::string &type)
@@ -580,11 +581,14 @@ bool DockModel::pinAt(int from, int row)
     if (item->desktopPath.empty() || item->uninstalled)
         return false;
 
-    const int end = pinnedCount() - (item->isPinned ? 1 : 0);
+    const bool wasPinned = item->isPinned;
+    const int end = pinnedCount() - (wasPinned ? 1 : 0);
     item->isPinned = true;
     moveItem(from, std::clamp(row, firstMovableRow(), std::max(firstMovableRow(), end)));
     changed(item);
     savePins();
+    if (!wasPinned)
+        pinsChanged();
     return true;
 }
 
@@ -643,6 +647,7 @@ bool DockModel::insert(const std::string &desktopFile, int row, int existingRow)
     rowsInserted(row, 1);
     sectionsChanged();
     savePins();
+    pinsChanged();
     return true;
 }
 
@@ -724,6 +729,7 @@ void DockModel::loadPins(const std::optional<std::vector<std::string>> &saved)
         m_items.push_back(std::move(item));
     rowsInserted(first, added);
     sectionsChanged();
+    pinsChanged();
 
     if (saved && size_t(added - 1) < saved->size())
         savePins();

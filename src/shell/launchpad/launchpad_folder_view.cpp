@@ -273,7 +273,7 @@ void LaunchpadFolderView::sync()
 {
     if (m_folder.empty() || m_detached)
         return;
-    const LaunchpadItem *folder = m_model.item(m_folder);
+    const LaunchpadItem *folder = m_model.visibleItem(m_folder);
     if (!folder || !folder->isFolder()) {
         close();
         return;
