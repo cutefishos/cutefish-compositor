@@ -194,7 +194,8 @@ const struct cutefish_computer_control_v1_interface controlImplementation = {
         settle,
 };
 
-void requestControl(wl_client *client, wl_resource *manager, uint32_t id, const char *agentName)
+void createControl(wl_client *client, wl_resource *manager, uint32_t id, const char *name,
+                   std::optional<std::string> behalfOf)
 {
     auto *controller = getUserDataAs<Controller>(manager);
     wl_resource *resource = wl_resource_create(client, &cutefish_computer_control_v1_interface,
@@ -210,14 +211,25 @@ void requestControl(wl_client *client, wl_resource *manager, uint32_t id, const 
                                    });
     pid_t pid = 0;
     wl_client_get_credentials(client, &pid, nullptr, nullptr);
-    control->control = controller->request(control, client,
-                                           base::strings::sanitizedUtf8(agentName ? agentName : ""),
-                                           pid);
+    control->control = controller->request(
+            control, client, {base::strings::sanitizedUtf8(name), pid, std::move(behalfOf)});
+}
+
+void requestControl(wl_client *client, wl_resource *manager, uint32_t id, const char *agentName)
+{
+    createControl(client, manager, id, agentName, std::nullopt);
+}
+
+void requestControlForApp(wl_client *client, wl_resource *manager, uint32_t id, const char *appName,
+                          const char *appId)
+{
+    createControl(client, manager, id, appName, base::strings::sanitizedUtf8(appId));
 }
 
 const struct cutefish_computer_control_manager_v1_interface managerImplementation = {
         destroy,
         requestControl,
+        requestControlForApp,
 };
 
 } // namespace
@@ -227,7 +239,7 @@ WaylandComputerControl::WaylandComputerControl(wl_display *display, Controller *
     : m_controller(controller)
     , m_authorize(std::move(authorize))
 {
-    m_global = wl_global_create(display, &cutefish_computer_control_manager_v1_interface, 1, this,
+    m_global = wl_global_create(display, &cutefish_computer_control_manager_v1_interface, 2, this,
                                 bind);
 }
 

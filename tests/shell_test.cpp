@@ -1125,8 +1125,8 @@ TEST_F(ShellTest, ComputerControlLeavesTheShellsSecretPromptsAlone)
     };
     computer_control::Environment environment = core::computerControlEnvironment(std::move(hosts));
     std::function<void(computer_control::ConsentResult)> answer;
-    environment.askConsent = [&answer](const std::string &, int64_t,
-                                       std::function<void(computer_control::ConsentResult)> reply) {
+    environment.askConsent = [&answer](const computer_control::Agent &,
+                                        std::function<void(computer_control::ConsentResult)> reply) {
         answer = std::move(reply);
         return std::function<void()>([] {});
     };
@@ -1138,7 +1138,7 @@ TEST_F(ShellTest, ComputerControlLeavesTheShellsSecretPromptsAlone)
     };
     computer_control::Controller controller(&input, std::move(environment));
     RejectionRecorder agent;
-    std::unique_ptr<computer_control::Control> control = controller.request(&agent, &agent, "Agent");
+    std::unique_ptr<computer_control::Control> control = controller.request(&agent, &agent, {"Agent"});
     ASSERT_TRUE(answer);
     answer(computer_control::ConsentResult::Allowed);
     ASSERT_EQ(1, agent.granteds);

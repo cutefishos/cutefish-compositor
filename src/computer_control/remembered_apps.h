@@ -42,6 +42,9 @@ public:
 
     // Empty when the parent can stand for any program: an interpreter, a shell or init.
     static std::optional<AgentApplication> applicationOf(int64_t pid);
+    // The application a trusted client asks for by its ID. Empty for an empty
+    // ID, and for a path, which could pass for a program's own entry.
+    static std::optional<AgentApplication> applicationNamed(const std::string &appId);
 
     bool allows(const AgentApplication &application) const;
     void remember(const AgentApplication &application, const std::string &agentName,

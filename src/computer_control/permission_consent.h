@@ -31,7 +31,7 @@ public:
     ~PermissionConsent();
 
     // Must outlive the questions it asks. `appId` is empty when the agent has none.
-    std::function<void()> ask(const std::string &agentName, int64_t pid, const std::string &appId,
+    std::function<void()> ask(const Agent &agent, const std::string &appId,
                               std::function<void(ConsentResult)> answer);
 
 private:

@@ -50,16 +50,16 @@ PermissionConsent::PermissionConsent(std::function<bool(int64_t pid)> showsSyste
 
 PermissionConsent::~PermissionConsent() = default;
 
-std::function<void()> PermissionConsent::ask(const std::string &agentName, int64_t pid,
-                                             const std::string &appId,
+std::function<void()> PermissionConsent::ask(const Agent &agent, const std::string &appId,
                                              std::function<void(ConsentResult)> answer)
 {
     auto request = std::make_shared<Request>();
-    request->agentName = agentName;
+    request->agentName = agent.name;
     request->appId = appId;
     request->answer = std::move(answer);
     if (m_remembered)
-        request->application = RememberedApps::applicationOf(pid);
+        request->application = agent.behalfOf ? RememberedApps::applicationNamed(*agent.behalfOf)
+                                              : RememberedApps::applicationOf(agent.pid);
     if (request->application && m_remembered->allows(*request->application)) {
         request->finish(ConsentResult::Allowed);
         return [] {};

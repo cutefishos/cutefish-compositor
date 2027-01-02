@@ -59,9 +59,10 @@ computer_control::Environment computerControlEnvironment(ComputerControlHosts ho
         return std::string();
     };
     environment.askConsent = [consent = hosts.consent, agentApplication](
-                                     const std::string &agentName, int64_t pid,
+                                     const computer_control::Agent &agent,
                                      std::function<void(computer_control::ConsentResult)> answer) {
-        return consent->ask(agentName, pid, agentApplication(pid), std::move(answer));
+        return consent->ask(agent, agent.behalfOf ? *agent.behalfOf : agentApplication(agent.pid),
+                            std::move(answer));
     };
     // Shell windows have no process.
     const auto protects = [showsSystemDialogs](const wm::Window *window) {
