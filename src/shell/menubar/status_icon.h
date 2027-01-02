@@ -39,6 +39,7 @@ public:
     const std::string &iconName() const { return m_iconName; }
     const std::string &glyph() const { return m_glyph; }
     const std::string &label() const { return m_label; }
+    const std::optional<ui::Color> &indicatorColor() const { return m_indicatorColor; }
 
     double preferredWidth() const;
     std::function<void()> onPreferredWidthChanged;

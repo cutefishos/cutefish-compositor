@@ -432,6 +432,104 @@ TEST_F(ShellComponentsTest, TheDockShowsAStopButtonWhileRecording)
     shell::waitForFileThread();
 }
 
+TEST_F(ShellComponentsTest, TheDockShowsAStopButtonForAgentControl)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    ASSERT_TRUE(dock->statusShown());
+
+    shell::StopItem *stop = nullptr;
+    for (const auto &row : dock->status()->children()) {
+        for (const auto &child : row->children()) {
+            if (child->name() == "agent-control")
+                stop = static_cast<shell::StopItem *>(child.get());
+        }
+    }
+    ASSERT_NE(nullptr, stop);
+    EXPECT_FALSE(stop->isVisible());
+
+    dock->status()->setAgentControl(true);
+    frame();
+    EXPECT_TRUE(stop->isVisible());
+
+    bool stopped = false;
+    dock->status()->onStopAgentControl = [&stopped] { stopped = true; };
+    const base::Rect window = dock->window()->geometry();
+    const ui::PointF point =
+            stop->mapToWindow({stop->geometry().width / 2, stop->geometry().height / 2});
+    click(1, window.x() + point.x, window.y() + point.y, BTN_LEFT);
+    EXPECT_TRUE(stopped);
+
+    dock->status()->setAgentControl(false);
+    frame();
+    EXPECT_FALSE(stop->isVisible());
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
+TEST_F(ShellComponentsTest, TheDockStatusRightClickOpensAControlMenu)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    ASSERT_TRUE(dock->status()->isVisible());
+
+    shell::StatusIcon *volume = statusIcon(dock->status(), "volume");
+    ASSERT_NE(nullptr, volume);
+    const base::Rect window = dock->window()->geometry();
+    const ui::PointF point =
+            volume->mapToWindow({volume->geometry().width / 2, volume->geometry().height / 2});
+    const base::PointF centre {window.x() + point.x, window.y() + point.y};
+    click(1, centre.x, centre.y, BTN_RIGHT);
+    ASSERT_NE(nullptr, dock->controlMenu());
+    EXPECT_TRUE(dock->controlMenu()->isOpen());
+    click(2, centre.x, centre.y, BTN_RIGHT);
+    EXPECT_FALSE(dock->controlMenu()->isOpen());
+
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
+TEST_F(ShellComponentsTest, TheDockControlIconShowsDeviceUse)
+{
+    auto *dock = openDock("[Dock]\nPinned=files\n");
+    auto menuBar = std::make_unique<shell::MenuBar>(
+            base::dbus::Connection::session(core::mainLoop()),
+            base::dbus::Connection::system(core::mainLoop()), &shell->tasks(),
+            directory.filePath("shell.conf"));
+    auto *bar = shell->addComponent(std::make_unique<shell::MenuBarWindow>(shell.get(), std::move(menuBar)));
+    dock->setStatusSources(bar, nullptr);
+    bar->menuBar().setBarShown(false);
+    frame();
+    shell::StatusIcon *control = statusIcon(dock->status(), "control");
+    ASSERT_NE(nullptr, control);
+
+    dock->status()->setDeviceUsage(false, false, false);
+    EXPECT_FALSE(control->indicatorColor().has_value());
+    dock->status()->setDeviceUsage(true, false, false);
+    EXPECT_EQ(std::optional<ui::Color>(ui::accent::green), control->indicatorColor());
+    dock->status()->setDeviceUsage(false, true, false);
+    EXPECT_EQ(std::optional<ui::Color>(ui::accent::orange), control->indicatorColor());
+    dock->status()->setDeviceUsage(false, false, true);
+    EXPECT_EQ(std::optional<ui::Color>(ui::accent::purple), control->indicatorColor());
+
+    dock->setStatusSources(nullptr, nullptr);
+    shell::waitForFileThread();
+}
+
 TEST_F(ShellComponentsTest, TheDockStatusDoesNotMagnifyTheApplications)
 {
     auto *dock = openDock("[Dock]\nPinned=files, terminal\nMagnifiedIconSize=96\n");
