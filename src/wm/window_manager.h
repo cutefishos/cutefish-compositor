@@ -25,6 +25,7 @@
 #include "input/event_sink.h"
 #include "scene/animation_types.h"
 #include "wm/activation.h"
+#include "wm/displaced_windows.h"
 #include "wm/placement.h"
 #include "wm/stacking.h"
 #include "wm/types.h"
@@ -298,6 +299,8 @@ public:
     base::Rect outputForNewWindow() const;
     // Empty when there is no such output.
     base::Rect workAreaForOutput(const base::Rect &outputBounds) const;
+    // The user placed it anew, so it stays there when its display is back as it was.
+    void forgetDisplacement(const Window *window) { m_displacedWindows.forget(window); }
     base::Rect restingWorkAreaForOutput(const base::Rect &outputBounds) const;
     base::Rect placementWorkAreaForOutput(const base::Rect &outputBounds) const;
     base::Rect boundsForNewWindow(const Window *window, base::Rect bounds) const;
@@ -429,6 +432,7 @@ private:
     static constexpr size_t kMaxRememberedPlacements = 256;
     mutable base::LruCache<std::string, RememberedPlacement> m_rememberedPlacements {
             kMaxRememberedPlacements};
+    DisplacedWindows m_displacedWindows;
 
     std::map<compositor::Surface *, Window *> m_surfaceOwners;
     std::vector<compositor::Surface *> m_auxiliarySurfaces;

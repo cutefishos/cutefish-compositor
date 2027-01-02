@@ -203,6 +203,7 @@ void moveActiveWindowBetweenDisplays(const CommandContext &context)
     if (bounds.y() < workArea.y())
         bounds.moveTop(workArea.y());
 
+    context.windowManager->forgetDisplacement(window);
     context.windowManager->setWindowOutput(window, target.waylandName);
     if (window->state()->isNormal())
         window->requestBounds(bounds);

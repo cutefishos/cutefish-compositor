@@ -263,9 +263,18 @@ void WindowManager::followDisplays()
         if (!hasWindow(window) || window->isShellWindow() || window->isPopup()
             || !window->state())
             continue;
-        window->setBounds(follow(window->bounds(), *window));
-        if (window->state()->hasRestoreBounds())
-            window->state()->setRestoreBounds(follow(window->state()->restoreBounds(), *window));
+        WindowState *state = window->state();
+        const std::optional<base::Rect> back = m_displacedWindows.take(window, displays);
+        if (!back && (state->isNormal() || state->hasRestoreBounds())) {
+            const base::Rect normal = state->isNormal() ? window->bounds() : state->restoreBounds();
+            const auto *from = displayAround(previous, normal);
+            const auto *to = from ? successorOf(displays, *from) : nullptr;
+            if (from && (!to || to->bounds.size() != from->bounds.size()))
+                m_displacedWindows.remember(window, normal, *from);
+        }
+        window->setBounds(back && state->isNormal() ? *back : follow(window->bounds(), *window));
+        if (state->hasRestoreBounds())
+            state->setRestoreBounds(back ? *back : follow(state->restoreBounds(), *window));
     }
 }
 
@@ -775,6 +784,7 @@ void WindowManager::destroyWindow(Window *window)
     rememberPlacement(window);
     m_windows.erase(it);
     m_windowOutputs.erase(window);
+    m_displacedWindows.forget(window);
     m_stackingOrder.erase(std::remove(m_stackingOrder.begin(), m_stackingOrder.end(), window),
                           m_stackingOrder.end());
 

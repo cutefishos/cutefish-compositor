@@ -642,6 +642,37 @@ TEST_F(DisplayRuntimeTest, RotationFitsNormalAndRestoredWindowsOnTheirOwnDisplay
     EXPECT_EQ(limited->bounds().width(), 1150);
 }
 
+TEST_F(DisplayRuntimeTest, WindowsReturnToTheirPlacesWhenTheirDisplayIsBackToItsSize)
+{
+    ASSERT_TRUE(apply(request()).succeeded);
+    const auto origin = manager.primaryDisplay()->bounds.topLeft();
+    const base::Rect before(origin + base::Point(700, 300), base::Size(1100, 700));
+    auto *normal = window(before);
+    auto *maximized = window(before);
+    maximized->maximize();
+    const base::Rect maximizedBounds = maximized->bounds();
+    auto *moved = window(before);
+
+    // Twice, as a waking monitor may go through more than one size.
+    ASSERT_TRUE(apply(request(0, 240)).succeeded);
+    ASSERT_TRUE(apply(request(0, 360)).succeeded);
+    const auto small = manager.primaryDisplay()->bounds;
+    ASSERT_EQ(small.width(), 640);
+    EXPECT_LE(normal->bounds().width(), 640);
+    wm::WindowResizer move(moved, {100, 110}, wm::ResizeEdge::None, small);
+    move.drag({100, 130});
+    move.completeDrag();
+    const base::Size movedSize = moved->bounds().size();
+
+    ASSERT_TRUE(apply(request()).succeeded);
+    const base::Rect expected = before.translated(manager.primaryDisplay()->bounds.topLeft() - origin);
+    EXPECT_EQ(normal->bounds(), expected);
+    EXPECT_EQ(maximized->bounds(), maximizedBounds);
+    maximized->restore();
+    EXPECT_EQ(maximized->bounds(), expected);
+    EXPECT_EQ(moved->bounds().size(), movedSize);
+}
+
 TEST_F(DisplayRuntimeTest, UnpluggingADisplayMovesItsWindowsWholeToThePrimary)
 {
     ASSERT_TRUE(manager.applied());
@@ -677,6 +708,14 @@ TEST_F(DisplayRuntimeTest, UnpluggingADisplayMovesItsWindowsWholeToThePrimary)
     ASSERT_EQ(manager.applied()->logicalDisplays.size(), 1);
     EXPECT_EQ(client->bounds(),
               base::Rect(primary.topLeft() + base::Point(600, 285), base::Size(760, 450)));
+
+    source = original.displays;
+    coordinator.invalidate();
+    ASSERT_TRUE(done.wait(2000));
+    const auto *back = manager.display(original.displays.back().sessionId);
+    ASSERT_NE(back, nullptr);
+    EXPECT_EQ(client->bounds(),
+              base::Rect(back->bounds.topLeft() + base::Point(600, 285), base::Size(760, 450)));
 }
 
 // SDL2 cannot survive its only output being withdrawn and re-announced.
