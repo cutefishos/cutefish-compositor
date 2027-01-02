@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/timer.h"
 #include "ui/bitmap.h"
@@ -30,6 +31,7 @@ public:
     enum class Kind {
         Application,
         Minimized,
+        Folder,
         Trash,
     };
 
@@ -44,6 +46,21 @@ public:
 
     void setIcon(std::string name, bool file = false);
     const std::string &iconName() const { return m_iconName; }
+    // The first of a folder's entries piled up over the icon, the first on
+    // top; none shows the icon.
+    struct StackLayer {
+        std::string iconName;
+        // The entry's own picture, when it has one.
+        std::shared_ptr<const ui::Image> image;
+
+        bool operator==(const StackLayer &) const = default;
+    };
+    void setStack(std::vector<StackLayer> layers);
+    const std::vector<StackLayer> &stack() const { return m_stack; }
+    // While the folder's entries are out, a tile that sends them back stands
+    // for the icon.
+    void setStackOpen(bool open);
+    bool isStackOpen() const { return m_stackOpen; }
     void setToolTip(std::string text) { m_toolTip = std::move(text); }
     const std::string &toolTipText() const { return m_toolTip; }
     void setRunning(bool running);
@@ -103,6 +120,8 @@ protected:
 
 private:
     class Bounce;
+    class OpenFace;
+    class StackFace;
     class SvgFace;
     class ThumbnailFace;
     class ThumbnailMask;
@@ -129,6 +148,11 @@ private:
     SvgFace *m_svgFace = nullptr;
     ui::ThemeIcon *m_themeMask = nullptr;
     SvgFace *m_svgMask = nullptr;
+    std::vector<StackLayer> m_stack;
+    bool m_stackOpen = false;
+    OpenFace *m_openFace = nullptr;
+    StackFace *m_stackFace = nullptr;
+    StackFace *m_stackMask = nullptr;
     ui::ThemeIcon *m_badge = nullptr;
     ThumbnailFace *m_thumbnailFace = nullptr;
     ThumbnailMask *m_thumbnailMask = nullptr;

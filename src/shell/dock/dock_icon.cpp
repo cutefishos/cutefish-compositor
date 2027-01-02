@@ -20,6 +20,7 @@
 #include "ui/embedded_window.h"
 #include "ui/icon.h"
 #include "ui/painter.h"
+#include "ui/path.h"
 #include "ui/theme.h"
 
 namespace cutefish::shell {
@@ -133,6 +134,112 @@ private:
     std::optional<ui::Color> m_tint;
 };
 
+class DockIcon::StackFace final : public ui::View
+{
+public:
+    static constexpr size_t kLayers = 3;
+
+    explicit StackFace(bool mask)
+        : m_mask(mask)
+    {
+    }
+
+    void update(const std::vector<StackLayer> &stack, double size)
+    {
+        const size_t count = std::min(stack.size(), kLayers);
+        while (m_layers.size() < count)
+            m_layers.push_back(addChild<Layer>(m_mask));
+        // The first entry is in front, at the bottom; the others rise behind it.
+        const double front = std::round(size * (count > 1 ? 0.8 : 1.0));
+        const double step = count > 1 ? (size - front) / double(count - 1) : 0;
+        for (size_t i = 0; i < m_layers.size(); ++i) {
+            Layer *layer = m_layers[i];
+            layer->setVisible(i < count);
+            if (i >= count)
+                continue;
+            const double side = std::round(front * (1 - 0.07 * double(i)));
+            layer->setGeometry({std::round((size - side) / 2), std::round(size - front - step * double(i)), side, side});
+            layer->show(stack[i]);
+        }
+        for (size_t i = count; i-- > 0;)
+            raiseChild(m_layers[i]);
+    }
+
+private:
+    // One entry: its picture, or its kind's icon.
+    class Layer final : public ui::View
+    {
+    public:
+        explicit Layer(bool mask)
+            : m_mask(mask)
+        {
+            m_icon = addChild<FileThemeIcon>(std::string(), 16);
+            if (mask)
+                m_icon->setColor(ui::Color {0, 0, 0, 255});
+        }
+
+        void show(const StackLayer &layer)
+        {
+            m_image = layer.image;
+            m_icon->setVisible(!m_image);
+            m_icon->setIconName(layer.iconName);
+            m_icon->setSize(geometry().width);
+            m_icon->setGeometry(localRect());
+            requestPaint();
+        }
+
+    protected:
+        void paint(ui::Painter &painter) override
+        {
+            if (!m_image)
+                return;
+            const ui::RectF bounds = localRect();
+            const double scale = std::min(bounds.width / m_image->width(), bounds.height / m_image->height());
+            const ui::SizeF size {std::round(m_image->width() * scale), std::round(m_image->height() * scale)};
+            const ui::RectF rect {std::round((bounds.width - size.width) / 2),
+                                  std::round((bounds.height - size.height) / 2), size.width, size.height};
+            const double radius = std::max(2.0, bounds.width * 0.06);
+            if (m_mask) {
+                painter.drawSmoothRectangle(rect, radius, ui::Color {0, 0, 0, 255});
+                return;
+            }
+            painter.save();
+            painter.clipRoundedRect(rect, radius);
+            painter.drawImage(*m_image, rect);
+            painter.restore();
+        }
+
+    private:
+        const bool m_mask;
+        FileThemeIcon *m_icon = nullptr;
+        std::shared_ptr<const ui::Image> m_image;
+    };
+
+    const bool m_mask;
+    std::vector<Layer *> m_layers;
+};
+
+// The tile a folder's icon turns into while its entries are out.
+class DockIcon::OpenFace final : public ui::View
+{
+protected:
+    void paint(ui::Painter &painter) override
+    {
+        const ui::RectF bounds = localRect();
+        const double side = bounds.width;
+        painter.drawSmoothRectangle(bounds, side * 0.23, ui::Color {38, 38, 40, 190}, 1,
+                                    ui::Color {255, 255, 255, 40});
+        ui::Path chevron;
+        const double half = side * 0.17;
+        const double rise = side * 0.09;
+        const ui::PointF centre {bounds.x + side / 2, bounds.y + bounds.height / 2 + rise / 4};
+        chevron.moveTo(centre.x - half, centre.y - rise);
+        chevron.lineTo(centre.x, centre.y + rise);
+        chevron.lineTo(centre.x + half, centre.y - rise);
+        painter.strokePath(chevron, ui::Color {255, 255, 255, 235}, std::max(2.0, side * 0.055));
+    }
+};
+
 class DockIcon::ThumbnailFace final : public ui::View
 {
 public:
@@ -241,21 +348,47 @@ void DockIcon::setIcon(std::string name, bool file)
     updateFace();
 }
 
+void DockIcon::setStack(std::vector<StackLayer> layers)
+{
+    if (layers.size() > StackFace::kLayers)
+        layers.resize(StackFace::kLayers);
+    if (layers == m_stack)
+        return;
+    m_stack = std::move(layers);
+    updateFace();
+}
+
+void DockIcon::setStackOpen(bool open)
+{
+    if (open == m_stackOpen)
+        return;
+    m_stackOpen = open;
+    updateFace();
+}
+
 void DockIcon::updateFace()
 {
+    if (!m_stack.empty() && !m_stackFace)
+        m_stackFace = addChild<StackFace>(false);
+    if (m_stackOpen && !m_openFace)
+        m_openFace = addChild<OpenFace>();
+    if (m_openFace)
+        m_openFace->setVisible(m_stackOpen && !m_dragHidden);
+    if (m_stackFace)
+        m_stackFace->setVisible(!m_stack.empty() && !m_dragHidden && !m_stackOpen);
     if (m_iconIsFile) {
         if (m_themeFace)
             m_themeFace->setVisible(false);
         if (!m_svgFace)
             m_svgFace = addChild<SvgFace>();
-        m_svgFace->setVisible(m_thumbnail.isNull() && !m_dragHidden);
+        m_svgFace->setVisible(m_thumbnail.isNull() && !m_dragHidden && m_stack.empty() && !m_stackOpen);
         m_svgFace->setFile(m_iconName);
     } else {
         if (m_svgFace)
             m_svgFace->setVisible(false);
         if (!m_themeFace)
             m_themeFace = addChild<FileThemeIcon>(m_iconName, m_iconRect.width);
-        m_themeFace->setVisible(m_thumbnail.isNull() && !m_dragHidden);
+        m_themeFace->setVisible(m_thumbnail.isNull() && !m_dragHidden && m_stack.empty() && !m_stackOpen);
         m_themeFace->setIconName(m_iconName);
     }
     if (m_thumbnailFace)
@@ -274,21 +407,27 @@ void DockIcon::updateFace()
 
 void DockIcon::updateMask()
 {
-    const bool dimmed = (isDimmed() || m_dropHover) && m_thumbnail.isNull();
-    if (dimmed && m_iconIsFile && !m_svgMask) {
+    const bool dimmed = (isDimmed() || m_dropHover) && m_thumbnail.isNull() && !m_stackOpen;
+    const bool stacked = !m_stack.empty();
+    if (dimmed && stacked && !m_stackMask) {
+        m_stackMask = addChild<StackFace>(true);
+        setIconRect(m_iconRect);
+    } else if (dimmed && !stacked && m_iconIsFile && !m_svgMask) {
         m_svgMask = addChild<SvgFace>();
         m_svgMask->setFile(m_iconName);
         m_svgMask->setTint(ui::Color {0, 0, 0, 255});
         setIconRect(m_iconRect);
-    } else if (dimmed && !m_iconIsFile && !m_themeMask) {
+    } else if (dimmed && !stacked && !m_iconIsFile && !m_themeMask) {
         m_themeMask = addChild<FileThemeIcon>(m_iconName, m_iconRect.width);
         m_themeMask->setColor(ui::Color {0, 0, 0, 255});
         setIconRect(m_iconRect);
     }
     if (m_themeMask)
-        m_themeMask->setVisible(dimmed && !m_iconIsFile);
+        m_themeMask->setVisible(dimmed && !stacked && !m_iconIsFile);
     if (m_svgMask)
-        m_svgMask->setVisible(dimmed && m_iconIsFile);
+        m_svgMask->setVisible(dimmed && !stacked && m_iconIsFile);
+    if (m_stackMask)
+        m_stackMask->setVisible(dimmed && stacked);
 
     const bool thumbnailDimmed = isDimmed() && !m_thumbnail.isNull();
     if (thumbnailDimmed && !m_thumbnailMask) {
@@ -380,13 +519,19 @@ void DockIcon::setIconRect(const ui::RectF &rect)
     const double magnified = magnifiedIconRect().width / art.width;
     const ui::Transform transform = artworkTransform(art, m_scale * magnified);
     for (ui::View *face : {static_cast<ui::View *>(m_themeFace), static_cast<ui::View *>(m_svgFace),
-                           static_cast<ui::View *>(m_themeMask), static_cast<ui::View *>(m_svgMask)}) {
+                           static_cast<ui::View *>(m_themeMask), static_cast<ui::View *>(m_svgMask),
+                           static_cast<ui::View *>(m_stackFace), static_cast<ui::View *>(m_stackMask),
+                           static_cast<ui::View *>(m_openFace)}) {
         if (!face)
             continue;
         face->setGeometry(art);
         face->setTransform(transform);
-        const bool mask = face == m_themeMask || face == m_svgMask;
+        const bool mask = face == m_themeMask || face == m_svgMask || face == m_stackMask;
         face->setOpacity(m_opacity * (mask ? 0.4 : 1));
+    }
+    for (StackFace *face : {m_stackFace, m_stackMask}) {
+        if (face && !m_stack.empty())
+            face->update(m_stack, art.width);
     }
     if (m_themeFace)
         m_themeFace->setSize(art.width);

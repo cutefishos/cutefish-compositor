@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cutefish-compositor\n"
 "Report-Msgid-Bugs-To: https://github.com/cutefishos\n"
-"POT-Creation-Date: 2026-11-18 12:59+0800\n"
+"POT-Creation-Date: 2027-01-02 15:49+0100\n"
 "PO-Revision-Date: 2026-11-14 10:16+0800\n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -24,13 +24,13 @@ msgstr "Tekan Enter untuk membuka kunci"
 msgid "Enter Password"
 msgstr "Masukkan Kata Sandi"
 
+#: src/auth/auth_view.cpp src/shell/secrets/keyring_dialog.cpp
+msgid "Password Required"
+msgstr "Kata Sandi Diperlukan"
+
 #: src/auth/auth_view.cpp
 msgid "Fingerprint or Password"
 msgstr "Sidik Jari atau Kata Sandi"
-
-#: src/auth/auth_view.cpp
-msgid "Password Required"
-msgstr "Kata Sandi Diperlukan"
 
 #: src/auth/greetd_backend.cpp
 msgid "Sign-in failed"
@@ -63,7 +63,7 @@ msgstr "Hapus riwayat papan klip?"
 #: src/shell/clipboard/clipboard_picker_view.cpp
 #: src/shell/controlcenter/power_dialog.cpp
 #: src/shell/secrets/bluetooth_pairing_dialog.cpp
-#: src/shell/secrets/secret_dialog.cpp
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/secret_dialog.cpp
 msgid "Cancel"
 msgstr "Batal"
 
@@ -85,12 +85,17 @@ msgid "No Results"
 msgstr "Tidak Ada Hasil"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth"
 msgstr "Bluetooth"
 
@@ -106,18 +111,18 @@ msgstr "Jangan Ganggu"
 msgid "Camera"
 msgstr "Kamera"
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr "Mikrofon"
 
 #. TRANSLATORS: the title of the screen brightness slider.
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 msgid "Display"
 msgstr "Layar"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr "Suara"
 
@@ -158,60 +163,80 @@ msgstr "Matikan"
 msgid "Log Out"
 msgstr "Keluar Log"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi Settings"
 msgstr "Pengaturan Wi-Fi"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Hotspot"
 msgstr "Hotspot"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Sound Settings"
 msgstr "Pengaturan Suara"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "No output device"
 msgstr "Tidak ada perangkat keluaran"
 
 #. TRANSLATORS: the heading above the list of sound output devices.
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Output"
 msgstr "Keluaran"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth Settings"
 msgstr "Pengaturan Bluetooth"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power save"
 msgstr "Hemat daya"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Balanced"
 msgstr "Seimbang"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Performance"
 msgstr "Performa"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery"
 msgstr "Baterai"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery Settings"
 msgstr "Pengaturan Baterai"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Mode"
 msgstr "Mode Daya"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Battery"
 msgstr "Sumber Daya: Baterai"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Power Adapter"
 msgstr "Sumber Daya: Adaptor Daya"
 
@@ -259,39 +284,132 @@ msgstr "{name} sedang merekam audio sistem"
 msgid "Apps"
 msgstr "Aplikasi"
 
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "{count} More in Files"
+msgstr "{count} Lainnya di File"
+
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+msgid "Open in Files"
+msgstr "Buka di File"
+
 #: src/shell/dock/dock_window.cpp
 msgid "Trash"
 msgstr "Tempat Sampah"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Loading…"
+msgstr "Memuat…"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "No Items"
+msgstr "Tidak Ada Item"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Options"
+msgstr "Opsi"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Sort By"
+msgstr "Urutkan Menurut"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Name"
+msgstr "Nama"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Added"
+msgstr "Tanggal Ditambahkan"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Modified"
+msgstr "Tanggal Diubah"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Created"
+msgstr "Tanggal Dibuat"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Kind"
+msgstr "Jenis"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Display As"
+msgstr "Tampilkan Sebagai"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Folder"
+msgstr "Folder"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Stack"
+msgstr "Tumpukan"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "View Content As"
+msgstr "Lihat Konten Sebagai"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Fan"
+msgstr "Kipas"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Grid"
+msgstr "Kisi"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "List"
+msgstr "Daftar"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Automatic"
+msgstr "Otomatis"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Dock"
 msgstr "Hapus dari Dock"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Show in Files"
+msgstr "Tampilkan di File"
+
+#: src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "Open “{name}”"
+msgstr "Buka “{name}”"
+
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Keep in Dock"
 msgstr "Simpan di Dock"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Open"
 msgstr "Buka"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/app_menus_model.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/app_menus_model.cpp
 msgid "Quit"
 msgstr "Keluar"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Restore"
 msgstr "Pulihkan"
 
-#: src/shell/dock/dock_window.cpp src/shell/screenshot/capture_toolbar.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
 msgid "Close"
 msgstr "Tutup"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Empty Trash"
 msgstr "Kosongkan Tempat Sampah"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/menu_bar_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/menu_bar_window.cpp
 msgid "Remove"
 msgstr "Hapus"
 
@@ -316,12 +434,12 @@ msgid "Ungroup"
 msgstr "Pisahkan Grup"
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Move to Folder"
-msgstr "Pindahkan ke Folder"
-
-#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Folder"
 msgstr "Keluarkan dari Folder"
+
+#: src/shell/launchpad/launchpad_view.cpp
+msgid "Move to Folder"
+msgstr "Pindahkan ke Folder"
 
 #: src/shell/launchpad/launchpad_view.cpp
 msgid "Send to Desktop"
@@ -384,22 +502,22 @@ msgid "VPN connection failed"
 msgstr "Koneksi VPN gagal"
 
 #: src/shell/notification/notification_centre.cpp
-#, python-brace-format
-msgid "{n} more notification"
-msgid_plural "{n} more notifications"
-msgstr[0] "{n} notifikasi lainnya"
-
-#: src/shell/notification/notification_centre.cpp
-msgid "Show Less"
-msgstr "Tampilkan Lebih Sedikit"
-
-#: src/shell/notification/notification_centre.cpp
 msgid "Notification Center"
 msgstr "Pusat Notifikasi"
 
 #: src/shell/notification/notification_centre.cpp
 msgid "No Notifications"
 msgstr "Tidak Ada Notifikasi"
+
+#: src/shell/notification/notification_centre_items.cpp
+#, python-brace-format
+msgid "{n} more notification"
+msgid_plural "{n} more notifications"
+msgstr[0] "{n} notifikasi lainnya"
+
+#: src/shell/notification/notification_centre_items.cpp
+msgid "Show Less"
+msgstr "Tampilkan Lebih Sedikit"
 
 #: src/shell/notification/notification_models.cpp
 msgid "Now"
@@ -439,6 +557,10 @@ msgstr "Paksa Keluar"
 #: src/shell/notresponding/not_responding_sheets.cpp
 msgid "Wait"
 msgstr "Tunggu"
+
+#: src/shell/osd/osd.cpp
+msgid "Keyboard Brightness"
+msgstr ""
 
 #: src/shell/screenshot/capture_notifier.cpp
 msgid "Screen Recording"
@@ -483,10 +605,6 @@ msgstr "Rekam Jendela Terpilih"
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Record Selected Portion"
 msgstr "Rekam Bagian Terpilih"
-
-#: src/shell/screenshot/capture_toolbar.cpp
-msgid "Options"
-msgstr "Opsi"
 
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Capture"
@@ -654,6 +772,31 @@ msgstr "Sandingkan"
 msgid "Allow"
 msgstr "Izinkan"
 
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+msgid "Show password"
+msgstr "Tampilkan kata sandi"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+#: src/shell/secrets/vpn_secret_fields.cpp
+msgid "Password"
+msgstr "Kata sandi"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
+
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Private Key Password Required"
 msgstr "Kata Sandi Kunci Privat Diperlukan"
@@ -688,17 +831,8 @@ msgid "Enter the password for “{name}”."
 msgstr "Masukkan kata sandi untuk “{name}”."
 
 #: src/shell/secrets/network_dialogs.cpp
-msgid "Show password"
-msgstr "Tampilkan kata sandi"
-
-#: src/shell/secrets/network_dialogs.cpp
 msgid "WEP key"
 msgstr "Kunci WEP"
-
-#: src/shell/secrets/network_dialogs.cpp
-#: src/shell/secrets/vpn_secret_fields.cpp
-msgid "Password"
-msgstr "Kata sandi"
 
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Connect"
@@ -754,3 +888,15 @@ msgstr "Tangkap atau rekam layar, jendela, atau bagian yang dipilih"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "screenshot;screen recording;capture;record;tangkapan layar;rekam layar;tangkap;rekam;"
+
+#: data/cutefish-overview.desktop
+msgid "Overview"
+msgstr ""
+
+#: data/cutefish-overview.desktop
+msgid "See all open windows and desktops at once"
+msgstr ""
+
+#: data/cutefish-overview.desktop
+msgid "overview;windows;desktops;desks;switch;"
+msgstr ""

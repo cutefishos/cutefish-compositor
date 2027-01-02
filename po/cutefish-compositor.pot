@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cutefish-compositor\n"
 "Report-Msgid-Bugs-To: https://github.com/cutefishos\n"
-"POT-Creation-Date: 2026-11-18 12:59+0800\n"
+"POT-Creation-Date: 2027-01-02 15:49+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -25,12 +25,12 @@ msgstr ""
 msgid "Enter Password"
 msgstr ""
 
-#: src/auth/auth_view.cpp
-msgid "Fingerprint or Password"
+#: src/auth/auth_view.cpp src/shell/secrets/keyring_dialog.cpp
+msgid "Password Required"
 msgstr ""
 
 #: src/auth/auth_view.cpp
-msgid "Password Required"
+msgid "Fingerprint or Password"
 msgstr ""
 
 #: src/auth/greetd_backend.cpp
@@ -65,7 +65,7 @@ msgstr ""
 #: src/shell/clipboard/clipboard_picker_view.cpp
 #: src/shell/controlcenter/power_dialog.cpp
 #: src/shell/secrets/bluetooth_pairing_dialog.cpp
-#: src/shell/secrets/secret_dialog.cpp
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/secret_dialog.cpp
 msgid "Cancel"
 msgstr ""
 
@@ -87,12 +87,17 @@ msgid "No Results"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth"
 msgstr ""
 
@@ -108,21 +113,18 @@ msgstr ""
 msgid "Camera"
 msgstr ""
 
-#: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/osd/osd.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr ""
 
 #. TRANSLATORS: the title of the screen brightness slider.
-#: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/osd/osd.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 msgid "Display"
 msgstr ""
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
-#: src/shell/osd/osd.cpp
+#: src/shell/controlcenter/status_panels.cpp src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr ""
 
@@ -163,60 +165,80 @@ msgstr ""
 msgid "Log Out"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi Settings"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Hotspot"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Sound Settings"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "No output device"
 msgstr ""
 
 #. TRANSLATORS: the heading above the list of sound output devices.
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Output"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth Settings"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power save"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Balanced"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Performance"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery Settings"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Mode"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Battery"
 msgstr ""
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Power Adapter"
 msgstr ""
 
@@ -264,39 +286,132 @@ msgstr ""
 msgid "Apps"
 msgstr ""
 
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "{count} More in Files"
+msgstr ""
+
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+msgid "Open in Files"
+msgstr ""
+
 #: src/shell/dock/dock_window.cpp
 msgid "Trash"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Loading…"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "No Items"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Options"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Sort By"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Name"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Added"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Modified"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Created"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Kind"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Display As"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Folder"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Stack"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "View Content As"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Fan"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Grid"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "List"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Automatic"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Dock"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Show in Files"
+msgstr ""
+
+#: src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "Open “{name}”"
+msgstr ""
+
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Keep in Dock"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Open"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/app_menus_model.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/app_menus_model.cpp
 msgid "Quit"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Restore"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp src/shell/screenshot/capture_toolbar.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
 msgid "Close"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Empty Trash"
 msgstr ""
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/menu_bar_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/menu_bar_window.cpp
 msgid "Remove"
 msgstr ""
 
@@ -321,11 +436,11 @@ msgid "Ungroup"
 msgstr ""
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Move to Folder"
+msgid "Remove from Folder"
 msgstr ""
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Remove from Folder"
+msgid "Move to Folder"
 msgstr ""
 
 #: src/shell/launchpad/launchpad_view.cpp
@@ -389,22 +504,22 @@ msgid "VPN connection failed"
 msgstr ""
 
 #: src/shell/notification/notification_centre.cpp
+msgid "Notification Center"
+msgstr ""
+
+#: src/shell/notification/notification_centre.cpp
+msgid "No Notifications"
+msgstr ""
+
+#: src/shell/notification/notification_centre_items.cpp
 #, python-brace-format
 msgid "{n} more notification"
 msgid_plural "{n} more notifications"
 msgstr[0] ""
 msgstr[1] ""
 
-#: src/shell/notification/notification_centre.cpp
+#: src/shell/notification/notification_centre_items.cpp
 msgid "Show Less"
-msgstr ""
-
-#: src/shell/notification/notification_centre.cpp
-msgid "Notification Center"
-msgstr ""
-
-#: src/shell/notification/notification_centre.cpp
-msgid "No Notifications"
 msgstr ""
 
 #: src/shell/notification/notification_models.cpp
@@ -495,10 +610,6 @@ msgstr ""
 
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Record Selected Portion"
-msgstr ""
-
-#: src/shell/screenshot/capture_toolbar.cpp
-msgid "Options"
 msgstr ""
 
 #: src/shell/screenshot/capture_toolbar.cpp
@@ -669,6 +780,31 @@ msgstr ""
 msgid "Allow"
 msgstr ""
 
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+msgid "Show password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+#: src/shell/secrets/vpn_secret_fields.cpp
+msgid "Password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
+
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Private Key Password Required"
 msgstr ""
@@ -703,16 +839,7 @@ msgid "Enter the password for “{name}”."
 msgstr ""
 
 #: src/shell/secrets/network_dialogs.cpp
-msgid "Show password"
-msgstr ""
-
-#: src/shell/secrets/network_dialogs.cpp
 msgid "WEP key"
-msgstr ""
-
-#: src/shell/secrets/network_dialogs.cpp
-#: src/shell/secrets/vpn_secret_fields.cpp
-msgid "Password"
 msgstr ""
 
 #: src/shell/secrets/network_dialogs.cpp
@@ -770,42 +897,14 @@ msgstr ""
 msgid "screenshot;screen recording;capture;record;"
 msgstr ""
 
-#: src/shell/controlcenter/control_center_view.cpp src/shell/controlcenter/status_panels.cpp
-msgid "Ethernet"
+#: data/cutefish-overview.desktop
+msgid "Overview"
 msgstr ""
 
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Ethernet Settings"
+#: data/cutefish-overview.desktop
+msgid "See all open windows and desktops at once"
 msgstr ""
 
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Connected"
-msgstr ""
-
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Connecting"
-msgstr ""
-
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Disconnecting"
-msgstr ""
-
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Disconnected"
-msgstr ""
-
-#: src/shell/secrets/keyring_dialog.cpp
-msgid "New password"
-msgstr ""
-
-#: src/shell/secrets/keyring_dialog.cpp
-msgid "Repeat password"
-msgstr ""
-
-#: src/shell/secrets/keyring_dialog.cpp
-msgid "The passwords do not match."
-msgstr ""
-
-#: src/shell/secrets/keyring_dialog.cpp
-msgid "Continue"
+#: data/cutefish-overview.desktop
+msgid "overview;windows;desktops;desks;switch;"
 msgstr ""

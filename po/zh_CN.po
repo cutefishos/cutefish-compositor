@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: cutefish-compositor\n"
 "Report-Msgid-Bugs-To: https://github.com/cutefishos\n"
-"POT-Creation-Date: 2026-11-18 12:59+0800\n"
+"POT-Creation-Date: 2027-01-02 15:49+0100\n"
 "PO-Revision-Date: 2026-11-13 16:33+0800\n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -24,13 +24,13 @@ msgstr "按回车键解锁"
 msgid "Enter Password"
 msgstr "输入密码"
 
+#: src/auth/auth_view.cpp src/shell/secrets/keyring_dialog.cpp
+msgid "Password Required"
+msgstr "需要密码"
+
 #: src/auth/auth_view.cpp
 msgid "Fingerprint or Password"
 msgstr "指纹或密码"
-
-#: src/auth/auth_view.cpp
-msgid "Password Required"
-msgstr "需要密码"
 
 #: src/auth/greetd_backend.cpp
 msgid "Sign-in failed"
@@ -63,7 +63,7 @@ msgstr "要清除剪贴板历史记录吗？"
 #: src/shell/clipboard/clipboard_picker_view.cpp
 #: src/shell/controlcenter/power_dialog.cpp
 #: src/shell/secrets/bluetooth_pairing_dialog.cpp
-#: src/shell/secrets/secret_dialog.cpp
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/secret_dialog.cpp
 msgid "Cancel"
 msgstr "取消"
 
@@ -85,12 +85,17 @@ msgid "No Results"
 msgstr "无结果"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr "以太网"
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth"
 msgstr "蓝牙"
 
@@ -106,18 +111,18 @@ msgstr "勿扰模式"
 msgid "Camera"
 msgstr "摄像头"
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr "麦克风"
 
 #. TRANSLATORS: the title of the screen brightness slider.
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 msgid "Display"
 msgstr "显示器"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr "声音"
 
@@ -158,60 +163,80 @@ msgstr "关机"
 msgid "Log Out"
 msgstr "注销"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr "已连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr "正在连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr "正在断开连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr "未连接"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr "以太网设置"
+
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi Settings"
 msgstr "Wi-Fi 设置"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Hotspot"
 msgstr "热点"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Sound Settings"
 msgstr "声音设置"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "No output device"
 msgstr "没有输出设备"
 
 #. TRANSLATORS: the heading above the list of sound output devices.
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Output"
 msgstr "输出"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth Settings"
 msgstr "蓝牙设置"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power save"
 msgstr "节能"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Balanced"
 msgstr "平衡"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Performance"
 msgstr "性能"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery"
 msgstr "电池"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery Settings"
 msgstr "电池设置"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Mode"
 msgstr "电源模式"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Battery"
 msgstr "电源：电池"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Power Adapter"
 msgstr "电源：电源适配器"
 
@@ -259,39 +284,132 @@ msgstr "{name} 正在录制系统音频"
 msgid "Apps"
 msgstr "应用程序"
 
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "{count} More in Files"
+msgstr "在“文件”中查看另外 {count} 项"
+
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+msgid "Open in Files"
+msgstr "在“文件”中打开"
+
 #: src/shell/dock/dock_window.cpp
 msgid "Trash"
 msgstr "回收站"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Loading…"
+msgstr "正在载入…"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "No Items"
+msgstr "没有项目"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Options"
+msgstr "选项"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Sort By"
+msgstr "排序方式"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Name"
+msgstr "名称"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Added"
+msgstr "添加日期"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Modified"
+msgstr "修改日期"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Created"
+msgstr "创建日期"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Kind"
+msgstr "种类"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Display As"
+msgstr "显示为"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Folder"
+msgstr "文件夹"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Stack"
+msgstr "叠放"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "View Content As"
+msgstr "内容显示方式"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Fan"
+msgstr "扇状"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Grid"
+msgstr "网格"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "List"
+msgstr "列表"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Automatic"
+msgstr "自动"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Dock"
 msgstr "从程序坞移除"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Show in Files"
+msgstr "在“文件”中显示"
+
+#: src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "Open “{name}”"
+msgstr "打开“{name}”"
+
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Keep in Dock"
 msgstr "在程序坞中保留"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Open"
 msgstr "打开"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/app_menus_model.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/app_menus_model.cpp
 msgid "Quit"
 msgstr "退出"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Restore"
 msgstr "还原"
 
-#: src/shell/dock/dock_window.cpp src/shell/screenshot/capture_toolbar.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
 msgid "Close"
 msgstr "关闭"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Empty Trash"
 msgstr "清空回收站"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/menu_bar_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/menu_bar_window.cpp
 msgid "Remove"
 msgstr "移除"
 
@@ -316,12 +434,12 @@ msgid "Ungroup"
 msgstr "取消分组"
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Move to Folder"
-msgstr "移到文件夹"
-
-#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Folder"
 msgstr "从文件夹中移除"
+
+#: src/shell/launchpad/launchpad_view.cpp
+msgid "Move to Folder"
+msgstr "移到文件夹"
 
 #: src/shell/launchpad/launchpad_view.cpp
 msgid "Send to Desktop"
@@ -384,22 +502,22 @@ msgid "VPN connection failed"
 msgstr "VPN 连接失败"
 
 #: src/shell/notification/notification_centre.cpp
-#, python-brace-format
-msgid "{n} more notification"
-msgid_plural "{n} more notifications"
-msgstr[0] "还有 {n} 条通知"
-
-#: src/shell/notification/notification_centre.cpp
-msgid "Show Less"
-msgstr "收起"
-
-#: src/shell/notification/notification_centre.cpp
 msgid "Notification Center"
 msgstr "通知中心"
 
 #: src/shell/notification/notification_centre.cpp
 msgid "No Notifications"
 msgstr "没有通知"
+
+#: src/shell/notification/notification_centre_items.cpp
+#, python-brace-format
+msgid "{n} more notification"
+msgid_plural "{n} more notifications"
+msgstr[0] "还有 {n} 条通知"
+
+#: src/shell/notification/notification_centre_items.cpp
+msgid "Show Less"
+msgstr "收起"
 
 #: src/shell/notification/notification_models.cpp
 msgid "Now"
@@ -439,6 +557,10 @@ msgstr "强制退出"
 #: src/shell/notresponding/not_responding_sheets.cpp
 msgid "Wait"
 msgstr "等待"
+
+#: src/shell/osd/osd.cpp
+msgid "Keyboard Brightness"
+msgstr ""
 
 #: src/shell/screenshot/capture_notifier.cpp
 msgid "Screen Recording"
@@ -483,10 +605,6 @@ msgstr "录制所选窗口"
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Record Selected Portion"
 msgstr "录制所选部分"
-
-#: src/shell/screenshot/capture_toolbar.cpp
-msgid "Options"
-msgstr "选项"
 
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Capture"
@@ -654,6 +772,31 @@ msgstr "配对"
 msgid "Allow"
 msgstr "允许"
 
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+msgid "Show password"
+msgstr "显示密码"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+#: src/shell/secrets/vpn_secret_fields.cpp
+msgid "Password"
+msgstr "密码"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
+
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Private Key Password Required"
 msgstr "需要私钥密码"
@@ -688,17 +831,8 @@ msgid "Enter the password for “{name}”."
 msgstr "请输入“{name}”的密码。"
 
 #: src/shell/secrets/network_dialogs.cpp
-msgid "Show password"
-msgstr "显示密码"
-
-#: src/shell/secrets/network_dialogs.cpp
 msgid "WEP key"
 msgstr "WEP 密钥"
-
-#: src/shell/secrets/network_dialogs.cpp
-#: src/shell/secrets/vpn_secret_fields.cpp
-msgid "Password"
-msgstr "密码"
 
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Connect"
@@ -755,26 +889,14 @@ msgstr "截取或录制屏幕、窗口或所选部分"
 msgid "screenshot;screen recording;capture;record;"
 msgstr "screenshot;screen recording;capture;record;截图;截屏;屏幕录制;录屏;"
 
-#: src/shell/controlcenter/control_center_view.cpp src/shell/controlcenter/status_panels.cpp
-msgid "Ethernet"
-msgstr "以太网"
+#: data/cutefish-overview.desktop
+msgid "Overview"
+msgstr ""
 
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Ethernet Settings"
-msgstr "以太网设置"
+#: data/cutefish-overview.desktop
+msgid "See all open windows and desktops at once"
+msgstr ""
 
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Connected"
-msgstr "已连接"
-
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Connecting"
-msgstr "正在连接"
-
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Disconnecting"
-msgstr "正在断开连接"
-
-#: src/shell/controlcenter/status_panels.cpp
-msgid "Disconnected"
-msgstr "未连接"
+#: data/cutefish-overview.desktop
+msgid "overview;windows;desktops;desks;switch;"
+msgstr ""

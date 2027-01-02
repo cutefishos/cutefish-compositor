@@ -20,6 +20,7 @@
 #include "base/thread_pool.h"
 #include "base/timer.h"
 #include "render/glass.h"
+#include "shell/common/pending_calls.h"
 #include "shell/dock/dock_icon.h"
 #include "shell/dock/dock_magnification.h"
 #include "shell/dock/dock_metrics.h"
@@ -48,6 +49,8 @@ namespace cutefish::shell {
 class Dock;
 class DockIcon;
 class DockPresentation;
+class DockStack;
+class FolderThumbnails;
 class DockTooltip;
 class ShellWindow;
 
@@ -72,6 +75,7 @@ public:
     std::vector<DockIcon *> icons() const;
     DockIcon *applicationIcon(const std::string &id) const;
     DockIcon *minimizedIcon(uint64_t window) const;
+    DockIcon *folderIcon(const std::string &path) const;
     DockIcon *trashIcon() const { return m_trash; }
     // In dock coordinates.
     base::Rect minimizeTarget(uint64_t window) const
@@ -89,9 +93,13 @@ public:
     static constexpr const char *kApplicationMime = "application/x-cutefish-dock-app-id";
     static constexpr const char *kWindowMime = "application/x-cutefish-dock-window-id";
     static constexpr const char *kDesktopMime = "application/x-cutefish-desktop-id";
+    static constexpr const char *kFolderMime = "application/x-cutefish-dock-folder";
 
     DockPresentation *applicationPresentation() const { return m_applications.get(); }
     DockPresentation *minimizedPresentation() const { return m_minimized.get(); }
+    DockPresentation *folderPresentation() const { return m_folders.get(); }
+    // Null while no folder's entries are shown.
+    DockStack *stack() const { return m_stack.get(); }
     bool isDraggingIcon() const { return m_drag.has_value(); }
 
     void iconHovered(DockIcon *icon, bool hovered);
@@ -142,6 +150,19 @@ private:
         bool pinned = false;
         // A slot held open for an icon the dock does not have yet.
         bool gap = false;
+        // A folder of the dock under way.
+        bool folder = false;
+        // Whether the dock can keep all the dropped files.
+        bool keepable = false;
+        // The files that may leave their place: not the user's standard folders.
+        std::vector<std::string> loose;
+        // The file system all the files are on; 0 when they differ.
+        uint64_t device = 0;
+        bool inFolderArea = false;
+        int folderSlot = -1;
+        bool folderGap = false;
+        ui::PointF folderPosition;
+        bool hasFolderPosition = false;
         DockIcon *hovered = nullptr;
     };
 
@@ -202,6 +223,22 @@ private:
     DockIcon *iconAt(const ui::PointF &position) const;
     void reorderMinimized();
     void loadInitialIcons();
+    void rebuildFolders();
+    void showPiles();
+    void showInFiles(const std::string &path);
+    void folderClicked(DockIcon *icon);
+    void openStack(DockIcon *icon);
+    void addFolderMenu(ui::Menu &menu, const std::string &path);
+    void popupFolderList(DockIcon *icon);
+    // Whether the drag is one the folders take a slot for.
+    bool dropsFolders() const;
+    bool inFolderArea(const ui::PointF &position) const;
+    bool ontoFolder(const ui::PointF &position) const;
+    // How the files held over the folder go into it; none when it cannot take them.
+    uint32_t folderDropAction(const DockIcon *icon) const;
+    void updateFolderDrop(const ui::PointF &position);
+    void leaveFolderArea();
+    uint32_t dropFolders();
     void retire(DockIcon *icon);
     void prepareDockMenu(const std::string &id, const std::shared_ptr<compositor::MenuModel> &dockMenu);
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
@@ -218,6 +255,12 @@ private:
     bool m_initialIconsRequested = false;
     bool m_initialIconsReady = false;
     base::Timer m_initialIconsWait;
+    std::unique_ptr<DockPresentation> m_folders;
+    std::map<std::string, DockIcon *> m_folderIcons;
+    std::unique_ptr<FolderThumbnails> m_thumbnails;
+    PendingCalls m_calls;
+    base::Subscription m_thumbnailsChanged;
+    std::unique_ptr<DockStack> m_stack;
     std::map<std::string, DockIcon *> m_applicationIcons;
     std::map<uint64_t, DockIcon *> m_minimizedIcons;
     std::map<uint64_t, MinimizedWindows::Entry> m_minimizedStates;
@@ -246,6 +289,7 @@ private:
     double m_surfaceLength = 0;
     double m_start = 0;
     double m_length = 0;
+    double m_foldersStart = 0;
     double m_minimizedStart = 0;
     double m_restingLength = -1;
     double m_restingSurface = -1;

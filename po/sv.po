@@ -2,11 +2,11 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: cutefish-compositor\n"
-"Report-Msgid-Bugs-To: https://github.com/cutefishos/cutefish-compositor/issues\n"
-"POT-Creation-Date: 2026-11-18 12:59+0800\n"
+"Report-Msgid-Bugs-To: https://github.com/cutefishos\n"
+"POT-Creation-Date: 2027-01-02 15:49+0100\n"
 "PO-Revision-Date: 2026-12-03 21:16+0100\n"
-"Last-Translator: Daniel Nylander <po@danielnylander.se>\n"
-"Language-Team: Swedish\n"
+"Last-Translator: \n"
+"Language-Team: \n"
 "Language: sv_SE\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -25,13 +25,13 @@ msgstr "Tryck på Enter för att låsa upp"
 msgid "Enter Password"
 msgstr "Ange lösenord"
 
+#: src/auth/auth_view.cpp src/shell/secrets/keyring_dialog.cpp
+msgid "Password Required"
+msgstr "Lösenord krävs"
+
 #: src/auth/auth_view.cpp
 msgid "Fingerprint or Password"
 msgstr "Fingeravtryck eller lösenord"
-
-#: src/auth/auth_view.cpp
-msgid "Password Required"
-msgstr "Lösenord krävs"
 
 #: src/auth/greetd_backend.cpp
 msgid "Sign-in failed"
@@ -45,8 +45,7 @@ msgstr "Tiden för autentisering gick ut."
 msgid "Authentication service unavailable"
 msgstr "Autentiseringstjänsten är inte tillgänglig"
 
-#. TRANSLATORS: an image in the clipboard history and the time it was copied,
-#. such as "Image, 10:42:07".
+#. TRANSLATORS: an image in the clipboard history and the time it was copied, such as "Image, 10:42:07".
 #: src/shell/clipboard/clipboard_history.cpp
 #, python-brace-format
 msgid "Image, {time}"
@@ -66,7 +65,7 @@ msgstr "Rensa urklippshistoriken?"
 #: src/shell/clipboard/clipboard_picker_view.cpp
 #: src/shell/controlcenter/power_dialog.cpp
 #: src/shell/secrets/bluetooth_pairing_dialog.cpp
-#: src/shell/secrets/secret_dialog.cpp
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/secret_dialog.cpp
 msgid "Cancel"
 msgstr "Avbryt"
 
@@ -88,12 +87,17 @@ msgid "No Results"
 msgstr "Inga resultat"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr ""
+
+#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth"
 msgstr "Bluetooth"
 
@@ -109,18 +113,18 @@ msgstr "Stör ej"
 msgid "Camera"
 msgstr "Kamera"
 
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Microphone"
 msgstr "Mikrofon"
 
 #. TRANSLATORS: the title of the screen brightness slider.
-#: src/shell/controlcenter/control_center_view.cpp
+#: src/shell/controlcenter/control_center_view.cpp src/shell/osd/osd.cpp
 msgid "Display"
 msgstr "Skärm"
 
 #: src/shell/controlcenter/control_center_view.cpp
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp src/shell/osd/osd.cpp
 msgid "Sound"
 msgstr "Ljud"
 
@@ -134,8 +138,7 @@ msgstr "På"
 
 #: src/shell/controlcenter/power_dialog.cpp
 msgid "Every application is asked to quit first, so you can save your work."
-msgstr ""
-"Alla program ombeds att avslutas först, så att du kan spara ditt arbete."
+msgstr "Alla program ombeds att avslutas först, så att du kan spara ditt arbete."
 
 #: src/shell/controlcenter/power_dialog.cpp
 msgid "Restart now?"
@@ -162,60 +165,80 @@ msgstr "Stäng av"
 msgid "Log Out"
 msgstr "Logga ut"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr ""
+
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Wi-Fi Settings"
 msgstr "Wi-Fi-inställningar"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Hotspot"
 msgstr "Surfzon"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Sound Settings"
 msgstr "Ljudinställningar"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "No output device"
 msgstr "Ingen utgångsenhet"
 
 #. TRANSLATORS: the heading above the list of sound output devices.
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Output"
 msgstr "Utgång"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Bluetooth Settings"
 msgstr "Bluetooth-inställningar"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power save"
 msgstr "Energisparläge"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Balanced"
 msgstr "Balanserad"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Performance"
 msgstr "Prestanda"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery"
 msgstr "Batteri"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Battery Settings"
 msgstr "Batteriinställningar"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Mode"
 msgstr "Strömläge"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Battery"
 msgstr "Strömkälla: Batteri"
 
-#: src/shell/controlcenter/status_panel.cpp
+#: src/shell/controlcenter/status_panels.cpp
 msgid "Power Source: Power Adapter"
 msgstr "Strömkälla: nätadapter"
 
@@ -223,8 +246,7 @@ msgstr "Strömkälla: nätadapter"
 msgid "Not Playing"
 msgstr "Spelar inte"
 
-#. TRANSLATORS: {name} is an application's name, as in the other "is using"
-#. sentences.
+#. TRANSLATORS: {name} is an application's name, as in the other "is using" sentences.
 #: src/shell/controlcenter/tiles.cpp
 #, python-brace-format
 msgid "{name} is using the camera and microphone and recording system audio"
@@ -264,39 +286,132 @@ msgstr "{name} spelar in systemljud"
 msgid "Apps"
 msgstr "Appar"
 
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "{count} More in Files"
+msgstr "{count} till i Filer"
+
+#: src/shell/dock/dock_stack.cpp src/shell/dock/dock_window_folders.cpp
+msgid "Open in Files"
+msgstr "Öppna i Filer"
+
 #: src/shell/dock/dock_window.cpp
 msgid "Trash"
 msgstr "Papperskorgen"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Loading…"
+msgstr "Läser in…"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "No Items"
+msgstr "Inga objekt"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
+msgid "Options"
+msgstr "Alternativ"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Sort By"
+msgstr "Sortera efter"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Name"
+msgstr "Namn"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Added"
+msgstr "Tilläggsdatum"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Modified"
+msgstr "Ändringsdatum"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Date Created"
+msgstr "Skapandedatum"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Kind"
+msgstr "Typ"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Display As"
+msgstr "Visa som"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Folder"
+msgstr "Mapp"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Stack"
+msgstr "Trave"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "View Content As"
+msgstr "Visa innehåll som"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Fan"
+msgstr "Solfjäder"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Grid"
+msgstr "Rutnät"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "List"
+msgstr "Lista"
+
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Automatic"
+msgstr "Automatisk"
+
+#: src/shell/dock/dock_window_folders.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Dock"
 msgstr "Ta bort från dockan"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_folders.cpp
+msgid "Show in Files"
+msgstr "Visa i Filer"
+
+#: src/shell/dock/dock_window_folders.cpp
+#, python-brace-format
+msgid "Open “{name}”"
+msgstr "Öppna \"{name}\""
+
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Keep in Dock"
 msgstr "Behåll i dockan"
 
-#: src/shell/dock/dock_window.cpp src/shell/launchpad/launchpad_view.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/launchpad/launchpad_view.cpp
 msgid "Open"
 msgstr "Öppna"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/app_menus_model.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/app_menus_model.cpp
 msgid "Quit"
 msgstr "Avsluta"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Restore"
 msgstr "Återställ"
 
-#: src/shell/dock/dock_window.cpp src/shell/screenshot/capture_toolbar.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/screenshot/capture_toolbar.cpp
 msgid "Close"
 msgstr "Stäng"
 
-#: src/shell/dock/dock_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
 msgid "Empty Trash"
 msgstr "Töm papperskorgen"
 
-#: src/shell/dock/dock_window.cpp src/shell/menubar/menu_bar_window.cpp
+#: src/shell/dock/dock_window_interaction.cpp
+#: src/shell/menubar/menu_bar_window.cpp
 msgid "Remove"
 msgstr "Ta bort"
 
@@ -321,12 +436,12 @@ msgid "Ungroup"
 msgstr "Dela upp gruppen"
 
 #: src/shell/launchpad/launchpad_view.cpp
-msgid "Move to Folder"
-msgstr "Flytta till mapp"
-
-#: src/shell/launchpad/launchpad_view.cpp
 msgid "Remove from Folder"
 msgstr "Ta bort från mapp"
+
+#: src/shell/launchpad/launchpad_view.cpp
+msgid "Move to Folder"
+msgstr "Flytta till mapp"
 
 #: src/shell/launchpad/launchpad_view.cpp
 msgid "Send to Desktop"
@@ -378,8 +493,7 @@ msgstr "Skrivbord"
 msgid "Show Percentage"
 msgstr "Visa procent"
 
-#. TRANSLATORS: {reason} is a sentence of its own, such as "The VPN service
-#. stopped."
+#. TRANSLATORS: {reason} is a sentence of its own, such as "The VPN service stopped."
 #: src/shell/menubar/vpn_notifier.cpp
 #, python-brace-format
 msgid "“{name}” could not connect. {reason}"
@@ -390,23 +504,23 @@ msgid "VPN connection failed"
 msgstr "VPN-anslutningen misslyckades"
 
 #: src/shell/notification/notification_centre.cpp
-#, python-brace-format
-msgid "{n} more notification"
-msgid_plural "{n} more notifications"
-msgstr[0] "{n} avisering till"
-msgstr[1] "{n} aviseringar till"
-
-#: src/shell/notification/notification_centre.cpp
-msgid "Show Less"
-msgstr "Visa mindre"
-
-#: src/shell/notification/notification_centre.cpp
 msgid "Notification Center"
 msgstr "Aviseringscenter"
 
 #: src/shell/notification/notification_centre.cpp
 msgid "No Notifications"
 msgstr "Inga aviseringar"
+
+#: src/shell/notification/notification_centre_items.cpp
+#, python-brace-format
+msgid "{n} more notification"
+msgid_plural "{n} more notifications"
+msgstr[0] "{n} avisering till"
+msgstr[1] "{n} aviseringar till"
+
+#: src/shell/notification/notification_centre_items.cpp
+msgid "Show Less"
+msgstr "Visa mindre"
 
 #: src/shell/notification/notification_models.cpp
 msgid "Now"
@@ -439,12 +553,8 @@ msgid "“{name}” is not responding"
 msgstr "\"{name}\" svarar inte"
 
 #: src/shell/notresponding/not_responding_sheets.cpp
-msgid ""
-"You can wait for it to respond, or force quit it. Anything it has not saved "
-"will be lost."
-msgstr ""
-"Du kan vänta på att den svarar eller tvångsavsluta den. Allt som inte har "
-"sparats går förlorat."
+msgid "You can wait for it to respond, or force quit it. Anything it has not saved will be lost."
+msgstr "Du kan vänta på att den svarar eller tvångsavsluta den. Allt som inte har sparats går förlorat."
 
 #: src/shell/notresponding/not_responding_sheets.cpp
 msgid "Force Quit"
@@ -453,6 +563,10 @@ msgstr "Tvångsavsluta"
 #: src/shell/notresponding/not_responding_sheets.cpp
 msgid "Wait"
 msgstr "Vänta"
+
+#: src/shell/osd/osd.cpp
+msgid "Keyboard Brightness"
+msgstr ""
 
 #: src/shell/screenshot/capture_notifier.cpp
 msgid "Screen Recording"
@@ -497,10 +611,6 @@ msgstr "Spela in valt fönster"
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Record Selected Portion"
 msgstr "Spela in vald del"
-
-#: src/shell/screenshot/capture_toolbar.cpp
-msgid "Options"
-msgstr "Alternativ"
 
 #: src/shell/screenshot/capture_toolbar.cpp
 msgid "Capture"
@@ -670,6 +780,31 @@ msgstr "Parkoppla"
 msgid "Allow"
 msgstr "Tillåt"
 
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+msgid "Show password"
+msgstr "Visa lösenord"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp src/shell/secrets/network_dialogs.cpp
+#: src/shell/secrets/vpn_secret_fields.cpp
+msgid "Password"
+msgstr "Lösenord"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr ""
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr ""
+
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Private Key Password Required"
 msgstr "Privat nyckel lösenord krävs"
@@ -704,17 +839,8 @@ msgid "Enter the password for “{name}”."
 msgstr "Ange lösenordet för \"{name}\"."
 
 #: src/shell/secrets/network_dialogs.cpp
-msgid "Show password"
-msgstr "Visa lösenord"
-
-#: src/shell/secrets/network_dialogs.cpp
 msgid "WEP key"
 msgstr "WEP-nyckel"
-
-#: src/shell/secrets/network_dialogs.cpp
-#: src/shell/secrets/vpn_secret_fields.cpp
-msgid "Password"
-msgstr "Lösenord"
 
 #: src/shell/secrets/network_dialogs.cpp
 msgid "Connect"
@@ -770,3 +896,15 @@ msgstr "Fånga eller spela in skärmen, ett fönster eller en vald del"
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "skärmbild;skärminspelning;skärmbild;spela in;"
+
+#: data/cutefish-overview.desktop
+msgid "Overview"
+msgstr ""
+
+#: data/cutefish-overview.desktop
+msgid "See all open windows and desktops at once"
+msgstr ""
+
+#: data/cutefish-overview.desktop
+msgid "overview;windows;desktops;desks;switch;"
+msgstr ""
