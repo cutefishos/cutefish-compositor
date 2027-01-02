@@ -765,3 +765,43 @@ msgstr "Képernyőkép vagy felvétel készítése a képernyőről, egy ablakr�
 #: data/cutefish-screenshot.desktop
 msgid "screenshot;screen recording;capture;record;"
 msgstr "képernyőkép;képernyőfelvétel;rögzítés;felvétel;"
+
+#: src/shell/controlcenter/control_center_view.cpp src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet"
+msgstr "Ethernet"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Ethernet Settings"
+msgstr "Ethernet beállítások"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connected"
+msgstr "Csatlakoztatva"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Connecting"
+msgstr "Csatlakozás"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnecting"
+msgstr "Kapcsolat bontása"
+
+#: src/shell/controlcenter/status_panels.cpp
+msgid "Disconnected"
+msgstr "Nincs csatlakoztatva"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "New password"
+msgstr "Új jelszó"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Repeat password"
+msgstr "Jelszó megismétlése"
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "The passwords do not match."
+msgstr "A jelszavak nem egyeznek."
+
+#: src/shell/secrets/keyring_dialog.cpp
+msgid "Continue"
+msgstr "Folytatás"
