@@ -264,22 +264,24 @@ void DrmOutput::setDirectScanoutEnabled(bool enabled)
 
 bool DrmOutput::supportsColorTransform() const
 {
-    return m_scanout && m_scanout->supportsColorTransform();
+    return m_scanout && m_scanout->supportsColorTransform(m_colorTransform);
 }
 
 void DrmOutput::setColorTransform(const render::ColorTransform &transform)
 {
     const bool changed = transform != m_colorTransform;
     const bool blended = blendsColorTransform();
+    const render::ColorTransform previous = m_colorTransform;
     m_colorTransform = transform;
-    if (m_scanout && m_scanout->setColorTransform(transform)) {
-        if (m_enabled && m_sessionActive && m_sessionActive()) {
-            m_forceFrame = true;
-            scheduleFrame(Reason::Scene);
-        }
+    const auto result = m_scanout ? m_scanout->setColorTransform(transform)
+                                  : ScanoutController::ColorTransformResult::Unchanged;
+    if (result == ScanoutController::ColorTransformResult::Failed) {
+        // Hardware supports this transform but blob creation failed; keep software
+        // state aligned with KMS instead of silently diverging.
+        m_colorTransform = previous;
         return;
     }
-    if (!changed || supportsColorTransform())
+    if (result == ScanoutController::ColorTransformResult::Unchanged && !changed)
         return;
     // The previous frames' buffers hold the old tint, so frames repaint whole
     // until each is redrawn.
@@ -491,8 +493,11 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
 
     struct DeviceBatch {
         DrmDeviceApi *device = nullptr;
+        std::string key;
         AtomicRequest candidate;
+        AtomicRequest candidateNoColor;
         AtomicRequest previous;
+        bool colorFallback = false;
         bool committed = false;
         bool restored = false;
     };
@@ -556,6 +561,11 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                 planes, true, item->blob, !change.enabled, output->m_secureScanout);
         batch->candidate.properties.insert(batch->candidate.properties.end(),
                                            request.properties.begin(), request.properties.end());
+        const auto requestNoColor = output->m_scanout->buildRequest(
+                planes, true, item->blob, !change.enabled, output->m_secureScanout, false);
+        batch->candidateNoColor.properties.insert(batch->candidateNoColor.properties.end(),
+                                                  requestNoColor.properties.begin(),
+                                                  requestNoColor.properties.end());
         auto oldPlanes = output->m_pendingFrame.planes.empty() ? output->m_scanoutFrame.planes
                                                                : output->m_pendingFrame.planes;
         if (!output->m_enabled && oldPlanes.empty()) {
@@ -563,32 +573,60 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
             disabled.planeId = output->m_config.planeId;
             oldPlanes.push_back(disabled);
         }
-        const auto previous = output->m_scanout->buildRequest(oldPlanes, true, output->m_modeBlobId,
-                                                              !output->m_enabled);
+        const auto previous = output->m_scanout->buildRequest(
+                oldPlanes, true, output->m_modeBlobId, !output->m_enabled, false,
+                !output->m_scanout->m_colorPending);
         batch->previous.properties.insert(batch->previous.properties.end(),
                                           previous.properties.begin(), previous.properties.end());
         prepared.push_back(std::move(item));
     }
     DrmCommitStatus outcome = DrmCommitStatus::Success;
+    const auto hasActiveColor = [&](DrmDeviceApi *targetDevice) {
+        return std::any_of(prepared.begin(), prepared.end(), [targetDevice](const auto &item) {
+            return item->output->m_device == targetDevice && item->enabled
+                    && !item->output->m_scanout->m_color.transform.isIdentity();
+        });
+    };
     if (testOnly) {
-        for (const auto &batch : batches) {
-            device = batch->device;
-            DrmCommitCoordinator coordinator(batch->device);
-            outcome = coordinator.execute(batch->candidate, true, DRM_MODE_ATOMIC_ALLOW_MODESET,
-                                          nullptr, valid);
-            if (outcome != DrmCommitStatus::Success)
+        const auto runTest = [&] {
+            DrmCommitStatus result = DrmCommitStatus::Success;
+            for (const auto &batch : batches) {
+                device = batch->device;
+                DrmCommitCoordinator coordinator(batch->device);
+                const AtomicRequest &req =
+                        batch->colorFallback ? batch->candidateNoColor : batch->candidate;
+                result = coordinator.execute(req, true, DRM_MODE_ATOMIC_ALLOW_MODESET,
+                                             nullptr, valid);
+                if (result != DrmCommitStatus::Success)
+                    break;
+            }
+            return result;
+        };
+        outcome = runTest();
+        while (outcome != DrmCommitStatus::Success && outcome != DrmCommitStatus::Invalidated) {
+            DeviceBatch *failing = nullptr;
+            for (const auto &batch : batches) {
+                if (batch->device == device && !batch->colorFallback
+                    && hasActiveColor(batch->device)) {
+                    failing = batch.get();
+                    break;
+                }
+            }
+            if (!failing)
                 break;
+            failing->colorFallback = true;
+            outcome = runTest();
         }
         return report(outcome);
     }
     std::vector<DrmDeviceTransaction> transactions;
     for (const auto &owned : batches) {
         auto *batch = owned.get();
-        std::string key = std::to_string(transactions.size());
+        batch->key = std::to_string(transactions.size());
         for (const auto &change : configuration)
             if (change.output->m_device == batch->device && change.output->m_backend)
-                key = change.output->m_backend->devicePath();
-        transactions.push_back({key,
+                batch->key = change.output->m_backend->devicePath();
+        transactions.push_back({batch->key,
                              [&, batch] {
                                  device = batch->device;
                                  DrmCommitCoordinator coordinator(batch->device);
@@ -628,9 +666,59 @@ bool DrmOutput::configure(const std::vector<Configuration> &configuration, bool 
                                  return batch->restored;
                              }});
     }
-    const auto committed = DrmMultiDeviceCommitCoordinator::run(transactions, 0, [&] {
+    const auto batchByKey = [&](const std::string &key) -> DeviceBatch * {
+        for (const auto &batch : batches)
+            if (batch->key == key)
+                return batch.get();
+        return nullptr;
+    };
+    auto committed = DrmMultiDeviceCommitCoordinator::run(transactions, 0, [&] {
         return valid() ? 0 : 1;
     });
+    while (!committed.succeeded && outcome != DrmCommitStatus::Invalidated) {
+        bool rollbackFailed = false;
+        for (const auto &batch : batches)
+            if (batch->committed && !batch->restored)
+                rollbackFailed = true;
+        if (rollbackFailed)
+            break;
+        DeviceBatch *failing = batchByKey(committed.failedDevice);
+        if (!failing || failing->colorFallback || !hasActiveColor(failing->device))
+            break;
+        failing->colorFallback = true;
+        for (const auto &batch : batches) {
+            if (batch->colorFallback)
+                batch->candidate = batch->candidateNoColor;
+            batch->committed = false;
+            batch->restored = false;
+        }
+        outcome = DrmCommitStatus::Success;
+        committed = DrmMultiDeviceCommitCoordinator::run(transactions, 0, [&] {
+            return valid() ? 0 : 1;
+        });
+    }
+    if (committed.succeeded) {
+        for (const auto &item : prepared) {
+            auto *batch = batchFor(item->output->m_device);
+            if (!batch->colorFallback)
+                continue;
+            auto *scanout = item->output->m_scanout.get();
+            if (!item->enabled || scanout->m_color.transform.isIdentity())
+                continue;
+            const auto rejected =
+                    std::exchange(scanout->m_color, ScanoutController::ColorPipeline());
+            scanout->destroyBlobs(rejected);
+            if (!rejected.transform.isDiagonal() && scanout->m_config.crtcProperties.id("CTM")) {
+                scanout->m_nonDiagonalCtmRejected = true;
+            } else {
+                scanout->m_colorRejected = true;
+            }
+            CF_WARNING(cfDrm).printf(
+                    "The driver refused the colour transform during modeset for CRTC %u; "
+                    "blending it instead",
+                    scanout->m_config.crtcId);
+        }
+    }
     if (!committed.succeeded) {
         detail = committed.failedDevice + ": " + committed.message;
         CF_WARNING(cfDrm) << detail;
@@ -1356,6 +1444,7 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         m_events.emplace(frame, std::move(event));
     }
 
+    const bool wasBlending = blendsColorTransform();
     render::SyncFence releaseFence;
     const bool ok = m_scanout->commit(planes, modeset, token, m_modeBlobId,
                                       modeset ? nullptr : &releaseFence, m_secureScanout);
@@ -1367,6 +1456,12 @@ bool DrmOutput::commit(const std::vector<PlaneContent> &planes, bool modeset, ui
         return false;
     }
 
+    if (!wasBlending && blendsColorTransform()) {
+        if (m_cursor)
+            m_cursor->setTint(m_colorTransform);
+        m_forceFrame = true;
+        scheduleFrame(Reason::Scene);
+    }
     if (frame && m_cursor)
         m_cursor->setFlipPending(true);
     if (frame && !m_flipTimeout.isActive())
