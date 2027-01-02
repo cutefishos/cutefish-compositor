@@ -493,10 +493,10 @@ TEST_F(ShellComponentsTest, TheDockStatusRightClickOpensAControlMenu)
     const ui::PointF point =
             volume->mapToWindow({volume->geometry().width / 2, volume->geometry().height / 2});
     const base::PointF centre {window.x() + point.x, window.y() + point.y};
-    click(1, centre.x, centre.y, BTN_RIGHT);
+    click(1, centre.x(), centre.y(), BTN_RIGHT);
     ASSERT_NE(nullptr, dock->controlMenu());
     EXPECT_TRUE(dock->controlMenu()->isOpen());
-    click(2, centre.x, centre.y, BTN_RIGHT);
+    click(2, centre.x(), centre.y(), BTN_RIGHT);
     EXPECT_FALSE(dock->controlMenu()->isOpen());
 
     dock->setStatusSources(nullptr, nullptr);
