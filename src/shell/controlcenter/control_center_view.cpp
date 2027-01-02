@@ -17,6 +17,7 @@
 #include "shell/controlcenter/tiles.h"
 #include "shell/shell_style.h"
 #include "ui/animation.h"
+#include "ui/painter.h"
 #include "ui/theme.h"
 #include "ui/window.h"
 
@@ -682,8 +683,41 @@ void ControlCenterPager::layout()
     }
 }
 
+bool ControlCenterPager::castsShadows() const
+{
+    return m_main->isSeparate() && panel::modulesCastShadows();
+}
+
+ui::RectF ControlCenterPager::visualRect() const
+{
+    return castsShadows() ? panel::moduleShadowRect(localRect()) : localRect();
+}
+
+// The window's backdrop draws the glass, and the shadows around it are
+// painted here.
+void ControlCenterPager::paint(ui::Painter &painter)
+{
+    if (!castsShadows())
+        return;
+    const ui::PointF origin = mapToWindow({0, 0});
+    const double scale = mapToWindow({1, 0}).x - origin.x;
+    if (scale <= 0)
+        return;
+    for (const render::BackdropItem &item : glass(GlassPresence {})) {
+        const ui::RectF rect {(item.rect.x() - origin.x) / scale, (item.rect.y() - origin.y) / scale,
+                              item.rect.width() / scale, item.rect.height() / scale};
+        painter.save();
+        painter.multiplyOpacity(item.opacity);
+        panel::paintModuleShadow(painter, rect, item.radius,
+                                 item.circular ? ui::Corners::Circular : ui::themeCorners());
+        painter.restore();
+    }
+}
+
 void ControlCenterPager::childrenLaidOut()
 {
+    if (castsShadows())
+        requestPaint();
     if (onGlassChanged)
         onGlassChanged();
 }

@@ -258,8 +258,8 @@ void Osd::configure()
     // The track is for the eye only: clicks go to whatever is underneath.
     // The module's slider sets the level, but not while it goes.
     m_window->setAcceptsInput(m_hung && !m_presence->isHiding());
-    // A module casts no shadow, as in the Control Center.
-    m_window->surface()->setCastsShadow(!m_hung);
+    // A module casts no shadow unless the look gives the OSD one.
+    m_window->surface()->setCastsShadow(!m_hung || shellStyle().osd.shadow.has_value());
     const base::Size size = this->size();
     m_module->setGeometry({0, 0, double(size.width()), double(size.height())});
     m_window->setSize(size);
@@ -408,6 +408,11 @@ void Osd::applyModuleGlass()
     const render::GlassParams glass = componentGlass(ShellComponent::Osd, panel::moduleGlass(), dark);
     render::GlassParams backdrop = glass;
     backdrop.auraSpread = 0;
+    // Pieces of glass give the window no outline to cast a shadow from. At
+    // rest, as the shadow fades with the presence.
+    ui::Path body;
+    body.addRoundedRect(m_module->geometry(), radius, radius);
+    m_window->surface()->setBodyShape(body);
     m_window->setBackgroundBlurItems({presentItem(module, glass, style.value_or(PresenceStyle {}), presence)},
                                      presentBackdrop(backdrop, presence));
 }
@@ -418,6 +423,7 @@ void Osd::applyGlass()
         applyModuleGlass();
         return;
     }
+    m_window->surface()->setBodyShape({});
     const base::Size size = this->size();
     // Hung from the bar it is a module of the Control Center's on its own:
     // the modules' glass and corner, under what the look gives the OSD.

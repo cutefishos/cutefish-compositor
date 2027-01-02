@@ -302,6 +302,7 @@ ShellStyle shellStyle(const Value &root, const std::string &directory)
     style.controlCenter.media = componentMaterial(controlCenter["media"], moduleTint);
     style.controlCenter.moduleRadius = number(controlCenter["module_radius"], kRadius);
     style.controlCenter.mediaRadius = number(controlCenter["media_radius"], kRadius);
+    style.controlCenter.moduleShadow = number(controlCenter["module_shadow"], kShadow);
     style.controlCenter.frost = frost(controlCenter["frost"]);
     style.controlCenter.details = detailsStyle(controlCenter["details"]);
     style.controlCenter.knob = knobStyle(controlCenter["knob"]);

@@ -13,6 +13,7 @@
 
 #include "render/glass.h"
 #include "ui/geometry.h"
+#include "ui/painter.h"
 
 namespace cutefish::ui {
 class Painter;
@@ -81,6 +82,12 @@ double mediaRadius();
 // What the separate modules share: their blur, and the frost around them
 // where the look gives one.
 render::GlassParams moduleBackdrop();
+// The shadow around a separate module, where the look gives it one: wide and
+// soft, without a line at the edge. Nothing else of the module is painted.
+bool modulesCastShadows();
+void paintModuleShadow(ui::Painter &painter, const ui::RectF &rect, double radius, ui::Corners corners);
+// Everything the shadows of modules inside `rect` paint.
+ui::RectF moduleShadowRect(const ui::RectF &rect);
 // The disc of a module that is off, over the tile's ink.
 ui::Color plateColor(const ui::View *view, bool pressed = false);
 // A separate module's ink, the flat fill of its discs and the chevron it

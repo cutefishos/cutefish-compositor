@@ -900,6 +900,11 @@ TEST_F(ShellStyleComponentsTest, BesideSeparateModulesAHungOsdIsLaidOutAsOneOfTh
     EXPECT_EQ(shell::panel::moduleGlass(), *whole.glass);
     EXPECT_EQ(0, surface->glass().auraSpread);
     EXPECT_FALSE(surface->castsShadow());
+    // Unless the look gives the OSD one, which then follows the module.
+    style.osd.shadow = 0.5;
+    restyle(style);
+    EXPECT_TRUE(surface->castsShadow());
+    EXPECT_EQ(ui::RectF(0, 0, 292, 64), surface->bodyShape().boundingRect());
 
     // Going, the glass follows its content: a little smaller about its
     // centre, hung from the same top, its corner with it.
