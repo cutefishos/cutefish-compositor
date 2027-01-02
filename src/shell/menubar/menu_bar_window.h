@@ -61,6 +61,9 @@ public:
     void removePanels(MenuBarPanels *panels);
     void setIndicators(MenuBarIndicators *indicators);
     void togglePanel(MenuBarPanels::Panel panel);
+    // A panel from a status item outside the bar, such as the dock's.
+    // `anchor` is the item's rect in screen coordinates.
+    void togglePanelFromDock(MenuBarPanels::Panel panel, const base::Rect &anchor);
     void closePanels();
     void closePopups();
     // The popup the volume and brightness keys show, which may hang from the
@@ -75,6 +78,10 @@ public:
     std::function<void()> onStopRecording;
     void setAgentControl(bool active);
     std::function<void()> onStopAgentControl;
+
+    // The dock takes the status items while the bar is hidden.
+    void releaseStatusItems();
+    void hostStatusItems();
 
     SystemTrayView *tray() const { return m_tray; }
     StatusItemsView *statusItems() const { return m_statusItems; }
@@ -95,11 +102,13 @@ private:
     class Root;
 
     void updateGeometry();
+    void updateBarVisibility();
     void updateLook();
     void updateIndicators();
     void updateBattery();
     void layoutRow();
     void armClock();
+    void togglePanelAt(MenuBarPanels::Panel panel, const base::Rect &anchor);
     void toggleControlMenu(StatusIcon *icon, MenuBar::Control control);
     void closeControlMenu();
     MenuBarPanels *panelsFor(MenuBarPanels::Panel panel) const;
@@ -123,6 +132,7 @@ private:
     StopItem *m_recording = nullptr;
     StopItem *m_agentControl = nullptr;
     StatusItemsView *m_statusItems = nullptr;
+    bool m_statusItemsHostedByDock = false;
     SystemTrayView *m_tray = nullptr;
     StatusIcon *m_volume = nullptr;
     StatusIcon *m_bluetooth = nullptr;

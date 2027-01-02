@@ -58,6 +58,10 @@ public:
     bool rememberSelection() const { return m_rememberSelection; }
     void setRememberSelection(bool remember);
 
+    // Also put each saved picture on the clipboard.
+    bool copyToClipboard() const { return m_copyToClipboard; }
+    void setCopyToClipboard(bool copy);
+
     // In global logical coordinates.
     base::Rect lastSelection() const { return m_lastSelection; }
     void setLastSelection(const base::Rect &selection);
@@ -81,6 +85,7 @@ public:
         bool showPointer = false;
         bool recordPointer = true;
         bool rememberSelection = true;
+        bool copyToClipboard = false;
         base::Rect lastSelection;
         base::Rect toolbarGeometry;
         int lastType = 0;
@@ -106,6 +111,7 @@ private:
     bool m_showPointer = false;
     bool m_recordPointer = true;
     bool m_rememberSelection = true;
+    bool m_copyToClipboard = false;
     base::Rect m_lastSelection;
     base::Rect m_toolbarGeometry;
     int m_lastType = 0;

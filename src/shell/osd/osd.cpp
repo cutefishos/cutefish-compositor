@@ -149,9 +149,9 @@ private:
     double m_knobTarget = 0;
 };
 
-// Holds the level's track or its module, and has the window draw a held
-// knob's lens.
-class Osd::Root final : public ui::View, public KnobGlassHost
+// Holds the level's track or its module, and has the window draw the
+// slider's glass.
+class Osd::Root final : public ui::View, public SliderGlassHost
 {
 public:
     explicit Root(Osd *osd)
@@ -159,7 +159,10 @@ public:
     {
     }
 
-    void knobGlassChanged() override { m_osd->applyKnobGlass(); }
+    void sliderGlassChanged() override { m_osd->applySliderGlass(); }
+
+protected:
+    void childrenLaidOut() override { m_osd->applySliderGlass(); }
 
 private:
     Osd *m_osd;
@@ -447,15 +450,16 @@ void Osd::applyPresence()
     m_content->setOpacity(presence.contentOpacity());
     m_content->setTransform(style ? presence.contentTransform(*style) : ui::Transform {});
     applyGlass();
+    applySliderGlass();
 }
 
-void Osd::applyKnobGlass()
+void Osd::applySliderGlass()
 {
-    std::vector<render::BackdropItem> items = LevelSlider::knobGlass(m_content);
-    if (items == m_knobItems)
+    std::vector<render::BackdropItem> items = LevelSlider::glass(m_content);
+    if (items == m_sliderGlassItems)
         return;
-    m_knobItems = std::move(items);
-    m_window->setContentGlass(m_knobItems, LevelSlider::knobGlassParams());
+    m_sliderGlassItems = std::move(items);
+    m_window->setContentGlass(m_sliderGlassItems, panel::sliderGlassBackdrop());
 }
 
 void Osd::light()

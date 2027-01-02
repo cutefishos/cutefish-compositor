@@ -172,7 +172,7 @@ private:
     // Stays while the pointer is over the module or holds its slider.
     void holdOpen();
     void moved(double fraction);
-    void applyKnobGlass();
+    void applySliderGlass();
     std::string moduleTitle() const;
     std::string moduleIcon() const;
     void updateLineIcons();
@@ -205,8 +205,8 @@ private:
     bool m_separate = false;
     MenuBarLevelItems *m_items = nullptr;
     std::function<bool(const base::Rect &)> m_barCovered;
-    // The held knob's lens over the module, as the window has it.
-    std::vector<render::BackdropItem> m_knobItems;
+    // The slider's glass over the module, as the window has it.
+    std::vector<render::BackdropItem> m_sliderGlassItems;
     Kind m_kind = Kind::Volume;
     // Negative for none.
     double m_pendingVolume = -1;

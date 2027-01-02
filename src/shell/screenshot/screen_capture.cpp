@@ -809,6 +809,13 @@ void ScreenCapture::deliverImages(std::vector<ui::Bitmap> images, std::vector<ba
             m_notifier->notifyFailed(tr("Screenshot Failed"), tr("The screenshot could not be copied."));
         return;
     }
+    if (m_settings->copyToClipboard()) {
+        const bool placedAll = std::none_of(placed.begin(), placed.end(),
+                                            [](const base::Rect &rect) { return rect.isEmpty(); });
+        const ui::Bitmap image = pictures.size() > 1 && placedAll ? combine(pictures, placed) : pictures.front();
+        if (!m_clipboard->setImage(image))
+            m_notifier->notifyFailed(tr("Screenshot Failed"), tr("The screenshot could not be copied."));
+    }
     saveImages(std::move(pictures));
 }
 

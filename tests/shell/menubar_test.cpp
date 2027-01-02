@@ -838,6 +838,13 @@ TEST(MenuBarTest, ServesOrgCutefishMenuBar)
     EXPECT_TRUE(menuBar.isBackgroundShown());
     EXPECT_EQ(backgroundChanges, 1);
 
+    EXPECT_TRUE(menuBar.isBarShown());
+    int barShownChanges = 0;
+    auto barShownChanged = menuBar.barShownChanged.connect([&] { ++barShownChanges; });
+    settings.call("org.cutefish.MenuBar", "/MenuBar", "org.cutefish.MenuBar", "setBarShown", false);
+    EXPECT_FALSE(menuBar.isBarShown());
+    EXPECT_EQ(barShownChanges, 1);
+
     bool requested = false;
     auto subscription = menuBar.powerActions().requested.connect([&] { requested = true; });
     settings.call("org.cutefish.MenuBar", "/MenuBar", "org.cutefish.MenuBar", "requestReboot");
@@ -854,6 +861,7 @@ TEST(MenuBarTest, ServesOrgCutefishMenuBar)
     EXPECT_FALSE(saved.contains("MenuBar/ShowWiFi"));
     EXPECT_TRUE(saved.boolValue("MenuBar/ShowBluetooth", false));
     EXPECT_TRUE(saved.boolValue("MenuBar/ShowBackground", false));
+    EXPECT_FALSE(saved.boolValue("MenuBar/Show", true));
 
     const std::string xml = settings.introspect("org.cutefish.MenuBar", "/MenuBar");
     EXPECT_NE(xml.find("name=\"batteryPercentage\""), std::string::npos);
@@ -866,6 +874,15 @@ TEST(MenuBarTest, ReadsTheBackgroundFromItsFile)
     shell::MenuBar menuBar(sessionBus(), dbus::Connection::system(core::mainLoop()), nullptr,
                            directory.filePath("shell.conf"));
     EXPECT_TRUE(test::runUntil([&] { return menuBar.isBackgroundShown(); }));
+}
+
+TEST(MenuBarTest, ReadsWhetherTheBarIsShownFromItsFile)
+{
+    test::TemporaryDirectory directory;
+    directory.write("shell.conf", "[MenuBar]\nShow=false\n");
+    shell::MenuBar menuBar(sessionBus(), dbus::Connection::system(core::mainLoop()), nullptr,
+                           directory.filePath("shell.conf"));
+    EXPECT_TRUE(test::runUntil([&] { return !menuBar.isBarShown(); }));
 }
 
 TEST(VpnNotifierTest, TellsAFailedVpnAndOpensItsPage)

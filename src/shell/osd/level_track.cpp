@@ -24,6 +24,73 @@ constexpr double kFirstStepNs = 1e9 / 60;
 // Closer than this it is there: a tenth of a point on the widest track.
 constexpr double kGlideEnd = 0.0004;
 
+static ui::Color shaded(ui::Color color, double factor)
+{
+    const auto channel = [factor](uint8_t value) {
+        return uint8_t(std::max(0L, std::min(255L, std::lround(value * factor))));
+    };
+    return {channel(color.r), channel(color.g), channel(color.b), color.a};
+}
+
+// A cylinder's light: bright along the top, settling through the middle,
+// falling off towards the bottom edge.
+static ui::LinearGradient cylinder(const ui::RectF &rect, ui::Color base)
+{
+    return {{rect.x, rect.y},
+            {rect.x, rect.bottom()},
+            {{0, shaded(base, 1.07)}, {0.48, base}, {1, shaded(base, 0.84)}}};
+}
+
+// A brighter, less shaded gradient for the white fill and knob.
+static ui::LinearGradient polished(const ui::RectF &rect, ui::Color base)
+{
+    return {{rect.x, rect.y},
+            {rect.x, rect.bottom()},
+            {{0, shaded(base, 1.02)}, {0.5, base}, {1, shaded(base, 0.92)}}};
+}
+
+// The lit rim: a bright line inside the top edge, a soft shade inside the
+// bottom one, the ring between the outline and its parallel inside.
+static void paintRim(ui::Painter &painter, const ui::RectF &rect, double radius, double strength = 1)
+{
+    if (rect.width <= 0 || rect.height <= 0 || strength <= 0)
+        return;
+    const double inset = std::max(1.0, std::round(painter.scale())) / painter.scale();
+    if (rect.width <= 2 * inset || rect.height <= 2 * inset)
+        return;
+    ui::Path outer;
+    outer.addRoundedRect(rect, radius, radius);
+    const ui::RectF inner = rect.adjusted(inset, inset, -inset, -inset);
+    const double innerRadius = std::max(0.0, radius - inset);
+    ui::Path core;
+    core.addRoundedRect(inner, innerRadius, innerRadius);
+    const ui::Color white = ui::Color::rgb(0xFFFFFF);
+    const ui::Color black = ui::Color::rgb(0x000000);
+    const ui::LinearGradient gradient {{rect.x, rect.y},
+                                       {rect.x, rect.bottom()},
+                                       {{0, white.withAlpha(0.55 * strength)},
+                                        {0.35, white.withAlpha(0)},
+                                        {0.72, white.withAlpha(0)},
+                                        {1, black.withAlpha(0.14 * strength)}}};
+    painter.fillPath(outer.subtracted(core), gradient);
+}
+
+// A soft gloss rolling off the top: white at the crown, gone by the middle.
+static void paintGloss(ui::Painter &painter, const ui::RectF &rect, double radius, double strength = 1)
+{
+    if (rect.width <= 0 || rect.height <= 0 || strength <= 0)
+        return;
+    painter.save();
+    painter.clipRoundedRect(rect, radius);
+    const ui::RectF top {rect.x, rect.y, rect.width, rect.height * 0.62};
+    const ui::Color white = ui::Color::rgb(0xFFFFFF);
+    const ui::LinearGradient gradient {{top.x, top.y},
+                                       {top.x, top.bottom()},
+                                       {{0, white.withAlpha(0.38 * strength)}, {1, white.withAlpha(0)}}};
+    painter.fillRoundedRect(top, std::max(0.0, radius * 0.7), gradient);
+    painter.restore();
+}
+
 } // namespace
 
 // Closes in on the target by a share of what is left on every frame, so a
@@ -60,6 +127,8 @@ protected:
             m_track->m_drawn = m_track->m_target - left;
         }
         m_track->requestPaint();
+        if (m_track->onPositionDrawn)
+            m_track->onPositionDrawn();
     }
 
 private:
@@ -82,6 +151,8 @@ void LevelTrack::setPosition(double position)
             m_glide->stop();
         m_drawn = position;
         requestPaint();
+        if (onPositionDrawn)
+            onPositionDrawn();
         return;
     }
     if (!m_glide)
@@ -114,6 +185,14 @@ void LevelTrack::setKnobOpacity(double opacity)
     requestPaint();
 }
 
+static double capsuleLead(const LevelTrack *track, const std::string &icon)
+{
+    // The icon sits in the cap at the left end; the slim rail starts past it.
+    if (icon.empty())
+        return 0;
+    return (track->geometry().height - LevelTrack::kIconSize) / 2 + LevelTrack::kIconSize + 6;
+}
+
 ui::RectF LevelTrack::knobRect() const
 {
     const double height = geometry().height;
@@ -123,7 +202,28 @@ ui::RectF LevelTrack::knobRect() const
                                     std::max(0.0, geometry().width - kLineKnobWidth));
         return {x, (height - kLineKnobHeight) / 2, kLineKnobWidth, kLineKnobHeight};
     }
-    return {(geometry().width - height) * m_drawn, 0, height, height};
+    const double lead = capsuleLead(this, m_icon);
+    const double railWidth = std::max(0.0, geometry().width - lead);
+    const double width = std::min(railWidth, kCapsuleKnobWidth);
+    return {lead + (railWidth - width) * m_drawn, 0, width, height};
+}
+
+double LevelTrack::knobWidth() const
+{
+    if (m_line)
+        return kLineKnobWidth;
+    const double lead = capsuleLead(this, m_icon);
+    return std::min(std::max(0.0, geometry().width - lead), kCapsuleKnobWidth);
+}
+
+ui::RectF LevelTrack::trackRect() const
+{
+    if (!m_line) {
+        const double lead = capsuleLead(this, m_icon);
+        return {lead, (geometry().height - kCapsuleTrackThickness) / 2,
+                std::max(0.0, geometry().width - lead), kCapsuleTrackThickness};
+    }
+    return {0, (geometry().height - kLineThickness) / 2, geometry().width, kLineThickness};
 }
 
 void LevelTrack::setLine(bool line)
@@ -170,8 +270,12 @@ static double scaleOf(const ui::View *view)
 double LevelTrack::fillEnd(double position) const
 {
     const double width = geometry().width;
-    if (!m_line)
-        return geometry().height + (width - geometry().height) * position;
+    if (!m_line) {
+        const double lead = capsuleLead(this, m_icon);
+        const double railWidth = std::max(0.0, width - lead);
+        const double knob = std::min(railWidth, kCapsuleKnobWidth);
+        return lead + knob / 2 + (railWidth - knob) * position;
+    }
     const double scale = scaleOf(this);
     return std::clamp(std::round(width * position * scale) / scale, 0.0, width);
 }
@@ -184,16 +288,18 @@ void LevelTrack::paintLine(ui::Painter &painter)
     const double width = geometry().width;
     const double y = snapped((geometry().height - kLineThickness) / 2);
     const double radius = kLineThickness / 2;
+    const ui::RectF track {0, y, width, kLineThickness};
     painter.fillRoundedRect(
-            {0, y, width, kLineThickness}, radius,
-            m_lineColors.track.value_or(colors.get(toolkit::CompositorColor::LevelTrackSunkenBackground)));
+            track, radius,
+            cylinder(track, m_lineColors.track.value_or(colors.get(toolkit::CompositorColor::LevelTrackSunkenBackground))));
     const ui::Color fill = m_lineFill.value_or(colors.get(toolkit::CompositorColor::LevelTrackFill));
     const double filled = fillEnd(m_drawn);
     const double deepen = 1 - 0.12 * m_held;
     const auto deepened = [deepen](uint8_t channel) { return uint8_t(std::lround(channel * deepen)); };
     if (filled > 0) {
-        painter.fillRoundedRect({0, y, std::max(filled, kLineThickness), kLineThickness}, radius,
-                                ui::Color {deepened(fill.r), deepened(fill.g), deepened(fill.b), fill.a});
+        const ui::RectF fillRect {0, y, std::max(filled, kLineThickness), kLineThickness};
+        painter.fillRoundedRect(fillRect, radius,
+                                cylinder(fillRect, ui::Color {deepened(fill.r), deepened(fill.g), deepened(fill.b), fill.a}));
     }
     if (m_knobOpacity <= 0)
         return;
@@ -204,8 +310,11 @@ void LevelTrack::paintLine(ui::Painter &painter)
     painter.fillRoundedRect(
             {knob.x - 0.5, knob.y, knob.width + 1, knob.height + 1}, knobRadius + 0.5,
             faded(m_lineColors.knobShadow.value_or(colors.get(toolkit::CompositorColor::LevelTrackKnobShadow))));
-    painter.fillRoundedRect(knob, knobRadius,
-                            faded(m_lineColors.knob.value_or(colors.get(toolkit::CompositorColor::LevelTrackKnob))));
+    const ui::Color knobColor =
+            faded(m_lineColors.knob.value_or(colors.get(toolkit::CompositorColor::LevelTrackKnob)));
+    painter.fillRoundedRect(knob, knobRadius, polished(knob, knobColor));
+    paintRim(painter, knob, knobRadius, 0.85 * m_knobOpacity);
+    paintGloss(painter, knob, knobRadius, 0.8 * m_knobOpacity);
 }
 
 void LevelTrack::setIcon(std::string file)
@@ -225,39 +334,51 @@ void LevelTrack::paint(ui::Painter &painter)
     const bool dark = m_dark.value_or(ui::Theme::current().darkMode);
     const ui::ColorProvider &colors = m_dark ? ui::ColorProvider::forMode(*m_dark) : ui::ColorProvider::current();
     const ui::RectF rect = localRect();
-    const double height = rect.height;
-    const double travel = rect.width - height;
-    // The sunken track's edges are a point wide on whole device pixels.
-    const double hairline = (m_sunken ? std::max(1.0, std::round(painter.scale())) : 1) / painter.scale();
+    const ui::RectF rail = trackRect();
+    const double railRadius = rail.height / 2;
+    const int hairlinePx = std::max(1, int(std::round(painter.scale())));
     const ui::Color outline = colors.get(m_sunken ? toolkit::CompositorColor::LevelTrackSunkenOutline
                                                   : toolkit::CompositorColor::LevelTrackOutline);
-    const ui::RoundedShape pill {height / 2, 0, ui::Corners::Circular};
 
-    painter.drawRoundedRect(rect, pill,
-                            colors.get(m_sunken ? toolkit::CompositorColor::LevelTrackSunkenBackground
-                                               : toolkit::CompositorColor::LevelTrackBackground),
-                            hairline, outline);
+    // A slim sunken rail, with a highlight along its top and a shade at the
+    // bottom that the glass layer bends.
+    const ui::Color background = colors.get(m_sunken ? toolkit::CompositorColor::LevelTrackSunkenBackground
+                                                     : toolkit::CompositorColor::LevelTrackBackground);
+    painter.fillRoundedRect(rail, railRadius, cylinder(rail, background));
+    painter.strokeRoundedRect(rail, railRadius, outline, hairlinePx);
+    paintRim(painter, rail, railRadius, m_sunken ? 0.55 : 0.4);
 
     const ui::Color white = ui::Color::rgb(0xFFFFFF);
     const ui::Color fill = m_sunken ? white : colors.get(toolkit::CompositorColor::LevelTrackFill);
-    const ui::RectF fillRect {0, 0, height + travel * m_drawn, height};
-    painter.drawRoundedRect(fillRect, pill, fill, hairline, outline);
+    const double filled = fillEnd(m_drawn);
+    if (filled > rail.x) {
+        const ui::RectF fillRect {rail.x, rail.y, std::min(filled, rail.right()) - rail.x, rail.height};
+        const double fillRadius = std::min(railRadius, fillRect.height / 2);
+        painter.fillRoundedRect(fillRect, fillRadius, polished(fillRect, fill));
+        painter.strokeRoundedRect(fillRect, fillRadius, outline, hairlinePx);
+        paintGloss(painter, fillRect, fillRadius, 0.5);
+    }
 
     if (m_knobOpacity > 0) {
         painter.save();
         if (m_knobOpacity < 1)
             painter.multiplyOpacity(m_knobOpacity);
+        const ui::RectF knob = knobRect();
+        const double radius = knob.height / 2;
         // The shadow's deviation is (3 dpr + 1) / 3.3333 device pixels.
-        const ui::RectF knob {fillRect.width - height, 0, height, height};
         const double sigma = (3 * painter.scale() + 1) / 3.3333 / painter.scale();
-        painter.drawShadow(knob, height / 2, sigma,
+        painter.drawShadow(knob, radius, sigma,
                            colors.get(m_sunken ? toolkit::CompositorColor::LevelTrackSunkenKnobShadow
-                                              : toolkit::CompositorColor::LevelTrackKnobShadow),
+                                               : toolkit::CompositorColor::LevelTrackKnobShadow),
                            m_sunken ? ui::PointF {0, 0} : ui::PointF {0, 1});
-        painter.drawRoundedRect(knob, pill,
-                                m_sunken ? white : colors.get(toolkit::CompositorColor::LevelTrackKnob), hairline,
-                                m_sunken ? colors.get(toolkit::CompositorColor::LevelTrackSunkenKnobOutline)
-                                         : outline);
+        const ui::Color knobColor = m_sunken ? white : colors.get(toolkit::CompositorColor::LevelTrackKnob);
+        painter.fillRoundedRect(knob, radius, polished(knob, knobColor));
+        const ui::Color knobOutline = m_sunken
+                ? colors.get(toolkit::CompositorColor::LevelTrackSunkenKnobOutline)
+                : outline;
+        painter.strokeRoundedRect(knob, radius, knobOutline, hairlinePx);
+        paintRim(painter, knob, radius, 0.9);
+        paintGloss(painter, knob, radius, 0.7);
         painter.restore();
     }
 
@@ -265,7 +386,7 @@ void LevelTrack::paint(ui::Painter &painter)
         painter.save();
         const bool tinted = dark && !m_sunken;
         painter.multiplyOpacity(tinted ? 0.85 : 0.7);
-        const ui::RectF icon {(height - kIconSize) / 2, (height - kIconSize) / 2, kIconSize,
+        const ui::RectF icon {(rect.height - kIconSize) / 2, (rect.height - kIconSize) / 2, kIconSize,
                               kIconSize};
         painter.drawSvg(m_icon, icon,
                         tinted ? std::optional<ui::Color>(ui::Color::rgb(0xFFFFFF)) : std::nullopt);

@@ -388,11 +388,19 @@ static bool isVideoDevice(const char *name)
 VideoDeviceWatch::VideoDeviceWatch(std::string deviceDirectory, std::string processDirectory)
     : m_processDirectory(std::move(processDirectory))
     , m_settle(core::mainLoop())
+    , m_rescan(core::mainLoop())
 {
     char resolved[PATH_MAX];
     m_deviceDirectory = realpath(deviceDirectory.c_str(), resolved) ? std::string(resolved) : deviceDirectory;
     m_settle.setSingleShot(true);
     m_settle.onTimeout = [this] { scan(); };
+    // Device nodes can appear in devtmpfs without a directory event, so look
+    // for new ones now and then as well.
+    m_rescan.setInterval(std::chrono::seconds(1));
+    m_rescan.onTimeout = [this] {
+        if (watchDevices())
+            scan();
+    };
     m_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (m_fd < 0)
         return;
@@ -401,6 +409,7 @@ VideoDeviceWatch::VideoDeviceWatch(std::string deviceDirectory, std::string proc
     m_watch = core::mainLoop()->watch(m_fd, EPOLLIN, [this](uint32_t) { readEvents(); });
     watchDevices();
     scan();
+    m_rescan.start();
 }
 
 VideoDeviceWatch::~VideoDeviceWatch()
@@ -440,21 +449,25 @@ void VideoDeviceWatch::readEvents()
         m_settle.start(kSettleDelay);
 }
 
-void VideoDeviceWatch::watchDevices()
+bool VideoDeviceWatch::watchDevices()
 {
+    bool changed = false;
     DIR *directory = opendir(m_deviceDirectory.c_str());
     if (!directory)
-        return;
+        return false;
     while (const dirent *entry = readdir(directory)) {
         if (!isVideoDevice(entry->d_name))
             continue;
         const std::string path = m_deviceDirectory + '/' + entry->d_name;
         // A device already watched keeps its descriptor: inotify returns it again.
         const int watch = inotify_add_watch(m_fd, path.c_str(), IN_OPEN | IN_CLOSE_WRITE | IN_CLOSE_NOWRITE);
-        if (watch >= 0)
-            m_devices[watch] = path;
+        if (watch < 0)
+            continue;
+        if (m_devices.try_emplace(watch, path).second)
+            changed = true;
     }
     closedir(directory);
+    return changed;
 }
 
 void VideoDeviceWatch::scan()

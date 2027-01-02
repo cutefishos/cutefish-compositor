@@ -6,9 +6,12 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <filesystem>
 #include <thread>
 
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -95,6 +98,12 @@ public:
         panelsChanged();
     }
 
+    void openPanelFromDock(Panel panel, shell::ShellWindow *bar, const base::Rect &anchor) override
+    {
+        fromDock = true;
+        openPanel(panel, bar, anchor);
+    }
+
     void closePanels() override
     {
         ++closes;
@@ -108,6 +117,7 @@ public:
 
     std::vector<Panel> opened;
     int closes = 0;
+    bool fromDock = false;
     shell::ShellWindow *lastBar = nullptr;
     base::Rect lastAnchor;
 
@@ -203,6 +213,49 @@ TEST_F(MenuBarViewTest, TheBarIsAPanelAlongThePrimaryOutputsTop)
     test::runFor(std::chrono::milliseconds(20));
     frame();
     EXPECT_EQ(base::Rect(0, 0, 1280, 32), bar->window()->wmWindow()->bounds());
+}
+
+TEST_F(MenuBarViewTest, AHiddenBarLeavesTheTopEdgeToWindows)
+{
+    bar->menuBar().setBarShown(false);
+    frame();
+    // Still mapped for its popups, but it draws nothing and takes no input.
+    EXPECT_TRUE(bar->window()->isShown());
+    ASSERT_NE(nullptr, bar->window()->wmWindow());
+    EXPECT_FLOAT_EQ(0, bar->window()->wmWindow()->opacity());
+    ASSERT_TRUE(bar->window()->surface()->inputRegion());
+    EXPECT_TRUE(bar->window()->surface()->inputRegion()->isEmpty());
+    EXPECT_EQ(base::Rect(0, 0, 1440, 960), shell->workArea(*shell->output({})));
+
+    bar->menuBar().setBarShown(true);
+    frame();
+    EXPECT_TRUE(bar->window()->isShown());
+    EXPECT_FLOAT_EQ(1, bar->window()->wmWindow()->opacity());
+    EXPECT_FALSE(bar->window()->surface()->inputRegion());
+    EXPECT_EQ(base::Rect(0, 32, 1440, 928), shell->workArea(*shell->output({})));
+}
+
+TEST_F(MenuBarViewTest, AHiddenBarStillOpensPanelsForTheDock)
+{
+    FakePanels panels;
+    bar->addPanels(&panels);
+    bar->menuBar().setBarShown(false);
+    frame();
+    ASSERT_TRUE(bar->window()->isShown());
+    ASSERT_NE(nullptr, bar->window()->wmWindow());
+    EXPECT_FLOAT_EQ(0, bar->window()->wmWindow()->opacity());
+
+    const base::Rect anchor(1200, 900, 40, 28);
+    bar->togglePanelFromDock(Panel::Network, anchor);
+    ASSERT_EQ(1u, panels.opened.size());
+    EXPECT_EQ(Panel::Network, panels.opened.front());
+    EXPECT_TRUE(panels.fromDock);
+    EXPECT_EQ(bar->window(), panels.lastBar);
+    // The panel is a popup of this window, so it must stay mapped to show.
+    EXPECT_TRUE(bar->window()->isShown());
+    EXPECT_EQ(anchor, panels.lastAnchor);
+
+    bar->removePanels(&panels);
 }
 
 TEST_F(MenuBarViewTest, ItemsAbutTheEdgeAndEachOther)
@@ -824,6 +877,27 @@ TEST_F(MenuBarViewTest, AKeysLevelPopupHangsFromItsItemAndLightsIt)
     bar->setLevelPopup(nullptr);
     EXPECT_EQ(nullptr, popup.items);
     bar->removePanels(&panels);
+}
+
+TEST(VideoDeviceWatchTest, ADirectCameraCaptureShowsUpWhenItsDeviceAppears)
+{
+    test::TemporaryDirectory directory;
+    directory.write("dev/.keep", "");
+    shell::VideoDeviceWatch watch(directory.filePath("dev"), "/proc");
+    int changes = 0;
+    base::Subscription subscription = watch.usesChanged.connect([&changes] { ++changes; });
+
+    ASSERT_TRUE(directory.write("dev/video0", ""));
+    const std::string device = std::filesystem::canonical(directory.filePath("dev/video0")).string();
+    const int fd = ::open(device.c_str(), O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    test::runFor(std::chrono::milliseconds(1300));
+    ::close(fd);
+
+    EXPECT_EQ(1, changes);
+    ASSERT_EQ(1u, watch.uses().size());
+    EXPECT_EQ(shell::DeviceUse::Camera, watch.uses().front().kind);
+    EXPECT_EQ(uint32_t(::getpid()), watch.uses().front().pid);
 }
 
 TEST(MenuPopupTest, LabelsLoseTheirMnemonics)

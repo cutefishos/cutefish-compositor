@@ -31,6 +31,7 @@ public:
 
     bool hasPanel(Panel panel) const override;
     void openPanel(Panel panel, ShellWindow *bar, const base::Rect &anchor) override;
+    void openPanelFromDock(Panel panel, ShellWindow *bar, const base::Rect &anchor) override;
     void closePanels() override;
     bool isOpen(Panel panel) const override;
 

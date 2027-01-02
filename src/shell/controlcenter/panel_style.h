@@ -76,6 +76,13 @@ render::GlassParams mediaGlass();
 // the module, with a lip of at most half the side that bends no further than
 // nine tenths of it.
 render::GlassParams fittedGlass(render::GlassParams glass, double side);
+// A Control Center slider's glass: its track, the knob resting on it, the lens
+// a held knob lifts into, and the capture parameters all of them share. `side`
+// is the piece's smaller side.
+render::GlassParams sliderTrackGlass(bool line, double side);
+render::GlassParams sliderKnobGlass(bool line, double side);
+render::GlassParams sliderLensGlass(double side);
+render::GlassParams sliderGlassBackdrop();
 double moduleRadius();
 double mediaRadius();
 // What the separate modules share: their blur, and the frost around them
@@ -116,6 +123,11 @@ double tileRadius();
 // A module's own surface; a separate module's is its glass, which the window
 // draws.
 void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view);
+// A button's liquid glass, painted: a soft shadow under it, its colour
+// rolling off like a cylinder's, a lit rim inside its edge and a gloss
+// along its crown. `strength` fades the light, for a button at rest.
+void paintGlassButton(ui::Painter &painter, const ui::RectF &rect, double radius, ui::Color base,
+                      double strength = 1, bool shadow = true, bool continuous = false);
 
 double cubicBezier(double x1, double y1, double x2, double y2, double t);
 double glide(double t);

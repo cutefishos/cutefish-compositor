@@ -58,6 +58,7 @@ LevelSlider::LevelSlider()
     setTouchBehavior(ui::TouchBehavior::Drag);
     m_track = addChild<LevelTrack>();
     m_track->setSunken(true);
+    m_track->onPositionDrawn = [this] { notifyGlassHost(); };
     m_settle.setSingleShot(true);
     m_settle.setInterval(kSettle);
     m_settle.onTimeout = [this] {
@@ -70,13 +71,19 @@ LevelSlider::LevelSlider()
 
 LevelSlider::~LevelSlider() = default;
 
-KnobGlassHost *LevelSlider::knobGlassHost() const
+SliderGlassHost *LevelSlider::sliderGlassHost() const
 {
     for (ui::View *view = parent(); view; view = view->parent()) {
-        if (auto *host = dynamic_cast<KnobGlassHost *>(view))
+        if (auto *host = dynamic_cast<SliderGlassHost *>(view))
             return host;
     }
     return nullptr;
+}
+
+void LevelSlider::notifyGlassHost() const
+{
+    if (SliderGlassHost *host = sliderGlassHost())
+        host->sliderGlassChanged();
 }
 
 void LevelSlider::setLifted(bool lifted, bool animated)
@@ -108,8 +115,7 @@ void LevelSlider::setLift(double lift)
         return;
     m_lift = lift;
     updateKnob();
-    if (KnobGlassHost *host = knobGlassHost())
-        host->knobGlassChanged();
+    notifyGlassHost();
 }
 
 void LevelSlider::setKnobOpacity(double opacity)
@@ -119,6 +125,7 @@ void LevelSlider::setKnobOpacity(double opacity)
         return;
     m_knobOpacity = opacity;
     updateKnob();
+    notifyGlassHost();
 }
 
 void LevelSlider::updateKnob()
@@ -131,6 +138,7 @@ void LevelSlider::setLine(bool line)
 {
     m_track->setLine(line);
     requestLayout();
+    notifyGlassHost();
 }
 
 bool LevelSlider::isLine() const
@@ -156,19 +164,7 @@ void LevelSlider::setPressed(bool pressed)
 // captures only as far as it bends.
 render::GlassParams LevelSlider::knobGlassParams(double side)
 {
-    render::GlassParams glass;
-    glass.enabled = true;
-    glass.ignoresOpaqueBackdrop = true;
-    glass.blurSigma = 0;
-    glass.bevel = float(side / 2);
-    glass.depth = float(glass.bevel * 16.0 / 14.0);
-    glass.displacement = 10;
-    glass.chroma = 0.02f;
-    glass.saturation = 1;
-    glass.rim = 1;
-    glass.tintAlpha = 0;
-    glass.sampleReach = float(std::ceil(render::lensBend(glass))) + 2;
-    return glass;
+    return panel::sliderLensGlass(side);
 }
 
 std::optional<render::BackdropItem> LevelSlider::knobGlass() const
@@ -203,6 +199,65 @@ std::vector<render::BackdropItem> LevelSlider::knobGlass(const ui::View *root)
         if (const auto *slider = dynamic_cast<const LevelSlider *>(view)) {
             if (const std::optional<render::BackdropItem> knob = slider->knobGlass())
                 items.push_back(*knob);
+        }
+        for (const auto &child : view->children())
+            self(self, child.get());
+    };
+    if (root)
+        visit(visit, root);
+    return items;
+}
+
+std::vector<render::BackdropItem> LevelSlider::glassItems() const
+{
+    std::vector<render::BackdropItem> items;
+    if (!window())
+        return items;
+    for (const ui::View *view = this; view; view = view->parent()) {
+        if (!view->isVisible())
+            return items;
+    }
+    const auto windowRect = [this](const ui::RectF &rect) {
+        const ui::PointF start = m_track->mapToWindow({rect.x, rect.y});
+        const ui::PointF end = m_track->mapToWindow({rect.x + rect.width, rect.y + rect.height});
+        return base::RectF(start.x, start.y, end.x - start.x, end.y - start.y);
+    };
+    const ui::RectF track = m_track->trackRect();
+    if (track.width > 0 && track.height > 0) {
+        render::BackdropItem item;
+        item.rect = windowRect(track);
+        item.radius = item.rect.height() / 2;
+        item.circular = true;
+        item.glass = panel::sliderTrackGlass(isLine(), track.height);
+        items.push_back(item);
+    }
+    if (m_lift < 1 && m_knobOpacity > 0) {
+        const ui::RectF knob = m_track->knobRect();
+        const float opacity = float(m_knobOpacity * (1 - m_lift));
+        if (opacity > 0.001f && knob.width > 0 && knob.height > 0) {
+            render::BackdropItem item;
+            item.rect = windowRect(knob);
+            item.radius = std::min(item.rect.width(), item.rect.height()) / 2;
+            item.circular = true;
+            item.opacity = opacity;
+            item.glass = panel::sliderKnobGlass(isLine(), std::min(knob.width, knob.height));
+            items.push_back(item);
+        }
+    }
+    if (m_lift > 0) {
+        if (const std::optional<render::BackdropItem> lens = knobGlass())
+            items.push_back(*lens);
+    }
+    return items;
+}
+
+std::vector<render::BackdropItem> LevelSlider::glass(const ui::View *root)
+{
+    std::vector<render::BackdropItem> items;
+    const auto visit = [&](const auto &self, const ui::View *view) -> void {
+        if (const auto *slider = dynamic_cast<const LevelSlider *>(view)) {
+            for (const render::BackdropItem &item : slider->glassItems())
+                items.push_back(item);
         }
         for (const auto &child : view->children())
             self(self, child.get());
@@ -255,6 +310,7 @@ double LevelSlider::position() const
 void LevelSlider::setIcon(std::string file)
 {
     m_track->setIcon(std::move(file));
+    notifyGlassHost();
 }
 
 const std::string &LevelSlider::icon() const
@@ -267,10 +323,8 @@ void LevelSlider::setVisualValue(double value)
     m_visualValue = value;
     m_track->setAnimated((m_gliding || m_glides) && !m_pressed);
     m_track->setPosition(position());
-    if (m_lift > 0) {
-        if (KnobGlassHost *host = knobGlassHost())
-            host->knobGlassChanged();
-    }
+    // The resting knob and any lifted lens ride on the drawn position.
+    notifyGlassHost();
 }
 
 void LevelSlider::setFromFraction(double fraction)
@@ -307,9 +361,11 @@ void LevelSlider::dragTo(double x)
             setFromFraction(x / geometry().width);
         return;
     }
-    const double travel = geometry().width - geometry().height;
+    const ui::RectF rail = m_track->trackRect();
+    const double knob = m_track->knobWidth();
+    const double travel = rail.width - knob;
     if (travel > 0)
-        setFromFraction((x - geometry().height / 2) / travel);
+        setFromFraction((x - rail.x - knob / 2) / travel);
 }
 
 void LevelSlider::layout()
@@ -319,6 +375,7 @@ void LevelSlider::layout()
     m_track->setLineColors(
             {panel::moduleTrackColor(this), panel::moduleKnobColor(this), panel::moduleKnobShadowColor(this)});
     m_track->setGeometry(localRect());
+    notifyGlassHost();
 }
 
 void LevelSlider::pointerPress(const ui::PointerEvent &event)
@@ -327,7 +384,7 @@ void LevelSlider::pointerPress(const ui::PointerEvent &event)
         return;
     setPressed(true);
     // Only where the look asks for it and something draws the lens.
-    if (shellStyle().controlCenter.knob == KnobStyle::Lens && knobGlassHost())
+    if (shellStyle().controlCenter.knob == KnobStyle::Lens && sliderGlassHost())
         setLifted(true);
     dragTo(event.position.x);
 }

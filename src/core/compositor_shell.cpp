@@ -62,6 +62,7 @@
 #include "shell/common/task_manager.h"
 #include "shell/controlcenter/control_center.h"
 #include "shell/dock/dock.h"
+#include "shell/dock/dock_status.h"
 #include "shell/dock/dock_window.h"
 #include "shell/notresponding/not_responding_sheets.h"
 #include "shell/notification/notification_ui.h"
@@ -836,20 +837,30 @@ void CompositorShell::initShell()
         return m_dockLayout.workspaceStateFor(output) == wm::WorkspaceState::Fullscreen;
     });
     if (m_computerControl) {
-        bar->setAgentControl(m_computerControl->isActive());
+        const auto agentControlChanged = [bar, dockWindow](bool active) {
+            bar->setAgentControl(active);
+            dockWindow->status()->setAgentControl(active);
+        };
+        agentControlChanged(m_computerControl->isActive());
         bar->onStopAgentControl = [this] { m_computerControl->stop(); };
-        m_menuBarAgentControl = m_computerControl->activeChanged.connect(
-                [bar](bool active) { bar->setAgentControl(active); });
+        dockWindow->status()->onStopAgentControl = [this] { m_computerControl->stop(); };
+        m_menuBarAgentControl = m_computerControl->activeChanged.connect(agentControlChanged);
     }
     bar->setAppMenus(std::make_unique<shell::AppMenusView>(m_shell.get(), bar->appMenusHost()));
-    bar->setRecording(screenshot->isRecording());
+    const auto recordingChanged = [bar, dockWindow, screenshot] {
+        const bool recording = screenshot->isRecording();
+        bar->setRecording(recording);
+        dockWindow->status()->setRecording(recording);
+    };
+    recordingChanged();
     bar->onStopRecording = [screenshot] { screenshot->stopRecording(); };
-    m_shellSubscriptions.push_back(screenshot->recordingChanged.connect(
-            [bar, screenshot] { bar->setRecording(screenshot->isRecording()); }));
+    dockWindow->status()->onStopRecording = [screenshot] { screenshot->stopRecording(); };
+    m_shellSubscriptions.push_back(screenshot->recordingChanged.connect(recordingChanged));
     auto *controlCenter = m_shell->addComponent(
             shell::ControlCenter::create(m_shell.get(), bar->menuBar(), &notifications->notifications().settings()));
     bar->addPanels(controlCenter);
     bar->setIndicators(controlCenter);
+    dockWindow->setStatusSources(bar, controlCenter);
     m_shellSubscriptions.push_back(controlCenter->vpnFailed.connect(
             [bar](const std::string &name, const std::string &message) { bar->vpnNotifier().vpnFailed(name, message); }));
     if (shell::DeviceUsage *usage = bar->deviceUsage()) {
@@ -860,8 +871,12 @@ void CompositorShell::initShell()
                                  application.systemAudio});
             return users;
         });
-        m_shellSubscriptions.push_back(
-                usage->applicationsChanged.connect([controlCenter] { controlCenter->deviceUsersChanged(); }));
+        const auto usageChanged = [controlCenter, dockWindow, usage] {
+            controlCenter->deviceUsersChanged();
+            dockWindow->status()->setDeviceUsage(usage->camera(), usage->microphone(), usage->systemAudio());
+        };
+        usageChanged();
+        m_shellSubscriptions.push_back(usage->applicationsChanged.connect(usageChanged));
     }
     bar->addPanels(notifications);
     if (!m_options.noDrm) {

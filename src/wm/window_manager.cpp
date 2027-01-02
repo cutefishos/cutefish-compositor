@@ -1540,7 +1540,7 @@ Window *WindowManager::frameAt(const base::PointF &location, FrameArea *area) co
         WindowFrame *frame = window->frame();
         if (!window->presentationOffset().isOrigin()) {
             if ((frame && frame->inputBounds().contains(drawn))
-                || (window->bounds().contains(drawn)
+                || (window->bounds().contains(drawn) && takesInputAt(*window, location)
                     && (!window->visualNode() || window->visualNode()->acceptsInput(location))))
                 return nullptr;
             continue;
@@ -1555,7 +1555,7 @@ Window *WindowManager::frameAt(const base::PointF &location, FrameArea *area) co
             }
             return nullptr;
         }
-        if (window->bounds().contains(location.toPoint())
+        if (window->bounds().contains(location.toPoint()) && takesInputAt(*window, location)
             && (!window->visualNode() || window->visualNode()->acceptsInput(location)))
             return nullptr;
     }

@@ -193,7 +193,7 @@ NotificationCentre::NotificationCentre(Shell *shell, NotificationHistory &histor
     m_subscriptions.push_back(shell->windowManager()->outputsChanged.connect([this] {
         if (!m_open || !m_parent)
             return;
-        const Placement placement = placementFor(m_parent, m_placedGeometry.topLeft());
+        const Placement placement = placementFor(m_parent, m_placedGeometry.topLeft(), m_fromDock);
         if (placement.geometry.size() != m_geometry.size()) {
             m_geometry = placement.geometry;
             m_window->resize({double(m_geometry.width()), double(m_geometry.height())});
@@ -218,7 +218,8 @@ ShellWindow *NotificationCentre::shellWindow() const
     return m_shell->host()->windowFor(static_cast<ui::EmbeddedWindow *>(m_window.get()));
 }
 
-NotificationCentre::Placement NotificationCentre::placementFor(ShellWindow *parent, const base::Point &position) const
+NotificationCentre::Placement NotificationCentre::placementFor(ShellWindow *parent, const base::Point &position,
+                                                               bool fromDock) const
 {
     Placement placement;
     placement.parent = parent;
@@ -227,11 +228,18 @@ NotificationCentre::Placement NotificationCentre::placementFor(ShellWindow *pare
         return placement;
     const base::Rect screen = output->bounds;
     const base::Rect area = m_shell->workArea(*output);
-    int cardX = position.x();
+    int cardX = fromDock ? position.x() - kCardWidth / 2 : position.x();
     if (cardX + kCardWidth + kMargin > screen.x() + screen.width())
         cardX = screen.x() + screen.width() - kCardWidth - kMargin;
     cardX = std::max(cardX, screen.x() + kShadowPad);
-    placement.geometry = base::Rect(cardX - kShadowPad, area.y(), kWidth, area.height());
+    if (fromDock) {
+        // Clear of the dock, the column takes the height it has room for.
+        const int height = std::min(area.height(), 560);
+        placement.geometry = base::Rect(cardX - kShadowPad,
+                                        std::max(area.y(), area.y() + area.height() - height - 6), kWidth, height);
+    } else {
+        placement.geometry = base::Rect(cardX - kShadowPad, area.y(), kWidth, area.height());
+    }
     return placement;
 }
 
@@ -245,9 +253,19 @@ void NotificationCentre::toggle(ShellWindow *parent, const base::Point &position
 
 void NotificationCentre::open(ShellWindow *parent, const base::Point &position)
 {
+    openAt(parent, position, false);
+}
+
+void NotificationCentre::openFromDock(ShellWindow *parent, const base::Rect &anchor)
+{
+    openAt(parent, base::Point(anchor.x() + anchor.width() / 2, anchor.y()), true);
+}
+
+void NotificationCentre::openAt(ShellWindow *parent, const base::Point &position, bool fromDock)
+{
     if (!parent || !parent->window() || !parent->isShown())
         return;
-    const Placement placement = placementFor(parent, position);
+    const Placement placement = placementFor(parent, position, fromDock);
     if (placement.geometry.isEmpty())
         return;
     if (m_open) {
@@ -258,6 +276,7 @@ void NotificationCentre::open(ShellWindow *parent, const base::Point &position)
     // A popup's place is fixed when it is made: another place takes a new one.
     if (!m_window || placement.parent != m_parent || placement.geometry != m_geometry)
         build(placement);
+    m_fromDock = fromDock;
     m_placedGeometry = base::Rect(position, base::Size(1, 1));
 
     m_open = true;

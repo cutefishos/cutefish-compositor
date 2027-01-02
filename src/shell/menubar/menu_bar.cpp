@@ -25,6 +25,7 @@ static const char *const kControlKeys[] = {"MenuBar/ShowWiFi", "MenuBar/ShowBatt
                                            "MenuBar/ShowBluetooth"};
 static constexpr bool kControlDefaults[] = {true, true, true, false};
 static const char *const kBackgroundKey = "MenuBar/ShowBackground";
+static const char *const kBarShownKey = "MenuBar/Show";
 
 namespace {
 
@@ -32,6 +33,7 @@ struct LoadedSettings
 {
     std::array<bool, std::size(kControlDefaults)> shown {};
     bool background = false;
+    bool bar = true;
 };
 
 } // namespace
@@ -73,6 +75,7 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 for (int i = 0; i < kControlCount; ++i)
                     loaded.shown[i] = settings.boolValue(kControlKeys[i], kControlDefaults[i]);
                 loaded.background = settings.boolValue(kBackgroundKey, false);
+                loaded.bar = settings.boolValue(kBarShownKey, true);
                 return loaded;
             },
             [this](LoadedSettings loaded) {
@@ -88,6 +91,10 @@ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, Task
                 if (!m_backgroundSet && loaded.background != m_backgroundShown) {
                     m_backgroundShown = loaded.background;
                     backgroundChanged();
+                }
+                if (!m_barShownSet && loaded.bar != m_barShown) {
+                    m_barShown = loaded.bar;
+                    barShownChanged();
                 }
             });
 }
@@ -114,6 +121,8 @@ bool MenuBar::registerServices()
                 },
                 dbus::ArgumentNames{{"control", "shown"}, {}});
         object->addMethod("setBackgroundShown", [this](bool shown) { setBackgroundShown(shown); },
+                          dbus::ArgumentNames{{"shown"}, {}});
+        object->addMethod("setBarShown", [this](bool shown) { setBarShown(shown); },
                           dbus::ArgumentNames{{"shown"}, {}});
         object->addMethod("mediaPlayPause", [this] {
             if (auto *player = m_mpris.current())
@@ -176,6 +185,16 @@ void MenuBar::setBackgroundShown(bool shown)
     m_backgroundShown = shown;
     writeSettings(m_settingsPath, [shown](base::Settings &settings) { settings.setValue(kBackgroundKey, shown); });
     backgroundChanged();
+}
+
+void MenuBar::setBarShown(bool shown)
+{
+    m_barShownSet = true;
+    if (shown == m_barShown)
+        return;
+    m_barShown = shown;
+    writeSettings(m_settingsPath, [shown](base::Settings &settings) { settings.setValue(kBarShownKey, shown); });
+    barShownChanged();
 }
 
 std::optional<MenuBar::Control> MenuBar::controlFromName(const std::string &name)

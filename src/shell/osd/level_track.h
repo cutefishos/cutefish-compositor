@@ -5,6 +5,7 @@
 #ifndef CUTEFISH_SHELL_OSD_LEVEL_TRACK_H_
 #define CUTEFISH_SHELL_OSD_LEVEL_TRACK_H_
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,6 +39,11 @@ public:
     void setKnobOpacity(double opacity);
     // The knob as drawn, in the track's coordinates.
     ui::RectF knobRect() const;
+    double knobWidth() const;
+    // The track itself as drawn: a slim capsule rail, or the line across it.
+    ui::RectF trackRect() const;
+    // The drawn position moved: a glide stepped, or a snap landed.
+    std::function<void()> onPositionDrawn;
     // A thin line with a small knob centred on the fill's end, in place of
     // the capsule.
     void setLine(bool line);
@@ -63,6 +69,9 @@ public:
     static constexpr double kLineThickness = 4;
     static constexpr double kLineKnobWidth = 18;
     static constexpr double kLineKnobHeight = 12;
+    // A capsule is a slim rail under a wide pill knob, as on macOS.
+    static constexpr double kCapsuleTrackThickness = 6;
+    static constexpr double kCapsuleKnobWidth = 30;
 
     // The icon's side and its distance from the cap's edge.
     static constexpr double kIconSize = 14;

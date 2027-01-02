@@ -219,6 +219,7 @@ public:
 
     // Multiplied by the client's own set_opacity.
     void setOpacity(float opacity);
+    float opacity() const { return m_opacity; }
 
     // How much of its shadow the client has there, 0 to 1.
     float shadowOpacity() const { return m_shadowOpacity; }

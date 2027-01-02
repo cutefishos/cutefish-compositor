@@ -28,6 +28,8 @@ add_library(cutefish-shell-dock-view STATIC
     src/shell/dock/dock_metrics.h
     src/shell/dock/dock_presentation.cpp
     src/shell/dock/dock_presentation.h
+    src/shell/dock/dock_status.cpp
+    src/shell/dock/dock_status.h
     src/shell/dock/dock_tooltip.cpp
     src/shell/dock/dock_tooltip.h
     src/shell/dock/dock_window.cpp
@@ -35,7 +37,8 @@ add_library(cutefish-shell-dock-view STATIC
     src/shell/dock/dock_window_interaction.cpp
     src/shell/dock/dock_window_layout.cpp
 )
-target_link_libraries(cutefish-shell-dock-view PUBLIC cutefish-shell cutefish-shell-dock)
+target_link_libraries(cutefish-shell-dock-view PUBLIC cutefish-shell cutefish-shell-dock
+    cutefish-shell-bar-items cutefish-shell-menubar-view)
 target_link_libraries(cutefish-compositor PRIVATE cutefish-shell-dock-view)
 
 add_library(cutefish-shell-clipboard-view STATIC

@@ -48,6 +48,7 @@ public:
 
     bool hasPanel(Panel panel) const override;
     void openPanel(Panel panel, ShellWindow *bar, const base::Rect &anchor) override;
+    void openPanelFromDock(Panel panel, ShellWindow *bar, const base::Rect &anchor) override;
     void closePanels() override;
     bool isOpen(Panel panel) const override;
 
@@ -83,6 +84,7 @@ private:
         ShellWindow *bar = nullptr;
         base::Rect anchor;
         base::Rect geometry;
+        bool fromDock = false;
         bool dark = false;
         // The Control Center's glass coming and going, where the look gives
         // it a presence.
@@ -92,11 +94,17 @@ private:
         render::GlassParams glass;
         // Where those stay while a page grows out of its module.
         base::RectF glassRoom;
-        // Held sliders' knobs, lifted into lenses over the window's content.
-        std::vector<render::BackdropItem> knobItems;
+        // Sliders' glass over the window's content, as the window has it.
+        std::vector<render::BackdropItem> sliderGlassItems;
     };
 
     static size_t index(Panel panel);
+    void openPanelAt(Panel panel, ShellWindow *bar, const base::Rect &anchor, bool fromDock);
+    // Where a panel above the dock sits, its bottom just clear of it.
+    base::Rect dockPanelGeometry(ShellWindow *bar, const base::Rect &anchor, double width, double height) const;
+    // The panel's place now, from the bar or from the dock.
+    base::Rect openGeometry(const Open &open, Panel panel) const;
+    void placeWindow(Open &open, Panel panel);
     void close(Panel panel);
     void refresh();
     void retranslate();
@@ -108,7 +116,7 @@ private:
     // modules separate.
     void applyModulesGlass(Open &open);
     // The lenses over a panel's held slider knobs, where the look lifts them.
-    void applyKnobGlass(Open &open);
+    void applySliderGlass(Open &open);
     // The Control Center's modules or page on the screen, and the room its
     // window has around them for the frost to fade out in.
     base::Rect controlCenterFrame(ShellWindow *bar, const base::Rect &anchor) const;

@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "render/damage.h"
 #include "render/renderer.h"
 #include "shell/shell_data.h"
 #include "shell/shell_style.h"
@@ -168,6 +169,111 @@ render::GlassParams fittedGlass(render::GlassParams glass, double side)
     return glass;
 }
 
+static render::GlassParams liquidSliderGlass(render::GlassParams glass, double side)
+{
+    // The liquid-glass recipe: a 22 px lens band with a steep superellipse
+    // dome (max_z 88) and a 10.5 px bend on large glass, scaled down together
+    // for smaller pieces so a knob and a track keep the same slopes.
+    const float band = float(std::max(1.0, std::min(22.0, side * 0.5)));
+    const float lensScale = band / 22.0f;
+    glass.bevel = glassFixed(band);
+    glass.depth = glassFixed(band * 4.0f);
+    glass.ior = 2.4f;
+    glass.profile = 3.6f;
+    glass.displacement = std::min(glass.displacement, glassFixed(10.5f * lensScale));
+    glass.lightAngle = 90.0f;
+    glass.backdropHighlight = 1.0f;
+    glass.sampleReach = float(std::ceil(render::lensBend(glass))) + 2;
+    return glass;
+}
+
+render::GlassParams sliderTrackGlass(bool line, double side)
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 0;
+    glass.displacement = 10.5f;
+    glass.chroma = 0.015f;
+    glass.saturation = 1.1f;
+    glass.rim = 0.52f;
+    glass.rimWidth = line ? 1.4f : 1.6f;
+    glass.rimStyle = render::GlassRim::Line;
+    glass.tintRed = 0.98f;
+    glass.tintGreen = 0.99f;
+    glass.tintBlue = 1.0f;
+    glass.tintAlpha = 0.02f;
+    glass.specularIntensity = 0;
+    glass.sheen = 0;
+    glass.ambientOcclusion = 0.65f;
+    glass.ambientOcclusionRadius = 1.0f;
+    return liquidSliderGlass(glass, side);
+}
+
+render::GlassParams sliderKnobGlass(bool line, double side)
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 0;
+    glass.displacement = 10.5f;
+    glass.chroma = 0.02f;
+    glass.saturation = 1.12f;
+    glass.rim = 0.55f;
+    glass.rimWidth = line ? 1.8f : 2.3f;
+    glass.rimStyle = render::GlassRim::Line;
+    glass.tintRed = 1;
+    glass.tintGreen = 1;
+    glass.tintBlue = 1;
+    glass.tintAlpha = 0.04f;
+    glass.specularIntensity = 0.12f;
+    glass.shininess = 42;
+    glass.sheen = 0.04f;
+    glass.ambientOcclusion = 0.65f;
+    glass.ambientOcclusionRadius = 1.2f;
+    return liquidSliderGlass(glass, side);
+}
+
+render::GlassParams sliderLensGlass(double side)
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 0;
+    glass.ignoresOpaqueBackdrop = true;
+    glass.displacement = 10.5f;
+    glass.chroma = 0.02f;
+    glass.saturation = 1.12f;
+    glass.rim = 0.6f;
+    glass.rimWidth = 2.6f;
+    glass.rimStyle = render::GlassRim::Line;
+    glass.tintRed = 1;
+    glass.tintGreen = 1;
+    glass.tintBlue = 1;
+    glass.tintAlpha = 0;
+    glass.specularIntensity = 0.10f;
+    glass.shininess = 42;
+    glass.sheen = 0.03f;
+    glass.ambientOcclusion = 0.65f;
+    glass.ambientOcclusionRadius = 1.2f;
+    return liquidSliderGlass(glass, side);
+}
+
+render::GlassParams sliderGlassBackdrop()
+{
+    render::GlassParams glass;
+    glass.enabled = true;
+    glass.blurSigma = 0;
+    glass.ignoresOpaqueBackdrop = true;
+    // The farthest bend and colour split any slider piece asks for, so the
+    // window captures enough for the track, the knob and the lifted lens.
+    glass.displacement = 10.5f;
+    glass.chroma = 0.02f;
+    glass.saturation = 1;
+    glass.rim = 1;
+    glass.rimStyle = render::GlassRim::Line;
+    glass.tintAlpha = 0;
+    glass.sampleReach = float(std::ceil(render::lensBend(glass))) + 2;
+    return glass;
+}
+
 double moduleRadius()
 {
     // Whole pixels, as the Control Center's own.
@@ -216,7 +322,7 @@ ui::Color plateColor(const ui::View *view, bool pressed)
 {
     const ui::Color surface = tileInkColor(view);
     const bool darkSurface = isDark(surface);
-    return on(surface, pressed ? (darkSurface ? 0.25 : 0.2) : (darkSurface ? 0.15 : 0.1));
+    return on(surface, pressed ? (darkSurface ? 0.22 : 0.18) : (darkSurface ? 0.11 : 0.08));
 }
 
 ui::Color moduleTextColor(const ui::View *view)
@@ -342,6 +448,66 @@ double tileRadius()
     return std::max(0.0, componentRadius(ShellComponent::ControlCenter, kPanelRadius) - (kPanelRadius - kTileRadius));
 }
 
+void paintGlassButton(ui::Painter &painter, const ui::RectF &rect, double radius, ui::Color base, double strength,
+                      bool shadow, bool continuous)
+{
+    if (rect.width <= 0 || rect.height <= 0)
+        return;
+    const ui::Corners corners = continuous ? ui::Corners::Continuous : ui::Corners::Circular;
+    const auto scaled = [](ui::Color color, double factor) {
+        const auto channel = [factor](uint8_t value) {
+            return uint8_t(std::max(0L, std::min(255L, std::lround(value * factor))));
+        };
+        return ui::Color {channel(color.r), channel(color.g), channel(color.b), color.a};
+    };
+    const auto alphaScaled = [](ui::Color color, double factor) {
+        return ui::Color {color.r, color.g, color.b,
+                          uint8_t(std::max(0L, std::min(255L, std::lround(color.a * factor))))};
+    };
+    if (shadow) {
+        const double sigma = (3 * painter.scale() + 1) / 3.3333 / painter.scale();
+        painter.drawShadow(rect, radius, sigma,
+                           rgba(0, 0, 0, 0.18 * strength * (base.a / 255.0)), {0, 1});
+    }
+    // Tinted glass: only a slight crown-to-foot variation, never a white cap.
+    const ui::Color top = base.a < 250
+            ? alphaScaled(base, 1.18)
+            : ui::Color {uint8_t(std::lround(base.r + (255 - base.r) * 0.07)),
+                         uint8_t(std::lround(base.g + (255 - base.g) * 0.07)),
+                         uint8_t(std::lround(base.b + (255 - base.b) * 0.07)), base.a};
+    const ui::Color bottom = base.a < 250 ? alphaScaled(base, 0.86) : scaled(base, 0.90);
+    const ui::LinearGradient cylinder {{rect.x, rect.y},
+                                       {rect.x, rect.bottom()},
+                                       {{0, top}, {0.45, base}, {1, bottom}}};
+    painter.fillRoundedRect(rect, radius, cylinder, corners);
+    // The lit rim: bright inside the top edge, shaded inside the bottom.
+    const double inset = std::max(1.0, std::round(painter.scale())) / painter.scale();
+    if (rect.width > 2 * inset && rect.height > 2 * inset && strength > 0) {
+        ui::Path outer;
+        outer.addRoundedRect(rect, radius, radius);
+        const ui::RectF inner = rect.adjusted(inset, inset, -inset, -inset);
+        const double innerRadius = std::max(0.0, radius - inset);
+        ui::Path core;
+        core.addRoundedRect(inner, innerRadius, innerRadius);
+        const ui::LinearGradient rim {{rect.x, rect.y},
+                                      {rect.x, rect.bottom()},
+                                      {{0, kWhite.withAlpha(0.20 * strength)},
+                                       {0.35, kWhite.withAlpha(0)},
+                                       {0.72, kWhite.withAlpha(0)},
+                                       {1, rgba(0, 0, 0, 0.10 * strength)}}};
+        painter.fillPath(outer.subtracted(core), rim);
+        // The gloss along the crown.
+        painter.save();
+        painter.clipRoundedRect(rect, radius, corners);
+        const ui::RectF glossRect {rect.x, rect.y, rect.width, rect.height * 0.62};
+        const ui::LinearGradient gloss {{glossRect.x, glossRect.y},
+                                        {glossRect.x, glossRect.bottom()},
+                                        {{0, kWhite.withAlpha(0.10 * strength)}, {1, kWhite.withAlpha(0)}}};
+        painter.fillRoundedRect(glossRect, std::max(0.0, radius * 0.7), gloss, corners);
+        painter.restore();
+    }
+}
+
 void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view)
 {
     if (separateModules())
@@ -349,7 +515,7 @@ void paintTile(ui::Painter &painter, const ui::RectF &rect, const ui::View *view
     const double radius = tileRadius();
     painter.drawOuterShadow(rect, radius, ui::themeCorners(), kTileShadowSigma,
                             dark(view) ? rgba(0, 0, 0, 0.24) : rgba(0, 0, 0, 0.08), {0, kTileShadowOffset});
-    painter.fillRoundedRect(rect, radius, tileColor(view), ui::themeCorners());
+    paintGlassButton(painter, rect, radius, tileColor(view), dark(view) ? 0.35 : 0.55, false, true);
 }
 
 // The SVG files of the look's icons folder, as paths under it: listed once

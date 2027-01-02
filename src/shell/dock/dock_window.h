@@ -26,6 +26,7 @@
 #include "shell/dock/minimized_windows.h"
 #include "ui/bitmap.h"
 #include "ui/geometry.h"
+#include "shell/menubar/menu_bar.h"
 #include "shell/shell.h"
 
 namespace cutefish::base::dbus {
@@ -48,8 +49,13 @@ namespace cutefish::shell {
 class Dock;
 class DockIcon;
 class DockPresentation;
+class DockStatus;
 class DockTooltip;
+class MenuBar;
+class MenuBarIndicators;
+class MenuBarWindow;
 class ShellWindow;
+class StatusIcon;
 
 class DockWindow : public Component
 {
@@ -73,6 +79,16 @@ public:
     DockIcon *applicationIcon(const std::string &id) const;
     DockIcon *minimizedIcon(uint64_t window) const;
     DockIcon *trashIcon() const { return m_trash; }
+    DockStatus *status() const { return m_status; }
+    ui::Menu *statusMenu() const { return m_statusMenu.get(); }
+    ui::Menu *controlMenu() const { return m_controlMenu.get(); }
+    // The menu bar's status cluster, shown while the bar is hidden.
+    void setStatusSources(MenuBarWindow *bar, MenuBarIndicators *indicators);
+    bool statusShown() const;
+    void showUserMenu(StatusIcon *icon);
+    void showControlMenu(StatusIcon *icon, MenuBar::Control control);
+    void closeStatusMenus();
+    void updateStatusItemsHost();
     // In dock coordinates.
     base::Rect minimizeTarget(uint64_t window) const
     {
@@ -167,6 +183,7 @@ private:
     DockMagnification magnification(double slotsStart, double slotsEnd) const;
     void pointerMoved(const ui::PointerEvent &event);
     void pointerLeft();
+    bool overApplications(double along) const;
     void resumeMagnification(bool tracking);
     void magnificationMoved();
     bool stepMagnification(double nowMs);
@@ -207,6 +224,7 @@ private:
     static void callLaunchpad(base::dbus::Connection *bus, const char *method);
     static bool addDockMenuEntries(ui::Menu &menu, const std::shared_ptr<compositor::MenuModel> &model, int32_t id);
     void popupMenu(DockIcon *icon, std::unique_ptr<ui::Menu> menu);
+    ui::RectF statusMenuArea() const;
 
     Shell *m_shell;
     std::unique_ptr<Dock> m_dock;
@@ -223,6 +241,12 @@ private:
     std::map<uint64_t, MinimizedWindows::Entry> m_minimizedStates;
     std::set<DockIcon *> m_leavingIcons;
     DockIcon *m_trash = nullptr;
+    DockStatus *m_status = nullptr;
+    MenuBar *m_menuBar = nullptr;
+    MenuBarWindow *m_menuBarWindow = nullptr;
+    base::Subscription m_barShown;
+    base::Subscription m_statusItemsCommitted;
+    bool m_hostingStatusItems = false;
     DockMetrics m_metrics;
     DrawnDockMetrics m_fromMetrics;
     DrawnDockMetrics m_drawn;
@@ -268,6 +292,9 @@ private:
     DockIcon *m_tooltipOwner = nullptr;
     base::Timer m_tooltipHide;
     std::unique_ptr<ui::Menu> m_menu;
+    std::unique_ptr<ui::Menu> m_statusMenu;
+    std::unique_ptr<ui::Menu> m_controlMenu;
+    StatusIcon *m_controlMenuIcon = nullptr;
     DockIcon *m_menuIcon = nullptr;
     bool m_menuOpen = false;
     base::Timer m_dockMenuWait;

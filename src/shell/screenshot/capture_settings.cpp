@@ -51,6 +51,7 @@ CaptureSettings::CaptureSettings(std::string path)
         m_showPointer = values.showPointer;
         m_recordPointer = values.recordPointer;
         m_rememberSelection = values.rememberSelection;
+        m_copyToClipboard = values.copyToClipboard;
         m_lastSelection = values.lastSelection;
         m_toolbarGeometry = values.toolbarGeometry;
         m_lastType = values.lastType;
@@ -73,6 +74,7 @@ CaptureSettings::Values CaptureSettings::load(const std::string &path)
     values.showPointer = settings.boolValue(key("ShowPointer"), false);
     values.recordPointer = settings.boolValue(key("RecordPointer"), true);
     values.rememberSelection = settings.boolValue(key("RememberSelection"), true);
+    values.copyToClipboard = settings.boolValue(key("CopyToClipboard"), false);
     values.lastSelection = readRect(settings, key("LastSelection"));
     values.toolbarGeometry = readRect(settings, key("ToolbarGeometry"));
     values.lastType = int(settings.intValue(key("LastType"), values.lastType));
@@ -200,6 +202,15 @@ void CaptureSettings::setRememberSelection(bool remember)
         return;
     m_rememberSelection = remember;
     write("RememberSelection", remember);
+    changed();
+}
+
+void CaptureSettings::setCopyToClipboard(bool copy)
+{
+    if (copy == m_copyToClipboard)
+        return;
+    m_copyToClipboard = copy;
+    write("CopyToClipboard", copy);
     changed();
 }
 
